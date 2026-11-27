@@ -4115,51 +4115,7 @@ fn mutate_presentation_item(
             crate::presentation_settings::patch(&mut next_item, field, value)?;
         }
         "setSlideShortcut" => {
-            let slide_id = required_mutation_string(
-                operation,
-                "slideId",
-                "Slide shortcut slide id is required.",
-            )?;
-            let key = crate::presentation_settings::shortcut(
-                operation
-                    .get("shortcut")
-                    .ok_or("Slide shortcut is required.")?,
-            )?;
-            let mut slides = presentation_item_slides(&next_item)?;
-            let index = find_presentation_slide_index(&slides, slide_id)?;
-            let mut conflicts = slides.iter().enumerate().filter(|(i, slide)| {
-                *i != index
-                    && !key.is_empty()
-                    && slide["shortcut"]
-                        .as_str()
-                        .is_some_and(|existing| existing.eq_ignore_ascii_case(&key))
-            });
-            let conflict = conflicts.next().map(|(i, _)| i);
-            if operation.contains_key("replaceSlideId") {
-                let expected = required_mutation_string(
-                    operation,
-                    "replaceSlideId",
-                    "Original shortcut slide id is required.",
-                )?;
-                let original = conflict
-                    .filter(|&i| slides[i]["id"] == expected && conflicts.next().is_none())
-                    .ok_or("The shortcut assignment changed before it could be replaced.")?;
-                slides[original]
-                    .as_object_mut()
-                    .ok_or("Presentation slide must be an object.")?
-                    .remove("shortcut");
-            } else if conflict.is_some() {
-                return Err("Another slide already uses this shortcut.".into());
-            }
-            let slide = slides[index]
-                .as_object_mut()
-                .ok_or("Presentation slide must be an object.")?;
-            if key.is_empty() {
-                slide.remove("shortcut");
-            } else {
-                slide.insert("shortcut".into(), json!(key));
-            }
-            set_presentation_item_slides(&mut next_item, slides)?;
+            apply_slide_shortcut(&mut next_item, operation)?;
         }
         "setTitle" => {
             let title = required_mutation_string(
@@ -4832,6 +4788,54 @@ pub fn reordered_slides(slides: Vec<Value>, sources: &[usize], target: usize) ->
         .partition(|(index, _)| sources.binary_search(index).is_ok());
     remaining.splice(target..target, moved);
     remaining.into_iter().map(|(_, slide)| slide).collect()
+}
+
+pub(crate) fn apply_slide_shortcut(
+    item: &mut Value,
+    operation: &Map<String, Value>,
+) -> Result<(), String> {
+    let slide_id =
+        required_mutation_string(operation, "slideId", "Slide shortcut slide id is required.")?;
+    let key = crate::presentation_settings::shortcut(
+        operation
+            .get("shortcut")
+            .ok_or("Slide shortcut is required.")?,
+    )?;
+    let mut slides = presentation_item_slides(item)?;
+    let index = find_presentation_slide_index(&slides, slide_id)?;
+    let mut conflicts = slides.iter().enumerate().filter(|(i, slide)| {
+        *i != index
+            && !key.is_empty()
+            && slide["shortcut"]
+                .as_str()
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(&key))
+    });
+    let conflict = conflicts.next().map(|(i, _)| i);
+    if operation.contains_key("replaceSlideId") {
+        let expected = required_mutation_string(
+            operation,
+            "replaceSlideId",
+            "Original shortcut slide id is required.",
+        )?;
+        let original = conflict
+            .filter(|&i| slides[i]["id"] == expected && conflicts.next().is_none())
+            .ok_or("The shortcut assignment changed before it could be replaced.")?;
+        slides[original]
+            .as_object_mut()
+            .ok_or("Presentation slide must be an object.")?
+            .remove("shortcut");
+    } else if conflict.is_some() {
+        return Err("Another slide already uses this shortcut.".into());
+    }
+    let slide = slides[index]
+        .as_object_mut()
+        .ok_or("Presentation slide must be an object.")?;
+    if key.is_empty() {
+        slide.remove("shortcut");
+    } else {
+        slide.insert("shortcut".into(), json!(key));
+    }
+    set_presentation_item_slides(item, slides)
 }
 
 fn set_presentation_transition(target: &mut Value, transition: &Value) -> Result<(), String> {

@@ -39,7 +39,14 @@ use orbit_ui::controls::{
 use orbit_ui::controls::{Backspace, Delete};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 const REFLOW_AUTOSAVE: Duration = Duration::from_millis(700);
 const REFLOW_HISTORY: usize = 100;
@@ -204,6 +211,7 @@ enum PlaylistRow {
 pub struct CueView {
     runtime: Runtime,
     visible: HashMap<(usize, usize), Entity<Preview>>,
+    reflow_thumbnails: HashMap<(String, String), Entity<Preview>>,
     documents: Vec<Arc<Document>>,
     rows: Vec<(usize, usize, usize)>,
     key: (u64, String, String, Option<usize>, bool, usize),
@@ -324,6 +332,7 @@ impl CueView {
         Self {
             runtime,
             visible: HashMap::new(),
+            reflow_thumbnails: HashMap::new(),
             documents: Vec::new(),
             rows: Vec::new(),
             key: (u64::MAX, String::new(), String::new(), None, false, 0),
@@ -1474,6 +1483,7 @@ impl CueView {
                         snapshot,
                         item: item.item.clone(),
                         index: master,
+                        edited_text: None,
                         playlist_id: item.playlist.clone(),
                         background: thumbnail_color,
                     }),
@@ -1488,23 +1498,17 @@ impl CueView {
         let row_height = table_height(self.columns);
         let first_in_group = !group.is_empty()
             && (index == 0 || model::effective_group(&item.cues, index - 1) != group);
-        let key = cue["shortcut"]
-            .as_str()
-            .filter(|key| !key.is_empty())
-            .unwrap_or_else(|| setting["key"].as_str().unwrap_or(""));
-        let shortcut = if self
+        let shortcut = self
             .runtime
             .output
             .read(cx)
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| {
-                model::hotkey_target(&item.cues, &snapshot["groupSettings"], key) == Some(index)
-            }) {
-            key.to_string()
-        } else {
-            String::new()
-        };
+            .and_then(|snapshot| {
+                model::displayed_shortcut(&item.cues, &snapshot["groupSettings"], index)
+            })
+            .unwrap_or_default()
+            .to_string();
         let media_layers = if !text_view || options.show_media_and_colors {
             slide_menu::connected_visual_layers(&self.runtime.content.read(cx).workspace, &cue)
         } else {
@@ -1843,20 +1847,7 @@ impl CueView {
                             .items_center()
                             .gap(theme.metrics.space_2xs)
                             .when(!shortcut.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .min_w(px(17.))
-                                        .h(px(17.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(theme.metrics.radius_md)
-                                        .bg(theme.colors.warning)
-                                        .text_color(theme.colors.preview_matte_bg)
-                                        .text_size(theme.metrics.font_sm)
-                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                        .child(shortcut),
-                                )
+                                row.child(shortcut_badge(&shortcut, cx))
                             })
                             .children(
                                 [
@@ -3681,6 +3672,73 @@ impl CueView {
         5 - self.reflow_zoom.read(cx).value().end() as usize
     }
 
+    fn prepare_reflow_thumbnails(&mut self, slides: &[Value], cx: &mut Context<Self>) {
+        let content = self.runtime.content.read(cx);
+        let item = self
+            .form
+            .as_ref()
+            .and_then(|form| content.items.get(&form.item))
+            .cloned();
+        let snapshot = self.runtime.output.read(cx).snapshot.clone();
+        let (Some(item), Some(snapshot)) = (item, snapshot) else {
+            self.reflow_thumbnails.clear();
+            return;
+        };
+        let Some(stored) = item.value["slides"].as_array() else {
+            self.reflow_thumbnails.clear();
+            return;
+        };
+        let revision = content.items_generation;
+        let workspace = content.workspace_path.clone();
+        let playlist_id = self.runtime.ui.read(cx).selected_playlist_id.clone();
+        let ids: HashSet<_> = slides
+            .iter()
+            .filter_map(|slide| slide["id"].as_str())
+            .collect();
+        self.reflow_thumbnails.retain(|(item_id, slide_id), _| {
+            item_id == &item.id && ids.contains(slide_id.as_str())
+        });
+        for (index, (slide, original)) in slides.iter().zip(stored).enumerate() {
+            let Some(id) = slide["id"].as_str() else {
+                continue;
+            };
+            let edited_text = slide["content"]
+                .as_str()
+                .filter(|text| original["content"].as_str() != Some(*text));
+            let mut digest = DefaultHasher::new();
+            edited_text.hash(&mut digest);
+            let key = format!(
+                "reflow:{workspace}:{revision}:{}:{id}:{playlist_id}:{}",
+                item.id,
+                digest.finish()
+            );
+            let preview = self
+                .reflow_thumbnails
+                .entry((item.id.clone(), id.to_string()))
+                .or_insert_with(|| {
+                    cx.new(|cx| {
+                        Preview::new(self.runtime.host.clone(), self.runtime.frames.clone(), cx)
+                    })
+                });
+            preview.update(cx, |preview, cx| {
+                preview.set_source(
+                    Some(Source::Cue {
+                        key,
+                        snapshot: snapshot.clone(),
+                        item: item.clone(),
+                        index,
+                        edited_text: edited_text.map(str::to_owned),
+                        playlist_id: playlist_id.clone(),
+                        background: None,
+                    }),
+                    Some(screen_size(slide)),
+                    revision,
+                    cx,
+                )
+            });
+        }
+    }
+
     fn reflow_previews(
         &self,
         form: &Form,
@@ -3691,6 +3749,11 @@ impl CueView {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
         let columns = self.reflow_columns(cx);
+        let output = self.runtime.output.read(cx);
+        let groups = output
+            .snapshot
+            .as_ref()
+            .map_or(&Value::Null, |snapshot| &snapshot["groupSettings"]);
         let focused = form
             .rows
             .iter()
@@ -3721,6 +3784,11 @@ impl CueView {
                 let id = slide["id"].as_str().unwrap_or_default().to_string();
                 let number = (index + 1).to_string();
                 let (group, color) = self.reflow_group(slides, index, cx);
+                let shortcut = model::displayed_shortcut(slides, groups, index);
+                let picture = self
+                    .reflow_thumbnails
+                    .get(&(form.item.clone(), id.clone()))
+                    .cloned();
                 let selected = self.reflow_selected.contains(&id);
                 let highlighted =
                     focused == Some(&id) && (self.reflow_anchor.is_none() || selected);
@@ -3746,17 +3814,26 @@ impl CueView {
                                 .w_full()
                                 .aspect_ratio(16. / 9.)
                                 .overflow_hidden()
-                                .child(
-                                    div()
-                                        .debug_selector(move || format!("cue-copy-{index}"))
-                                        .absolute()
-                                        .inset_0()
-                                        .overflow_hidden()
-                                        .p(theme.metrics.space_sm)
-                                        .text_size(theme.metrics.font_base)
-                                        .line_height(gpui::relative(1.18))
-                                        .child(slide["content"].as_str().unwrap_or("").to_string()),
-                                ),
+                                .when_some(picture, |preview, picture| {
+                                    preview.child(
+                                        div()
+                                            .debug_selector(move || format!("cue-picture-{index}"))
+                                            .absolute()
+                                            .size_full()
+                                            .child(picture),
+                                    )
+                                })
+                                .when_some(shortcut, |preview, key| {
+                                    preview.child(
+                                        shortcut_badge(key, cx)
+                                            .debug_selector(move || {
+                                                format!("reflow-shortcut-{index}")
+                                            })
+                                            .absolute()
+                                            .top(theme.metrics.space_xs)
+                                            .left(theme.metrics.space_xs),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -4710,12 +4787,13 @@ impl Render for CueView {
                 self.reflow_scroll_after_layout(&slide, cx);
             }
         }
-        if let Some(form) = self
-            .form
-            .as_ref()
-            .filter(|form| matches!(form.kind, FormKind::Text(_)))
-        {
-            let slides = self.reflow_overlay(cx);
+        let reflow_slides = self.reflow_open().then(|| self.reflow_overlay(cx));
+        if let Some(slides) = &reflow_slides {
+            self.prepare_reflow_thumbnails(slides, cx);
+        } else {
+            self.reflow_thumbnails.clear();
+        }
+        if let (Some(form), Some(slides)) = (self.form.as_ref(), reflow_slides) {
             return div()
                 .size_full()
                 .min_h_0()
@@ -5070,6 +5148,23 @@ impl Render for CueView {
             .children(arrangement_menu)
             .into_any_element()
     }
+}
+
+fn shortcut_badge(shortcut: &str, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let size = theme.metrics.font_lg + theme.metrics.space_2xs;
+    div()
+        .min_w(size)
+        .h(size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.metrics.radius_md)
+        .bg(theme.colors.cue_shortcut)
+        .text_color(theme.colors.cue_shortcut_text)
+        .text_size(theme.metrics.font_sm)
+        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+        .child(shortcut.to_ascii_uppercase())
 }
 
 fn trim_blank_lines(mut text: &str) -> &str {

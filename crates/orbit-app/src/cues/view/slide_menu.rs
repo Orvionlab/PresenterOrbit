@@ -235,24 +235,18 @@ struct SlideShortcut {
     slide: String,
     input: Entity<InputState>,
     conflict: Option<ShortcutConflict>,
-    saving: bool,
-    error: String,
     _theme: [Subscription; 2],
 }
 
 impl SlideShortcut {
     fn set_input(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         self.conflict = None;
-        self.error.clear();
         self.input
             .update(cx, |input, cx| input.set_value(value, window, cx));
         cx.notify();
     }
 
     fn save(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
-            return;
-        }
         let content = self.runtime.content.read(cx);
         if content.workspace_path != self.workspace {
             window.remove_window();
@@ -291,7 +285,6 @@ impl SlideShortcut {
                     original,
                     letter: value.to_string(),
                 });
-                self.error.clear();
                 self.input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                     input.focus(window, cx);
@@ -300,29 +293,29 @@ impl SlideShortcut {
                 return;
             }
         }
-        self.saving = true;
-        self.error.clear();
-        let task = actions::mutate_checked(&self.runtime, &self.item, operation, cx);
-        cx.spawn_in(window, async move |owner, cx| {
-            let saved = task.await.is_some();
-            let _ = owner.update_in(cx, |view, window, cx| {
-                if saved {
-                    window.remove_window();
-                } else {
-                    view.saving = false;
-                    view.error = view.runtime.status.read(cx).message.clone();
-                    if let Some(conflict) = view.conflict.take() {
-                        view.input.update(cx, |input, cx| {
-                            input.set_value(conflict.letter, window, cx);
-                            input.focus(window, cx);
-                        });
-                    }
-                    cx.notify();
-                }
+        let item = self.item.clone();
+        let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
+        let task = self
+            .runtime
+            .save_preview_checked(cx, Kind::Library, mutation, move |content| {
+                arrangements::edit_item(content, &item, |item| {
+                    let _ = orbit_host::authoring::preview_slide_shortcut(item, &operation);
+                });
             });
+        let runtime = self.runtime.clone();
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |_, cx| {
+            if !task.await {
+                cx.update(|cx| {
+                    if runtime.content.read(cx).workspace_path == workspace {
+                        let error = runtime.status.read(cx).message.clone();
+                        actions::error(&runtime, cx, error);
+                    }
+                });
+            }
         })
         .detach();
-        cx.notify();
+        window.remove_window();
     }
 }
 
@@ -330,7 +323,6 @@ impl Render for SlideShortcut {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
-        let saving = self.saving;
         let control = div()
             .debug_selector(|| "cue-shortcut-input".into())
             .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
@@ -341,21 +333,16 @@ impl Render for SlideShortcut {
                             view.save(view.conflict.is_some(), window, cx);
                         }
                     }
-                    _ if !saving => {
+                    _ => {
                         if let Some(letter) = crate::canvas::slide_shortcut_key(&event.keystroke) {
                             view.set_input(letter, window, cx);
                         }
                     }
-                    _ => {}
                 }
                 window.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(
-                TextInput::new("cue-field-0", &self.input)
-                    .label(t.t("cue.shortcutLetters"))
-                    .disabled(saving),
-            );
+            .child(TextInput::new("cue-field-0", &self.input).label(t.t("cue.shortcutLetters")));
         let mut dialog = Dialog::new(
             "cue-form",
             t.t("gpui.editor.slideShortcut"),
@@ -365,18 +352,14 @@ impl Render for SlideShortcut {
         .standalone()
         .child(Field::new(t.t("cue.shortcutLetters"), control));
         let conflict = self.conflict.is_some();
-        if conflict || !self.error.is_empty() {
+        if conflict {
             dialog = dialog.child(
                 div()
                     .debug_selector(|| "cue-shortcut-error".into())
                     .pt(theme.metrics.space_sm)
                     .whitespace_normal()
                     .text_color(theme.colors.text_strong)
-                    .child(if conflict {
-                        t.t("cue.shortcutConflict")
-                    } else {
-                        self.error.clone()
-                    }),
+                    .child(t.t("cue.shortcutConflict")),
             );
         }
         div()
@@ -409,7 +392,6 @@ impl Render for SlideShortcut {
                                 "common.done"
                             }),
                         )
-                        .disabled(saving)
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 view.save(conflict, window, cx);
@@ -482,8 +464,6 @@ impl CueView {
                     slide,
                     input,
                     conflict: None,
-                    saving: false,
-                    error: String::new(),
                     _theme: orbit_ui::follow_theme(window, cx),
                 }
             });

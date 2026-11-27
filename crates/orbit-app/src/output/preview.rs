@@ -43,6 +43,7 @@ pub enum Source {
         snapshot: Arc<Value>,
         item: Item,
         index: usize,
+        edited_text: Option<String>,
         playlist_id: String,
         background: Option<String>,
     },
@@ -431,6 +432,7 @@ fn render(
             snapshot,
             item,
             index,
+            edited_text,
             playlist_id,
             background,
             ..
@@ -439,10 +441,14 @@ fn render(
                 .as_array()
                 .and_then(|slides| slides.get(*index))
                 .ok_or("The cue thumbnail slide is no longer present.")?;
+            let edited_slide = edited_text
+                .as_deref()
+                .map(|text| orbit_host::authoring::with_raw_content(slide, text))
+                .transpose()?;
             host.render_cue_still_with_background(
                 snapshot,
                 &item.value,
-                slide,
+                edited_slide.as_ref().unwrap_or(slide),
                 playlist_id,
                 (size.width, size.height),
                 background.as_deref(),

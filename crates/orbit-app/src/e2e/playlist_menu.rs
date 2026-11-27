@@ -1350,8 +1350,16 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
 ) {
     let mut app = Scenario::new(cx, false, |host| {
         seed_playlist(host, "Other text");
-        let path =
-            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        host.invoke(
+            "saveSettings",
+            vec![
+                json!({"groupSettings":{"verse":{"name":"Verse","key":"G"}}}),
+                settings["settingsRevision"].clone(),
+            ],
+        )
+        .unwrap();
+        let path = settings["presenterOrbitWorkspacePath"].clone();
         let snapshot = host
             .invoke("readWorkspaceSnapshot", vec![path.clone()])
             .unwrap();
@@ -1456,7 +1464,10 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let assert_cue_fits = |visual: &mut gpui::VisualTestContext| {
         let tile = visual.debug_bounds("cue-thumbnail-0").unwrap();
-        let text = visual.debug_bounds("cue-copy-0").unwrap();
+        let text = visual
+            .debug_bounds("cue-copy-0")
+            .or_else(|| visual.debug_bounds("cue-picture-0"))
+            .unwrap();
         let footer = visual.debug_bounds("cue-footer-0").unwrap();
         assert!(text.size.height > gpui::px(20.));
         assert!(text.bottom() <= footer.top() + gpui::px(1.));
@@ -1487,6 +1498,10 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     });
     visual.run_until_parked();
     let reflow_width = assert_cue_fits(&mut visual);
+    assert!(visual.debug_bounds("cue-picture-0").is_some());
+    assert!(visual.debug_bounds("cue-copy-0").is_none());
+    assert!(visual.debug_bounds("reflow-shortcut-0").is_some());
+    assert!(visual.debug_bounds("reflow-shortcut-1").is_none());
     assert!(visual.debug_bounds(heading).is_none());
     assert!(visual.debug_bounds("cue-thumbnail-1").is_some());
     assert!(visual.debug_bounds("cue-thumbnail-2").is_none());
@@ -1611,6 +1626,7 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     context(&mut visual, "cue-thumbnail-3");
     click(&mut visual, "menu-item-Group");
     assert!(visual.debug_bounds("menu-item-No Group").is_none());
+    let windows_before_shortcut = cx.update(|cx| cx.windows().len());
     click(&mut visual, "menu-item-Hot Key…");
     let shortcut_window = |cx: &mut TestAppContext| {
         cx.update(|cx| cx.windows())
@@ -1626,7 +1642,14 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     };
     let mut shortcut = shortcut_window(cx);
     shortcut.simulate_keystrokes("a 1 z 7");
+    let release = support::hold_workspace_writes(&app, cx);
     click(&mut shortcut, "button-cue-form-save");
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows_before_shortcut);
+    let marker = visual.debug_bounds("reflow-shortcut-3").unwrap();
+    let tile = visual.debug_bounds("cue-thumbnail-3").unwrap();
+    assert!(marker.right() < tile.center().x && marker.bottom() < tile.center().y);
+    assert!(app.snapshot()["library"][0]["slides"][3]["shortcut"].is_null());
+    release.send(()).unwrap();
     app.wait(cx, |app, _| {
         app.snapshot()["library"][0]["slides"][3]["shortcut"] == "Z"
     });
@@ -1686,7 +1709,13 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     assert!(shortcut
         .debug_bounds("button-cue-shortcut-replace")
         .is_some());
+    let release = support::hold_workspace_writes(&app, cx);
     shortcut.simulate_keystrokes("enter");
+    assert_eq!(cx.update(|cx| cx.windows().len()), windows_before_shortcut);
+    assert!(visual.debug_bounds("reflow-shortcut-0").is_some());
+    assert!(visual.debug_bounds("reflow-shortcut-3").is_none());
+    assert_eq!(app.snapshot()["library"][0]["slides"][3]["shortcut"], "Z");
+    release.send(()).unwrap();
     app.wait(cx, |app, _| {
         let snapshot = app.snapshot();
         let slides = &snapshot["library"][0]["slides"];

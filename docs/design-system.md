@@ -28,6 +28,7 @@ The system is `crates/orbit-ui` (theme, metrics, primitives, icons, translations
 | --- | --- |
 | Surfaces | `bg`, `shell_bg`, `panel_bg`, `panel_bg_strong`, `panel_bg_soft`, `surface_bg`, `surface_raised_bg`, `field_bg`, `control_bg`, `control_bg_hover`, `popover_bg`, `stage_bg`, `canvas_bg`, `preview_matte_bg`, `overlay_bg` |
 | Text | `text_strong`, `text`, `text_muted`, `text_subtle`, `disabled_text`, `accent_text` |
+| Slide shortcuts | `cue_shortcut` background and `cue_shortcut_text` foreground in Show and Reflow |
 | Lines | `border_soft`, `border`, `border_strong`, `control_border`, `menu_separator` |
 | Accent | `accent`, `accent_hover`, `accent_soft`, `accent_selected`, `focus_ring` |
 | Canvas aids | `canvas_transparent_bg` for the solid transparency preview, `slide_guide` and `object_guide` for the default guide colors |

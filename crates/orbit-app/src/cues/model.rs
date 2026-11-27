@@ -193,6 +193,19 @@ pub fn effective_group(cues: &[Value], index: usize) -> String {
 }
 
 /// The cue a group hotkey takes: the first enabled cue whose group has that key (`activateGroupShortcut`).
+pub fn displayed_shortcut<'a>(
+    cues: &'a [Value],
+    groups: &'a Value,
+    index: usize,
+) -> Option<&'a str> {
+    let cue = cues.get(index)?;
+    let key = cue["shortcut"]
+        .as_str()
+        .filter(|key| !key.is_empty())
+        .or_else(|| groups[&effective_group(cues, index)]["key"].as_str())?;
+    (hotkey_target(cues, groups, key) == Some(index)).then_some(key)
+}
+
 pub fn hotkey_target(cues: &[Value], groups: &Value, key: &str) -> Option<usize> {
     let mut characters = key.chars();
     let (Some(_), None) = (characters.next(), characters.next()) else {

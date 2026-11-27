@@ -13,6 +13,15 @@ pub fn preview_slide_split(
     crate::workspace::split_presentation_slide(slides, slide_id, new_id, before, after)
 }
 
+pub fn preview_slide_shortcut(item: &mut Value, operation: &Value) -> Result<(), String> {
+    crate::workspace::apply_slide_shortcut(
+        item,
+        operation
+            .as_object()
+            .ok_or("Slide shortcut must be an operation object.")?,
+    )
+}
+
 pub fn preview_slide_deletion(item: &mut Value, operation: &Value) -> Result<(), String> {
     crate::workspace::apply_presentation_slide_deletion(
         item,
