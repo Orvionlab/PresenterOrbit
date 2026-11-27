@@ -83,8 +83,14 @@ elif [[ "$platform" == macos ]]; then
     ffmpeg_flags+=(--arch=x86_64 --cc=clang --extra-cflags=-arch\ x86_64 --extra-ldflags=-arch\ x86_64)
     x264_flags+=(--host=x86_64-apple-darwin --extra-cflags=-arch\ x86_64 --extra-ldflags=-arch\ x86_64)
   fi
+elif [[ "$platform" == linux ]]; then
+  case "$architecture:$(uname -m)" in
+    x64:x86_64|arm64:aarch64) ;;
+    *) echo 'Linux FFmpeg must be built on the target architecture.' >&2; exit 1 ;;
+  esac
+  cc --version > "$source_dir/compiler-version.txt"
 else
-  echo 'Only Windows and macOS use this bundled FFmpeg build.' >&2; exit 1
+  echo "Unsupported FFmpeg platform: $platform" >&2; exit 1
 fi
 cd "$build_dir/zlib"
 ./configure --static --prefix="$prefix"

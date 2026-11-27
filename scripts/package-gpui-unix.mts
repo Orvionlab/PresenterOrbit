@@ -2,6 +2,7 @@
 import { chmod, cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { verifyMacAdHocBundle, verifyOsSignature } from "./os-code-signing.mts";
+import { preparePackageFfmpeg, verifyBundledFfmpeg } from "./package-ffmpeg.mts";
 
 type Context = {
   projectRoot: string;
@@ -108,6 +109,12 @@ export async function packageLinux(context: Context) {
   const appDir = join(staging, `${productName}.AppDir`);
   const bin = join(appDir, "usr", "bin");
   await stageApplication(bin, { resources: bin });
+  const target = architecture === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
+  const ffmpeg = await preparePackageFfmpeg(projectRoot, "linux", architecture, target);
+  for (const name of ["ffmpeg", "ffprobe"]) await cp(join(ffmpeg.output, name), join(bin, name));
+  const ffmpegSources = join(bin, "ffmpeg-source");
+  await cp(ffmpeg.source, ffmpegSources, { recursive: true });
+  await verifyBundledFfmpeg(join(bin, "ffmpeg"), "linux", architecture, ffmpegSources);
   await cp(binary, join(bin, name));
   await chmod(join(bin, name), 0o755);
   await cp(join(packaging, "icons", "128x128.png"), join(appDir, `${name}.png`));

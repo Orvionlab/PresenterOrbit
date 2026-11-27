@@ -56,8 +56,48 @@ jobs:
           path: artifacts/package-ffmpeg/windows-x64/
           if-no-files-found: error
 
-  package:
+  package-windows:
     needs: [check, windows-media]
+    environment: release
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26.5.1
+          package-manager-cache: false
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          shared-key: windows-x64-release
+      - name: Prepare Windows packaging
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-media
+          path: artifacts/package-ffmpeg/windows-x64/
+      - name: Build installer and sign updater artifact
+        run: node scripts/package-gpui.mts --platform windows --x64 --updater
+        env:
+          PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
+          PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-package-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/gpui/*.exe
+            dist/gpui/*.zip
+            dist/gpui/updates/**
+
+  package:
+    needs: check
     environment: release
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -65,7 +105,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2025, platform: windows, arch: x64 }
           - { runner: macos-15, platform: macos, arch: arm64 }
           - { runner: macos-15-intel, platform: macos, arch: x64 }
           - { runner: ubuntu-24.04, platform: linux, arch: x64 }
@@ -80,16 +119,6 @@ jobs:
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           shared-key: ${{ matrix.platform }}-${{ matrix.arch }}-release
-      - name: Prepare Windows packaging
-        if: runner.os == 'Windows'
-        run: |
-          choco install nsis --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: runner.os == 'Windows'
-        with:
-          name: release-windows-media
-          path: artifacts/package-ffmpeg/windows-x64/
       - name: Prepare macOS packaging
         if: runner.os == 'macOS'
         run: brew install pkgconf nasm meson ninja
@@ -99,7 +128,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes build-essential libfontconfig-dev libgtk-3-dev libssl-dev libvulkan1 \
             libwayland-dev libwebkit2gtk-4.1-dev libasound2-dev libx11-xcb-dev libxdo-dev libxkbcommon-x11-dev \
-            librsvg2-dev libfuse2t64 fakeroot
+            librsvg2-dev libfuse2t64 fakeroot nasm pkg-config meson ninja-build
           tool="$RUNNER_TEMP/appimagetool"
           curl --fail --silent --show-error --location --output "$tool" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -124,7 +153,6 @@ jobs:
           name: release-package-${{ matrix.platform }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            dist/gpui/*.exe
             dist/gpui/*.zip
             dist/gpui/*.dmg
             dist/gpui/*.AppImage
@@ -132,7 +160,7 @@ jobs:
             dist/gpui/updates/**
 
   publish:
-    needs: package
+    needs: [package-windows, package]
     runs-on: ubuntu-24.04
     environment: release
     permissions:

@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-type Platform = "windows" | "macos";
+type Platform = "windows" | "macos" | "linux";
 type Architecture = "x64" | "arm64";
 export const ffmpegSources = {
   ffmpeg: {
@@ -92,6 +92,14 @@ export function verifyBinaryArchitecture(binary: Buffer, platform: Platform, arc
       binary.readUInt16LE(header + 4) !== (architecture === "x64" ? 0x8664 : 0xaa64)
     )
       throw new Error("FFmpeg PE architecture does not match the package architecture.");
+  } else if (platform === "linux") {
+    if (
+      binary.readUInt32BE(0) !== 0x7f454c46 ||
+      binary[4] !== 2 ||
+      binary[5] !== 1 ||
+      binary.readUInt16LE(18) !== (architecture === "x64" ? 62 : 183)
+    )
+      throw new Error("FFmpeg ELF architecture does not match the package architecture.");
   } else if (
     binary.readUInt32LE(0) !== 0xfeedfacf ||
     binary.readUInt32LE(4) !== (architecture === "x64" ? 0x01000007 : 0x0100000c)
@@ -189,7 +197,7 @@ export async function verifyBundledFfmpeg(
       for (const dependency of dependencies[name]!)
         if (!allowed.test(dependency) && !/^api-ms-win-[a-z0-9-]+\.dll$/u.test(dependency))
           throw new Error(`FFmpeg has an unbundled/non-system DLL dependency: ${dependency}.`);
-    } else {
+    } else if (platform === "macos") {
       dependencies[name] = (await run("otool", ["-L", path]))
         .split("\n")
         .slice(1)
@@ -202,7 +210,7 @@ export async function verifyBundledFfmpeg(
     if (options.execute !== false) {
       if (name === "ffmpeg" && !/^\s*V\S*\s+libdav1d\s/mu.test(await run(path, ["-hide_banner", "-decoders"])))
         throw new Error("Bundled FFmpeg is missing the AV1 software decoder.");
-      if (name === "ffmpeg") {
+      if (name === "ffmpeg" && platform !== "linux") {
         const backend = platform === "windows" ? "d3d11va" : "videotoolbox";
         const accelerators = await run(path, ["-hide_banner", "-hwaccels"]);
         if (!accelerators.split(/\r?\n/u).includes(backend))
@@ -247,7 +255,7 @@ export async function preparePackageFfmpeg(
   const recipeContents = (await readFile(recipe, "utf8")).replace(/\r\n/gu, "\n");
   const recipeSha256 = createHash("sha256").update(recipeContents).digest("hex");
   const execute =
-    (platform === "windows" ? process.platform === "win32" : process.platform === "darwin") &&
+    process.platform === { windows: "win32", macos: "darwin", linux: "linux" }[platform] &&
     process.arch === architecture;
   const existing = await stat(join(source, "manifest.json")).catch(() => undefined);
   if (existing) {

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile, readdir, rename, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { withReleaseDownloads } from "./release-downloads.mts";
 import { signUpdaterData } from "./updater-signing.mts";
 
 const targets = {
@@ -276,6 +277,11 @@ for (const path of assets) {
     command("gh", ["release", "upload", tag, path, "--repo", repo]);
   }
 }
+const { body, assets: uploadedAssets } = JSON.parse(
+  command("gh", ["release", "view", tag, "--repo", repo, "--json", "body,assets"])!,
+);
+const notes = withReleaseDownloads(body, uploadedAssets);
+if (notes !== body) command("gh", ["release", "edit", tag, "--repo", repo, "--notes", notes]);
 if (migratingLegacyFeed) {
   // Keep the alpha version in the tag while allowing GitHub to show this download in the repository sidebar.
   command("gh", ["release", "edit", tag, "--repo", repo, "--draft=false", "--prerelease=false", "--latest"]);

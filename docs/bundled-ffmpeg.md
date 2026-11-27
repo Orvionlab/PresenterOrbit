@@ -1,6 +1,6 @@
 # Bundled media executables
 
-Windows and macOS packaging builds FFmpeg and ffprobe from pinned source before the package is assembled by `scripts/package-gpui.mts`. The application launches these as separate executables; it does not link the media libraries into the Rust host. No decoder is downloaded at application runtime.
+Windows, macOS and Linux AppImage packaging builds FFmpeg and ffprobe from pinned source before assembling the package. The application launches these as separate executables; it does not link the media libraries into the Rust host. No decoder is downloaded at application runtime.
 
 `scripts/package-ffmpeg.mts` pins FFmpeg 8.1.1 from [FFmpeg's source releases](https://ffmpeg.org/releases/), x264 commit `b35605ace3ddf7c1a5d67a2eb553f034aef41d55` from the [x264 mirror](https://github.com/mirror/x264) of [VideoLAN's repository](https://code.videolan.org/videolan/x264), dav1d 1.5.4 from [VideoLAN’s source releases](https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/), and zlib 1.3.1 from [zlib's source archive](https://zlib.net/fossils/). It checks SHA-256 for all four complete source archives. Git archive is explicitly configured without line-ending conversion so the source hash is identical on Windows and Unix.
 
@@ -29,4 +29,4 @@ Windows ARM64 requires an LLVM-MinGW toolchain exposing `aarch64-w64-mingw32-cla
 
 The generated manifest allows an unchanged prepared build to be reused. A changed build recipe requires deliberately removing that generated architecture directory and rebuilding. Hash/configuration failures stop packaging instead of downloading a substitute. Successful preparation alone does not establish installed application startup, recording or persistence: those are verified by the separate package acceptance tests.
 
-Linux packages retain their existing distribution FFmpeg dependency contract.
+The AppImage includes FFmpeg, ffprobe and their corresponding sources in `usr/bin/`. Build it on a Linux host of the target architecture with a C compiler, Make, pkg-config, NASM, Meson and Ninja. The Debian package declares the distribution's FFmpeg as a dependency.
