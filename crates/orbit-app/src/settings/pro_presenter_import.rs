@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, Global,
+    Window,
+};
 use orbit_ui::controls::{
     ActionButton, BusyDialog, ButtonVariant, CheckboxField, Dialog, Disclosure, IconButton,
 };
@@ -98,7 +101,6 @@ pub enum ProImport {
         categories: Vec<Choice>,
     },
     Importing,
-    Done(Report),
 }
 
 pub struct Report {
@@ -597,169 +599,222 @@ impl SettingsView {
                     .into_any_element(),
                 )
             }
-            ProImport::Done(report) => {
-                let mut body = column();
-                let mut counts =
-                    column().child(subheading(t.t("settings.import.result.imported"), cx));
-                let line = |label: String, count: usize| {
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ImportReport(Option<Report>);
+
+struct ReportWindow {
+    view: Entity<ImportReport>,
+    window: AnyWindowHandle,
+}
+
+impl Global for ReportWindow {}
+
+impl ImportReport {
+    pub fn install(window: AnyWindowHandle, cx: &mut App) -> Entity<Self> {
+        let view = cx.new(|_| Self::default());
+        cx.set_global(ReportWindow {
+            view: view.clone(),
+            window,
+        });
+        view
+    }
+
+    pub(super) fn show(report: Report, cx: &mut App) {
+        let target = cx.global::<ReportWindow>();
+        let (view, window) = (target.view.clone(), target.window);
+        view.update(cx, |view, cx| {
+            view.0 = Some(report);
+            cx.notify();
+        });
+        if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+            eprintln!("[pro-presenter-import] {error}");
+        }
+    }
+}
+
+impl Render for ImportReport {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(report) = self.0.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let weak = cx.weak_entity();
+        let close = {
+            let weak = weak.clone();
+            move |_, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.0 = None;
+                    cx.notify();
+                });
+            }
+        };
+        let column = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme.metrics.space_sm)
+                .min_w_0()
+        };
+        let max_height = window.viewport_size().height * 0.6;
+        let scroll =
+            |id: &'static str, body: gpui::Div| body.id(id).max_h(max_height).overflow_y_scroll();
+        let mut body = column();
+        let mut counts = column().child(subheading(t.t("settings.import.result.imported"), cx));
+        let line = |label: String, count: usize| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(theme.metrics.space_md)
+                .child(div().child(label))
+                .child(
                     div()
-                        .flex()
-                        .justify_between()
-                        .gap(theme.metrics.space_md)
-                        .child(div().child(label))
-                        .child(
-                            div()
-                                .text_color(theme.colors.text_muted)
-                                .child(count.to_string()),
-                        )
-                };
-                for (key, count) in &report.counts {
-                    counts = counts.child(line(
-                        t.t(&format!("settings.import.category.{key}")),
-                        *count,
-                    ));
-                    if *key == "libraries" {
-                        counts = counts.child(line(
-                            t.t("settings.import.result.presentations"),
-                            report.presentations,
-                        ));
-                    }
-                }
-                body = body.child(counts);
-                if report.partial == 0 && report.skipped == 0 {
-                    body = body.child(div().child(t.t("settings.import.result.clean")));
-                } else {
-                    body = body
-                        .child(div().child(t.format(
-                            "settings.import.result.partial",
-                            &[("count", &report.partial.to_string())],
-                        )))
-                        .child(div().child(t.format(
-                            "settings.import.result.skipped",
-                            &[("count", &report.skipped.to_string())],
-                        )));
-                }
-                if !report.missing.is_empty() {
-                    let mut lines = column();
-                    for file in report.missing.iter().take(LOCATION_LIMIT) {
+                        .text_color(theme.colors.text_muted)
+                        .child(count.to_string()),
+                )
+        };
+        for (key, count) in &report.counts {
+            counts = counts.child(line(
+                t.t(&format!("settings.import.category.{key}")),
+                *count,
+            ));
+            if *key == "libraries" {
+                counts = counts.child(line(
+                    t.t("settings.import.result.presentations"),
+                    report.presentations,
+                ));
+            }
+        }
+        body = body.child(counts);
+        if report.partial == 0 && report.skipped == 0 {
+            body = body.child(div().child(t.t("settings.import.result.clean")));
+        } else {
+            body = body
+                .child(div().child(t.format(
+                    "settings.import.result.partial",
+                    &[("count", &report.partial.to_string())],
+                )))
+                .child(div().child(t.format(
+                    "settings.import.result.skipped",
+                    &[("count", &report.skipped.to_string())],
+                )));
+        }
+        if !report.missing.is_empty() {
+            let mut lines = column();
+            for file in report.missing.iter().take(LOCATION_LIMIT) {
+                lines = lines.child(
+                    div()
+                        .text_size(theme.metrics.font_sm)
+                        .text_color(theme.colors.text_muted)
+                        .child(file.clone()),
+                );
+            }
+            if report.missing.len() > LOCATION_LIMIT {
+                lines = lines.child(div().text_size(theme.metrics.font_sm).child(t.format(
+                    "settings.import.result.more",
+                    &[(
+                        "count",
+                        &(report.missing.len() - LOCATION_LIMIT).to_string(),
+                    )],
+                )));
+            }
+            body = body.child(
+                column()
+                    .child(subheading(
+                        t.format(
+                            "settings.import.result.missing",
+                            &[("count", &report.missing.len().to_string())],
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_color(theme.colors.text_muted)
+                            .child(t.t("settings.import.result.missingHelp")),
+                    )
+                    .child(lines),
+            );
+        }
+        if !report.groups.is_empty() {
+            let mut details = column().child(subheading(t.t("settings.import.result.details"), cx));
+            for (index, group) in report.groups.iter().enumerate() {
+                let open = report.open.contains(&index);
+                let weak = weak.clone();
+                let mut disclosure = Disclosure::new(
+                    format!("pro-import-group-{index}"),
+                    t.format(
+                        "settings.import.result.group",
+                        &[
+                            ("reason", &group.reason),
+                            ("count", &group.locations.len().to_string()),
+                        ],
+                    ),
+                    open,
+                )
+                .on_toggle(move |open, _, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        if let Some(report) = view.0.as_mut() {
+                            if open {
+                                report.open.insert(index);
+                            } else {
+                                report.open.remove(&index);
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+                if open {
+                    let mut lines = column().pl(theme.metrics.space_lg);
+                    for location in group.locations.iter().take(LOCATION_LIMIT) {
                         lines = lines.child(
                             div()
                                 .text_size(theme.metrics.font_sm)
                                 .text_color(theme.colors.text_muted)
-                                .child(file.clone()),
+                                .child(location.clone()),
                         );
                     }
-                    if report.missing.len() > LOCATION_LIMIT {
+                    if group.locations.len() > LOCATION_LIMIT {
                         lines =
                             lines.child(div().text_size(theme.metrics.font_sm).child(t.format(
                                 "settings.import.result.more",
                                 &[(
                                     "count",
-                                    &(report.missing.len() - LOCATION_LIMIT).to_string(),
+                                    &(group.locations.len() - LOCATION_LIMIT).to_string(),
                                 )],
                             )));
                     }
-                    body = body.child(
-                        column()
-                            .child(subheading(
-                                t.format(
-                                    "settings.import.result.missing",
-                                    &[("count", &report.missing.len().to_string())],
-                                ),
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .text_color(theme.colors.text_muted)
-                                    .child(t.t("settings.import.result.missingHelp")),
-                            )
-                            .child(lines),
-                    );
+                    disclosure = disclosure.child(lines);
                 }
-                if !report.groups.is_empty() {
-                    let mut details =
-                        column().child(subheading(t.t("settings.import.result.details"), cx));
-                    for (index, group) in report.groups.iter().enumerate() {
-                        let open = report.open.contains(&index);
-                        let weak = weak.clone();
-                        let mut disclosure = Disclosure::new(
-                            format!("pro-import-group-{index}"),
-                            t.format(
-                                "settings.import.result.group",
-                                &[
-                                    ("reason", &group.reason),
-                                    ("count", &group.locations.len().to_string()),
-                                ],
-                            ),
-                            open,
-                        )
-                        .on_toggle(move |open, _, cx| {
-                            let _ = weak.update(cx, |view, cx| {
-                                if let Some(ProImport::Done(report)) =
-                                    view.services.pro_import.as_mut()
-                                {
-                                    if open {
-                                        report.open.insert(index);
-                                    } else {
-                                        report.open.remove(&index);
-                                    }
-                                }
-                                cx.notify();
-                            });
-                        });
-                        if open {
-                            let mut lines = column().pl(theme.metrics.space_lg);
-                            for location in group.locations.iter().take(LOCATION_LIMIT) {
-                                lines = lines.child(
-                                    div()
-                                        .text_size(theme.metrics.font_sm)
-                                        .text_color(theme.colors.text_muted)
-                                        .child(location.clone()),
-                                );
-                            }
-                            if group.locations.len() > LOCATION_LIMIT {
-                                lines = lines.child(div().text_size(theme.metrics.font_sm).child(
-                                    t.format(
-                                        "settings.import.result.more",
-                                        &[(
-                                            "count",
-                                            &(group.locations.len() - LOCATION_LIMIT).to_string(),
-                                        )],
-                                    ),
-                                ));
-                            }
-                            disclosure = disclosure.child(lines);
-                        }
-                        details = details.child(disclosure);
-                    }
-                    body = body.child(details).child(
-                        div()
-                            .text_size(theme.metrics.font_sm)
-                            .text_color(theme.colors.text_muted)
-                            .child(t.t("settings.import.result.baseline")),
-                    );
-                }
-                Some(
-                    Dialog::new(
-                        "pro-import-result",
-                        t.t("settings.import.result.title"),
-                        t.t("common.close"),
-                        close,
-                    )
-                    .width(px(640.))
-                    .close_on_backdrop(false)
-                    .child(scroll("pro-import-result-scroll", body))
-                    .footer(
-                        ActionButton::new("pro-import-done", t.t("common.close")).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.services.pro_import = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-                )
+                details = details.child(disclosure);
             }
+            body = body.child(details).child(
+                div()
+                    .text_size(theme.metrics.font_sm)
+                    .text_color(theme.colors.text_muted)
+                    .child(t.t("settings.import.result.baseline")),
+            );
         }
+        Dialog::new(
+            "pro-import-result",
+            t.t("settings.import.result.title"),
+            t.t("common.close"),
+            close,
+        )
+        .width(px(640.))
+        .close_on_backdrop(false)
+        .child(scroll("pro-import-result-scroll", body))
+        .footer(
+            ActionButton::new("pro-import-done", t.t("common.close")).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.0 = None;
+                    cx.notify();
+                },
+            )),
+        )
+        .into_any_element()
     }
 }

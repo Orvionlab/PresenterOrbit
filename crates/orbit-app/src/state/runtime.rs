@@ -80,6 +80,7 @@ pub struct Runtime {
     pub host: Host,
     pub lanes: Lanes,
     preview_writes: PreviewWrites,
+    selection: Rc<RefCell<super::selection::Store>>,
     pub content: Entity<Content>,
     pub ui: Entity<Ui>,
     pub status: Entity<Status>,
@@ -240,6 +241,7 @@ impl Runtime {
             host,
             lanes,
             preview_writes: Default::default(),
+            selection: Default::default(),
             content: cx.new(|_| Content::default()),
             ui: cx.new(|_| Ui::default()),
             status: cx.new(|_| Status::default()),
@@ -252,6 +254,31 @@ impl Runtime {
         };
         super::text_files::start(&runtime, cx);
         runtime
+    }
+
+    pub fn load_selection(&self, store: super::selection::Store) {
+        *self.selection.borrow_mut() = store;
+    }
+
+    pub fn load_workspace(&self, snapshot: Snapshot, cx: &mut App) {
+        self.content.update(cx, |content, cx| {
+            content.load(snapshot);
+            cx.notify();
+        });
+        self.edit_ui(cx, |content, ui| {
+            ui.select_loaded(content);
+            self.selection.borrow().restore(content, ui);
+        });
+    }
+
+    pub fn remember_selection(&self, cx: &App) {
+        self.selection
+            .borrow_mut()
+            .remember(&self.lanes, self.content.read(cx), self.ui.read(cx));
+    }
+
+    pub fn finish_selection_save(&self) {
+        self.selection.borrow_mut().finish();
     }
 
     /// Changes the transient state with the content at hand, and notifies the observers.

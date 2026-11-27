@@ -3,6 +3,7 @@
 pub mod lane;
 pub mod revisions;
 pub mod runtime;
+pub(crate) mod selection;
 
 pub mod slices;
 

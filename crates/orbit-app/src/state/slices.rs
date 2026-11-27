@@ -263,7 +263,7 @@ pub struct Clipboard {
     pub entry: Option<Entry>,
 }
 
-/// The selection, rename, menu, and clipboard state of the collection panels. Nothing here is persisted.
+/// The transient selection, rename, menu, and clipboard state of the collection panels.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Ui {
     pub selected_library_id: String,
@@ -353,6 +353,8 @@ impl Ui {
         self.playlist_anchor = None;
         self.selected_library_item_id = first_item.map(|item| item.id.clone()).unwrap_or_default();
         self.selected_documents.clear();
+        self.selected_document_source = None;
+        self.selected_document_playlist_id.clear();
         self.document_anchor = None;
     }
 

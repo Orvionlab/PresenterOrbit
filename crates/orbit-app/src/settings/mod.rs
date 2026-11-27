@@ -31,6 +31,7 @@ mod network_link;
 mod patterns;
 pub mod persist;
 mod pro_presenter_import;
+pub(crate) use pro_presenter_import::ImportReport;
 mod protocols;
 mod remote;
 pub(crate) mod rows;

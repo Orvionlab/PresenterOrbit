@@ -13,7 +13,9 @@ use super::rows::{column, group, select_row};
 use super::ui::OutputField;
 use super::ui::{action_row, heading, muted, stack, title};
 use super::view::SettingsView;
+use crate::auxiliary::AuxiliaryWindows;
 use crate::collections::model::Snapshot;
+use crate::windows::Kind;
 
 pub const MEDIA_IMPORT_SCALES: [&str; 4] = ["fit", "fill", "stretch", "blur"];
 pub const MEDIA_IMPORT_BEHAVIORS: [&str; 2] = ["foreground", "background"];
@@ -306,7 +308,7 @@ impl SettingsView {
     }
 
     pub(super) fn run_pro_import(&mut self, cx: &mut Context<Self>) {
-        use super::pro_presenter_import::{selection, ProImport};
+        use super::pro_presenter_import::{report_from, selection, ImportReport, ProImport};
         let Some(ProImport::Select {
             path,
             libraries,
@@ -326,15 +328,18 @@ impl SettingsView {
                 let t = *cx.global::<Translator>();
                 match result {
                     Ok(result) => {
-                        view.services.pro_import = Some(ProImport::Done(
-                            super::pro_presenter_import::report_from(&result["workspace"]),
-                        ));
-                        cx.notify();
+                        let report = report_from(&result["workspace"]);
                         view.runtime.lanes.revisions().remember_selected(&result);
                         let Some(path) = result["workspace"]["workspacePath"]
                             .as_str()
                             .map(str::to_string)
                         else {
+                            view.services.pro_import = None;
+                            view.services.import_status = Some(t.format(
+                                "status.import.failed",
+                                &[("error", "The imported workspace has no path.")],
+                            ));
+                            cx.notify();
                             return;
                         };
                         let host = view.runtime.host.clone();
@@ -350,15 +355,17 @@ impl SettingsView {
                                 .await;
                             view.update(cx, |view, cx| {
                                 let t = *cx.global::<Translator>();
+                                view.services.pro_import = None;
                                 match loaded {
                                     Ok(snapshot) => {
-                                        runtime.content.update(cx, |content, cx| {
-                                            content.load(snapshot);
-                                            cx.notify();
-                                        });
-                                        runtime
-                                            .edit_ui(cx, |content, ui| ui.select_loaded(content));
+                                        runtime.load_workspace(snapshot, cx);
                                         view.services.import_status = None;
+                                        if let Err(error) =
+                                            AuxiliaryWindows::dismiss_open(cx, Kind::Settings)
+                                        {
+                                            eprintln!("[pro-presenter-import] {error}");
+                                        }
+                                        ImportReport::show(report, cx);
                                     }
                                     Err(error) => {
                                         view.services.import_status = Some(

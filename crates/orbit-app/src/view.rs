@@ -191,6 +191,7 @@ pub struct AppView {
     slide_authoring: Option<Entity<crate::automation::slide_authoring::SlideAuthoring>>,
     confirm: Entity<crate::automation::confirm::Confirm>,
     startup_update: Entity<crate::updates::StartupUpdate>,
+    import_report: Entity<crate::settings::ImportReport>,
     workspace: Option<PathBuf>,
     status: Status,
     first_page_pending: bool,
@@ -267,6 +268,10 @@ impl AppView {
         }));
         let focus = cx.focus_handle();
         let runtime = Runtime::new(host.clone(), Lanes::default(), cx);
+        subscriptions.push(cx.on_app_quit(|view, _| {
+            view.runtime.finish_selection_save();
+            std::future::ready(())
+        }));
         let confirm = cx.new(|_| crate::automation::confirm::Confirm::default());
         let startup_update = cx.new(|_| crate::updates::StartupUpdate::new(runtime.clone()));
         crate::automation::start(&runtime, confirm.clone(), cx);
@@ -398,6 +403,7 @@ impl AppView {
         }));
         for subscription in [
             cx.observe(&runtime.content, |this, _, cx| {
+                this.runtime.remember_selection(cx);
                 crate::output::scene::sync(&this.runtime, cx);
                 this.media.update(cx, |media, cx| media.auto_relink(cx));
                 if this.first_page_pending {
@@ -405,6 +411,7 @@ impl AppView {
                 }
             }),
             cx.observe(&runtime.ui, |this, _, cx| {
+                this.runtime.remember_selection(cx);
                 crate::output::scene::sync(&this.runtime, cx)
             }),
             cx.observe(&runtime.output, |this, _, cx| {
@@ -446,6 +453,7 @@ impl AppView {
             slide_authoring: None,
             confirm,
             startup_update,
+            import_report: crate::settings::ImportReport::install(window.window_handle(), cx),
             props,
             stage,
             transport,
@@ -1260,12 +1268,24 @@ impl AppView {
         let (host, workspace) = (self.host.clone(), self.workspace.clone());
         let revisions = self.runtime.lanes.revisions().clone();
         cx.spawn_in(window, async move |view, cx| {
-            let startup = cx
-                .background_spawn(
-                    async move { startup::load(&host, workspace.as_deref(), &revisions) },
-                )
+            let (startup, selection) = cx
+                .background_spawn(async move {
+                    let startup = startup::load(&host, workspace.as_deref(), &revisions);
+                    let selection = host.path().app_data_dir().map(|directory| {
+                        crate::state::selection::Store::load(
+                            directory.join("workspace-selection.json"),
+                        )
+                    });
+                    (startup, selection)
+                })
                 .await;
-            view.update_in(cx, |view, window, cx| view.apply(startup, window, cx))
+            view.update_in(cx, |view, window, cx| {
+                match selection {
+                    Ok(store) => view.runtime.load_selection(store),
+                    Err(error) => eprintln!("Could not locate the workspace selections: {error}"),
+                }
+                view.apply(startup, window, cx);
+            })
         })
         .detach();
     }
@@ -1300,12 +1320,7 @@ impl AppView {
             .update(cx, |workspaces, cx| workspaces.refresh(cx));
         self.status = match startup.workspace {
             Ok(Some(snapshot)) => {
-                self.runtime.content.update(cx, |content, cx| {
-                    content.load(snapshot);
-                    cx.notify();
-                });
-                self.runtime
-                    .edit_ui(cx, |content, ui| ui.select_loaded(content));
+                self.runtime.load_workspace(snapshot, cx);
                 Status::Ready
             }
             Ok(None) => Status::NoWorkspace,
@@ -2677,6 +2692,7 @@ impl Render for AppView {
                 .children(self.slide_authoring.clone())
                 .child(self.confirm.clone())
                 .child(self.startup_update.clone())
+                .child(self.import_report.clone())
                 .children(self.workspaces.read(cx).switching.clone().map(|name| {
                     BusyDialog::new(
                         "workspace-switching",

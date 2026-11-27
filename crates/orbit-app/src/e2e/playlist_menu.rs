@@ -1082,17 +1082,22 @@ fn continuous_playlist_follows_settings_menu_and_restart(cx: &mut TestAppContext
                 .iter()
                 .all(|heading| app.visual(cx).debug_bounds(heading).is_some())
     });
-    app.restart(cx);
-    let mut visual = app.visual(cx);
-    click(&mut visual, playlist_row);
-    app.wait(cx, |app, cx| {
-        headings
-            .iter()
-            .all(|heading| app.visual(cx).debug_bounds(heading).is_some())
-    });
     let second_entry = playlist["items"][1]["id"].as_str().unwrap();
     let prior_top = visual.debug_bounds(headings[1]).unwrap().top();
     click(&mut visual, "document-1");
+    app.wait(cx, |app, cx| {
+        app.visual(cx)
+            .debug_bounds(headings[1])
+            .is_some_and(|bounds| bounds.top() < prior_top)
+    });
+    app.restart(cx);
+    let mut visual = app.visual(cx);
+    let runtime = app.runtime(cx);
+    cx.update(|cx| {
+        let seed = crate::cues::model::seed(runtime.content.read(cx), runtime.ui.read(cx)).unwrap();
+        assert_eq!(seed.entry, second_entry);
+        assert_eq!(json!(seed.playlist), playlist["id"]);
+    });
     app.wait(cx, |app, cx| {
         app.visual(cx)
             .debug_bounds(headings[1])

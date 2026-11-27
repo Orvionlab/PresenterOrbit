@@ -178,6 +178,15 @@ impl AuxiliaryWindows {
             .map_err(|error| error.to_string())?
     }
 
+    pub fn dismiss_open(cx: &mut App, kind: Kind) -> Result<(), String> {
+        let manager = cx.global::<Self>();
+        manager.dismiss(kind)?;
+        if manager.open.contains(&kind) {
+            Self::hide(cx, kind)?;
+        }
+        Ok(())
+    }
+
     /// Forgets the open request of a window its own content closes.
     pub fn dismiss(&self, kind: Kind) -> Result<(), String> {
         self.registry.close(kind)

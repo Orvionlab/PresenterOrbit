@@ -269,6 +269,7 @@ impl Scenario {
             .clone()
     }
     pub fn restart(&mut self, cx: &mut TestAppContext) {
+        self.runtime(cx).finish_selection_save();
         cx.update(|cx| {
             for window in cx.windows() {
                 window

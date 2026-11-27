@@ -104,6 +104,7 @@ impl PromptView {
         self.error = None;
         cx.notify();
         let weak = cx.weak_entity();
+        let creating = matches!(request, Prompt::New);
         let done = move |result: Result<(), String>, cx: &mut App| {
             let failed = weak
                 .update(cx, |view, cx| {
@@ -114,6 +115,13 @@ impl PromptView {
                 .is_err();
             if result.is_ok() || failed {
                 Self::close(cx);
+            }
+            if creating && result.is_ok() {
+                for kind in [Kind::Workspaces, Kind::Settings] {
+                    if let Err(error) = AuxiliaryWindows::dismiss_open(cx, kind) {
+                        eprintln!("[workspaces] {error}");
+                    }
+                }
             }
         };
         self.workspaces.update(cx, |workspaces, cx| match &request {

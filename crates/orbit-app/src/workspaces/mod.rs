@@ -346,11 +346,7 @@ impl Workspaces {
                         let t = *cx.global::<Translator>();
                         let [libraries, items, playlists, themes, props, media] =
                             counts.map(|count| count.to_string());
-                        runtime.content.update(cx, |content, cx| {
-                            content.load(snapshot);
-                            cx.notify();
-                        });
-                        runtime.edit_ui(cx, |content, ui| ui.select_loaded(content));
+                        runtime.load_workspace(snapshot, cx);
                         runtime.status.update(cx, |status, cx| {
                             status.message = t.format(
                                 "status.workspace.loaded",

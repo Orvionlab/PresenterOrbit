@@ -1713,8 +1713,9 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     });
     context(&mut visual, "document-0");
     click(&mut visual, "menu-item-Duplicate");
-    app.wait(cx, |app, _| {
+    app.wait(cx, |app, cx| {
         app.snapshot()["library"].as_array().unwrap().len() == 2
+            && app.visual(cx).debug_bounds("document-1").is_some()
     });
     let saved = app.snapshot();
     assert_eq!(saved["library"][0]["slides"].as_array().unwrap().len(), 2);
@@ -1730,9 +1731,16 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             .len(),
         1
     );
+    click(&mut visual, "document-1");
+    let runtime = app.runtime(cx);
+    let selected = cx.update(|cx| runtime.ui.read(cx).selected_library_item_id.clone());
     app.restart(cx);
     assert_eq!(app.snapshot()["library"], saved["library"]);
     let runtime = app.runtime(cx);
+    assert_eq!(
+        cx.update(|cx| runtime.ui.read(cx).selected_library_item_id.clone()),
+        selected
+    );
     assert!(cx.update(|cx| runtime
         .content
         .read(cx)
