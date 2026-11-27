@@ -219,6 +219,7 @@ impl AppView {
         item: String,
         slide: String,
         section: Option<&str>,
+        selected: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         let owner = cx.weak_entity();
@@ -229,6 +230,7 @@ impl AppView {
                 item,
                 slide,
                 section,
+                selected,
                 move |cx| {
                     let _ = owner.update(cx, |view, cx| {
                         view.slide_authoring = None;
@@ -344,7 +346,7 @@ impl AppView {
             &canvas,
             |view, _, event: &crate::canvas::CanvasEvent, cx| {
                 if let crate::canvas::CanvasEvent::SlideActions { item, slide } = event {
-                    view.open_slide_authoring(item.clone(), slide.clone(), None, cx);
+                    view.open_slide_authoring(item.clone(), slide.clone(), None, Vec::new(), cx);
                     return;
                 }
                 if let crate::canvas::CanvasEvent::Reflow { item, slide } = event {
@@ -369,8 +371,15 @@ impl AppView {
                     item,
                     slide,
                     section,
+                    selected,
                 } => {
-                    view.open_slide_authoring(item.clone(), slide.clone(), *section, cx);
+                    view.open_slide_authoring(
+                        item.clone(),
+                        slide.clone(),
+                        *section,
+                        selected.clone(),
+                        cx,
+                    );
                 }
                 crate::cues::SlideMenuRequest::InspectMedia(id) => {
                     view.media_visible = true;
@@ -863,7 +872,7 @@ impl AppView {
                     else {
                         return;
                     };
-                    view.open_slide_authoring(item, slide, None, cx);
+                    view.open_slide_authoring(item, slide, None, Vec::new(), cx);
                 })
                 .ok();
             });

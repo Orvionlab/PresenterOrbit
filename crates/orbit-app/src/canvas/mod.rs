@@ -11,6 +11,7 @@ pub(crate) mod editing;
 mod geometry;
 mod guides;
 mod inspector;
+pub(crate) use inspector::slide_shortcut_key;
 mod nodes;
 mod object_fields;
 mod presets;

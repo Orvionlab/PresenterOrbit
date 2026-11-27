@@ -81,7 +81,6 @@ impl Mode {
 #[derive(Clone)]
 enum FormKind {
     Text(String),
-    Shortcut(String),
     NewArrangement,
     RenameArrangement(String),
     Song,
@@ -105,6 +104,14 @@ struct PresentationTools {
     transition: Entity<crate::transitions::TransitionDefaults>,
 }
 
+struct ReflowSplit {
+    source: String,
+    created: String,
+    trimmed_prefix: String,
+    before: Vec<Value>,
+    saved: Option<bool>,
+}
+
 struct Form {
     kind: FormKind,
     item: String,
@@ -112,6 +119,8 @@ struct Form {
     /// One editable text per slide of the presentation, by slide id; only the Reflow form has them.
     rows: Vec<(String, Entity<TextareaState>)>,
     autosave: Option<gpui::Task<()>>,
+    splits: Vec<ReflowSplit>,
+    close_after_splits: bool,
     saving: bool,
     error: String,
     nonce: u64,
@@ -172,6 +181,12 @@ struct Menu {
     document: usize,
     index: usize,
 }
+#[derive(Clone)]
+enum SlideMenuTarget {
+    Cue(usize, usize),
+    Reflow(String),
+}
+
 struct Press {
     start: Point<Pixels>,
     document: usize,
@@ -198,6 +213,7 @@ pub struct CueView {
     size: Entity<orbit_ui::controls::SliderState>,
     transitions: Entity<crate::transitions::TransitionDefaults>,
     slide_transition: Option<Entity<crate::transitions::TransitionDefaults>>,
+    slide_shortcut: Option<gpui::AnyWindowHandle>,
     text_style_clipboard: Option<Value>,
     presentation_tools: HashMap<(String, String, String), PresentationTools>,
     continuous: bool,
@@ -212,6 +228,9 @@ pub struct CueView {
     header_editor: Option<Entity<headers::Editor>>,
     pending_reflow: Option<(String, String)>,
     reflow_cursor: Option<usize>,
+    reflow_selected: Vec<String>,
+    reflow_anchor: Option<usize>,
+    reflow_menu: Option<(Point<Pixels>, String)>,
     reflow_scroll: gpui::ScrollHandle,
     reflow_preview_scroll: gpui::ScrollHandle,
     reflow_font: Entity<orbit_ui::controls::SliderState>,
@@ -314,6 +333,7 @@ impl CueView {
             size,
             transitions,
             slide_transition: None,
+            slide_shortcut: None,
             text_style_clipboard: None,
             presentation_tools: HashMap::new(),
             continuous: false,
@@ -328,6 +348,9 @@ impl CueView {
             header_editor: None,
             pending_reflow: None,
             reflow_cursor: None,
+            reflow_selected: Vec::new(),
+            reflow_anchor: None,
+            reflow_menu: None,
             reflow_scroll: gpui::ScrollHandle::new(),
             reflow_preview_scroll: gpui::ScrollHandle::new(),
             reflow_font,
@@ -778,6 +801,7 @@ impl CueView {
     pub fn request_reflow(&mut self, item: String, slide: String, cx: &mut Context<Self>) {
         self.reflow_undo.clear();
         self.reflow_redo.clear();
+        self.clear_reflow_selection();
         self.pending_reflow = Some((item, slide));
         self.reflow_browser_item = self.runtime.ui.read(cx).selected_library_item_id.clone();
         cx.notify();
@@ -785,7 +809,10 @@ impl CueView {
 
     fn sync_reflow_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !(self.reflow_open() || self.pending_reflow.is_some())
-            || self.form.as_ref().is_some_and(|form| form.saving)
+            || self
+                .form
+                .as_ref()
+                .is_some_and(|form| form.saving || !form.splits.is_empty())
         {
             return;
         }
@@ -1066,48 +1093,110 @@ impl CueView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.documents.get(document).cloned() else {
-            return;
+        self.slide_context_action(SlideMenuTarget::Cue(document, index), action, window, cx);
+    }
+
+    fn slide_context_action(
+        &mut self,
+        target: SlideMenuTarget,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (item, id, ids) = match &target {
+            SlideMenuTarget::Cue(document, index) => {
+                let Some(document) = self.documents.get(*document) else {
+                    return;
+                };
+                let Some(id) = document
+                    .cues
+                    .get(*index)
+                    .and_then(|slide| slide["id"].as_str())
+                else {
+                    return;
+                };
+                (
+                    document.item.clone(),
+                    id.to_string(),
+                    self.selected_for(document, id),
+                )
+            }
+            SlideMenuTarget::Reflow(id) => {
+                let Some(form) = self
+                    .form
+                    .as_ref()
+                    .filter(|form| !form.saving && form.splits.is_empty())
+                else {
+                    return;
+                };
+                let Some(item) = self.runtime.content.read(cx).items.get(&form.item).cloned()
+                else {
+                    return;
+                };
+                (item, id.clone(), self.reflow_selected.clone())
+            }
         };
-        let Some(cue) = item.cues.get(index) else {
-            return;
-        };
-        let id = cue["id"].as_str().unwrap_or("").to_string();
-        let ids = self.selected_for(&item, &id);
         self.menu = None;
+        self.reflow_menu = None;
+        let reflow = matches!(target, SlideMenuTarget::Reflow(_));
         match action {
-            "edit" => self.open_form(FormKind::Text(id), document, window, cx),
+            "edit" => self.open_item_form(FormKind::Text(id), &item, window, cx),
+            "edit-slide" if reflow => {
+                self.select_reflow_row(id, false, window, cx);
+                self.reflow_edit(cx);
+            }
             "edit-slide" => cx.emit(EditSlide {
-                item: item.item.id.clone(),
+                item: item.id.clone(),
                 slide: id,
             }),
-            "shortcut" => self.open_form(FormKind::Shortcut(id), document, window, cx),
-            "transitions" => self.open_slide_transition(item.item.id.clone(), id, window, cx),
+            "shortcut" => self.open_slide_shortcut(&item, id, window, cx),
+            "transitions" => self.open_slide_transition(item.id.clone(), id, ids, window, cx),
             "completion" => cx.emit(SlideMenuRequest::Actions {
-                item: item.item.id.clone(),
+                item: item.id.clone(),
                 slide: id,
                 section: Some("completion"),
+                selected: ids,
             }),
-            "copy-style" => self.copy_slide_style(&item.item, &id),
-            "paste-style" => self.paste_slide_style(&item.item.id, &ids, cx),
+            "copy-style" => self.copy_slide_style(&item, &id),
+            "paste-style" => self.paste_slide_style(&item.id, &ids, cx),
             "copy" | "cut" | "duplicate" => {
-                let slides: Vec<_> = item.item.value["slides"]
+                let slides = item.value["slides"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter(|slide| ids.iter().any(|id| slide["id"] == *id))
-                    .cloned()
-                    .collect();
+                    .map(|slide| {
+                        if reflow {
+                            if let Some((_, state)) = self.form.as_ref().and_then(|form| {
+                                form.rows.iter().find(|(id, _)| slide["id"] == *id)
+                            }) {
+                                let text = state.read(cx).value();
+                                if slide["content"].as_str() != Some(text.as_ref()) {
+                                    return orbit_host::authoring::with_raw_content(slide, &text);
+                                }
+                            }
+                        }
+                        Ok(slide.clone())
+                    })
+                    .collect::<Result<Vec<_>, _>>();
+                let slides = match slides {
+                    Ok(slides) => slides,
+                    Err(error) => {
+                        actions::error(&self.runtime, cx, error);
+                        return;
+                    }
+                };
                 let Some(last) = slides.last() else {
                     return;
                 };
                 if action == "duplicate" {
-                    actions::mutate(
-                        &self.runtime,
-                        &item.item.id,
-                        json!({"type":"pasteSlides","afterSlideId":last["id"],"slides":slides}),
-                        cx,
-                    );
+                    let operation =
+                        json!({"type":"pasteSlides","afterSlideId":last["id"],"slides":slides});
+                    if reflow {
+                        self.reflow_run(operation, None, cx);
+                    } else {
+                        actions::mutate(&self.runtime, &item.id, operation, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -1118,36 +1207,42 @@ impl CueView {
                 }));
                 self.clipboard = slides;
                 if action == "cut" {
-                    actions::delete_selected(&self.runtime, &item.item.id, ids, cx);
-                    self.selected.clear();
-                    self.anchor = None;
+                    self.delete_context_slides(&item.id, ids, reflow, cx);
                 }
             }
             "paste" => {
                 if !self.clipboard.is_empty() {
-                    actions::mutate(
-                        &self.runtime,
-                        &item.item.id,
-                        json!({"type":"pasteSlides","afterSlideId":id,"slides":self.clipboard}),
-                        cx,
-                    );
+                    let operation =
+                        json!({"type":"pasteSlides","afterSlideId":id,"slides":self.clipboard});
+                    if reflow {
+                        self.reflow_run(operation, None, cx);
+                    } else {
+                        actions::mutate(&self.runtime, &item.id, operation, cx);
+                    }
                 }
             }
-            "delete" => {
-                actions::delete_selected(&self.runtime, &item.item.id, ids, cx);
-                self.selected.clear();
-                self.anchor = None;
+            "delete" => self.delete_context_slides(&item.id, ids, reflow, cx),
+            "enable" | "disable" => {
+                actions::set_selected_enabled(&self.runtime, &item.id, ids, action == "enable", cx)
             }
-            "enable" | "disable" => actions::set_selected_enabled(
-                &self.runtime,
-                &item.item.id,
-                ids,
-                action == "enable",
-                cx,
-            ),
             _ => {}
         }
         cx.notify();
+    }
+    fn delete_context_slides(
+        &mut self,
+        item: &str,
+        ids: Vec<String>,
+        reflow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if reflow {
+            self.reflow_run(json!({"type":"deleteSlides","slideIds":ids}), None, cx);
+        } else {
+            actions::delete_selected(&self.runtime, item, ids, cx);
+            self.selected.clear();
+            self.anchor = None;
+        }
     }
     fn gap_from(&self, document: usize, position: Point<Pixels>) -> Option<usize> {
         let tiles = self.tiles.borrow();
@@ -2449,6 +2544,8 @@ impl CueView {
                 fields: Vec::new(),
                 rows: Vec::new(),
                 autosave: None,
+                splits: Vec::new(),
+                close_after_splits: false,
                 saving: false,
                 error: String::new(),
                 nonce: self.nonce,
@@ -2479,20 +2576,11 @@ impl CueView {
                 if let Some((_, state)) = rows.iter().find(|(row, _)| row == id) {
                     state.update(cx, |state, cx| state.focus(window, cx));
                 }
+                self.clear_reflow_selection();
                 self.reflow_undo.clear();
                 self.reflow_redo.clear();
                 self.reflow_browser_item =
                     self.runtime.ui.read(cx).selected_library_item_id.clone();
-            }
-            FormKind::Shortcut(id) => {
-                let value = item.value["slides"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|slide| slide["id"] == *id)
-                    .and_then(|slide| slide["shortcut"].as_str())
-                    .unwrap_or("");
-                fields.push(("gpui.editor.slideShortcut", input_state(value, window, cx)));
             }
             FormKind::NewArrangement => {
                 fields.push(("arrangements.name", input_state("", window, cx)))
@@ -2531,6 +2619,8 @@ impl CueView {
             fields,
             rows,
             autosave: None,
+            splits: Vec::new(),
+            close_after_splits: false,
             saving: false,
             error: String::new(),
             nonce: self.nonce,
@@ -2625,6 +2715,10 @@ impl CueView {
         )
     }
     fn save_form(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.form.as_mut().filter(|form| !form.splits.is_empty()) {
+            form.close_after_splits = true;
+            return;
+        }
         let Some(form) = self.form.as_mut().filter(|form| {
             !form.saving && (!matches!(form.kind, FormKind::Song) || !form.fields.is_empty())
         }) else {
@@ -2640,30 +2734,6 @@ impl CueView {
         form.saving = true;
         form.error.clear();
         match kind {
-            FormKind::Shortcut(id) => {
-                let shortcut = values.first().map(String::as_str).unwrap_or("").trim();
-                let task = actions::mutate_checked(
-                    &runtime,
-                    &item,
-                    json!({"type":"setSlideShortcut","slideId":id,"shortcut":shortcut}),
-                    cx,
-                );
-                cx.spawn(async move |owner, cx| {
-                    let saved = task.await.is_some();
-                    let _ = owner.update(cx, |view, cx| {
-                        if let Some(form) = view.form.as_mut().filter(|form| form.nonce == nonce) {
-                            if saved {
-                                view.form = None;
-                            } else {
-                                form.saving = false;
-                                form.error = runtime.status.read(cx).message.clone();
-                            }
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
             FormKind::NewArrangement | FormKind::RenameArrangement(_) => {
                 let name = values.first().map(String::as_str).unwrap_or("").trim();
                 if name.is_empty() {
@@ -2781,31 +2851,42 @@ impl CueView {
         let (mut rows, mut events) = (Vec::new(), Vec::new());
         for slide in slides {
             let id = slide["id"].as_str().unwrap_or("").to_string();
-            let state = growing_textarea_state(
-                slide["content"].as_str().unwrap_or("").to_string(),
-                1,
-                REFLOW_MAX_ROWS,
-                window,
-                cx,
-            );
-            let row = id.clone();
-            events.push(cx.subscribe_in(
-                &state,
-                window,
-                move |view, state, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => view.reflow_changed(cx),
-                    InputEvent::Focus => view.select_reflow_row(row.clone(), false, window, cx),
-                    InputEvent::Blur => cx.notify(),
-                    InputEvent::PressEnter {
-                        secondary: true, ..
-                    } => view.reflow_enter_split(&row, state, window, cx),
-                    _ => {}
-                },
-            ));
+            let content = slide["content"].as_str().unwrap_or("").to_string();
+            let (state, event) = Self::reflow_row(&id, content, window, cx);
+            events.push(event);
             rows.push((id, state));
         }
         (rows, events)
     }
+    fn reflow_row(
+        id: &str,
+        content: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextareaState>, Subscription) {
+        let state = growing_textarea_state(content, 1, REFLOW_MAX_ROWS, window, cx);
+        let row = id.to_string();
+        let event = cx.subscribe_in(
+            &state,
+            window,
+            move |view, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => view.reflow_changed(cx),
+                InputEvent::Focus => {
+                    if view.selected_reflow_row().is_some_and(|(id, _)| id != row) {
+                        view.clear_reflow_selection();
+                    }
+                    view.select_reflow_row(row.clone(), false, window, cx);
+                }
+                InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => view.reflow_enter_split(&row, state, window, cx),
+                _ => {}
+            },
+        );
+        (state, event)
+    }
+
     /// The stored slides of the Reflow item with the text of every row applied.
     fn reflow_overlay(&self, cx: &App) -> Vec<Value> {
         let Some(form) = self.form.as_ref() else {
@@ -2856,7 +2937,7 @@ impl CueView {
     fn flush_reflow(&mut self, cx: &mut Context<Self>) -> Option<gpui::Task<bool>> {
         let form = self.form.as_mut()?;
         form.autosave = None;
-        if !matches!(form.kind, FormKind::Text(_)) {
+        if !matches!(form.kind, FormKind::Text(_)) || !form.splits.is_empty() {
             return None;
         }
         let item = form.item.clone();
@@ -2881,92 +2962,114 @@ impl CueView {
         if changes.is_empty() {
             return None;
         }
-        let local = stored
-            .iter()
-            .map(
-                |slide| match changes.iter().find(|(id, _)| slide["id"] == *id) {
-                    Some((_, content)) => orbit_host::authoring::with_raw_content(slide, content),
-                    None => Ok(slide.clone()),
-                },
-            )
-            .collect::<Result<Vec<_>, _>>();
-        let local = match local {
-            Ok(local) => local,
-            Err(error) => {
-                actions::error(&self.runtime, cx, error);
-                return None;
-            }
-        };
         let operation = json!({"type":"setSlideContents","changes":changes.iter().map(|(id, content)| json!({"slideId":id,"content":content})).collect::<Vec<_>>()});
         self.push_reflow_history(stored);
-        Some(actions::mutate_optimistic_checked(
-            &self.runtime,
-            &item,
-            operation,
-            move |value| value["slides"] = Value::Array(local),
-            cx,
-        ))
+        let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
+        Some(
+            self.runtime
+                .save_preview_checked(cx, Kind::Library, mutation, move |content| {
+                    arrangements::edit_item(content, &item, |item| {
+                        if let Some(slides) = item["slides"].as_array_mut() {
+                            for slide in slides {
+                                if let Some((_, text)) =
+                                    changes.iter().find(|(id, _)| slide["id"] == *id)
+                                {
+                                    if let Ok(updated) =
+                                        orbit_host::authoring::with_raw_content(slide, text)
+                                    {
+                                        *slide = updated;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }),
+        )
     }
-    /// A structural change (split or merge) of the Reflow item, after the pending text edits were saved; the
-    /// form is rebuilt around the slide the host selected.
+
     fn reflow_run(&mut self, operation: Value, cursor: Option<usize>, cx: &mut Context<Self>) {
         let merge = operation["type"] == "mergeSlides";
-        if self.form.as_ref().is_none_or(|form| form.saving) {
+        if self
+            .form
+            .as_ref()
+            .is_none_or(|form| form.saving || !form.splits.is_empty())
+        {
             return;
         }
-        if let Some(task) = self.flush_reflow(cx) {
-            task.detach();
-        }
+        let text_save = self.flush_reflow(cx);
         let snapshot = self.reflow_overlay(cx);
-        self.push_reflow_history(snapshot);
         let Some(form) = self.form.as_mut() else {
             return;
         };
         form.saving = true;
         form.error.clear();
         let (item, nonce) = (form.item.clone(), form.nonce);
+        let fallback_index = if let FormKind::Text(id) = &form.kind {
+            snapshot
+                .iter()
+                .position(|slide| slide["id"] == *id)
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
-            let answer = runtime
-                .persist(
-                    cx,
-                    Persist::new(
-                        Kind::Library,
-                        json!({"type":"mutateItem","itemId":item,"operation":operation}),
-                        |_, _| {},
-                    ),
-                )
-                .await;
+            let ready = match text_save {
+                Some(save) => save.await,
+                None => true,
+            };
+            let answer = if ready {
+                runtime
+                    .persist(
+                        cx,
+                        Persist::new(
+                            Kind::Library,
+                            json!({"type":"mutateItem","itemId":item,"operation":operation}),
+                            |_, _| {},
+                        ),
+                    )
+                    .await
+            } else {
+                None
+            };
             let _ = view.update(cx, |view, cx| {
-                if view.form.as_ref().is_none_or(|f| f.nonce != nonce) {
+                let Some(form) = view.form.as_mut().filter(|form| form.nonce == nonce) else {
                     return;
-                }
-                let selected = answer
-                    .as_ref()
-                    .and_then(|answer| answer["selectedSlideId"].as_str())
-                    .map(str::to_string);
-                if let Some(selected) = selected {
-                    view.form = None;
+                };
+                form.saving = false;
+                if let Some(answer) = answer {
+                    let slides = runtime
+                        .content
+                        .read(cx)
+                        .items
+                        .get(&item)
+                        .and_then(|item| item.value["slides"].as_array());
+                    let selected = answer["selectedSlideId"]
+                        .as_str()
+                        .or_else(|| answer["createdSlideId"].as_str())
+                        .or_else(|| {
+                            let slides = slides?;
+                            slides.get(fallback_index.min(slides.len().saturating_sub(1)))?["id"]
+                                .as_str()
+                        })
+                        .unwrap_or_default()
+                        .to_string();
+                    view.push_reflow_history(snapshot);
+                    view.clear_reflow_selection();
                     view.reflow_cursor = cursor;
                     view.pending_reflow = Some((item, selected));
                 } else {
-                    view.reflow_undo.pop();
-                    let message = if answer.is_some() {
-                        Runtime::translator(cx).t("reflow.invalidResponse")
-                    } else if merge {
+                    form.error = if merge {
                         Runtime::translator(cx).t("slideEditor.mergeConflict")
                     } else {
                         runtime.status.read(cx).message.clone()
                     };
-                    if let Some(form) = view.form.as_mut() {
-                        form.saving = false;
-                        form.error = message;
-                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
     fn selected_reflow_row(&self) -> Option<(String, Entity<TextareaState>)> {
         let form = self.form.as_ref()?;
@@ -2976,21 +3079,217 @@ impl CueView {
         form.rows.iter().find(|(row, _)| row == id).cloned()
     }
     /// Splits the slide at the cursor of the selected row.
-    fn reflow_split(&mut self, cx: &mut Context<Self>) {
+    fn reflow_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, state)) = self.selected_reflow_row() else {
             return;
         };
         let text = state.read(cx);
         let (value, cursor) = (text.value().to_string(), text.cursor());
-        self.reflow_split_at(&id, &value, cursor, cx);
+        self.reflow_split_at(&id, &value, cursor, window, cx);
     }
-    fn reflow_split_at(&mut self, id: &str, value: &str, cursor: usize, cx: &mut Context<Self>) {
+
+    fn reflow_split_at(
+        &mut self,
+        id: &str,
+        value: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.form.as_ref().filter(|form| !form.saving) else {
+            return;
+        };
+        let Some((_, state)) = form.rows.iter().find(|(row, _)| row == id) else {
+            return;
+        };
+        let state = state.clone();
+        let (item, nonce) = (form.item.clone(), form.nonce);
         let mut cursor = cursor.min(value.len());
         while !value.is_char_boundary(cursor) {
             cursor -= 1;
         }
-        let operation = json!({"type":"splitSlide","slideId":id,"beforeContent":&value[..cursor],"afterContent":trim_blank_lines(&value[cursor..])});
-        self.reflow_run(operation, None, cx);
+        let before = value[..cursor].to_string();
+        let suffix = &value[cursor..];
+        let after = trim_blank_lines(suffix).to_string();
+        let trimmed_prefix = suffix[..suffix.len() - after.len()].to_string();
+        let created = format!("slide-{}", uuid::Uuid::new_v4());
+        let Some(stored) = self
+            .runtime
+            .content
+            .read(cx)
+            .items
+            .get(&item)
+            .and_then(|item| item.value["slides"].as_array())
+        else {
+            return;
+        };
+        let snapshot = stored
+            .iter()
+            .map(|slide| {
+                let text = if slide["id"] == id {
+                    Some(value.to_string().into())
+                } else {
+                    form.rows
+                        .iter()
+                        .find(|(row, _)| slide["id"] == *row)
+                        .map(|(_, state)| state.read(cx).value())
+                };
+                match text {
+                    Some(text) if slide["content"].as_str() != Some(text.as_ref()) => {
+                        orbit_host::authoring::with_raw_content(slide, &text)
+                    }
+                    _ => Ok(slide.clone()),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                actions::error(&self.runtime, cx, error);
+                return;
+            }
+        };
+
+        let mutation = json!({"type":"mutateItem","itemId":item,"operation":{
+            "type":"splitSlide","slideId":id,"newSlideId":created,
+            "beforeContent":before,"afterContent":after,
+        }});
+        let source = id.to_string();
+        let (preview_source, preview_created) = (source.clone(), created.clone());
+        let (preview_before, preview_after) = (before.clone(), after.clone());
+        let task = self
+            .runtime
+            .save_preview_checked(cx, Kind::Library, mutation, move |content| {
+                arrangements::edit_item(content, &item, |item| {
+                    if let Some(slides) = item["slides"].as_array_mut() {
+                        let _ = orbit_host::authoring::preview_slide_split(
+                            slides,
+                            &preview_source,
+                            &preview_created,
+                            &preview_before,
+                            &preview_after,
+                        );
+                    }
+                });
+            });
+
+        let (new_row, event) = Self::reflow_row(&created, after, window, cx);
+        if let Some(form) = self.form.as_mut() {
+            form.autosave = None;
+            form.error.clear();
+            form.splits.push(ReflowSplit {
+                source,
+                created: created.clone(),
+                trimmed_prefix,
+                before: snapshot,
+                saved: None,
+            });
+            form.rows.push((created.clone(), new_row.clone()));
+            form._observers.push(event);
+            form.kind = FormKind::Text(created.clone());
+        }
+        state.update(cx, |state, cx| state.set_value(before, window, cx));
+        self.clear_reflow_selection();
+        new_row.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_selected_range(0..0, cx);
+        });
+        self.reflow_scroll_to(&created, cx);
+        cx.spawn_in(window, async move |view, cx| {
+            let saved = task.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.finish_reflow_split(nonce, &created, saved, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_reflow_split(
+        &mut self,
+        nonce: u64,
+        created: &str,
+        saved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.form.as_mut().filter(|form| form.nonce == nonce) else {
+            return;
+        };
+        let Some(split) = form
+            .splits
+            .iter_mut()
+            .find(|split| split.created == created)
+        else {
+            return;
+        };
+        split.saved = Some(saved);
+        if form.splits.iter().any(|split| split.saved.is_none()) {
+            return;
+        }
+        let splits = std::mem::take(&mut form.splits);
+        let close = std::mem::take(&mut form.close_after_splits);
+        if splits.iter().all(|split| split.saved == Some(true)) {
+            for split in splits {
+                self.push_reflow_history(split.before);
+            }
+            if close {
+                self.save_form(cx);
+            } else {
+                self.reflow_changed(cx);
+            }
+            return;
+        }
+
+        if let Some(first) = splits
+            .first()
+            .filter(|_| splits.iter().any(|split| split.saved == Some(true)))
+        {
+            self.push_reflow_history(first.before.clone());
+        }
+
+        // Put text typed on rejected slides back into their source rows, starting with descendants.
+        let mut slides = self.reflow_overlay(cx);
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        let mut text = form
+            .rows
+            .iter()
+            .map(|(id, state)| (id.clone(), state.read(cx).value().to_string()))
+            .collect::<HashMap<_, _>>();
+        let FormKind::Text(mut focus) = form.kind.clone() else {
+            return;
+        };
+        for split in splits.into_iter().rev() {
+            if slides.iter().any(|slide| slide["id"] == split.created) {
+                continue;
+            }
+            if let Some(added) = text.remove(&split.created) {
+                let source = text.entry(split.source.clone()).or_default();
+                source.push_str(&split.trimmed_prefix);
+                source.push_str(&added);
+            }
+            if focus == split.created {
+                focus = split.source;
+            }
+        }
+        for slide in &mut slides {
+            if let Some(value) = slide["id"].as_str().and_then(|id| text.get(id)) {
+                slide["content"] = json!(value);
+            }
+        }
+        let (rows, observers) = Self::reflow_rows(&slides, window, cx);
+        if !rows.iter().any(|(id, _)| *id == focus) {
+            focus = rows.first().map(|(id, _)| id.clone()).unwrap_or_default();
+        }
+        form.kind = FormKind::Text(focus.clone());
+        form.rows = rows;
+        form._observers = observers;
+        form.error = self.runtime.status.read(cx).message.clone();
+        self.clear_reflow_selection();
+        self.select_reflow_row(focus, true, window, cx);
+        self.reflow_changed(cx);
     }
     /// Ctrl+Enter: the textarea already inserted a line break at the cursor; the slide splits there instead.
     fn reflow_enter_split(
@@ -3008,12 +3307,15 @@ impl CueView {
         }
         let cursor = cursor - 1;
         let clean = format!("{}{}", &value[..cursor], &value[cursor + 1..]);
-        state.update(cx, |state, cx| state.set_value(clean.clone(), window, cx));
-        self.reflow_split_at(id, &clean, cursor, cx);
+        self.reflow_split_at(id, &clean, cursor, window, cx);
     }
     /// Merges the selected slide with its neighbour; `false` when there is none.
     fn reflow_merge(&mut self, direction: isize, cx: &mut Context<Self>) -> bool {
-        let Some(form) = self.form.as_ref().filter(|form| !form.saving) else {
+        let Some(form) = self
+            .form
+            .as_ref()
+            .filter(|form| !form.saving && form.splits.is_empty())
+        else {
             return false;
         };
         let FormKind::Text(id) = &form.kind else {
@@ -3067,7 +3369,11 @@ impl CueView {
         }
     }
     fn reflow_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.as_ref().is_none_or(|form| form.saving) {
+        if self
+            .form
+            .as_ref()
+            .is_none_or(|form| form.saving || !form.splits.is_empty())
+        {
             return;
         }
         if let Some(task) = self.flush_reflow(cx) {
@@ -3123,6 +3429,7 @@ impl CueView {
             move |value| value["slides"] = Value::Array(local),
             cx,
         );
+        self.clear_reflow_selection();
         self.reflow_scroll_to(&selected, cx);
         cx.notify();
     }
@@ -3131,7 +3438,11 @@ impl CueView {
         let Some((id, _)) = self.selected_reflow_row() else {
             return;
         };
-        if self.form.as_ref().is_none_or(|form| form.saving) {
+        if self
+            .form
+            .as_ref()
+            .is_none_or(|form| form.saving || !form.splits.is_empty())
+        {
             return;
         }
         if let Some(task) = self.flush_reflow(cx) {
@@ -3169,9 +3480,57 @@ impl CueView {
             .and_then(|slides| slides.iter().position(|s| s["id"] == slide))
         {
             self.reflow_scroll.scroll_to_item(index);
-            self.reflow_preview_scroll.scroll_to_item(index);
+            let columns = self.reflow_columns(cx);
+            self.reflow_preview_scroll.scroll_to_item(index / columns);
         }
     }
+    fn clear_reflow_selection(&mut self) {
+        self.reflow_selected.clear();
+        self.reflow_anchor = None;
+        self.reflow_menu = None;
+    }
+
+    fn click_reflow_slide(
+        &mut self,
+        index: usize,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.as_ref().is_none_or(|form| form.saving) {
+            return;
+        }
+        let slides = self.reflow_overlay(cx);
+        let Some(id) = slides.get(index).and_then(|slide| slide["id"].as_str()) else {
+            return;
+        };
+        let toggle = modifiers.control || modifiers.platform;
+        let current = self.selected_reflow_row().map(|(id, _)| id);
+        let anchor = self.reflow_anchor.or_else(|| {
+            let id = current.as_ref()?;
+            slides.iter().position(|slide| slide["id"] == *id)
+        });
+        let base = if self.reflow_selected.is_empty() && self.reflow_anchor.is_none() {
+            current.into_iter().collect::<Vec<_>>()
+        } else {
+            self.reflow_selected.clone()
+        };
+        self.reflow_selected =
+            model::selected_indices(&slides, &base, anchor, index, modifiers.shift, toggle);
+        if !modifiers.shift || self.reflow_anchor.is_none() {
+            self.reflow_anchor = if modifiers.shift {
+                anchor.or(Some(index))
+            } else {
+                Some(index)
+            };
+        }
+        if !modifiers.shift && !toggle {
+            self.select_reflow_row(id.to_string(), true, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     fn select_reflow_row(
         &mut self,
         id: String,
@@ -3194,12 +3553,12 @@ impl CueView {
             return;
         };
         let changed = *current != id;
-        if focus {
-            state.update(cx, |state, cx| state.focus(window, cx));
-        }
         if changed {
             form.kind = FormKind::Text(id.clone());
             self.reflow_scroll_to(&id, cx);
+        }
+        if focus {
+            state.update(cx, |state, cx| state.focus(window, cx));
         }
         cx.notify();
     }
@@ -3228,8 +3587,7 @@ impl CueView {
         for (index, slide) in slides.iter().enumerate() {
             let id = slide["id"].as_str().unwrap_or("").to_string();
             let (name, color) = self.reflow_group(slides, index, cx);
-            let weak = cx.weak_entity();
-            let target = id.clone();
+            let highlighted = self.reflow_selected.contains(&id);
             let number = (index + 1).to_string();
             let body = match form.rows.iter().find(|(row, _)| *row == id) {
                 Some((_, state)) => {
@@ -3252,6 +3610,7 @@ impl CueView {
                 div()
                     .relative()
                     .flex()
+                    .flex_none()
                     .items_stretch()
                     .border_l(theme.metrics.space_xs)
                     .border_color(color)
@@ -3263,7 +3622,11 @@ impl CueView {
                             .flex_none()
                             .w(theme.metrics.control_height * 2.)
                             .p(theme.metrics.space_xs)
-                            .bg(theme.colors.panel_bg_strong)
+                            .bg(if highlighted {
+                                theme.colors.selected
+                            } else {
+                                theme.colors.panel_bg_strong
+                            })
                             .cursor_pointer()
                             .text_size(theme.metrics.font_sm)
                             .text_color(theme.colors.text_strong)
@@ -3273,13 +3636,11 @@ impl CueView {
                                     .child(format!("{number}.")),
                             )
                             .child(div().truncate().child(name))
-                            .on_click(move |_, window, cx| {
-                                let target = target.clone();
-                                weak.update(cx, |view, cx| {
-                                    view.select_reflow_row(target, true, window, cx)
-                                })
-                                .ok();
-                            }),
+                            .on_click(cx.listener(
+                                move |view, event: &gpui::ClickEvent, window, cx| {
+                                    view.click_reflow_slide(index, event.modifiers(), window, cx);
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -3316,6 +3677,10 @@ impl CueView {
         (name.to_string(), color)
     }
 
+    fn reflow_columns(&self, cx: &App) -> usize {
+        5 - self.reflow_zoom.read(cx).value().end() as usize
+    }
+
     fn reflow_previews(
         &self,
         form: &Form,
@@ -3325,7 +3690,7 @@ impl CueView {
     ) -> AnyElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
-        let columns = 5 - self.reflow_zoom.read(cx).value().end() as u16;
+        let columns = self.reflow_columns(cx);
         let focused = form
             .rows
             .iter()
@@ -3334,10 +3699,8 @@ impl CueView {
         let mut grid = div()
             .id("reflow-preview")
             .debug_selector(|| "cue-list-viewport".into())
-            .grid()
-            .grid_cols(columns)
-            .content_start()
-            .items_start()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -3347,71 +3710,114 @@ impl CueView {
             .p(theme.metrics.field_padding_x)
             .overflow_y_scroll()
             .track_scroll(&self.reflow_preview_scroll);
-        for (index, slide) in slides.iter().enumerate() {
-            let id = slide["id"].as_str().unwrap_or_default().to_string();
-            let number = (index + 1).to_string();
-            let (group, color) = self.reflow_group(slides, index, cx);
-            let highlighted = focused == Some(&id);
-            grid = grid.child(
-                div()
-                    .id(SharedString::from(format!("reflow-preview-{id}")))
-                    .debug_selector(move || format!("cue-thumbnail-{index}"))
-                    .role(gpui::Role::Button)
-                    .aria_label(t.format("cue.selectSlide", &[("number", &number)]))
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .rounded(theme.metrics.radius_xs)
-                    .border_1()
-                    .border_color(theme.colors.border_soft)
-                    .bg(theme.colors.preview_matte_bg)
-                    .cursor_pointer()
-                    .relative()
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .aspect_ratio(16. / 9.)
-                            .overflow_hidden()
-                            .child(
+        for (row_index, chunk) in slides.chunks(columns).enumerate() {
+            let mut row = div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .gap(theme.metrics.panel_padding);
+            for (column, slide) in chunk.iter().enumerate() {
+                let index = row_index * columns + column;
+                let id = slide["id"].as_str().unwrap_or_default().to_string();
+                let number = (index + 1).to_string();
+                let (group, color) = self.reflow_group(slides, index, cx);
+                let selected = self.reflow_selected.contains(&id);
+                let highlighted =
+                    focused == Some(&id) && (self.reflow_anchor.is_none() || selected);
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("reflow-preview-{id}")))
+                        .debug_selector(move || format!("cue-thumbnail-{index}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(t.format("cue.selectSlide", &[("number", &number)]))
+                        .aria_selected(selected)
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .rounded(theme.metrics.radius_xs)
+                        .border_1()
+                        .border_color(theme.colors.border_soft)
+                        .bg(theme.colors.preview_matte_bg)
+                        .cursor_pointer()
+                        .relative()
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .aspect_ratio(16. / 9.)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .debug_selector(move || format!("cue-copy-{index}"))
+                                        .absolute()
+                                        .inset_0()
+                                        .overflow_hidden()
+                                        .p(theme.metrics.space_sm)
+                                        .text_size(theme.metrics.font_base)
+                                        .line_height(gpui::relative(1.18))
+                                        .child(slide["content"].as_str().unwrap_or("").to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("cue-footer-{index}"))
+                                .h(theme.metrics.row_height)
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(theme.metrics.space_snug)
+                                .px(theme.metrics.space_snug)
+                                .bg(color)
+                                .text_size(theme.metrics.font_sm)
+                                .child(number)
+                                .child(div().min_w_0().truncate().child(group)),
+                        )
+                        .when(highlighted || selected, |tile| {
+                            tile.child(
                                 div()
-                                    .debug_selector(move || format!("cue-copy-{index}"))
+                                    .debug_selector(move || {
+                                        if highlighted {
+                                            format!("reflow-focus-{index}")
+                                        } else {
+                                            format!("reflow-selected-{index}")
+                                        }
+                                    })
                                     .absolute()
                                     .inset_0()
-                                    .overflow_hidden()
-                                    .p(theme.metrics.space_sm)
-                                    .text_size(theme.metrics.font_base)
-                                    .line_height(gpui::relative(1.18))
-                                    .child(slide["content"].as_str().unwrap_or("").to_string()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("cue-footer-{index}"))
-                            .h(theme.metrics.row_height)
-                            .flex()
-                            .items_center()
-                            .gap(theme.metrics.space_snug)
-                            .px(theme.metrics.space_snug)
-                            .bg(color)
-                            .text_size(theme.metrics.font_sm)
-                            .child(number)
-                            .child(div().min_w_0().truncate().child(group)),
-                    )
-                    .when(highlighted, |tile| {
-                        tile.child(
-                            div()
-                                .debug_selector(move || format!("reflow-focus-{index}"))
-                                .absolute()
-                                .inset_0()
-                                .border_2()
-                                .border_color(theme.colors.focus_ring),
+                                    .border_2()
+                                    .border_color(if selected {
+                                        theme.colors.selected
+                                    } else {
+                                        theme.colors.focus_ring
+                                    }),
+                            )
+                        })
+                        .on_click(
+                            cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                                view.click_reflow_slide(index, event.modifiers(), window, cx);
+                            }),
                         )
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.select_reflow_row(id.clone(), true, window, cx);
-                    })),
-            );
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                                if view.form.as_ref().is_none_or(|form| form.saving) {
+                                    return;
+                                }
+                                if !view.reflow_selected.contains(&id) {
+                                    view.reflow_selected = vec![id.clone()];
+                                    view.reflow_anchor = Some(index);
+                                }
+                                view.reflow_menu = Some((event.position, id.clone()));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+            for _ in chunk.len()..columns {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid = grid.child(row);
         }
         grid.into_any_element()
     }
@@ -3443,7 +3849,7 @@ impl CueView {
                 ActionButton::new("reflow-split", t.t("cue.insertLineBreak"))
                     .compact()
                     .disabled(form.saving || form.rows.is_empty())
-                    .on_click(cx.listener(|view, _, _, cx| view.reflow_split(cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.reflow_split(window, cx))),
             )
             .child(
                 div()
@@ -3467,13 +3873,12 @@ impl CueView {
                 .or_else(|| self.arrangement_manager_element(cx));
         };
         if matches!(form.kind, FormKind::Text(_)) {
-            return None;
+            return self.slide_transition_element(cx);
         }
         let t = *cx.global::<Translator>();
         let weak = cx.weak_entity();
         let title = t.t(match form.kind {
             FormKind::Text(_) => unreachable!("the text form is the inline reflow editor"),
-            FormKind::Shortcut(_) => "gpui.editor.slideShortcut",
             FormKind::NewArrangement => "arrangements.add",
             FormKind::RenameArrangement(_) => "arrangements.name",
             FormKind::Song => "toolbar.editor.ccli",
@@ -3487,7 +3892,7 @@ impl CueView {
         });
         if matches!(
             form.kind,
-            FormKind::NewArrangement | FormKind::RenameArrangement(_) | FormKind::Shortcut(_)
+            FormKind::NewArrangement | FormKind::RenameArrangement(_)
         ) {
             if let Some((_, input)) = form.fields.first() {
                 dialog = dialog.initial_focus(input.read(cx).focus_handle(cx));
@@ -3570,31 +3975,54 @@ impl CueView {
         )
     }
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
-        let document = self.documents.get(menu.document)?.clone();
-        let cue = document.cues.get(menu.index)?.clone();
-        let selected = self.selected_for(&document, cue["id"].as_str()?);
-        let mut selected_cues = document.cues.iter().filter(|cue| {
+        let content = self.runtime.content.read(cx);
+        let (item, slides, cue, selected, position, target) = if self.reflow_open() {
+            let (position, id) = self.reflow_menu.as_ref()?;
+            let form = self.form.as_ref()?;
+            let item = content.items.get(&form.item)?;
+            let slides = item.value["slides"].as_array()?.as_slice();
+            let cue = slides.iter().find(|slide| slide["id"] == *id)?;
+            (
+                item,
+                slides,
+                cue,
+                self.reflow_selected.clone(),
+                *position,
+                SlideMenuTarget::Reflow(id.clone()),
+            )
+        } else {
+            let menu = self.menu.as_ref()?;
+            let document = self.documents.get(menu.document)?;
+            let cue = document.cues.get(menu.index)?;
+            let selected = self.selected_for(document, cue["id"].as_str()?);
+            (
+                &document.item,
+                document.cues.as_slice(),
+                cue,
+                selected,
+                menu.position,
+                SlideMenuTarget::Cue(menu.document, menu.index),
+            )
+        };
+        let reflow = matches!(target, SlideMenuTarget::Reflow(_));
+        let mut selected_cues = slides.iter().filter(|cue| {
             cue["id"]
                 .as_str()
                 .is_some_and(|id| selected.iter().any(|slide| slide == id))
         });
-        let (document_index, index, position) = (menu.document, menu.index, menu.position);
         let t = *cx.global::<Translator>();
         let action = |key: &str, name: &'static str| {
             let view = cx.weak_entity();
+            let target = target.clone();
             MenuItem::new(t.t(key))
                 .disabled(
                     (name == "paste" && self.clipboard.is_empty())
                         || (name == "paste-style" && self.text_style_clipboard.is_none())
-                        || (matches!(
-                            name,
-                            "edit-slide" | "shortcut" | "transitions" | "completion" | "copy-style"
-                        ) && selected.len() > 1),
+                        || (matches!(name, "edit-slide" | "copy-style") && selected.len() > 1),
                 )
                 .on_click(move |_, window, cx| {
                     view.update(cx, |view, cx| {
-                        view.context_action(document_index, index, name, window, cx)
+                        view.slide_context_action(target.clone(), name, window, cx)
                     })
                     .ok();
                 })
@@ -3633,9 +4061,9 @@ impl CueView {
         groups.insert(0, (String::new(), t.t("cue.menu.noGroup")));
         for (group, label) in groups {
             let runtime = self.runtime.clone();
-            let item = document.item.id.clone();
+            let item = item.id.clone();
             let ids = selected.clone();
-            group_entries.push(MenuItem::new(label).checked(model::group_id(&cue)==group).on_click(move|_,_,cx|actions::mutate(&runtime,&item,json!({"type":"setSlidesGroup","slideIds":ids,"groupId":if group.is_empty(){Value::Null}else{json!(group)}}),cx)).into());
+            group_entries.push(MenuItem::new(label).checked(model::group_id(cue)==group).on_click(move|_,_,cx|actions::mutate(&runtime,&item,json!({"type":"setSlidesGroup","slideIds":ids,"groupId":if group.is_empty(){Value::Null}else{json!(group)}}),cx)).into());
         }
 
         let themes = self.runtime.content.read(cx).themes.clone();
@@ -3644,7 +4072,7 @@ impl CueView {
             let mut layouts = Vec::new();
             for (slide_id, name) in theme.slides {
                 let runtime = self.runtime.clone();
-                let item = document.item.id.clone();
+                let item = item.id.clone();
                 let selected = selected.clone();
                 let assignment = format!("{}::{slide_id}", theme.id);
                 layouts.push(MenuItem::new(name).checked(cue["presentationThemeId"] == assignment)
@@ -3661,24 +4089,24 @@ impl CueView {
             disabled: theme_entries.is_empty(),
             entries: theme_entries,
         });
-        entries.extend([
-            action("cue.menu.transitions", "transitions"),
-            action("cue.menu.shortcut", "shortcut"),
-            action("cue.menu.completion", "completion"),
-            MenuEntry::Separator,
-        ]);
-        entries.extend(self.slide_action_entries(&document.item, &cue, cx));
+        entries.push(action("cue.menu.transitions", "transitions"));
+        entries.push(action("cue.menu.shortcut", "shortcut"));
+        entries.push(action("cue.menu.completion", "completion"));
+        if !reflow || selected.len() == 1 {
+            entries.push(MenuEntry::Separator);
+            entries.extend(self.slide_action_entries(item, cue, cx));
+        }
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::Submenu {
             label: t.t("cue.menu.group").into(),
-            disabled: false,
+            disabled: selected.len() > 1,
             entries: group_entries,
         });
         let labels = crate::settings::slide_labels(
             &self.runtime.output.read(cx).settings["generalSettings"],
         );
         let assign = |name_color: Option<(String, String)>| {
-            let (runtime, item) = (self.runtime.clone(), document.item.id.clone());
+            let (runtime, item) = (self.runtime.clone(), item.id.clone());
             let slides = selected.clone();
             move |_: (), _: &mut gpui::Window, cx: &mut gpui::App| {
                 actions::set_slide_labels(&runtime, cx, &item, slides.clone(), name_color.clone());
@@ -3719,6 +4147,7 @@ impl CueView {
             ContextMenu::new("cue-context", position, entries, move |_, _, cx| {
                 weak.update(cx, |view, cx| {
                     view.menu = None;
+                    view.reflow_menu = None;
                     cx.notify();
                 })
                 .ok();
@@ -4251,7 +4680,9 @@ impl Render for CueView {
                 .items
                 .get(&item)
                 .and_then(|item| item.value["slides"].as_array().cloned());
-            if let Some(slides) = slides.filter(|slides| slides.iter().any(|s| s["id"] == slide)) {
+            if let Some(slides) =
+                slides.filter(|slides| slides.is_empty() || slides.iter().any(|s| s["id"] == slide))
+            {
                 let (rows, observers) = Self::reflow_rows(&slides, window, cx);
                 if let Some((_, state)) = rows.iter().find(|(id, _)| *id == slide) {
                     let cursor = self.reflow_cursor.take();
@@ -4269,6 +4700,8 @@ impl Render for CueView {
                     fields: Vec::new(),
                     rows,
                     autosave: None,
+                    splits: Vec::new(),
+                    close_after_splits: false,
                     saving: false,
                     error: String::new(),
                     nonce: self.nonce,
@@ -4297,6 +4730,7 @@ impl Render for CueView {
                         .child(self.reflow_previews(form, &slides, window, cx)),
                 )
                 .child(self.reflow_footer(form, cx))
+                .children(self.menu_element(cx))
                 .into_any_element();
         }
         let theme = *cx.theme();

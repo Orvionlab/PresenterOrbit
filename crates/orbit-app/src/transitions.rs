@@ -143,6 +143,7 @@ pub struct TransitionDefaults {
     /// transition means the global default. The footer's instances leave it `None`.
     pub item_id: Option<String>,
     pub slide_id: Option<String>,
+    slide_ids: Vec<String>,
     prop_id: Option<String>,
     media_id: Option<String>,
     media_value: Value,
@@ -214,6 +215,7 @@ impl TransitionDefaults {
             kind,
             item_id: None,
             slide_id: None,
+            slide_ids: Vec::new(),
             prop_id: None,
             media_id: None,
             media_value: Value::Null,
@@ -310,32 +312,41 @@ impl TransitionDefaults {
         }
         if let Some(id) = self.item_id.clone() {
             let (request, workspace) = self.begin_preview(transition.clone(), cx);
-            let local = transition.clone();
-            let slide_id = self.slide_id.clone();
-            let mut operation = json!({"type": "setTransition", "transition": transition});
-            if let Some(slide_id) = &slide_id {
-                operation["slideId"] = json!(slide_id);
+            let slide_ids = self.slide_ids.clone();
+            let mut operation = json!({"type":"setTransition","transition":transition});
+            match slide_ids.as_slice() {
+                [] => {}
+                [id] => operation["slideId"] = json!(id),
+                _ => operation["slideIds"] = json!(slide_ids),
             }
-            let saved = crate::cues::actions::mutate_optimistic_checked(
-                &self.runtime,
-                &id,
-                operation,
-                move |item| {
-                    let target = match &slide_id {
-                        Some(id) => item["slides"]
-                            .as_array_mut()
-                            .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == *id)),
-                        None => Some(item),
-                    };
-                    if let Some(target) = target.and_then(Value::as_object_mut) {
-                        if local.is_null() {
-                            target.remove("transition");
-                        } else {
-                            target.insert("transition".into(), local);
-                        }
-                    }
-                },
+            let mutation = json!({"type":"mutateItem","itemId":id,"operation":operation});
+            let saved = self.runtime.save_preview_checked(
                 cx,
+                crate::state::runtime::Kind::Library,
+                mutation,
+                move |content| {
+                    crate::collections::arrangements::edit_item(content, &id, |item| {
+                        let apply = |target: &mut Value| {
+                            if let Some(target) = target.as_object_mut() {
+                                if transition.is_null() {
+                                    target.remove("transition");
+                                } else {
+                                    target.insert("transition".into(), transition.clone());
+                                }
+                            }
+                        };
+                        if slide_ids.is_empty() {
+                            apply(item);
+                        } else if let Some(slides) = item["slides"].as_array_mut() {
+                            for slide in slides
+                                .iter_mut()
+                                .filter(|slide| slide_ids.iter().any(|id| slide["id"] == *id))
+                            {
+                                apply(slide);
+                            }
+                        }
+                    });
+                },
             );
             cx.spawn(async move |this, cx| {
                 saved.await;
@@ -357,11 +368,13 @@ impl TransitionDefaults {
         &mut self,
         item: String,
         slide: String,
+        slide_ids: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.item_id = Some(item);
         self.slide_id = Some(slide);
+        self.slide_ids = slide_ids;
         if let Some(seconds) = self.transition(cx)["durationSeconds"].as_f64() {
             self.duration.update(cx, |slider, cx| {
                 slider.set_value(seconds as f32, window, cx)

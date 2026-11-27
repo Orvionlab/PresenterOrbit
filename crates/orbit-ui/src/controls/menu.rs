@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, Anchor, AnyElement, App, ElementId, Entity,
-    FocusHandle, MouseButton, Pixels, Point, Role, SharedString, Window,
+    FocusHandle, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window,
 };
 
 use gpui_base::Button;
@@ -116,6 +116,12 @@ struct MenuContext {
     viewport_width: Pixels,
     max_height: Pixels,
     submenu_width: Pixels,
+}
+
+struct MenuFocus {
+    focus: FocusHandle,
+    close: Handler<()>,
+    _activation: Subscription,
 }
 
 /// One context menu at a window position. The owner keeps whether it exists and closes it in `on_close`.
@@ -481,10 +487,25 @@ impl RenderOnce for ContextMenu {
         let x = fit_menu_x(self.position.x, width, viewport.width);
         let open_path =
             window.use_keyed_state(child_id(&self.id, "open-path"), cx, |_, _| Vec::new());
-        let focus: FocusHandle = window
-            .use_keyed_state(child_id(&self.id, "focus"), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let close = self.on_close.clone();
+        let focus = window
+            .use_keyed_state(child_id(&self.id, "focus"), cx, |window, cx| {
+                let activation =
+                    cx.observe_window_activation(window, |state: &mut MenuFocus, window, cx| {
+                        if !window.is_window_active() {
+                            (state.close)((), window, cx);
+                        }
+                    });
+                MenuFocus {
+                    focus: cx.focus_handle(),
+                    close,
+                    _activation: activation,
+                }
+            })
+            .update(cx, |state, _| {
+                state.close = self.on_close.clone();
+                state.focus.clone()
+            });
         if !focus.contains_focused(window, cx) {
             let handle = focus.clone();
             window.defer(cx, move |window, cx| handle.focus(window, cx));

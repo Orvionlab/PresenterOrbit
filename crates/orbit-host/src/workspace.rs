@@ -3860,11 +3860,11 @@ fn validate_presentation_item_mutation_keys(
         "setSlideDocument" => &["type", "slides", "title", "expectedSlides"][..],
         "setTitle" => &["type", "title"][..],
         "setPresentationSetting" => &["type", "field", "value"][..],
-        "setSlideShortcut" => &["type", "slideId", "shortcut"][..],
+        "setSlideShortcut" => &["type", "slideId", "shortcut", "replaceSlideId"][..],
         "setTimeline" => &["type", "timeline"][..],
         "setOperatorNotes" => &["type", "operatorNotes"][..],
         "setDestination" => &["type", "destination"][..],
-        "setTransition" => &["type", "slideId", "transition"][..],
+        "setTransition" => &["type", "slideId", "slideIds", "transition"][..],
         "setSlideContents" => &["type", "changes"][..],
         "setSlideEnabled" => &["type", "slideId", "enabled"][..],
         "setSlidesEnabled" => &["type", "slideIds", "enabled"][..],
@@ -3874,7 +3874,13 @@ fn validate_presentation_item_mutation_keys(
         "setSlideGroup" => &["type", "slideId", "groupId"][..],
         "setSlidesGroup" => &["type", "slideIds", "groupId"][..],
         "setSlidesLabel" => &["type", "slideIds", "label"][..],
-        "splitSlide" => &["type", "slideId", "beforeContent", "afterContent"][..],
+        "splitSlide" => &[
+            "type",
+            "slideId",
+            "beforeContent",
+            "afterContent",
+            "newSlideId",
+        ][..],
         "mergeSlides" => &["type", "keepSlideId", "removeSlideId", "content"][..],
         "pasteSlide" => &["type", "afterSlideId", "slide"][..],
         "pasteSlides" => &["type", "afterSlideId", "slides"][..],
@@ -4072,24 +4078,29 @@ fn mutate_presentation_item(
             if !transition.is_null() {
                 crate::native_transitions::validate(transition)?;
             }
-            // Without a slide id the transition applies to the whole presentation.
-            let target = match operation.get("slideId") {
-                Some(slide_id) => next_item["slides"]
-                    .as_array_mut()
-                    .and_then(|slides| {
-                        slides
-                            .iter_mut()
-                            .find(|slide| slide.get("id") == Some(slide_id))
-                    })
-                    .ok_or("Transition slide was not found.")?,
-                None => &mut next_item,
-            }
-            .as_object_mut()
-            .ok_or("Transition target must be an object.")?;
-            if transition.is_null() {
-                target.remove("transition");
+            if operation.contains_key("slideIds") {
+                if operation.contains_key("slideId") {
+                    return Err("Specify either slideId or slideIds for a transition.".into());
+                }
+                let mut slides = presentation_item_slides(&next_item)?;
+                for index in slide_mutation_indices(&slides, operation)? {
+                    set_presentation_transition(&mut slides[index], transition)?;
+                }
+                set_presentation_item_slides(&mut next_item, slides)?;
             } else {
-                target.insert("transition".to_string(), transition.clone());
+                // Without a slide id the transition applies to the whole presentation.
+                let target = match operation.get("slideId") {
+                    Some(slide_id) => next_item["slides"]
+                        .as_array_mut()
+                        .and_then(|slides| {
+                            slides
+                                .iter_mut()
+                                .find(|slide| slide.get("id") == Some(slide_id))
+                        })
+                        .ok_or("Transition slide was not found.")?,
+                    None => &mut next_item,
+                };
+                set_presentation_transition(target, transition)?;
             }
         }
         "setPresentationSetting" => {
@@ -4116,14 +4127,28 @@ fn mutate_presentation_item(
             )?;
             let mut slides = presentation_item_slides(&next_item)?;
             let index = find_presentation_slide_index(&slides, slide_id)?;
-            if !key.is_empty()
-                && slides.iter().enumerate().any(|(i, slide)| {
-                    i != index
-                        && slide["shortcut"]
-                            .as_str()
-                            .is_some_and(|existing| existing.eq_ignore_ascii_case(&key))
-                })
-            {
+            let mut conflicts = slides.iter().enumerate().filter(|(i, slide)| {
+                *i != index
+                    && !key.is_empty()
+                    && slide["shortcut"]
+                        .as_str()
+                        .is_some_and(|existing| existing.eq_ignore_ascii_case(&key))
+            });
+            let conflict = conflicts.next().map(|(i, _)| i);
+            if operation.contains_key("replaceSlideId") {
+                let expected = required_mutation_string(
+                    operation,
+                    "replaceSlideId",
+                    "Original shortcut slide id is required.",
+                )?;
+                let original = conflict
+                    .filter(|&i| slides[i]["id"] == expected && conflicts.next().is_none())
+                    .ok_or("The shortcut assignment changed before it could be replaced.")?;
+                slides[original]
+                    .as_object_mut()
+                    .ok_or("Presentation slide must be an object.")?
+                    .remove("shortcut");
+            } else if conflict.is_some() {
                 return Err("Another slide already uses this shortcut.".into());
             }
             let slide = slides[index]
@@ -4377,57 +4402,19 @@ fn mutate_presentation_item(
                 "Presentation slide split after content must be a string.",
             )?;
             let mut slides = presentation_item_slides(&next_item)?;
-            let slide_index = find_presentation_slide_index(&slides, slide_id)?;
-            let new_id = next_presentation_slide_id(&slides, &format!("{slide_id}-line"))?;
-            let current_slide = slides
-                .get(slide_index)
-                .cloned()
-                .ok_or_else(|| "Presentation slide was not found.".to_string())?;
-            let mut next_slide = current_slide.clone();
-            current_slide_with_content(&mut slides[slide_index], before_content)?;
-            let next_object = next_slide
-                .as_object_mut()
-                .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
-            next_object.insert("id".to_string(), json!(&new_id));
-            slide_text_edit::set_content(next_object, after_content, true);
-            next_object.remove("notes");
-            next_object.remove("notesRuns");
-            next_object.remove("notesTextStyle");
-            next_object.remove("actions");
-            next_object.remove("shortcut");
-            let mut layer_ids = std::collections::HashMap::new();
-            if let Some(layers) = next_object.get_mut("layers").and_then(Value::as_array_mut) {
-                for layer in layers {
-                    if let Some(object) = layer.as_object_mut() {
-                        if let Some(id) =
-                            object.get("id").and_then(Value::as_str).map(str::to_string)
-                        {
-                            let renamed = format!("{new_id}-{id}");
-                            object.insert("id".to_string(), json!(&renamed));
-                            layer_ids.insert(id, renamed);
-                        }
-                    }
-                }
-            }
-            if let Some(primary) = next_object
-                .get("primaryTextLayerId")
-                .and_then(Value::as_str)
-            {
-                if let Some(renamed) = layer_ids.get(primary) {
-                    next_object.insert("primaryTextLayerId".to_string(), json!(renamed));
-                }
-            }
-            if let Some(order) = next_object
-                .get_mut("themeLayerOrder")
-                .and_then(Value::as_array_mut)
-            {
-                for id in order {
-                    if let Some(renamed) = id.as_str().and_then(|id| layer_ids.get(id)) {
-                        *id = json!(renamed);
-                    }
-                }
-            }
-            slides.insert(slide_index + 1, next_slide);
+            let new_id = if operation.contains_key("newSlideId") {
+                required_mutation_string(operation, "newSlideId", "New slide id is required.")?
+                    .to_string()
+            } else {
+                next_presentation_slide_id(&slides, &format!("{slide_id}-line"))?
+            };
+            split_presentation_slide(
+                &mut slides,
+                slide_id,
+                &new_id,
+                before_content,
+                after_content,
+            )?;
             set_presentation_item_slides(&mut next_item, slides)?;
             normalize_presentation_item_groups(&mut next_item);
             created_slide_id = Some(new_id.clone());
@@ -4847,6 +4834,18 @@ pub fn reordered_slides(slides: Vec<Value>, sources: &[usize], target: usize) ->
     remaining.into_iter().map(|(_, slide)| slide).collect()
 }
 
+fn set_presentation_transition(target: &mut Value, transition: &Value) -> Result<(), String> {
+    let target = target
+        .as_object_mut()
+        .ok_or("Transition target must be an object.")?;
+    if transition.is_null() {
+        target.remove("transition");
+    } else {
+        target.insert("transition".to_string(), transition.clone());
+    }
+    Ok(())
+}
+
 fn slide_mutation_indices(
     slides: &[Value],
     operation: &Map<String, Value>,
@@ -4938,6 +4937,67 @@ fn find_presentation_slide_index(slides: &[Value], slide_id: &str) -> Result<usi
 fn next_presentation_slide_id(slides: &[Value], base_id: &str) -> Result<String, String> {
     let ids = presentation_slide_ids(slides)?;
     Ok(unique_copy_id(base_id, &ids))
+}
+
+pub(crate) fn split_presentation_slide(
+    slides: &mut Vec<Value>,
+    slide_id: &str,
+    new_id: &str,
+    before_content: &str,
+    after_content: &str,
+) -> Result<(), String> {
+    let slide_index = find_presentation_slide_index(slides, slide_id)?;
+    if slides.iter().any(|slide| slide["id"] == new_id) {
+        return Err(format!("Presentation slide '{new_id}' already exists."));
+    }
+    let current_slide = slides
+        .get(slide_index)
+        .cloned()
+        .ok_or_else(|| "Presentation slide was not found.".to_string())?;
+    let mut next_slide = current_slide.clone();
+    current_slide_with_content(&mut slides[slide_index], before_content)?;
+    let next_object = next_slide
+        .as_object_mut()
+        .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
+    next_object.insert("id".to_string(), json!(new_id));
+    slide_text_edit::set_content(next_object, after_content, true);
+    next_object.remove("notes");
+    next_object.remove("notesRuns");
+    next_object.remove("notesTextStyle");
+    next_object.remove("actions");
+    next_object.remove("shortcut");
+    let mut layer_ids = std::collections::HashMap::new();
+    if let Some(layers) = next_object.get_mut("layers").and_then(Value::as_array_mut) {
+        for layer in layers {
+            if let Some(object) = layer.as_object_mut() {
+                if let Some(id) = object.get("id").and_then(Value::as_str).map(str::to_string) {
+                    let renamed = format!("{new_id}-{id}");
+                    object.insert("id".to_string(), json!(&renamed));
+                    layer_ids.insert(id, renamed);
+                }
+            }
+        }
+    }
+    if let Some(primary) = next_object
+        .get("primaryTextLayerId")
+        .and_then(Value::as_str)
+    {
+        if let Some(renamed) = layer_ids.get(primary) {
+            next_object.insert("primaryTextLayerId".to_string(), json!(renamed));
+        }
+    }
+    if let Some(order) = next_object
+        .get_mut("themeLayerOrder")
+        .and_then(Value::as_array_mut)
+    {
+        for id in order {
+            if let Some(renamed) = id.as_str().and_then(|id| layer_ids.get(id)) {
+                *id = json!(renamed);
+            }
+        }
+    }
+    slides.insert(slide_index + 1, next_slide);
+    Ok(())
 }
 
 fn current_slide_with_content(slide: &mut Value, content: &str) -> Result<(), String> {

@@ -3,6 +3,16 @@ use serde_json::{json, Map, Value};
 
 pub use crate::workspace::{reordered_slides, split_presentation_text};
 
+pub fn preview_slide_split(
+    slides: &mut Vec<Value>,
+    slide_id: &str,
+    new_id: &str,
+    before: &str,
+    after: &str,
+) -> Result<(), String> {
+    crate::workspace::split_presentation_slide(slides, slide_id, new_id, before, after)
+}
+
 pub fn preview_slide_deletion(item: &mut Value, operation: &Value) -> Result<(), String> {
     crate::workspace::apply_presentation_slide_deletion(
         item,

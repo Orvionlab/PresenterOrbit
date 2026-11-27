@@ -748,7 +748,10 @@ impl SlideCanvas {
                     "slideShortcut",
                     Target::Document,
                     Kind::Text,
-                    json!(slide["shortcut"].as_str().unwrap_or("")),
+                    json!(slide["shortcut"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_uppercase()),
                 )
                 .named("gpui.editor.slideShortcut"),
             );
@@ -1721,7 +1724,7 @@ fn preview_item_operation(root: &mut Value, operation: &Value) -> Result<(), Str
             .as_str()
             .ok_or("Slide shortcut must be text.")?
             .trim()
-            .to_ascii_lowercase();
+            .to_ascii_uppercase();
         if !shortcut.is_empty()
             && !(shortcut.len() == 1 && shortcut.bytes().all(|key| key.is_ascii_alphabetic()))
         {

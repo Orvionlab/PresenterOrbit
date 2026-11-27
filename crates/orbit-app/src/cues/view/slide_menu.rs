@@ -5,6 +5,7 @@ pub enum SlideMenuRequest {
         item: String,
         slide: String,
         section: Option<&'static str>,
+        selected: Vec<String>,
     },
     InspectMedia(String),
 }
@@ -222,11 +223,282 @@ fn edit_slide(
     });
 }
 
+struct ShortcutConflict {
+    original: String,
+    letter: String,
+}
+
+struct SlideShortcut {
+    runtime: Runtime,
+    workspace: String,
+    item: String,
+    slide: String,
+    input: Entity<InputState>,
+    conflict: Option<ShortcutConflict>,
+    saving: bool,
+    error: String,
+    _theme: [Subscription; 2],
+}
+
+impl SlideShortcut {
+    fn set_input(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.conflict = None;
+        self.error.clear();
+        self.input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+        cx.notify();
+    }
+
+    fn save(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let content = self.runtime.content.read(cx);
+        if content.workspace_path != self.workspace {
+            window.remove_window();
+            return;
+        }
+        let value = self.input.read(cx).value();
+        let mut operation =
+            json!({"type":"setSlideShortcut","slideId":self.slide,"shortcut":value.trim()});
+        if replace {
+            let Some(conflict) = self.conflict.as_ref() else {
+                return;
+            };
+            operation["shortcut"] = json!(conflict.letter);
+            operation["replaceSlideId"] = json!(conflict.original);
+        } else {
+            if self.conflict.is_some() && value.is_empty() {
+                return;
+            }
+            let original = content
+                .items
+                .get(&self.item)
+                .and_then(|item| item.value["slides"].as_array())
+                .into_iter()
+                .flatten()
+                .find(|slide| {
+                    slide["id"] != self.slide
+                        && !value.is_empty()
+                        && slide["shortcut"]
+                            .as_str()
+                            .is_some_and(|assigned| assigned.eq_ignore_ascii_case(&value))
+                })
+                .and_then(|slide| slide["id"].as_str())
+                .map(str::to_owned);
+            if let Some(original) = original {
+                self.conflict = Some(ShortcutConflict {
+                    original,
+                    letter: value.to_string(),
+                });
+                self.error.clear();
+                self.input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+                return;
+            }
+        }
+        self.saving = true;
+        self.error.clear();
+        let task = actions::mutate_checked(&self.runtime, &self.item, operation, cx);
+        cx.spawn_in(window, async move |owner, cx| {
+            let saved = task.await.is_some();
+            let _ = owner.update_in(cx, |view, window, cx| {
+                if saved {
+                    window.remove_window();
+                } else {
+                    view.saving = false;
+                    view.error = view.runtime.status.read(cx).message.clone();
+                    if let Some(conflict) = view.conflict.take() {
+                        view.input.update(cx, |input, cx| {
+                            input.set_value(conflict.letter, window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for SlideShortcut {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let saving = self.saving;
+        let control = div()
+            .debug_selector(|| "cue-shortcut-input".into())
+            .capture_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "tab" | "escape" => return,
+                    "enter" => {
+                        if !event.is_held {
+                            view.save(view.conflict.is_some(), window, cx);
+                        }
+                    }
+                    _ if !saving => {
+                        if let Some(letter) = crate::canvas::slide_shortcut_key(&event.keystroke) {
+                            view.set_input(letter, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .child(
+                TextInput::new("cue-field-0", &self.input)
+                    .label(t.t("cue.shortcutLetters"))
+                    .disabled(saving),
+            );
+        let mut dialog = Dialog::new(
+            "cue-form",
+            t.t("gpui.editor.slideShortcut"),
+            t.t("common.close"),
+            |_, window, _| window.remove_window(),
+        )
+        .standalone()
+        .child(Field::new(t.t("cue.shortcutLetters"), control));
+        let conflict = self.conflict.is_some();
+        if conflict || !self.error.is_empty() {
+            dialog = dialog.child(
+                div()
+                    .debug_selector(|| "cue-shortcut-error".into())
+                    .pt(theme.metrics.space_sm)
+                    .whitespace_normal()
+                    .text_color(theme.colors.text_strong)
+                    .child(if conflict {
+                        t.t("cue.shortcutConflict")
+                    } else {
+                        self.error.clone()
+                    }),
+            );
+        }
+        div()
+            .id("slide-shortcut-window")
+            .size_full()
+            .debug_selector(|| "slide-shortcut-window".into())
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    window.remove_window();
+                }
+            })
+            .child(
+                dialog
+                    .footer(
+                        ActionButton::new("cue-shortcut-cancel", t.t("common.cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(|_, window, _| window.remove_window()),
+                    )
+                    .footer(
+                        ActionButton::new(
+                            if conflict {
+                                "cue-shortcut-replace"
+                            } else {
+                                "cue-form-save"
+                            },
+                            t.t(if conflict {
+                                "cue.shortcutReplace"
+                            } else {
+                                "common.done"
+                            }),
+                        )
+                        .disabled(saving)
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.save(conflict, window, cx);
+                            },
+                        )),
+                    ),
+            )
+    }
+}
+
 impl CueView {
+    pub(super) fn open_slide_shortcut(
+        &mut self,
+        item: &Item,
+        slide: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.slide_shortcut.is_some_and(|handle| {
+            handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        }) {
+            return;
+        }
+        let Some(shortcut_slide) = item.value["slides"]
+            .as_array()
+            .and_then(|slides| slides.iter().find(|candidate| candidate["id"] == slide))
+        else {
+            return;
+        };
+        let value = shortcut_slide["shortcut"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let title = Runtime::translator(cx).t("gpui.editor.slideShortcut");
+        let height = cx.theme().metrics.control_height;
+        let runtime = self.runtime.clone();
+        let workspace = runtime.content.read(cx).workspace_path.clone();
+        let item = item.id.clone();
+        let display_id = window.display(cx).map(|display| display.id());
+        let options = gpui::WindowOptions {
+            kind: gpui::WindowKind::Dialog,
+            display_id,
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+                display_id,
+                gpui::size(height * 17., height * 8.),
+                cx,
+            ))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            app_owns_titlebar_drag: true,
+            is_resizable: false,
+            is_minimizable: false,
+            ..Default::default()
+        };
+        match cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                let input = input_state(value, window, cx);
+                input.update(cx, |input, cx| input.set_readonly(true, cx));
+                let focus = input.read(cx).focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+                SlideShortcut {
+                    runtime,
+                    workspace,
+                    item,
+                    slide,
+                    input,
+                    conflict: None,
+                    saving: false,
+                    error: String::new(),
+                    _theme: orbit_ui::follow_theme(window, cx),
+                }
+            });
+            cx.new(|cx| orbit_ui::controls::Root::new(view, window, cx))
+        }) {
+            Ok(handle) => self.slide_shortcut = Some(handle.into()),
+            Err(error) => actions::error(&self.runtime, cx, error.to_string()),
+        }
+    }
+
     pub(super) fn open_slide_transition(
         &mut self,
         item: String,
         slide: String,
+        selected: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -237,7 +509,7 @@ impl CueView {
                 runtime,
                 cx,
             );
-            picker.open_slide(item, slide, window, cx);
+            picker.open_slide(item, slide, selected, window, cx);
             picker
         }));
     }
@@ -344,6 +616,7 @@ impl CueView {
                             item: item.clone(),
                             slide: slide.clone(),
                             section,
+                            selected: Vec::new(),
                         })
                     });
                 })

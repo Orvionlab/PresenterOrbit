@@ -22,7 +22,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 mod object;
 mod visibility;
 
-fn slide_shortcut_key(key: &gpui::Keystroke) -> Option<String> {
+pub(crate) fn slide_shortcut_key(key: &gpui::Keystroke) -> Option<String> {
     let modifiers = key.modifiers;
     if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
         return None;
@@ -31,7 +31,7 @@ fn slide_shortcut_key(key: &gpui::Keystroke) -> Option<String> {
         return Some(String::new());
     }
     (key.key.len() == 1 && key.key.as_bytes()[0].is_ascii_alphabetic())
-        .then(|| key.key.to_ascii_lowercase())
+        .then(|| key.key.to_ascii_uppercase())
 }
 
 #[derive(Default)]

@@ -3280,6 +3280,12 @@
   "@cue.menu.transitions": {
     "description": "Slide menu command to edit its transition."
   },
+  "cue.shortcutLetters": "Enter one letter (A–Z)",
+  "@cue.shortcutLetters": {"description": "Input instructions for the slide shortcut dialog."},
+  "cue.shortcutReplace": "Replace Shortcut",
+  "@cue.shortcutReplace": {"description": "Button that moves the shortcut from the original slide to this slide."},
+  "cue.shortcutConflict": "This shortcut is already assigned to another slide in this presentation.",
+  "@cue.shortcutConflict": {"description": "Error when another slide uses the entered shortcut."},
   "cue.menu.shortcut": "Hot Key…",
   "@cue.menu.shortcut": {
     "description": "Slide menu command to edit its shortcut."

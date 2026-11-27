@@ -227,16 +227,20 @@ pub fn with_changes(item: &Value, slide_id: &str, actions: &[Value], completion:
         } else {
             slide["actions"] = json!(actions);
         }
-        if let Some(object) = slide.as_object_mut() {
-            for key in COMPLETION_FIELDS {
-                object.remove(key);
-            }
-            for (key, value) in completion.as_object().into_iter().flatten() {
-                object.insert(key.clone(), value.clone());
-            }
-        }
+        set_completion(slide, completion);
     }
     next
+}
+
+fn set_completion(slide: &mut Value, completion: &Value) {
+    if let Some(object) = slide.as_object_mut() {
+        for key in COMPLETION_FIELDS {
+            object.remove(key);
+        }
+        for (key, value) in completion.as_object().into_iter().flatten() {
+            object.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 pub struct SlideAuthoring {
@@ -246,6 +250,7 @@ pub struct SlideAuthoring {
     form: Form,
     /// The saved actions and completion the dialog opened from, for the stale check.
     opened: (Value, Value),
+    selected_completions: Vec<(String, Value)>,
     status: String,
     completion_only: bool,
     busy: bool,
@@ -262,6 +267,7 @@ impl SlideAuthoring {
         item_id: String,
         slide_id: String,
         section: Option<&str>,
+        selected: Vec<String>,
         on_close: impl Fn(&mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -299,6 +305,16 @@ impl SlideAuthoring {
         }
         Self {
             completion_only: section == Some("completion"),
+            selected_completions: selected
+                .into_iter()
+                .map(|id| {
+                    let completion = item["slides"]
+                        .as_array()
+                        .and_then(|slides| slides.iter().find(|slide| slide["id"] == id))
+                        .map_or(Value::Null, read_completion);
+                    (id, completion)
+                })
+                .collect(),
             runtime,
             item_id,
             slide_id,
@@ -347,7 +363,17 @@ impl SlideAuthoring {
             if path.is_empty() {
                 return Err("automation.slideActions.workspaceRequired".to_string());
             }
-            if current != self.opened {
+            let stale = if self.completion_only {
+                self.selected_completions.iter().any(|(id, opened)| {
+                    item["slides"]
+                        .as_array()
+                        .and_then(|slides| slides.iter().find(|slide| slide["id"] == *id))
+                        .is_none_or(|slide| read_completion(slide) != *opened)
+                })
+            } else {
+                current != self.opened
+            };
+            if stale {
                 return Err("automation.slideActions.stale".to_string());
             }
             let actions: Vec<Value> = get(&self.form.draft, "actions")
@@ -355,8 +381,10 @@ impl SlideAuthoring {
                 .cloned()
                 .unwrap_or_default();
             let facts = super::facts(&self.runtime, cx);
-            if let Some(error) = actions_error(&actions, &facts) {
-                return Err(error);
+            if !self.completion_only {
+                if let Some(error) = actions_error(&actions, &facts) {
+                    return Err(error);
+                }
             }
             let mode = get(&self.form.draft, "mode")
                 .as_str()
@@ -380,6 +408,26 @@ impl SlideAuthoring {
             } else {
                 read_completion(&slide)
             };
+            if self.completion_only {
+                if !MODES.contains(&mode.as_str()) && mode == completion_mode(&slide) {
+                    return Ok(None);
+                }
+                let mut next = item["slides"].clone();
+                for slide in next.as_array_mut().into_iter().flatten() {
+                    if self
+                        .selected_completions
+                        .iter()
+                        .any(|(id, _)| slide["id"] == *id)
+                    {
+                        set_completion(slide, &completion);
+                    }
+                }
+                if next == item["slides"] {
+                    return Ok(None);
+                }
+                return Ok(Some(json!({"type":"mutateItem","itemId":self.item_id,
+                    "operation":{"type":"setSlideDocument","slides":next,"expectedSlides":item["slides"]}})));
+            }
             let next = with_changes(&item, &self.slide_id, &actions, &completion);
             if next == item {
                 return Ok(None);

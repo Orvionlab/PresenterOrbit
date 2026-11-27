@@ -1348,21 +1348,38 @@ fn continuous_playlist_follows_settings_menu_and_restart(cx: &mut TestAppContext
 fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     cx: &mut TestAppContext,
 ) {
-    let mut app =
-        Scenario::new(cx, false, |host| {
-            seed_playlist(host, "Other text");
-            let path =
-                host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
-            let snapshot = host
-                .invoke("readWorkspaceSnapshot", vec![path.clone()])
-                .unwrap();
-            let item = &snapshot["workspace"]["library"][0];
-            host.invoke("mutatePresentationLibrary", vec![path, json!({
-            "type":"mutateItem","itemId":item["id"],"operation":{
-                "type":"setSlideGroup","slideId":item["slides"][0]["id"],"groupId":"verse"
-            }
-        }), snapshot["revision"].clone()]).unwrap();
-        });
+    let mut app = Scenario::new(cx, false, |host| {
+        seed_playlist(host, "Other text");
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let item = &snapshot["workspace"]["library"][0];
+        let duplicate_slide = host.invoke("mutatePresentationLibrary", vec![path.clone(), json!({
+                "type":"mutateItem","itemId":item["id"],"operation":{
+                    "type":"splitSlide","slideId":item["slides"][0]["id"],
+                    "newSlideId":item["slides"][1]["id"],"beforeContent":"Op","afterContent":"ening line",
+                }
+            }), snapshot["revision"].clone()]).unwrap_err();
+        assert!(
+            duplicate_slide.contains("already exists"),
+            "{duplicate_slide}"
+        );
+        host.invoke(
+            "mutatePresentationLibrary",
+            vec![
+                path,
+                json!({
+                    "type":"mutateItem","itemId":item["id"],"operation":{
+                        "type":"setSlideGroup","slideId":item["slides"][0]["id"],"groupId":"verse"
+                    }
+                }),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
     let snapshot = app.snapshot();
     let playlist = snapshot["playlist"]
         .as_array()
@@ -1517,13 +1534,204 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     click(&mut visual, "document-0");
     click(&mut visual, "cue-thumbnail-0");
     visual.simulate_keystrokes("home right right");
+    let release = support::hold_workspace_writes(&app, cx);
     click(&mut visual, "button-reflow-split");
+    assert!(visual.debug_bounds("reflow-text-row-2").is_some());
+    assert!(visual.debug_bounds("reflow-focus-1").is_some());
+    visual.simulate_input("x");
+    visual.simulate_keystrokes("home right right");
+    click(&mut visual, "button-reflow-split");
+    assert!(visual.debug_bounds("reflow-text-row-3").is_some());
+    assert!(visual.debug_bounds("reflow-focus-2").is_some());
+    visual.simulate_input("y");
+
+    assert_eq!(
+        app.snapshot()["library"][0]["slides"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"]
+            .as_array()
+            .is_some_and(|slides| slides.len() == 4)
+    });
+    let split = app.snapshot();
+    assert_eq!(split["library"][0]["slides"][0]["content"], "Op");
+    assert_eq!(split["library"][0]["slides"][1]["content"], "xe");
     app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(700));
+        app.snapshot()["library"][0]["slides"][2]["content"] == "yning line"
+    });
+    let first = visual.debug_bounds("cue-thumbnail-0").unwrap();
+    let second = visual.debug_bounds("cue-thumbnail-1").unwrap();
+    assert!(first.bottom() <= second.top());
+    let zoom = visual.debug_bounds("reflow-zoom-slider").unwrap();
+    visual.simulate_click(
+        gpui::point(zoom.left() + gpui::px(1.), zoom.center().y),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    click(&mut visual, "cue-thumbnail-0");
+    let last = visual.debug_bounds("cue-thumbnail-3").unwrap().center();
+    visual.simulate_click(
+        last,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("reflow-selected-1").is_some());
+    assert!(visual.debug_bounds("reflow-selected-2").is_some());
+    for selector in ["cue-thumbnail-1", "cue-thumbnail-2"] {
+        let middle = visual.debug_bounds(selector).unwrap().center();
+        visual.simulate_click(
+            middle,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+    }
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("reflow-selected-1").is_none());
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    context(&mut visual, "cue-thumbnail-3");
+    assert!(visual.debug_bounds("menu-item-Hot Key…").is_some());
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("menu-item-Hot Key…").is_none());
+
+    context(&mut visual, "cue-thumbnail-3");
+    click(&mut visual, "menu-item-Group");
+    assert!(visual.debug_bounds("menu-item-No Group").is_none());
+    click(&mut visual, "menu-item-Hot Key…");
+    let shortcut_window = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.windows())
+            .into_iter()
+            .find_map(|handle| {
+                let mut window = gpui::VisualTestContext::from_window(handle, cx);
+                window
+                    .debug_bounds("slide-shortcut-window")
+                    .is_some()
+                    .then_some(window)
+            })
+            .expect("the slide shortcut opens in its own window")
+    };
+    let mut shortcut = shortcut_window(cx);
+    shortcut.simulate_keystrokes("a 1 z 7");
+    click(&mut shortcut, "button-cue-form-save");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][3]["shortcut"] == "Z"
+    });
+    assert!(app.snapshot()["library"][0]["slides"][0]["shortcut"].is_null());
+    assert!(visual.debug_bounds("reflow-text-row-3").is_some());
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Hot Key…");
+    let mut shortcut = shortcut_window(cx);
+    shortcut.simulate_keystrokes("shift-z");
+    click(&mut shortcut, "button-cue-form-save");
+    assert!(shortcut.debug_bounds("cue-shortcut-error").is_some());
+    assert!(app.snapshot()["library"][0]["slides"][0]["shortcut"].is_null());
+    click(&mut shortcut, "button-cue-shortcut-cancel");
+
+    let path = json!(app.workspace.0.join("workspace.json"));
+    let stored = app
+        .host
+        .invoke("readWorkspaceSnapshot", vec![path.clone()])
+        .unwrap();
+    let item = &stored["workspace"]["library"][0];
+    let stale_replace = app
+        .host
+        .invoke(
+            "mutatePresentationLibrary",
+            vec![
+                path,
+                json!({
+                    "type":"mutateItem","itemId":item["id"],"operation":{
+                        "type":"setSlideShortcut","slideId":item["slides"][0]["id"],"shortcut":"z",
+                        "replaceSlideId":item["slides"][1]["id"],
+                    }
+                }),
+                stored["revision"].clone(),
+            ],
+        )
+        .unwrap_err();
+    assert!(
+        stale_replace.contains("assignment changed"),
+        "{stale_replace}"
+    );
+    assert_eq!(app.snapshot()["library"][0]["slides"][3]["shortcut"], "Z");
+
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Hot Key…");
+    let mut shortcut = shortcut_window(cx);
+    shortcut.simulate_keystrokes("z enter");
+    assert!(shortcut.debug_bounds("cue-shortcut-error").is_some());
+    shortcut.simulate_keystrokes("q enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][0]["shortcut"] == "Q"
+    });
+
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Hot Key…");
+    let mut shortcut = shortcut_window(cx);
+    shortcut.simulate_keystrokes("z enter");
+    assert!(shortcut
+        .debug_bounds("button-cue-shortcut-replace")
+        .is_some());
+    shortcut.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
         let snapshot = app.snapshot();
         let slides = &snapshot["library"][0]["slides"];
-        slides[0]["content"] == "Op"
-            && slides[1]["content"] == "ening line"
-            && app.visual(cx).debug_bounds("reflow-text-row-2").is_some()
+        slides[0]["shortcut"] == "Z" && slides[3]["shortcut"].is_null()
+    });
+
+    context(&mut visual, "cue-thumbnail-3");
+    click(&mut visual, "menu-item-Transitions…");
+    assert!(visual.debug_bounds("transition-picker-panel").is_some());
+    click(&mut visual, "transition-effect-0");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let slides = &snapshot["library"][0]["slides"];
+        slides[3]["transition"].is_object() && slides[0]["transition"] == slides[3]["transition"]
+    });
+    assert!(app.snapshot()["library"][0]["slides"][1]["transition"].is_null());
+    click(&mut visual, "dialog-close");
+
+    context(&mut visual, "cue-thumbnail-3");
+    click(&mut visual, "menu-item-Go to Next Timer…");
+    click(&mut visual, "select-completion-mode-trigger");
+    click(&mut visual, "select-option-1");
+    click(&mut visual, "form-input-completion-seconds");
+    visual.simulate_input("4");
+    click(&mut visual, "button-slide-authoring-save");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let slides = &snapshot["library"][0]["slides"];
+        [0, 3].into_iter().all(|index| {
+            slides[index]["completionAction"] == "AFTER_TIME"
+                && slides[index]["completionTimeSeconds"] == 4.
+                && slides[index]["completionTargetType"] == "NEXT"
+        })
+    });
+    assert!(app.snapshot()["library"][0]["slides"][1]["completionTimeSeconds"].is_null());
+
+    context(&mut visual, "cue-thumbnail-3");
+    click(&mut visual, "menu-item-Duplicate");
+    app.wait(cx, |app, cx| {
+        let snapshot = app.snapshot();
+        let slides = snapshot["library"][0]["slides"].as_array().unwrap();
+        slides.len() == 6
+            && slides[4]["content"] == "Op"
+            && slides[5]["content"] == slides[3]["content"]
+            && app.visual(cx).debug_bounds("reflow-text-row-5").is_some()
     });
     show(&mut visual);
     app.wait(cx, |app, cx| {

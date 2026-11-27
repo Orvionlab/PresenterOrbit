@@ -136,7 +136,7 @@ pub(crate) fn shortcut(value: &Value) -> Result<String, String> {
         .as_str()
         .ok_or("Slide shortcut must be text.")?
         .trim()
-        .to_ascii_lowercase();
+        .to_ascii_uppercase();
     if !key.is_empty() && !(key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphabetic())) {
         return Err("Slide shortcut must be a single letter from A to Z.".into());
     }

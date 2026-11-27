@@ -208,6 +208,19 @@ impl Runtime {
         mutation: Value,
         change: impl Fn(&mut Content) + 'static,
     ) -> gpui::Task<()> {
+        let task = self.save_preview_checked(cx, kind, mutation, change);
+        cx.spawn(async move |_| {
+            task.await;
+        })
+    }
+
+    pub fn save_preview_checked(
+        &self,
+        cx: &mut App,
+        kind: Kind,
+        mutation: Value,
+        change: impl Fn(&mut Content) + 'static,
+    ) -> gpui::Task<bool> {
         let (id, load) = self.content.update(cx, |content, cx| {
             let id = content.preview_content(
                 Rc::new(change),
@@ -221,7 +234,7 @@ impl Runtime {
         self.queue_preview_write(cx, request, load)
     }
 
-    fn queue_preview_write(&self, cx: &mut App, request: Persist, load: u64) -> gpui::Task<()> {
+    fn queue_preview_write(&self, cx: &mut App, request: Persist, load: u64) -> gpui::Task<bool> {
         let (finished, next) = futures::channel::oneshot::channel();
         let previous = self.preview_writes.replace(Some(next));
         let runtime = self.clone();
@@ -229,10 +242,10 @@ impl Runtime {
             if let Some(previous) = previous {
                 let _ = previous.await;
             }
-            if cx.update(|cx| runtime.content.read(cx).load_generation) == load {
-                runtime.persist(cx, request).await;
-            }
+            let saved = cx.update(|cx| runtime.content.read(cx).load_generation) == load
+                && runtime.persist(cx, request).await.is_some();
             let _ = finished.send(());
+            saved
         })
     }
 
