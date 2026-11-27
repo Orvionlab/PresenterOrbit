@@ -260,7 +260,7 @@ impl SlideCanvas {
                     }
                     self.editor.edit_nonce += 1;
                     self.set_slide(Arc::new(slide));
-                    self.request_raster(false, cx);
+                    self.request_raster(cx);
                 }
                 if let Some(rich) = &mut self.rich {
                     if notes {
@@ -293,7 +293,7 @@ impl SlideCanvas {
                     self.rich = None;
                     self.selected = None;
                     self.editor.reset();
-                    self.request_raster(false, cx);
+                    self.request_raster(cx);
                 } else if let Some(slide) = self.undo.last() {
                     self.save((**slide).clone(), History::Undo, cx);
                 }

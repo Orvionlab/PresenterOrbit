@@ -249,6 +249,12 @@ impl ShowcaseView {
                 )
                 .child(IconButton::new(id("icon"), "search", "Search").disabled(disabled))
                 .child(
+                    IconButton::new(id("icon-dropdown"), "shapes", "Shapes")
+                        .toolbar()
+                        .dropdown()
+                        .disabled(disabled),
+                )
+                .child(
                     IconButton::new(id("icon-secondary"), "x", "Close")
                         .variant(ButtonVariant::Secondary)
                         .disabled(disabled),

@@ -2171,7 +2171,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             "textStyle":{"fontSize":30,"linkedTextEnabled":true,"linkedTextSource":"Current Slide"}}]
     });
     let mut painted_pixels = |stage: &Value| {
-        let (frames, _) = compositor
+        let (frames, _, _) = compositor
             .render_canvas(
                 stage,
                 None,

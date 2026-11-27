@@ -2379,6 +2379,18 @@
   "@theme.fillType.web": {
     "description": "User-facing web text in the theme interface."
   },
+  "theme.videoInput.none": "No video input",
+  "@theme.videoInput.none": {
+    "description": "Video fill choice with no attached source."
+  },
+  "theme.fillType.backgroundBlur": "Background Blur",
+  "@theme.fillType.backgroundBlur": {
+    "description": "Background effect fill option that blurs the layers below."
+  },
+  "theme.fillType.backgroundInvert": "Background Invert",
+  "@theme.fillType.backgroundInvert": {
+    "description": "Background effect fill option that inverts the layers below."
+  },
   "theme.fillType.videoInput": "Video Input",
   "@theme.fillType.videoInput": {
     "description": "User-facing video input text in the theme interface."
@@ -3091,6 +3103,26 @@
   "theme.tool.shapes": "Shapes",
   "@theme.tool.shapes": {
     "description": "User-facing shapes text in the theme interface."
+  },
+  "theme.mediaPicker.title": "Choose media file",
+  "@theme.mediaPicker.title": {
+    "description": "Title of the native file picker for canvas media."
+  },
+  "theme.mediaPicker.supported": "All supported media",
+  "@theme.mediaPicker.supported": {
+    "description": "File picker filter for supported images and videos."
+  },
+  "theme.mediaPicker.images": "Images",
+  "@theme.mediaPicker.images": {
+    "description": "File picker filter for images."
+  },
+  "theme.mediaPicker.busy": "The editor is saving. Choose the media file again when saving finishes.",
+  "@theme.mediaPicker.busy": {
+    "description": "Status when a chosen file cannot be added during a canvas save."
+  },
+  "theme.tool.penHint": "Click the first point to close the path. Press Escape to end editing.",
+  "@theme.tool.penHint": {
+    "description": "Instructions shown below the canvas toolbar while drawing a path."
   },
   "theme.tool.pen": "Pen",
   "@theme.tool.pen": {

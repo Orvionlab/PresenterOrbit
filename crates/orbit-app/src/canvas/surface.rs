@@ -17,6 +17,40 @@ fn on_ruler(p: Point) -> bool {
     p.y < RULER_TOP || p.x < RULER_LEFT
 }
 
+/// Both canvas and miniature use slide-relative geometry and the same cached images.
+pub(super) fn slide_planes(view: &SlideCanvas, selector: &'static str) -> impl IntoElement {
+    let layers = div().relative().size_full().overflow_hidden();
+    if !view.planes {
+        return layers.child(view.frames[0].clone());
+    }
+    let slide = view.view.slide;
+    let transform = view.plane_transform();
+    layers.children((1..4).map(|index| {
+        let (position, scale) = if let Some((original, current)) = transform.filter(|_| index == 2)
+        {
+            let scale = Point::new(
+                current.width / original.width,
+                current.height / original.height,
+            );
+            let position = Point::new(
+                (current.x - original.x * scale.x) / slide.x,
+                (current.y - original.y * scale.y) / slide.y,
+            );
+            (position, scale)
+        } else {
+            (Point::default(), Point::new(1., 1.))
+        };
+        div()
+            .absolute()
+            .debug_selector(move || format!("{selector}-{index}"))
+            .left(gpui::relative(position.x))
+            .top(gpui::relative(position.y))
+            .w(gpui::relative(scale.x))
+            .h(gpui::relative(scale.y))
+            .child(view.frames[index].clone())
+    }))
+}
+
 /// One hit-test surface; content remains FrameView bitmaps, never per-object UI renderers.
 pub struct Surface {
     owner: Entity<SlideCanvas>,
@@ -83,39 +117,7 @@ impl Element for Surface {
                 };
                 content.child(crate::media::transparency_background(id, cx))
             });
-        if view.planes {
-            content = content.child(div().absolute().size_full().child(view.frames[0].clone()));
-        }
-        {
-            for i in 1..4 {
-                let mut position = Point::default();
-                let mut scale = Point::new(1., 1.);
-                if i == 2 {
-                    if let Some((original, current)) = view.plane_transform() {
-                        scale = Point::new(
-                            current.width / original.width,
-                            current.height / original.height,
-                        );
-                        position = Point::new(
-                            (current.x - original.x * scale.x) * zoom,
-                            (current.y - original.y * scale.y) * zoom,
-                        );
-                    }
-                }
-                content = content.child(
-                    div()
-                        .absolute()
-                        .left(px(position.x))
-                        .top(px(position.y))
-                        .w(px(slide.x * zoom * scale.x))
-                        .h(px(slide.y * zoom * scale.y))
-                        .child(view.frames[i].clone()),
-                );
-            }
-        }
-        if !view.planes {
-            content = content.child(div().absolute().size_full().child(view.frames[0].clone()));
-        }
+        content = content.child(slide_planes(view, "canvas-plane"));
         content = content.children(super::guides::overlay(view, cx));
         let mut root = div()
             .relative()
@@ -128,11 +130,7 @@ impl Element for Surface {
                 .as_array()
                 .is_some_and(|layers| *index < layers.len() && layers[*index]["hidden"] != true)
         }) {
-            let bounds = view
-                .gesture
-                .current()
-                .or_else(|| view.plane_transform().map(|(_, current)| current))
-                .unwrap_or_else(|| geometry::layer_bounds(&view.slide["layers"][index], slide));
+            let bounds = view.shown_bounds(index);
             let position = view.view.to_view(Point::new(bounds.x, bounds.y));
             root = root.child(
                 div()
@@ -160,18 +158,22 @@ impl Element for Surface {
             }
         }
         let mut paths = Vec::new();
-        if !view.editor.pen.is_empty() {
-            let mut points = view.editor.pen.clone();
-            if let Some(preview) = view.editor.pen_preview {
-                points.push(preview);
-            }
+        if view.editor.pen.len() > 1 {
             paths.push(
-                points
-                    .into_iter()
-                    .map(|point| view.view.to_view(point))
-                    .collect::<Vec<_>>(),
+                view.editor
+                    .pen
+                    .iter()
+                    .map(|point| view.view.to_view(*point))
+                    .collect(),
             );
         }
+        let preview = view
+            .editor
+            .pen
+            .last()
+            .copied()
+            .zip(view.editor.pen_preview)
+            .map(|(start, end)| (view.view.to_view(start), view.view.to_view(end)));
         if view.editor.tab == "object" {
             if let Some(index) = view
                 .selected
@@ -247,6 +249,29 @@ impl Element for Surface {
                         }
                         if let Ok(path) = builder.build() {
                             window.paint_path(path, color);
+                        }
+                    }
+                    if let Some((start, end)) = preview {
+                        let delta = end.minus(start);
+                        let length = delta.x.hypot(delta.y);
+                        let at = |distance: f32| {
+                            let t = distance / length;
+                            gpui::point(
+                                bounds.origin.x + px(start.x + delta.x * t),
+                                bounds.origin.y + px(start.y + delta.y * t),
+                            )
+                        };
+                        let mut builder = gpui::PathBuilder::stroke(px(1.));
+                        let mut distance = 0.;
+                        while distance < length {
+                            builder.move_to(at(distance));
+                            builder.line_to(at((distance + 3.).min(length)));
+                            distance += 6.;
+                        }
+                        if length > 0. {
+                            if let Ok(path) = builder.build() {
+                                window.paint_path(path, color);
+                            }
                         }
                     }
                 },

@@ -28,6 +28,7 @@ pub(super) enum Lane {
 struct Drag {
     lane: Lane,
     source: usize,
+    theme_slide: Option<String>,
     gap: usize,
     dragging: bool,
     start: Point<Pixels>,
@@ -257,8 +258,7 @@ impl SlideCanvas {
         }
     }
 
-    /// A still of one slide as last saved. It is rebuilt when the workspace content changes; an unchanged slide
-    /// keeps its bitmap through the content hash in the key.
+    /// A still for an inactive slide. An unchanged slide keeps its bitmap through the content hash in the key.
     fn thumb(
         &mut self,
         owner: &str,
@@ -332,12 +332,19 @@ impl SlideCanvas {
         Some((preview, aspect))
     }
 
-    fn press_row(&mut self, lane: Lane, source: usize, event: &MouseDownEvent) {
+    fn press_row(
+        &mut self,
+        lane: Lane,
+        source: usize,
+        theme_slide: Option<String>,
+        event: &MouseDownEvent,
+    ) {
         let rows = &mut self.editor.rows;
         rows.suppress_click = false;
         rows.drag = Some(Drag {
             lane,
             source,
+            theme_slide,
             gap: source,
             dragging: false,
             start: event.position,
@@ -394,7 +401,7 @@ impl SlideCanvas {
         }
     }
 
-    fn rows_released(&mut self, cx: &mut Context<Self>) {
+    fn rows_released(&mut self, event: &gpui::MouseUpEvent, cx: &mut Context<Self>) {
         let Some(drag) = self.editor.rows.drag.take() else {
             return;
         };
@@ -402,11 +409,25 @@ impl SlideCanvas {
             return;
         }
         self.editor.rows.suppress_click = true;
-        let target = drop_index(drag.source, drag.gap);
-        if target != drag.source && !self.saving {
+        let (source, gap) = if let Some(id) = drag.theme_slide {
+            let source = self
+                .layout_choices(cx)
+                .iter()
+                .position(|slide| slide.value == id);
+            let gap = self.gap_from(drag.lane, event.position);
+            let Some((source, gap)) = source.zip(gap) else {
+                cx.notify();
+                return;
+            };
+            (source, gap)
+        } else {
+            (drag.source, drag.gap)
+        };
+        let target = drop_index(source, gap);
+        if target != source && !self.saving {
             match drag.lane {
-                Lane::Slides => self.move_slide(drag.source, target, cx),
-                Lane::Objects => self.move_object(drag.source, target, cx),
+                Lane::Slides => self.move_slide(source, target, cx),
+                Lane::Objects => self.move_object(source, target, cx),
             }
         }
         cx.notify();
@@ -443,11 +464,11 @@ impl SlideCanvas {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| view.rows_released(cx)),
+                cx.listener(|view, event, _, cx| view.rows_released(event, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| view.rows_released(cx)),
+                cx.listener(|view, event, _, cx| view.rows_released(event, cx)),
             )
     }
 
@@ -679,14 +700,24 @@ impl SlideCanvas {
         };
         let selected = owner == self.theme_id && id == self.slide_id;
         let disabled = self.slide_disabled(&id, cx);
-        let (preview, aspect) = match self.thumb(owner, &id, cx) {
-            Some((preview, aspect)) => (Some(preview), aspect),
-            None => (None, 16. / 9.),
+        let (preview, aspect, matte) = if selected && self.raster_ready {
+            let size = self.view.slide;
+            (
+                Some(super::surface::slide_planes(self, "active-thumb-plane").into_any_element()),
+                size.x / size.y,
+                orbit_host::native_compositor::opaque_canvas_matte(&self.slide, self.render_kind()),
+            )
+        } else {
+            match self.thumb(owner, &id, cx) {
+                Some((preview, aspect)) => (Some(preview.into_any_element()), aspect, None),
+                None => (None, 16. / 9., None),
+            }
         };
         let (before, after) = self.row_marker(Lane::Slides, index, count);
         let dragging = self.row_drag_state(Lane::Slides, index);
         let weak = cx.weak_entity();
         let click_id = id.clone();
+        let theme_slide = (self.kind == DocumentKind::Theme).then_some(id.clone());
         let click_owner = owner.to_string();
         let menu_id = if mask { owner.to_string() } else { id.clone() };
         div()
@@ -695,6 +726,10 @@ impl SlideCanvas {
             } else {
                 format!("authoring-slide-{id}")
             }))
+            .when(self.kind == DocumentKind::Theme, |tile| {
+                let selector = format!("authoring-slide-{id}");
+                tile.debug_selector(move || selector.clone())
+            })
             .relative()
             .flex()
             .flex_col()
@@ -740,7 +775,10 @@ impl SlideCanvas {
                     .border_1()
                     .border_color(theme.colors.border_soft)
                     .bg(theme.colors.preview_matte_bg)
-                    .when(transparent, |el| {
+                    .when_some(matte, |el, color| {
+                        el.bg(orbit_ui::color::opaque_rgb24(color))
+                    })
+                    .when(transparent && matte.is_none(), |el| {
                         el.child(crate::media::transparency_background(
                             &format!("{id_prefix}-{owner}"),
                             cx,
@@ -763,7 +801,7 @@ impl SlideCanvas {
                     MouseButton::Left,
                     cx.listener(move |view, event: &MouseDownEvent, _, _| {
                         if !view.saving && view.editor.rows.mask_order.is_none() {
-                            view.press_row(Lane::Slides, index, event)
+                            view.press_row(Lane::Slides, index, theme_slide.clone(), event)
                         }
                     }),
                 )
@@ -783,7 +821,7 @@ impl SlideCanvas {
             .when(draggable, |el| {
                 el.on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|view, _, _, cx| view.rows_released(cx)),
+                    cx.listener(|view, event, _, cx| view.rows_released(event, cx)),
                 )
             })
             .on_click(move |_, window, cx| {
@@ -930,13 +968,13 @@ impl SlideCanvas {
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, _, _| {
                     if !view.saving {
-                        view.press_row(Lane::Objects, position, event)
+                        view.press_row(Lane::Objects, position, None, event)
                     }
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|view, _, _, cx| view.rows_released(cx)),
+                cx.listener(|view, event, _, cx| view.rows_released(event, cx)),
             )
             .on_mouse_down(
                 MouseButton::Right,
@@ -945,6 +983,7 @@ impl SlideCanvas {
                         return;
                     }
                     view.selected = Some(index);
+                    view.request_raster(cx);
                     view.editor.rows.menu = Some((event.position, index));
                     cx.notify();
                     cx.stop_propagation();
@@ -957,6 +996,7 @@ impl SlideCanvas {
                     }
                     if !view.saving && view.slide["layers"].get(index).is_some() {
                         view.selected = Some(index);
+                        view.request_raster(cx);
                         cx.notify();
                     }
                 })

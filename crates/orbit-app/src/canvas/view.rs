@@ -31,17 +31,22 @@ pub struct SlideCanvas {
     pub(super) selected: Option<usize>,
     pub(super) frames: Vec<Entity<FrameView>>,
     pub(super) planes: bool,
-    pub(super) plane_bounds: Option<Bounds>,
-    pub(super) held: Option<Bounds>,
-    pub(super) dependent: bool,
-    pub(super) worker: Worker,
-    pub(super) request: u64,
+    raster_layer: Option<(usize, String)>,
+    raster_bounds: Option<Bounds>,
+    dependent: bool,
+    raster_dynamic: bool,
+    pub(super) raster_ready: bool,
+    raster_inflight: bool,
+    raster_pending: bool,
+    worker: Worker,
+    request: u64,
     pub(super) memory: HashMap<String, CanvasView>,
     pub(super) focus: FocusHandle,
     pub(super) origin: Point,
     pub(super) canvas_pointer: Option<gpui::Point<gpui::Pixels>>,
     pub(super) space: bool,
     pub(super) saving: bool,
+    pub(super) navigation_id: u64,
     pub(super) pending_saves: usize,
     documents: super::saves::Documents,
     pub(super) save_id: u64,
@@ -79,25 +84,39 @@ impl SlideCanvas {
             cx.observe(&runtime.ui, |_, _, cx| cx.notify()),
             cx.observe(&runtime.text_files, |view, _, cx| {
                 if view.active {
-                    view.request_raster(false, cx);
+                    view.request_raster(cx);
                     cx.notify();
                 }
             }),
         ];
-        cx.spawn(async move |view, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            if view
-                .update(cx, |view, cx| {
-                    if view.has_clock() && matches!(view.gesture, Gesture::Idle) && !view.saving {
-                        view.request_raster(false, cx);
-                    }
-                })
-                .is_err()
-            {
-                break;
-            }
-        })
-        .detach();
+        for (interval, live_media) in [
+            (Duration::from_secs(1), false),
+            (Duration::from_millis(125), true),
+        ] {
+            cx.spawn(async move |view, cx| loop {
+                cx.background_executor().timer(interval).await;
+                if view
+                    .update(cx, |view, cx| {
+                        if view.active
+                            && !view.raster_inflight
+                            && !view.saving
+                            && matches!(view.gesture, Gesture::Idle)
+                            && if live_media {
+                                view.raster_dynamic
+                            } else {
+                                view.has_clock()
+                            }
+                        {
+                            view.request_raster(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            })
+            .detach();
+        }
         Self {
             sidebar_width: 164.,
             inspector_width: 360.,
@@ -112,9 +131,13 @@ impl SlideCanvas {
             selected: None,
             frames,
             planes: false,
-            plane_bounds: None,
-            held: None,
+            raster_layer: None,
+            raster_bounds: None,
             dependent: false,
+            raster_dynamic: false,
+            raster_ready: false,
+            raster_inflight: false,
+            raster_pending: false,
             worker: Worker::new(),
             request: 0,
             memory: HashMap::new(),
@@ -123,6 +146,7 @@ impl SlideCanvas {
             canvas_pointer: None,
             space: false,
             saving: false,
+            navigation_id: 0,
             pending_saves: 0,
             documents: Default::default(),
             save_id: 0,
@@ -172,6 +196,7 @@ impl SlideCanvas {
         cx: &mut Context<Self>,
     ) {
         self.active = true;
+        self.navigation_id += 1;
         self.flush_rich(cx);
         if self.saving
             || self.editor.document_preview.is_some()
@@ -246,10 +271,8 @@ impl SlideCanvas {
                 self.undo.clear();
                 self.redo.clear();
                 self.status.clear();
-                self.held = None;
-                self.planes = false;
                 self.invalidate(cx);
-                self.request_raster(false, cx);
+                self.request_raster(cx);
             }
             Err(error) => {
                 self.kind = kind;
@@ -262,7 +285,6 @@ impl SlideCanvas {
                 self.editor.reset();
                 self.selected = None;
                 self.gesture = Gesture::Idle;
-                self.held = None;
                 self.undo.clear();
                 self.redo.clear();
                 self.invalidate(cx);
@@ -396,6 +418,7 @@ impl SlideCanvas {
         }
         self.editor.close_after_save = false;
         self.active = false;
+        self.navigation_id += 1;
         self.canvas_pointer = None;
         self.tools.close_controls();
         self.runtime
@@ -404,6 +427,8 @@ impl SlideCanvas {
         self.cancel(window, cx);
         self.space = false;
         self.request += 1;
+        self.raster_ready = false;
+        self.raster_dynamic = false;
         for frame in &self.frames {
             frame.update(cx, |frame, cx| frame.release_after_present(window, cx));
         }
@@ -452,10 +477,9 @@ impl SlideCanvas {
                 self.rich = None;
                 self.selected = None;
                 self.gesture = Gesture::Idle;
-                self.held = None;
                 self.undo.clear();
                 self.redo.clear();
-                self.request_raster(false, cx);
+                self.request_raster(cx);
                 cx.notify();
             }
             Err(error) => {
@@ -487,6 +511,13 @@ impl SlideCanvas {
         self.slide = slide;
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.raster_ready = false;
+        self.raster_dynamic = false;
+        self.planes = false;
+        self.raster_layer = None;
+        self.raster_bounds = None;
+        self.dependent = false;
         for frame in &self.frames {
             frame.update(cx, |frame, cx| frame.clear(cx));
         }
@@ -514,9 +545,8 @@ impl SlideCanvas {
             }
             if !matches!(self.gesture, Gesture::Idle) {
                 self.gesture = Gesture::Idle;
-                self.held = None;
             }
-            self.request_raster(false, cx);
+            self.request_raster(cx);
             cx.notify();
         }
     }
@@ -529,7 +559,7 @@ impl SlideCanvas {
         }
     }
 
-    pub(super) fn request_raster(&mut self, split: bool, cx: &mut Context<Self>) {
+    pub(super) fn request_raster(&mut self, cx: &mut Context<Self>) {
         if !self.active
             || self.document.is_none()
             || self.view.viewport.x <= 0.
@@ -537,6 +567,11 @@ impl SlideCanvas {
         {
             return;
         }
+        if self.raster_inflight {
+            self.raster_pending = true;
+            return;
+        }
+        self.raster_inflight = true;
         let size = geometry::slide_size(&self.slide);
         if self.view.slide != size {
             self.view.slide = size;
@@ -547,75 +582,89 @@ impl SlideCanvas {
             }
         }
         let (width, height) = self.view.raster();
-        self.request += 1;
         let request = self.request;
         let mut slide = (*self.slide).clone();
         self.runtime
             .text_files
             .update(cx, |files, _| files.preview = self.slide.clone());
         crate::state::text_files::overlay(&mut slide, &self.runtime.text_files.read(cx).entries);
-        let current = self.gesture.current().or(self.held);
-        if let (Some(index), Some(bounds)) = (self.selected, current) {
-            let layer = &slide["layers"][index];
-            if bounds != geometry::layer_bounds(layer, self.view.slide) {
-                let next = geometry::patch_bounds(layer, self.view.slide, bounds);
-                slide["layers"][index] = next;
+        let active = self.selected.filter(|index| {
+            slide["layers"]
+                .get(*index)
+                .is_some_and(|layer| layer["hidden"] != true)
+        });
+        let raster_layer = active.and_then(|index| {
+            slide["layers"][index]["id"]
+                .as_str()
+                .map(|id| (index, id.to_string()))
+        });
+        let mut base =
+            active.map(|index| geometry::layer_bounds(&slide["layers"][index], self.view.slide));
+        if self.dependent && self.raster_layer_index() == active {
+            if let (Some(index), Some(bounds)) = (active, self.gesture.current()) {
+                let layer = &slide["layers"][index];
+                slide["layers"][index] = geometry::patch_bounds(layer, self.view.slide, bounds);
+                base = Some(bounds);
             }
         }
-        let active = split.then_some(self.selected).flatten();
-        let base = current.or_else(|| {
-            self.selected
-                .map(|index| geometry::layer_bounds(&self.slide["layers"][index], self.view.slide))
-        });
+        let frame_size = FrameSize { width, height };
         let answer = self.worker.render(
             Arc::new(slide),
             self.runtime.output.read(cx).snapshot.clone(),
-            FrameSize { width, height },
+            frame_size,
             active,
             self.render_kind(),
         );
         cx.spawn(async move |view, cx| {
-            let Ok(result) = answer.await else {
-                return;
-            };
+            let result = answer
+                .await
+                .unwrap_or_else(|_| Err("The canvas raster worker stopped.".into()));
             view.update(cx, |view, cx| {
-                if request != view.request {
-                    return;
-                }
-                match result {
-                    Ok(raster) => {
-                        view.dependent = raster.dependent;
-                        view.planes = raster.images.len() == 3;
-                        view.plane_bounds = base;
-                        let offset = if view.planes { 1 } else { 0 };
-                        for (index, image) in raster.images.into_iter().enumerate() {
-                            view.frames[index + offset].update(cx, |frame, cx| {
-                                frame.set_source(Some(FrameSize { width, height }), cx);
-                                frame.set_image(image, cx);
-                            });
-                        }
-                        if !view.planes {
-                            for frame in &view.frames[1..] {
-                                frame.update(cx, |frame, cx| frame.clear(cx));
+                view.raster_inflight = false;
+                let mut again = std::mem::take(&mut view.raster_pending);
+                if request == view.request {
+                    match result {
+                        Ok(raster) => {
+                            view.raster_ready = true;
+                            view.raster_dynamic = raster.dynamic;
+                            view.dependent = raster.dependent;
+                            let was_split = view.planes;
+                            view.planes = raster.images.len() == 3;
+                            view.raster_layer = raster_layer;
+                            view.raster_bounds = base;
+                            let offset = if view.planes { 1 } else { 0 };
+                            for (index, image) in raster.images.into_iter().enumerate() {
+                                view.frames[index + offset].update(cx, |frame, cx| {
+                                    frame.set_source(Some(frame_size), cx);
+                                    frame.set_image(image, cx);
+                                });
                             }
+                            if view.planes != was_split {
+                                let unused = if view.planes {
+                                    &view.frames[..1]
+                                } else {
+                                    &view.frames[1..]
+                                };
+                                for frame in unused {
+                                    frame.update(cx, |frame, cx| frame.clear(cx));
+                                }
+                            }
+                            again |= view.dependent
+                                && active == view.selected
+                                && view
+                                    .gesture
+                                    .current()
+                                    .is_some_and(|bounds| Some(bounds) != base);
+                            cx.notify();
                         }
-                        if !view.planes && matches!(view.gesture, Gesture::Idle) {
-                            view.held = None;
+                        Err(error) => {
+                            view.status = error;
+                            cx.notify();
                         }
-                        if view.dependent
-                            && view
-                                .gesture
-                                .current()
-                                .is_some_and(|bounds| Some(bounds) != base)
-                        {
-                            view.request_raster(true, cx);
-                        }
-                        cx.notify();
                     }
-                    Err(error) => {
-                        view.status = error;
-                        cx.notify();
-                    }
+                }
+                if again {
+                    view.request_raster(cx);
                 }
             })
             .ok();
@@ -651,6 +700,7 @@ impl SlideCanvas {
         if button == MouseButton::Right {
             if let Some(index) = geometry::hit_layer(&self.slide, self.view, p) {
                 self.selected = Some(index);
+                self.request_raster(cx);
                 self.editor.rows.open_menu(
                     gpui::point(gpui::px(p.x + self.origin.x), gpui::px(p.y + self.origin.y)),
                     index,
@@ -678,8 +728,6 @@ impl SlideCanvas {
             geometry::hit_layer(&self.slide, self.view, p)
         };
         self.selected = index;
-        self.held = None;
-        self.planes = false;
         if let Some(index) = index {
             let layer = &self.slide["layers"][index];
             let bounds = geometry::layer_bounds(layer, self.view.slide);
@@ -699,11 +747,12 @@ impl SlideCanvas {
             } else {
                 Gesture::PendingMove { start: p, bounds }
             };
-            self.request_raster(true, cx);
+            if !self.raster_ready || self.raster_layer_index() != self.selected {
+                self.request_raster(cx);
+            }
         } else {
             self.gesture = Gesture::Idle;
-            self.planes = false;
-            self.request_raster(false, cx);
+            self.request_raster(cx);
         }
         cx.notify();
         index.is_some()
@@ -712,13 +761,16 @@ impl SlideCanvas {
         if self.node_motion(p, cx) {
             return;
         }
-        self.editor.pen_preview = Some(self.view.to_slide(p));
+        if self.editor.pen_tool {
+            self.editor.pen_preview = Some(self.view.to_slide(p));
+        }
         let before = self.gesture.current();
         self.gesture.update(p, &mut self.view);
         if self.gesture.current() != before
-            && (self.dependent || matches!(self.gesture, Gesture::Resizing { .. }))
+            && self.dependent
+            && self.raster_layer_index() == self.selected
         {
-            self.request_raster(true, cx);
+            self.request_raster(cx);
         }
         cx.notify();
     }
@@ -734,14 +786,12 @@ impl SlideCanvas {
         self.gesture.update(p, &mut self.view);
         let change = self.gesture.finish();
         if let (Some((bounds, _)), Some(index)) = (change, self.selected) {
-            self.held = Some(bounds);
             let mut slide = (*self.slide).clone();
             slide["layers"][index] =
                 geometry::patch_bounds(&slide["layers"][index], self.view.slide, bounds);
             self.save(slide, History::Edit, cx);
         } else {
-            self.held = None;
-            self.request_raster(false, cx);
+            self.request_raster(cx);
             if self.editor.base.is_some() {
                 self.draft((*self.slide).clone(), cx);
             }
@@ -789,7 +839,7 @@ impl SlideCanvas {
             self.selected = None;
         }
         self.set_slide(Arc::new(slide.clone()));
-        self.request_raster(false, cx);
+        self.request_raster(cx);
         let task = document.commit(slide, cx);
         cx.spawn(async move |view, cx| {
             let result = task.await;
@@ -808,7 +858,7 @@ impl SlideCanvas {
                             view.set_slide(document.slide());
                         }
                         view.status.clear();
-                        view.request_raster(false, cx);
+                        view.request_raster(cx);
                     }
                     Ok(_) => {}
                     Err(error) => {
@@ -854,19 +904,18 @@ impl SlideCanvas {
         self.gesture = Gesture::Idle;
         self.editor.pen.clear();
         self.editor.pen_tool = false;
-        self.held = None;
         if !self.saving {
             if self.editor.base.is_some() {
                 self.draft((*self.slide).clone(), cx);
             } else {
-                self.request_raster(false, cx);
+                self.request_raster(cx);
             }
         }
         cx.notify();
     }
     pub(super) fn zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.view.set_zoom(zoom);
-        self.request_raster(false, cx);
+        self.request_raster(cx);
         cx.notify();
     }
     pub(super) fn wheel(&mut self, d: Point, zoom: bool, cx: &mut Context<Self>) {
@@ -931,7 +980,7 @@ impl SlideCanvas {
                     self.editor.reset();
                     self.rich = None;
                     self.selected = None;
-                    self.request_raster(false, cx);
+                    self.request_raster(cx);
                 } else if let Some(slide) = self.undo.last() {
                     self.save((**slide).clone(), History::Undo, cx);
                 }
@@ -1065,8 +1114,32 @@ impl SlideCanvas {
             self.draft(slide, cx);
         }
     }
+    pub(super) fn shown_bounds(&self, index: usize) -> Bounds {
+        let bounds = geometry::layer_bounds(&self.slide["layers"][index], self.view.slide);
+        if self.raster_layer_index() == Some(index) && self.raster_ready {
+            if self.planes {
+                self.gesture.current().unwrap_or(bounds)
+            } else {
+                self.raster_bounds.unwrap_or(bounds)
+            }
+        } else {
+            bounds
+        }
+    }
+    fn raster_layer_index(&self) -> Option<usize> {
+        let (index, id) = self.raster_layer.as_ref()?;
+        (self.slide["layers"][*index]["id"] == *id).then_some(*index)
+    }
     pub(super) fn plane_transform(&self) -> Option<(Bounds, Bounds)> {
-        Some((self.plane_bounds?, self.gesture.current().or(self.held)?))
+        let index = self.raster_layer_index()?;
+        let base = self.raster_bounds?;
+        let layer = self.slide["layers"].get(index)?;
+        let current = self
+            .gesture
+            .current()
+            .filter(|_| self.selected == Some(index))
+            .unwrap_or_else(|| geometry::layer_bounds(layer, self.view.slide));
+        Some((base, current))
     }
 }
 pub(super) enum History {
@@ -1114,7 +1187,6 @@ impl Render for SlideCanvas {
             .map(|layer| {
                 self.gesture
                     .current()
-                    .or(self.held)
                     .unwrap_or_else(|| geometry::layer_bounds(layer, self.view.slide))
             });
         let pointer = self

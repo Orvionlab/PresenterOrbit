@@ -19,6 +19,7 @@ use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+mod fill;
 mod object;
 mod visibility;
 
@@ -67,6 +68,7 @@ pub struct Editor {
     pub(super) note_paragraph: usize,
     pub(super) note_open: bool,
     pub(super) shape_menu: bool,
+    fill_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     pub(super) guides_hidden: bool,
     pub(super) text_closed: bool,
     pub(super) notes_closed: bool,
@@ -82,6 +84,7 @@ pub struct Editor {
     pub(super) after_slide_action: Option<String>,
     pub(super) pending_operation: Option<super::documents_ui::DocumentOperation>,
     media_target: String,
+    picking_media_file: bool,
     media_probe: String,
     media_info: Value,
     previews: HashMap<String, Entity<crate::output::preview::Preview>>,
@@ -94,6 +97,7 @@ impl Editor {
         self.textareas.clear();
         self.subscriptions.clear();
         self.scope.clear();
+        self.fill_menu = None;
         self.base = None;
         self.edit_nonce += 1;
         self.pen.clear();
@@ -143,7 +147,7 @@ impl SlideCanvas {
         self.editor.edit_nonce += 1;
         let nonce = self.editor.edit_nonce;
         let self_kind = self.kind;
-        self.request_raster(false, cx);
+        self.request_raster(cx);
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor()
@@ -305,21 +309,7 @@ impl SlideCanvas {
                 let mut slide = (*self.slide).clone();
                 if spec.target == Target::Layer {
                     if let Some(index) = self.selected {
-                        if spec.key == "ndiSource" {
-                            let source: Value = serde_json::from_str(
-                                value.as_str().ok_or("Choose an NDI source.")?,
-                            )
-                            .map_err(|_| "Invalid NDI source.")?;
-                            if ["name", "urlAddress"].iter().any(|key| {
-                                source[*key]
-                                    .as_str()
-                                    .is_none_or(|s| s.trim().is_empty() || s.contains('\0'))
-                            }) {
-                                return Err("An NDI source name and address are required.".into());
-                            }
-                            slide["layers"][index]["ndiSource"] = source;
-                            slide["layers"][index]["fillType"] = json!("ndi");
-                        } else if spec.key == "text"
+                        if spec.key == "text"
                             && self.kind == super::content_document::DocumentKind::Slide
                             && slide["layers"][index]["id"] == slide["primaryTextLayerId"]
                         {
@@ -1283,104 +1273,102 @@ impl SlideCanvas {
         }
         if section == "media"
             && self.editor.tab == "shape"
-            && self.slide["layers"][index]["fillType"] == "video-input"
+            && matches!(
+                self.slide["layers"][index]["fillType"].as_str(),
+                Some("video-input" | "ndi")
+            )
         {
-            let options = self.runtime.content.read(cx).workspace["videoInputs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|input| {
-                    Some((
-                        input["id"].as_str()?.to_string(),
-                        input["title"].as_str()?.to_string(),
-                    ))
-                })
-                .collect();
-            let current = self.slide["layers"][index]["videoInputId"].clone();
-            body = body.child(
-                self.inspector_field(
-                    Spec::new(
-                        "videoInputId",
-                        Target::Layer,
-                        Kind::Choice(options),
-                        if current.is_string() {
-                            current
-                        } else {
-                            json!("")
-                        },
-                    )
-                    .named("theme.fillType.videoInput"),
-                    window,
-                    cx,
-                ),
-            );
-        }
-        if section == "media"
-            && self.editor.tab == "shape"
-            && self.slide["layers"][index]["fillType"] == "ndi"
-        {
-            if !self.editor.ndi_error.is_empty() {
-                body = body.child(
-                    div()
-                        .text_color(theme.colors.warning)
-                        .child(self.editor.ndi_error.clone()),
-                );
-            }
-            let source = self.slide["layers"][index]["ndiSource"].clone();
-            let mut options = self
-                .editor
-                .ndi
-                .as_array()
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>();
-            if source.is_object() && !options.contains(&source) {
-                options.insert(0, source.clone());
-            }
-            let options = options
-                .into_iter()
-                .filter_map(|source| {
-                    Some((
-                        serde_json::to_string(&source).ok()?,
-                        source["name"].as_str()?.to_string(),
-                    ))
-                })
-                .collect();
-            body = body.child(
-                self.inspector_field(
-                    Spec::new(
-                        "ndiSource",
-                        Target::Layer,
-                        Kind::Choice(options),
-                        json!(if source.is_object() {
-                            source.to_string()
-                        } else {
-                            String::new()
-                        }),
-                    )
-                    .named("ndi.source"),
-                    window,
-                    cx,
-                ),
-            );
-            let weak = cx.weak_entity();
-            body = body.child(
-                ActionButton::new("refresh-ndi-sources", t.t("ndi.refresh")).on_click(
-                    move |_, _, cx| {
-                        weak.update(cx, |view, cx| {
-                            view.editor.loaded = false;
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                ),
-            );
+            body = body.child(self.video_input_field(index, window, cx));
         }
         if self.editor.tab == "build" && section == "build" {
             body = body.child(self.transition_favorites(cx));
         }
         body.into_any_element()
+    }
+    fn video_input_field(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let layer = &self.slide["layers"][index];
+        let ndi = layer["fillType"] == "ndi";
+        let mut options = vec![(String::new(), t.t("theme.videoInput.none"))];
+        options.extend(
+            self.runtime.content.read(cx).workspace["videoInputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|input| {
+                    Some((
+                        format!("input:{}", input["id"].as_str()?),
+                        input["title"].as_str()?.to_string(),
+                    ))
+                }),
+        );
+        let mut sources = self.editor.ndi.as_array().cloned().unwrap_or_default();
+        let source = &layer["ndiSource"];
+        if ndi && source.is_object() && !sources.contains(source) {
+            sources.push(source.clone());
+        }
+        options.extend(sources.iter().filter_map(|source| {
+            Some((
+                format!("ndi:{source}"),
+                format!("NDI · {}", source["name"].as_str()?),
+            ))
+        }));
+        let current = if ndi && source.is_object() {
+            format!("ndi:{source}")
+        } else {
+            layer["videoInputId"]
+                .as_str()
+                .map(|id| format!("input:{id}"))
+                .unwrap_or_default()
+        };
+        let field = Spec::new(
+            "videoInputSource",
+            Target::Shape,
+            Kind::Choice(options),
+            json!(current),
+        )
+        .named("theme.fillType.videoInput");
+        let weak = cx.weak_entity();
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_xs)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.metrics.space_xs)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.inspector_field(field, window, cx)),
+                    )
+                    .child(
+                        IconButton::new("refresh-ndi-sources", "refresh", t.t("ndi.refresh"))
+                            .on_click(move |_, _, cx| {
+                                weak.update(cx, |view, cx| {
+                                    view.editor.loaded = false;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }),
+                    ),
+            )
+            .when(ndi && !self.editor.ndi_error.is_empty(), |body| {
+                body.child(
+                    div()
+                        .text_color(theme.colors.warning)
+                        .child(self.editor.ndi_error.clone()),
+                )
+            })
+            .into_any_element()
     }
     fn media_preview_for_selection(
         &mut self,
@@ -1486,7 +1474,7 @@ impl SlideCanvas {
         range.filter_map(|index|{let media=media.get(index)?.clone();let title=media["title"].as_str().or_else(||media["name"].as_str()).or_else(||media["id"].as_str())?.to_string();let id=format!("picker-{index}");
             let slide=json!({"width":1920,"height":1080,"ignoreBuilds":true,"layers":[{"id":"image","type":"Shape","shape":"rectangle","fillType":"media","fill":"Media","mediaType":media["type"],"mediaUrl":media["sourceUrl"],"sourcePath":media["sourcePath"],"mediaScale":"Scale to Fit","bounds":{"x":0,"y":0,"width":1920,"height":1080}}]});
             let preview=self.still_preview(&id,slide,format!("{}:{index}:{}",self.workspace,media["sourceUrl"]),cx);let weak=cx.weak_entity();
-            Some(div().id(SharedString::from(id)).flex().items_center().gap(cx.theme().metrics.space_xs).h(px(80.)).child(div().w(px(120.)).h(px(68.)).child(preview)).child(ActionButton::new(SharedString::from(format!("select-picker-{index}")),title).variant(ButtonVariant::Ghost).on_click(move|_,_,cx|{weak.update(cx,|view,cx|{view.apply_media(&media,cx);view.editor.dialog=None;cx.notify();}).ok();})).into_any_element())
+            Some(div().id(SharedString::from(id)).flex().items_center().gap(cx.theme().metrics.space_xs).h(px(80.)).child(div().w(px(120.)).h(px(68.)).child(preview)).child(ActionButton::new(SharedString::from(format!("select-picker-{index}")),title).variant(ButtonVariant::Ghost).on_click(move|_,_,cx|{weak.update(cx,|view,cx|{let target=view.editor.media_target.clone();view.apply_media(&media,&target,cx);view.editor.dialog=None;cx.notify();}).ok();})).into_any_element())
         }).collect()
     }
     fn collection_action(&mut self, kind: &str, row: usize, action: &str, cx: &mut Context<Self>) {
@@ -2389,37 +2377,6 @@ impl SlideCanvas {
         }
         let mut prepared = Vec::new();
         for mut spec in specs {
-            if spec.key == "fillType" {
-                if let Kind::Choice(options) = &mut spec.kind {
-                    let settings = &self.runtime.output.read(cx).settings;
-                    let local = &self.runtime.content.read(cx).workspace;
-                    let mut screens = settings["screenConfig"]
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default();
-                    if let Some(config) = local["screenConfig"].as_object() {
-                        screens.extend(config.clone());
-                    }
-                    for (id, screen) in screens {
-                        options.push((
-                            format!("screen-preview:{id}"),
-                            screen["label"].as_str().unwrap_or(&id).to_string(),
-                        ));
-                    }
-                    if let Some(layer) = self
-                        .selected
-                        .map(|index| &self.slide["layers"][index])
-                        .filter(|layer| layer["fillType"] == "screen-preview")
-                    {
-                        let id = layer["previewScreenId"].as_str().unwrap_or("");
-                        let value = format!("screen-preview:{id}");
-                        if !options.iter().any(|(key, _)| key == &value) {
-                            options.push((value.clone(), id.to_string()));
-                        }
-                        spec.value = json!(value);
-                    }
-                }
-            }
             if spec.key == "fontFamily" && !self.editor.fonts.is_empty() {
                 let mut options = self
                     .editor
@@ -2437,7 +2394,7 @@ impl SlideCanvas {
                 }
                 spec.kind = Kind::Choice(options);
             }
-            if matches!(spec.key.as_str(), "linkedTextObjectId" | "fillObjectId") {
+            if spec.key == "linkedTextObjectId" {
                 spec.kind = Kind::Choice(
                     self.slide["layers"]
                         .as_array()
@@ -2511,8 +2468,8 @@ impl SlideCanvas {
             return;
         }
         match action {
-            "new-theme" | "rename-theme" | "new-slide" | "new-web" | "delete-theme"
-            | "delete-slide" | "rename-object" | "delete-object" => {
+            "new-theme" | "rename-theme" | "new-slide" | "delete-theme" | "delete-slide"
+            | "rename-object" | "delete-object" => {
                 let initial = if action == "rename-theme" {
                     self.runtime
                         .content
@@ -2546,10 +2503,9 @@ impl SlideCanvas {
                     }
                 }
             }
-            "new-image" | "media" => {
-                self.editor.media_target = if action == "new-image" {
-                    "new-image".into()
-                } else if self.editor.tab == "text" {
+            "new-image" => self.choose_canvas_media("new-image".into(), cx),
+            "media" => {
+                self.editor.media_target = if self.editor.tab == "text" {
                     "text".into()
                 } else {
                     "shape".into()
@@ -2557,35 +2513,30 @@ impl SlideCanvas {
                 self.editor.dialog = Some(("media".into(), input_state("", window, cx)));
                 cx.notify();
             }
-            "new-ndi" | "new-video-input" => {
+            "new-video-input" | "new-web" => {
                 let mut slide = (*self.slide).clone();
                 let mut layer = editing::new_layer(&slide, "rectangle");
-                if action == "new-ndi" {
-                    layer["name"] = json!("NDI");
-                    layer["fillType"] = json!("ndi");
+                let (fill, label) = if action == "new-web" {
+                    ("web", "theme.fillType.web")
                 } else {
-                    layer["name"] = json!(cx.global::<Translator>().t("theme.fillType.videoInput"));
-                    layer["fillType"] = json!("video-input");
+                    ("video-input", "theme.fillType.videoInput")
+                };
+                if let Err(error) = editing::fill_type(&mut layer, fill) {
+                    self.status = error;
+                    cx.notify();
+                    return;
                 }
-                layer["fill"] = json!("transparent");
-                layer["fillColors"] = json!(["transparent"]);
-                layer["stroke"] = json!("0px transparent");
+                layer["name"] = json!(cx.global::<Translator>().t(label));
                 layer["strokeEnabled"] = json!(false);
-                layer["mediaScale"] = json!("Scale to Fit");
                 if self.append_layer(&mut slide, layer).is_none() {
                     cx.notify();
                     return;
                 }
                 self.editor.tab = "shape".into();
+                self.editor.scope.clear();
                 self.draft(slide, cx);
             }
-            "camera" => {
-                self.status = cx
-                    .global::<Translator>()
-                    .t("status.theme.cameraUnavailable");
-                cx.notify();
-            }
-            "file" | "rss" | "asset" => self.load_editor_asset(action, cx),
+            "file" | "rss" => self.load_editor_asset(action, cx),
             "style-copy" => {
                 if let Some(index) = self.selected {
                     self.editor.style_clipboard = Some(editing::style(
@@ -2612,44 +2563,45 @@ impl SlideCanvas {
             _ => {}
         }
     }
-    fn save_theme_document(
+    fn save_theme_change(
         &mut self,
-        expected: Option<Arc<Value>>,
-        theme: Value,
-        slide: String,
+        theme_id: String,
+        open_slide: Option<String>,
+        edit: impl FnOnce(Option<&Value>, &[Value]) -> Result<Value, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(next_theme_id) = theme["id"].as_str().map(str::to_string) else {
-            self.status = "The theme has no identity.".into();
-            cx.notify();
-            return;
-        };
-        self.saving = true;
-        if let Some(document) = &self.document {
-            self.memory.insert(document.key(), self.view);
+        if open_slide.is_some() {
+            self.navigation_id += 1;
         }
-        self.editor.edit_nonce += 1;
-        let task = ThemeDocument::replace(&self.runtime, expected, theme, &slide, cx);
-        self.save_id += 1;
-        let nonce = self.save_id;
+        let navigation = self.navigation_id;
+        let workspace = self.workspace.clone();
+        let generation = self.runtime.content.read(cx).load_generation;
+        let task = ThemeDocument::mutate(&self.runtime, &theme_id, edit, cx);
         cx.spawn(async move |view, cx| {
             let result = task.await;
             view.update(cx, |view, cx| {
-                if view.save_id != nonce {
+                if view.workspace != workspace
+                    || view.runtime.content.read(cx).load_generation != generation
+                {
                     return;
                 }
-                view.saving = false;
                 match result {
-                    Ok(document) => {
-                        view.set_slide(document.slide());
-                        view.document = None;
-                        view.theme_id = next_theme_id;
-                        view.slide_id = slide;
-                        view.editor.reset();
-                        view.open_after_theme_save(cx);
-                        view.emit_close_if_requested(cx);
+                    Ok(()) => {
+                        if let Some(slide) = open_slide.filter(|_| {
+                            view.active
+                                && view.navigation_id == navigation
+                                && view.editor.dialog.is_none()
+                                && !view.editor.pen_tool
+                                && view.editor.node_drag.is_none()
+                                && matches!(view.gesture, Gesture::Idle)
+                        }) {
+                            view.open(&theme_id, &slide, cx);
+                        }
                     }
-                    Err(error) => view.status = error,
+                    Err(error) => {
+                        view.status = error;
+                        view.report_background_save_error(cx);
+                    }
                 }
                 cx.notify();
             })
@@ -2662,7 +2614,7 @@ impl SlideCanvas {
             return;
         };
         let action = action.clone();
-        let mut name = input.read(cx).value().trim().to_string();
+        let name = input.read(cx).value().trim().to_string();
         if action == "prop-auto-clear" {
             if let Some(seconds) = name
                 .replace(',', ".")
@@ -2696,26 +2648,6 @@ impl SlideCanvas {
             self.save_transition_favorite(prefix, &name, None, cx);
             return;
         }
-        if action == "new-theme" {
-            let base = name.clone();
-            let titles = self
-                .runtime
-                .content
-                .read(cx)
-                .themes
-                .iter()
-                .map(|theme| theme.title.clone())
-                .collect::<std::collections::HashSet<_>>();
-            let mut index = 2;
-            while titles.contains(&name) {
-                name = format!("{base} {index}");
-                index += 1;
-            }
-        }
-        let current = self.runtime.content.read(cx).workspace["themes"]
-            .as_array()
-            .and_then(|themes| themes.iter().find(|theme| theme["id"] == self.theme_id))
-            .cloned();
         if action == "delete-object" {
             self.editor.dialog = None;
             if let Some(index) = self.selected {
@@ -2743,40 +2675,6 @@ impl SlideCanvas {
             cx.notify();
             return;
         }
-        if action == "new-web" {
-            let schema = name
-                .split_once("://")
-                .map(|(schema, _)| schema)
-                .filter(|schema| {
-                    schema
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic())
-                        && schema
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-                });
-            let url = if schema.is_some() {
-                name
-            } else {
-                format!("https://{name}")
-            };
-            let mut slide = (*self.slide).clone();
-            let mut layer = editing::new_layer(&slide, "rectangle");
-            layer["name"] = json!("Web");
-            layer["shape"] = json!("web");
-            layer["fillType"] = json!("web");
-            layer["fill"] = json!("Web");
-            layer["webUrl"] = json!(url);
-            layer["stroke"] = json!("0px #ffffff");
-            if self.append_layer(&mut slide, layer).is_none() {
-                cx.notify();
-                return;
-            }
-            self.editor.dialog = None;
-            self.draft(slide, cx);
-            return;
-        }
         if action == "rename-object" {
             if let Some(index) = self.selected {
                 let mut slide = (*self.slide).clone();
@@ -2786,66 +2684,69 @@ impl SlideCanvas {
             self.editor.dialog = None;
             return;
         }
-        let mut theme = current.clone().unwrap_or(Value::Null);
-        if action == "new-theme" {
-            let id = editing::id("theme");
-            let slide = default_slide("Theme Slide", 1920, 1080);
-            theme = json!({"id":id,"title":name,"sourcePath":"","sourceType":"presenter-orbit","editable":true,"schemaVersion":2,"size":{"width":1920,"height":1080},"slides":[slide]});
-        } else if theme.is_object() {
-            if let Some(target) = theme["slides"]
-                .as_array_mut()
-                .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == self.slide_id))
-            {
-                *target = (*self.slide).clone();
-            }
-            if action == "rename-theme" {
-                theme["title"] = json!(name);
-            } else if action == "new-slide" {
-                let width = theme["size"]["width"].as_u64().unwrap_or(1920);
-                let height = theme["size"]["height"].as_u64().unwrap_or(1080);
-                let mut slide = default_slide(&name, width, height);
-                if let Some(previous) = theme["slides"].as_array().and_then(|slides| slides.last())
-                {
-                    if !previous["background"].is_null() {
-                        slide["background"] = previous["background"].clone();
-                    }
-                    slide["backgroundEnabled"] = json!(previous["backgroundEnabled"] != false);
-                }
-                let Some(slides) = theme["slides"].as_array_mut() else {
-                    self.status = "The theme has no slide list.".into();
-                    cx.notify();
-                    return;
-                };
-                slides.push(slide);
-            }
-        } else {
-            return;
-        }
-        let slide = if matches!(action.as_str(), "new-theme" | "new-slide") {
-            let Some(id) = theme["slides"]
-                .as_array()
-                .and_then(|slides| slides.last())
-                .and_then(|slide| slide["id"].as_str())
-            else {
-                self.status = "The new slide has no identity.".into();
-                cx.notify();
-                return;
-            };
-            id.to_string()
-        } else {
-            self.slide_id.clone()
-        };
         self.editor.dialog = None;
-        self.save_theme_document(
-            if action == "new-theme" {
-                None
-            } else {
-                current.map(Arc::new)
-            },
-            theme,
-            slide,
-            cx,
-        );
+        match action.as_str() {
+            "new-theme" => {
+                let id = editing::id("theme");
+                let slide_id = editing::id("slide");
+                let theme_id = id.clone();
+                let slide = default_slide(&slide_id, "Theme Slide", 1920, 1080);
+                self.save_theme_change(id, Some(slide_id), move |current, themes| {
+                    if current.is_some() {
+                        return Err("The new theme identity is already in use.".into());
+                    }
+                    let mut title = name.clone();
+                    let mut index = 2;
+                    while themes.iter().any(|theme| {
+                        theme["title"] == title && !orbit_host::authoring::is_imported_layout_theme(theme)
+                    }) {
+                        title = format!("{name} {index}");
+                        index += 1;
+                    }
+                    Ok(json!({"id":theme_id,"title":title,"sourcePath":"","sourceType":"presenter-orbit","editable":true,"schemaVersion":2,"size":{"width":1920,"height":1080},"slides":[slide]}))
+                }, cx);
+            }
+            "rename-theme" => {
+                self.save_theme_change(
+                    self.theme_id.clone(),
+                    None,
+                    move |current, _| {
+                        let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                        theme["title"] = json!(name);
+                        Ok(theme)
+                    },
+                    cx,
+                );
+            }
+            "new-slide" => {
+                let id = editing::id("slide");
+                self.save_theme_change(
+                    self.theme_id.clone(),
+                    Some(id.clone()),
+                    move |current, _| {
+                        let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                        let width = theme["size"]["width"].as_u64().unwrap_or(1920);
+                        let height = theme["size"]["height"].as_u64().unwrap_or(1080);
+                        let mut slide = default_slide(&id, &name, width, height);
+                        let slides = theme["slides"]
+                            .as_array_mut()
+                            .ok_or("The theme has no slide list.")?;
+                        if let Some(previous) = slides.last() {
+                            if !previous["background"].is_null() {
+                                slide["background"] = previous["background"].clone();
+                            }
+                            slide["backgroundEnabled"] =
+                                json!(previous["backgroundEnabled"] != false);
+                        }
+                        slides.push(slide);
+                        Ok(theme)
+                    },
+                    cx,
+                );
+            }
+            _ => {}
+        }
+        cx.notify();
     }
     fn delete_theme_document(&mut self, layout: bool, cx: &mut Context<Self>) {
         let path = self.runtime.content.read(cx).workspace_path.clone();
@@ -2875,7 +2776,7 @@ impl SlideCanvas {
             let result = cx
                 .background_spawn(async move {
                     let result = result?;
-                    crate::collections::model::Snapshot::parse(&result["workspace"])
+                    ThemeDocument::parse_snapshot(&result)
                 })
                 .await;
             view.update(cx, |view, cx| {
@@ -2884,11 +2785,8 @@ impl SlideCanvas {
                 }
                 view.saving = false;
                 match result {
-                    Ok(snapshot) => {
-                        runtime.content.update(cx, |content, cx| {
-                            content.apply_document(snapshot);
-                            cx.notify();
-                        });
+                    Ok((revision, snapshot)) => {
+                        ThemeDocument::publish_snapshot(&runtime, revision, snapshot, cx);
                         view.editor.reset();
                         view.document = None;
                         view.open_after_theme_save(cx);
@@ -2932,8 +2830,8 @@ impl SlideCanvas {
                 "common.rename"
             } else if action.starts_with("preset:") {
                 "transition.favoriteName"
-            } else if action == "new-web" {
-                "theme.gpui.webUrl"
+            } else if action == "new-slide" {
+                "presentation.command.newSlide"
             } else {
                 "theme.name"
             }),
@@ -2946,18 +2844,22 @@ impl SlideCanvas {
                 .ok();
             },
         );
-        if action.starts_with("rename-mask:") || action == "prop-auto-clear" {
+        if action.starts_with("rename-mask:")
+            || matches!(action.as_str(), "prop-auto-clear" | "new-slide")
+        {
             dialog = dialog.initial_focus(input.read(cx).focus_handle(cx));
         }
         if action == "media" {
             let weak = cx.weak_entity();
             dialog = dialog.child(
-                ActionButton::new("theme-asset-file", t.t("common.open")).on_click(
-                    move |_, _, cx| {
-                        weak.update(cx, |view, cx| view.load_editor_asset("asset", cx))
-                            .ok();
-                    },
-                ),
+                ActionButton::new("theme-asset-file", t.t("common.open"))
+                    .disabled(self.editor.picking_media_file)
+                    .on_click(move |_, _, cx| {
+                        weak.update(cx, |view, cx| {
+                            view.choose_canvas_media(view.editor.media_target.clone(), cx);
+                        })
+                        .ok();
+                    }),
             );
             let count = self.runtime.content.read(cx).workspace["media"]
                 .as_array()
@@ -2985,8 +2887,8 @@ impl SlideCanvas {
                 dialog = dialog.child(Field::new(
                     t.t(if action.starts_with("preset:") {
                         "transition.favoriteName"
-                    } else if action == "new-web" {
-                        "theme.gpui.webUrl"
+                    } else if action == "new-slide" {
+                        "theme.slideName"
                     } else {
                         "theme.name"
                     }),
@@ -3018,18 +2920,15 @@ impl SlideCanvas {
         }
         Some(dialog.into_any_element())
     }
-    fn apply_media(&mut self, media: &Value, cx: &mut Context<Self>) {
+    fn apply_media(&mut self, media: &Value, target: &str, cx: &mut Context<Self>) {
         if !media["sourceUrl"].is_string() {
             self.status = "The selected media has no source URL.".into();
             cx.notify();
             return;
         }
-        let text = self.editor.media_target == "text";
+        let text = target == "text";
         let mut slide = (*self.slide).clone();
-        let index = if let Some(index) = self
-            .selected
-            .filter(|_| self.editor.media_target != "new-image")
-        {
+        let index = if let Some(index) = self.selected.filter(|_| target != "new-image") {
             index
         } else {
             let layer = editing::new_layer(&slide, "rectangle");
@@ -3070,9 +2969,65 @@ impl SlideCanvas {
         }
         self.draft(slide, cx);
     }
+    fn choose_canvas_media(&mut self, target: String, cx: &mut Context<Self>) {
+        if self.editor.picking_media_file || self.saving || self.document.is_none() {
+            return;
+        }
+        let host = self.runtime.host.clone();
+        let t = cx.global::<Translator>();
+        let labels = json!({
+            "title": t.t("theme.mediaPicker.title"),
+            "supported": t.t("theme.mediaPicker.supported"),
+            "images": t.t("theme.mediaPicker.images"),
+            "videos": t.t("settings.media.location.videos"),
+        });
+        let navigation = self.navigation_id;
+        let dialog = self.editor.dialog.as_ref().map(|(_, input)| input.clone());
+        let layer = self
+            .selected
+            .map(|index| self.slide["layers"][index]["id"].clone());
+        self.editor.picking_media_file = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(async move { host.invoke("selectThemeAssetFile", vec![labels]) })
+                .await;
+            view.update(cx, |view, cx| {
+                view.editor.picking_media_file = false;
+                cx.notify();
+                if !view.active || view.navigation_id != navigation || view.document.is_none() {
+                    return;
+                }
+                if target != "new-image" {
+                    let current_dialog = view.editor.dialog.as_ref().map(|(_, input)| input);
+                    let current_layer = view
+                        .selected
+                        .map(|index| view.slide["layers"][index]["id"].clone());
+                    if current_dialog != dialog.as_ref() || current_layer != layer {
+                        return;
+                    }
+                }
+                match result {
+                    Ok(result) if result["canceled"] != true => {
+                        if view.saving {
+                            view.status = cx.global::<Translator>().t("theme.mediaPicker.busy");
+                            return;
+                        }
+                        view.apply_media(&result["media"], &target, cx);
+                        if target != "new-image" {
+                            view.editor.dialog = None;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => view.status = error,
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
     fn load_editor_asset(&mut self, kind: &str, cx: &mut Context<Self>) {
         let method = match kind {
-            "asset" => "selectThemeAssetFile",
             "file" => "selectPresentationTextFile",
             _ => "fetchRssFeed",
         };
@@ -3098,10 +3053,7 @@ impl SlideCanvas {
                 }
                 match result {
                     Ok(result) if result["canceled"] != true => {
-                        if method == "selectThemeAssetFile" {
-                            view.apply_media(&result["media"], cx);
-                            view.editor.dialog = None;
-                        } else if let Some(index) = index.filter(|i| {
+                        if let Some(index) = index.filter(|i| {
                             view.slide["layers"]
                                 .as_array()
                                 .is_some_and(|l| *i < l.len())
@@ -3175,6 +3127,8 @@ impl SlideCanvas {
         let open = self.editor.shape_menu;
         let (toggle, dismiss) = (cx.weak_entity(), cx.weak_entity());
         let trigger = IconButton::new("theme-shape-tool", "shapes", t.t("theme.tool.shapes"))
+            .toolbar()
+            .dropdown()
             .selected(open)
             .disabled(self.saving || self.document.is_none())
             .on_click(move |_, _, cx| {
@@ -3256,11 +3210,7 @@ impl SlideCanvas {
             }
             popover = popover.content(panel);
         }
-        div()
-            .flex_none()
-            .w(theme.metrics.control_height)
-            .child(popover)
-            .into_any_element()
+        popover.into_any_element()
     }
     pub(super) fn editor_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
@@ -3274,9 +3224,8 @@ impl SlideCanvas {
             .bg(theme.colors.control_bg);
         let weak = cx.weak_entity();
         tools = tools.child(
-            ActionButton::new("theme-text-tool", t.t("theme.tool.text"))
-                .icon("letter-t")
-                .variant(ButtonVariant::Ghost)
+            IconButton::new("theme-text-tool", "letter-t", t.t("theme.tool.text"))
+                .toolbar()
                 .disabled(self.saving || self.document.is_none())
                 .on_click(move |_, _, cx| {
                     weak.update(cx, |view, cx| view.add_object("text", cx)).ok();
@@ -3287,12 +3236,15 @@ impl SlideCanvas {
         let weak = cx.weak_entity();
         tools = tools.child(
             IconButton::new("theme-pen", "pencil", t.t("theme.tool.pen"))
+                .toolbar()
                 .selected(self.editor.pen_tool)
                 .disabled(self.saving || self.document.is_none())
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     weak.update(cx, |view, cx| {
                         view.editor.pen_tool = !view.editor.pen_tool;
                         view.editor.pen.clear();
+                        view.editor.pen_preview = None;
+                        window.focus(&view.focus, cx);
                         cx.notify();
                     })
                     .ok();
@@ -3302,14 +3254,6 @@ impl SlideCanvas {
             ("new-image", "theme.fillType.media", "polaroid"),
             ("new-video-input", "theme.fillType.videoInput", "video"),
             ("new-web", "theme.fillType.web", "world"),
-            ("new-ndi", "ndi.tool", "video"),
-            ("camera", "theme.fillType.videoInput", "video"),
-            ("style-copy", "theme.inspector.copyStyle", "copy-check"),
-            (
-                "style-paste",
-                "theme.inspector.pasteStyle",
-                "clipboard-text",
-            ),
         ];
         for (action, key, icon) in
             tools_for_document
@@ -3319,7 +3263,7 @@ impl SlideCanvas {
                     DocumentKind::Ccli => {
                         matches!(*action, "new-image" | "new-video-input" | "new-web")
                     }
-                    _ => *action != "new-video-input",
+                    _ => true,
                 })
         {
             let weak = cx.weak_entity();
@@ -3329,14 +3273,38 @@ impl SlideCanvas {
                     icon,
                     t.t(key),
                 )
-                .disabled(self.saving || self.document.is_none())
+                .toolbar()
+                .disabled(
+                    self.saving
+                        || self.document.is_none()
+                        || (action == "new-image" && self.editor.picking_media_file),
+                )
                 .on_click(move |_, window, cx| {
                     weak.update(cx, |view, cx| view.editor_action(action, window, cx))
                         .ok();
                 }),
             );
         }
-        tools.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(theme.metrics.space_xs)
+            .child(tools)
+            .when(self.editor.pen_tool, |toolbar| {
+                toolbar.child(
+                    div()
+                        .debug_selector(|| "canvas-pen-hint".into())
+                        .px(theme.metrics.space_sm)
+                        .py(theme.metrics.space_2xs)
+                        .rounded(theme.metrics.radius_sm)
+                        .bg(theme.colors.control_bg)
+                        .text_color(theme.colors.text)
+                        .text_size(theme.metrics.font_sm)
+                        .child(t.t("theme.tool.penHint")),
+                )
+            })
+            .into_any_element()
     }
     pub(super) fn editor_sidebar(
         &mut self,
@@ -3427,25 +3395,39 @@ impl SlideCanvas {
         let sidebar = sidebar.child(self.sidebar_panels(upper, cx));
         self.track_rows(sidebar, cx).into_any_element()
     }
-    /// Moves a slide of the open theme to index `to`, keeping the open slide's unsaved edits.
     pub(super) fn move_theme_slide(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let Some(current) = self.runtime.content.read(cx).workspace["themes"]
-            .as_array()
-            .and_then(|themes| themes.iter().find(|theme| theme["id"] == self.theme_id))
-            .cloned()
-        else {
+        let choices = self.layout_choices(cx);
+        let (Some(slide), Some(anchor)) = (choices.get(from), choices.get(to)) else {
             return;
         };
-        let mut theme = current.clone();
-        let Some(slides) = theme["slides"].as_array_mut() else {
+        if from == to {
             return;
-        };
-        if let Some(open) = slides.iter().position(|slide| slide["id"] == self.slide_id) {
-            slides[open] = (*self.slide).clone();
         }
-        if super::sidebar::moved(slides, from, to) {
-            self.save_theme_document(Some(Arc::new(current)), theme, self.slide_id.clone(), cx);
-        }
+        let slide_id = slide.value.clone();
+        let anchor_id = anchor.value.clone();
+        let before = to < from;
+        self.save_theme_change(
+            self.theme_id.clone(),
+            None,
+            move |current, _| {
+                let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                let slides = theme["slides"]
+                    .as_array_mut()
+                    .ok_or("The theme has no slide list.")?;
+                let from = slides
+                    .iter()
+                    .position(|slide| slide["id"] == slide_id)
+                    .ok_or("The moved theme slide was removed.")?;
+                let anchor = slides
+                    .iter()
+                    .position(|slide| slide["id"] == anchor_id)
+                    .ok_or("The destination theme slide was removed.")?;
+                let to = anchor + usize::from(!before) - usize::from(from < anchor);
+                super::sidebar::moved(slides, from, to);
+                Ok(theme)
+            },
+            cx,
+        );
     }
     pub(super) fn object_action(&mut self, index: usize, action: &str, cx: &mut Context<Self>) {
         if self.saving {
@@ -3554,6 +3536,6 @@ impl SlideCanvas {
     }
 }
 
-fn default_slide(name: &str, width: u64, height: u64) -> Value {
-    json!({"id":editing::id("slide"),"name":name,"text":"Text","background":editing::DEFAULT_SLIDE_BACKGROUND,"backgroundEnabled":true,"width":width,"height":height,"layers":[{"id":"text","name":"Text","type":"Text","role":"slide-text","hidden":false,"textStyle":editing::defaults()}]})
+fn default_slide(id: &str, name: &str, width: u64, height: u64) -> Value {
+    json!({"id":id,"name":name,"text":"Text","background":editing::DEFAULT_SLIDE_BACKGROUND,"backgroundEnabled":true,"width":width,"height":height,"layers":[{"id":"text","name":"Text","type":"Text","role":"slide-text","hidden":false,"textStyle":editing::defaults()}]})
 }

@@ -528,7 +528,7 @@ impl NativeCompositor {
         height: usize,
         active: Option<usize>,
         kind: CanvasRenderKind,
-    ) -> Result<(Vec<NativeFrame>, bool), String> {
+    ) -> Result<(Vec<NativeFrame>, bool, bool), String> {
         if !frame_dimensions_allowed(width as u64, height as u64) {
             return Err("Invalid canvas raster size.".into());
         }
@@ -577,16 +577,10 @@ impl NativeCompositor {
             }
         };
         native_stage_previews::freeze_video_playback(&mut content);
-        let deadline = Instant::now() + std::time::Duration::from_millis(1000);
-        let frame = loop {
-            let frame = self.try_render_layered_for("canvas", &content, width, height)?;
-            if !frame.dynamic_media || Instant::now() >= deadline {
-                break frame;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let frame = self.try_render_layered_for("canvas", &content, width, height)?;
+        let dynamic = frame.dynamic_media;
         let Some(active) = active.filter(|_| !dependent) else {
-            return Ok((vec![frame.flatten()], dependent));
+            return Ok((vec![frame.flatten()], dependent, dynamic));
         };
         let mut planes = [Vec::new(), Vec::new(), Vec::new()];
         for layer in frame.layers {
@@ -619,6 +613,7 @@ impl NativeCompositor {
                 })
                 .collect(),
             false,
+            dynamic,
         ))
     }
 
@@ -4717,6 +4712,7 @@ fn draw_shape_layer(
             bottom,
             renderer,
             Some(&geometry),
+            (width, height),
             output.width as f64 / slide.width,
             output.height as f64 / slide.height,
             feather_amount,
@@ -4920,6 +4916,7 @@ fn draw_slide_media(
         bottom,
         renderer,
         None,
+        (width, height),
         output.width as f64 / slide_width,
         output.height as f64 / slide_height,
         ShapeFeather::NONE,
@@ -4936,6 +4933,7 @@ fn draw_slide_media_in_bounds(
     bottom: isize,
     renderer: &mut NativeRenderRuntime,
     shape: Option<&ShapeGeometry>,
+    object_size: (f64, f64),
     crop_scale_x: f64,
     crop_scale_y: f64,
     feather_amount: ShapeFeather,
@@ -4967,10 +4965,16 @@ fn draw_slide_media_in_bounds(
     } else if web {
         output.dynamic_media = true;
         layer.get("webUrl").and_then(Value::as_str).and_then(|url| {
+            // Browser layout follows the object's size in slide units, including in a thumbnail.
+            let (width, height) = object_size;
+            let (max_width, max_height) = crate::web_capture::MAX_SIZE;
+            let scale = (f64::from(max_width) / width)
+                .min(f64::from(max_height) / height)
+                .min(1.);
             crate::web_capture::frame(
                 url,
-                (right - left).max(1) as u32,
-                (bottom - top).max(1) as u32,
+                (width * scale).round().max(1.) as u32,
+                (height * scale).round().max(1.) as u32,
             )
             .ok()
             .flatten()
@@ -6693,6 +6697,7 @@ fn draw_text_layer(
                 bottom,
                 renderer,
                 Some(&geometry),
+                (bounds_width, bounds_height),
                 output.width as f64 / slide_width,
                 output.height as f64 / slide_height,
                 shape_feather_amount(source),

@@ -250,7 +250,7 @@ impl SlideCanvas {
                     owner
                         .update(cx, |view, cx| {
                             view.view.fit_zoom();
-                            view.request_raster(false, cx);
+                            view.request_raster(cx);
                             cx.notify();
                         })
                         .ok();

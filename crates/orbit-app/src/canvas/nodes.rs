@@ -82,7 +82,7 @@ impl SlideCanvas {
         target["y"] = json!(point.y);
         drag.changed = point != drag.point;
         self.set_slide(Arc::new(slide));
-        self.request_raster(false, cx);
+        self.request_raster(cx);
         cx.notify();
         true
     }
@@ -104,7 +104,7 @@ impl SlideCanvas {
     pub(super) fn node_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.editor.node_drag.take() {
             self.set_slide(drag.slide);
-            self.request_raster(false, cx);
+            self.request_raster(cx);
         }
     }
 }

@@ -110,112 +110,83 @@ impl CanvasDocument for ThemeDocument {
     fn slide(&self) -> Arc<Value> {
         self.slide.clone()
     }
-    fn commit(&self, slide: Value, cx: &mut App) -> Task<Result<Rc<dyn CanvasDocument>, String>> {
-        let runtime = self.runtime.clone();
-        let expected = self.theme.clone();
+    fn commit(
+        &self,
+        mut slide: Value,
+        cx: &mut App,
+    ) -> Task<Result<Rc<dyn CanvasDocument>, String>> {
         let Some(slide_id) = self.slide["id"].as_str().map(str::to_string) else {
             return Task::ready(Err("The theme slide has no identity.".into()));
         };
-        let mut theme = (*self.theme).clone();
-        let Some(target) = theme["slides"].as_array_mut().and_then(|slides| {
-            slides
-                .iter_mut()
-                .find(|candidate| candidate["id"] == slide_id)
-        }) else {
-            return Task::ready(Err("The theme slide is unavailable.".into()));
-        };
-        let size_changed = target["width"] != slide["width"] || target["height"] != slide["height"];
-        let next_size = json!({"width":slide["width"],"height":slide["height"]});
-        *target = slide;
-        if size_changed {
-            theme["size"] = next_size;
-        }
-        Self::replace_document(&runtime, Some(expected), theme, &slide_id, true, cx)
-    }
-}
-impl ThemeDocument {
-    pub fn replace(
-        runtime: &Runtime,
-        expected: Option<Arc<Value>>,
-        theme: Value,
-        slide_id: &str,
-        cx: &mut App,
-    ) -> Task<Result<Rc<dyn CanvasDocument>, String>> {
-        Self::replace_document(runtime, expected, theme, slide_id, false, cx)
-    }
-
-    fn replace_document(
-        runtime: &Runtime,
-        expected: Option<Arc<Value>>,
-        mut theme: Value,
-        slide_id: &str,
-        single_slide: bool,
-        cx: &mut App,
-    ) -> Task<Result<Rc<dyn CanvasDocument>, String>> {
-        let runtime = runtime.clone();
-        let workspace = runtime.content.read(cx).workspace_path.clone();
-        crate::state::text_files::overlay(&mut theme, &runtime.text_files.read(cx).entries);
-        let Some(theme_id) = theme["id"].as_str().map(str::to_string) else {
+        let Some(theme_id) = self.theme["id"].as_str().map(str::to_string) else {
             return Task::ready(Err("The theme has no identity.".into()));
         };
-        let slide_id = slide_id.to_string();
-        let host = runtime.host.clone();
-        let path = workspace.clone();
-        let revisions = runtime.lanes.revisions().clone();
-        let requested_theme = theme_id.clone();
-        let requested_slide = slide_id.clone();
-        let answer = runtime.lanes.workspace(&workspace, move |revision| {
-            let current = host.invoke("readWorkspaceSnapshot", vec![json!(path)])?;
-            let current_theme = current["workspace"]["themes"]
-                .as_array()
-                .and_then(|themes| themes.iter().find(|theme| theme["id"] == requested_theme));
-            if single_slide {
-                let current_theme = current_theme.ok_or("The theme was removed.")?;
-                let expected = expected
-                    .as_deref()
-                    .ok_or("The original theme is required.")?;
-                let find = |theme: &Value| {
-                    theme["slides"]
-                        .as_array()
-                        .and_then(|slides| {
-                            slides.iter().find(|slide| slide["id"] == requested_slide)
-                        })
-                        .cloned()
-                };
-                let mut current_properties = current_theme.clone();
-                let mut expected_properties = expected.clone();
-                current_properties
-                    .as_object_mut()
-                    .ok_or("The theme must be an object.")?
-                    .remove("slides");
-                expected_properties
-                    .as_object_mut()
-                    .ok_or("The theme must be an object.")?
-                    .remove("slides");
-                if current_properties != expected_properties
-                    || find(current_theme) != find(expected)
-                {
-                    return Err("The theme changed during this canvas edit.".into());
-                }
-                let edited = find(&theme).ok_or("The edited theme slide is unavailable.")?;
-                let size = theme["size"].clone();
-                let size_changed = size != expected["size"];
-                theme = current_theme.clone();
+        let expected_theme = self.theme.clone();
+        let expected_slide = self.slide.clone();
+        let edited_id = slide_id.clone();
+        crate::state::text_files::overlay(&mut slide, &self.runtime.text_files.read(cx).entries);
+        let save = Self::mutate(
+            &self.runtime,
+            &theme_id,
+            move |current, _| {
+                let mut theme = current.cloned().ok_or("The theme was removed.")?;
                 let target = theme["slides"]
                     .as_array_mut()
-                    .and_then(|slides| {
-                        slides
-                            .iter_mut()
-                            .find(|slide| slide["id"] == requested_slide)
-                    })
+                    .and_then(|slides| slides.iter_mut().find(|entry| entry["id"] == edited_id))
                     .ok_or("The theme slide was removed.")?;
-                *target = edited;
-                if size_changed {
-                    theme["size"] = size;
+                if target != expected_slide.as_ref() {
+                    return Err("The theme slide changed during this canvas edit.".into());
                 }
-            } else if current_theme != expected.as_deref() {
-                return Err("The theme changed during this canvas edit.".into());
-            }
+                let size_changed =
+                    target["width"] != slide["width"] || target["height"] != slide["height"];
+                let next_size = json!({"width":slide["width"],"height":slide["height"]});
+                *target = slide;
+                if size_changed {
+                    if theme["size"] != expected_theme["size"] {
+                        return Err("The theme size changed during this canvas edit.".into());
+                    }
+                    theme["size"] = next_size;
+                }
+                Ok(theme)
+            },
+            cx,
+        );
+        let runtime = self.runtime.clone();
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |cx| {
+            save.await?;
+            cx.update(|cx| {
+                if runtime.content.read(cx).workspace_path != workspace {
+                    return Err("The canvas workspace changed while saving.".into());
+                }
+                Self::open(&runtime, &theme_id, &slide_id, cx)
+            })
+        })
+    }
+}
+
+impl ThemeDocument {
+    pub fn mutate(
+        runtime: &Runtime,
+        theme_id: &str,
+        edit: impl FnOnce(Option<&Value>, &[Value]) -> Result<Value, String> + Send + 'static,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let runtime = runtime.clone();
+        let content = runtime.content.read(cx);
+        let workspace = content.workspace_path.clone();
+        let generation = content.load_generation;
+        let host = runtime.host.clone();
+        let path = workspace.clone();
+        let theme_id = theme_id.to_string();
+        let revisions = runtime.lanes.revisions().clone();
+        let answer = runtime.lanes.workspace(&workspace, move |revision| {
+            let current = host.invoke("readWorkspaceSnapshot", vec![json!(path)])?;
+            let themes = current["workspace"]["themes"]
+                .as_array()
+                .ok_or("The workspace has no theme list.")?;
+            let current_theme = themes.iter().find(|theme| theme["id"] == theme_id);
+            let theme = edit(current_theme, themes)?;
             let saved = host.invoke("saveTheme", vec![json!(path), theme, json!(revision)])?;
             revisions.remember(&path, &saved);
             host.invoke("readWorkspaceSnapshot", vec![json!(path)])
@@ -224,22 +195,46 @@ impl ThemeDocument {
             let response = answer
                 .await
                 .map_err(|_| "The canvas save worker stopped.".to_string())??;
-            let snapshot = cx
-                .background_spawn(async move {
-                    crate::collections::model::Snapshot::parse(&response["workspace"])
-                })
+            let (revision, snapshot) = cx
+                .background_spawn(async move { Self::parse_snapshot(&response) })
                 .await?;
             cx.update(|cx| {
-                if runtime.content.read(cx).workspace_path != workspace {
+                let content = runtime.content.read(cx);
+                if content.workspace_path != workspace || content.load_generation != generation {
                     return Err("The canvas workspace changed while saving.".into());
                 }
-                runtime.content.update(cx, |content, cx| {
-                    content.apply_document(snapshot);
-                    cx.notify();
-                });
-                crate::cues::refresh_live(&runtime, cx);
-                Self::open(&runtime, &theme_id, &slide_id, cx)
+                Self::publish_snapshot(&runtime, revision, snapshot, cx);
+                Ok(())
             })
         })
+    }
+
+    pub fn parse_snapshot(
+        response: &Value,
+    ) -> Result<(u64, crate::collections::model::Snapshot), String> {
+        let revision = response["revision"]
+            .as_u64()
+            .ok_or("The theme save returned no workspace revision.")?;
+        Ok((
+            revision,
+            crate::collections::model::Snapshot::parse(&response["workspace"])?,
+        ))
+    }
+
+    pub fn publish_snapshot(
+        runtime: &Runtime,
+        revision: u64,
+        snapshot: crate::collections::model::Snapshot,
+        cx: &mut App,
+    ) {
+        if runtime.content.read(cx).theme_revision >= revision {
+            return;
+        }
+        runtime.content.update(cx, |content, cx| {
+            content.theme_revision = revision;
+            content.apply_document(snapshot);
+            cx.notify();
+        });
+        crate::cues::refresh_live(runtime, cx);
     }
 }

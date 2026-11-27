@@ -601,7 +601,7 @@ impl SlideCanvas {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(self.object_field(fill_type, window, cx)),
+                                    .child(self.fill_menu(fill_type, cx)),
                             );
                         }
                         section = section.child(header);
@@ -796,7 +796,6 @@ impl SlideCanvas {
                 .as_str()
                 .is_none_or(|kind| kind == "color"),
             "fillStartColor" | "fillEndColor" | "fillAngle" => layer["fillType"] == "gradient",
-            "backgroundEffect" => layer["fillType"] == "background-effect",
             "backgroundBlurAmount" | "backgroundBlurSaturation" => {
                 if self.editor.tab == "text" {
                     style["textFillMode"] == "Background Blur"
@@ -811,8 +810,6 @@ impl SlideCanvas {
                 .is_none_or(|kind| kind == "Text Color"),
             key if key.starts_with("textGradient") => style["textFillMode"] == "Text Gradient",
             "webUrl" => layer["fillType"] == "web" || layer["type"] == "Web",
-            "previewScreenId" => layer["fillType"] == "screen-preview",
-            "fillObjectId" => layer["fillType"] == "slide-object",
             "dataFillSource" => matches!(
                 layer["fillType"].as_str(),
                 Some("slide-object" | "group-color" | "label-color" | "chord-chart")

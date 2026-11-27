@@ -68,7 +68,7 @@ Each state has exactly one color and is never reused for another meaning.
 
 | Need | Use |
 | --- | --- |
-| Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft; `.compact()` for toolbars), `IconButton` for icon-only (`.inline()` inside a chip), `ToolButton`, `BarButton`, `BrandButton` for the bars |
+| Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft; `.compact()` for toolbars), `IconButton` for icon-only (`.inline()` inside a chip, `.toolbar()` for a larger editing button, `.dropdown()` for a menu trigger), `ToolButton`, `BarButton`, `BrandButton` for the bars |
 | Form field | `Field` with `TextInput`, `Textarea`, `Select`, `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
 | Name filter | `FilterInput` with `filter_state`, with a funnel icon and localized placeholder; keep its bar outside scrolling item lists |
 | Boolean | `CheckboxField` in forms (`.bare()` for compact grid cells with accessible names), `ToggleSwitch` for immediate on/off (its translated label sits beside the switch and both activate the same handler) |

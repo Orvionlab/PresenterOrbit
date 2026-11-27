@@ -439,8 +439,6 @@ pub fn fields(
             if !text {
                 for (key, kind) in [
                     ("webUrl", Kind::Text),
-                    ("previewScreenId", Kind::Text),
-                    ("fillObjectId", Kind::Text),
                     (
                         "dataFillSource",
                         choices(&["Current Slide", "Next Slide", "Next in Arrangement"]),
@@ -995,7 +993,6 @@ fn shape_fields() -> Vec<(String, Kind, Value)> {
                 "color",
                 "gradient",
                 "media",
-                "ndi",
                 "web",
                 "video-input",
                 "background-effect",
@@ -1041,11 +1038,6 @@ fn shape_fields() -> Vec<(String, Kind, Value)> {
             json!("inside"),
         ),
         ("featheringAmount".into(), Kind::Number(0., 100.), json!(5)),
-        (
-            "backgroundEffect".into(),
-            choices(&["blur", "invert"]),
-            json!("blur"),
-        ),
         (
             "backgroundBlurAmount".into(),
             Kind::Number(0., 100.),

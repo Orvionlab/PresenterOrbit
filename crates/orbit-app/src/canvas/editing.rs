@@ -357,6 +357,17 @@ pub fn patch_shape(
             };
         }
         "fillType" => fill_type(layer, value.as_str().ok_or("Choose a fill type.")?)?,
+        "videoInputSource" => {
+            video_input_source(layer, value.as_str().ok_or("Choose a video source.")?)?
+        }
+        "webUrl" => {
+            let url = value.as_str().ok_or("Web URL must be text.")?.trim();
+            layer["webUrl"] = if url.is_empty() || url.contains("://") {
+                json!(url)
+            } else {
+                json!(format!("https://{url}"))
+            };
+        }
         "fillEnabled" => {
             if value == true {
                 let fill = layer["fillType"]
@@ -494,7 +505,55 @@ pub fn patch_shape(
     share_blur(&mut slide, Some(index), field == "backgroundBlurAmount");
     Ok(slide)
 }
-fn fill_type(layer: &mut Value, fill: &str) -> Result<(), String> {
+fn video_input_source(layer: &mut Value, value: &str) -> Result<(), String> {
+    let source = value
+        .strip_prefix("ndi:")
+        .map(serde_json::from_str::<orbit_host::ndi_input::NdiSource>)
+        .transpose()
+        .map_err(|_| "Invalid NDI source.")?;
+    let input = if source.is_none() && !value.is_empty() {
+        Some(
+            value
+                .strip_prefix("input:")
+                .filter(|id| !id.is_empty())
+                .ok_or("Invalid video input.")?,
+        )
+    } else {
+        None
+    };
+    let object = layer
+        .as_object_mut()
+        .ok_or("Video input layer must be an object.")?;
+    for key in ["ndiSource", "cameraSource", "videoInputId"] {
+        object.remove(key);
+    }
+    if let Some(source) = source {
+        orbit_host::ndi_input::validate_source(&source)?;
+        fill_type(layer, "ndi")?;
+        layer["ndiSource"] = json!(source);
+    } else {
+        fill_type(layer, "video-input")?;
+        if let Some(input) = input {
+            layer["videoInputId"] = json!(input);
+        }
+    }
+    Ok(())
+}
+pub(super) fn fill_type(layer: &mut Value, fill: &str) -> Result<(), String> {
+    if let Some(effect) = fill.strip_prefix("background-effect:") {
+        if !matches!(effect, "blur" | "invert") {
+            return Err("Invalid background effect.".into());
+        }
+        layer["backgroundEffect"] = json!(effect);
+        return fill_type(layer, "background-effect");
+    }
+    if let Some(object) = fill.strip_prefix("slide-object:") {
+        if object.is_empty() {
+            return Err("Choose a slide object.".into());
+        }
+        layer["fillObjectId"] = json!(object);
+        return fill_type(layer, "slide-object");
+    }
     if let Some(screen) = fill.strip_prefix("screen-preview:") {
         if screen.is_empty() {
             return Err("Choose an output screen.".into());
@@ -503,6 +562,11 @@ fn fill_type(layer: &mut Value, fill: &str) -> Result<(), String> {
         return fill_type(layer, "screen-preview");
     }
     layer["fillType"] = json!(fill);
+    if fill == "web" {
+        set_default(layer, "webUrl", json!("https://orvionlab.com"));
+        layer["fill"] = json!("Web");
+        return Ok(());
+    }
     if matches!(
         fill,
         "capture-status-color"
@@ -514,6 +578,8 @@ fn fill_type(layer: &mut Value, fill: &str) -> Result<(), String> {
             | "screen-preview"
             | "chord-chart"
             | "background-effect"
+            | "video-input"
+            | "ndi"
     ) {
         layer["fill"] = json!("");
         layer["fillColors"] = json!([]);

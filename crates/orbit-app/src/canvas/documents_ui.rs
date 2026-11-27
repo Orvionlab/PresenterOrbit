@@ -1276,7 +1276,7 @@ impl SlideCanvas {
             self.editor.document_operations.pop_back();
         }
         self.editor.document_operations.push_back(operation);
-        self.request_raster(false, cx);
+        self.request_raster(cx);
         cx.notify();
         if !self.saving && self.pending_saves == 0 {
             if self.editor.base.is_some() {
@@ -1360,7 +1360,7 @@ impl SlideCanvas {
             self.set_slide(document.slide());
             self.document = Some(document);
         }
-        self.request_raster(false, cx);
+        self.request_raster(cx);
         Ok(())
     }
 

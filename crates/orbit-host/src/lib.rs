@@ -451,7 +451,7 @@ fn bridge_invoke_inner(
         "mutateMediaLibrary" => mutate_media_library(&state, &args),
         "mutatePresentationLibrary" => mutate_presentation_library(&state, &args),
         "mutatePresentationPlaylist" => mutate_presentation_playlist(&state, &args),
-        "selectThemeAssetFile" => select_theme_asset_file(),
+        "selectThemeAssetFile" => select_theme_asset_file(&argument(&args, 0)?),
         "getLibraryItemLocation" => get_library_item_location(&state, &args),
         "saveLibraryItems" => save_library_items(&state, &args),
         // Tauri's WebView API has no cross-platform equivalent of Chromium's
@@ -2868,15 +2868,26 @@ fn select_media_smart_playlist_folder() -> Result<Value, String> {
     Ok(Value::Object(result))
 }
 
-fn select_theme_asset_file() -> Result<Value, String> {
+fn select_theme_asset_file(labels: &Value) -> Result<Value, String> {
+    const IMAGES: &[&str] = &[
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "svg",
+    ];
+    const VIDEOS: &[&str] = &[
+        "mp4", "mov", "qt", "m4v", "avi", "webm", "mkv", "mpg", "mpeg", "m2v", "wmv", "mxf", "flv",
+        "dv", "3gp", "3g2", "3gp2",
+    ];
+    let label = |key: &str| {
+        labels[key]
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("Media file picker label '{key}' is required."))
+    };
+    let supported: Vec<_> = IMAGES.iter().chain(VIDEOS).copied().collect();
     let Some(path) = FileDialog::new()
-        .set_title("Choose theme asset")
-        .add_filter(
-            "Media",
-            &[
-                "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "mp4", "mov",
-            ],
-        )
+        .set_title(label("title")?)
+        .add_filter(label("supported")?, &supported)
+        .add_filter(label("images")?, IMAGES)
+        .add_filter(label("videos")?, VIDEOS)
         .pick_file()
     else {
         return Ok(json!({ "canceled": true }));
@@ -2886,10 +2897,12 @@ fn select_theme_asset_file() -> Result<Value, String> {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let media_type = match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" => "image",
-        "mp4" | "mov" => "video",
-        _ => "media",
+    let media_type = if IMAGES.contains(&extension.as_str()) {
+        "image"
+    } else if VIDEOS.contains(&extension.as_str()) {
+        "video"
+    } else {
+        return Err("Choose a supported image or video file.".into());
     };
     let title = path
         .file_stem()

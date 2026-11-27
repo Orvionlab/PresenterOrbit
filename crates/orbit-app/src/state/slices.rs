@@ -33,6 +33,8 @@ pub struct Content {
     next_content_preview: u64,
     pub playlists: Vec<Playlist>,
     pub themes: Vec<Theme>,
+    /// Theme save snapshots can finish background parsing out of order.
+    pub theme_revision: u64,
     pub last_used_theme: Option<String>,
     pub recent_themes: Vec<String>,
     /// Counts replacements of `items`, so the search index and derived rows know when to rebuild.
@@ -70,6 +72,7 @@ impl Content {
     /// A workspace switch or the first load also resets workspace-scoped state.
     pub fn load(&mut self, snapshot: Snapshot) {
         self.load_generation += 1;
+        self.theme_revision = 0;
         self.content_previews.clear();
         self.apply_document(snapshot);
     }

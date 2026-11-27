@@ -9,6 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 pub struct Raster {
     pub images: Vec<Arc<RenderImage>>,
     pub dependent: bool,
+    pub dynamic: bool,
 }
 struct Request {
     slide: Arc<Value>,
@@ -44,13 +45,14 @@ impl Worker {
                         request.active,
                         request.kind,
                     )
-                    .and_then(|(frames, dependent)| {
+                    .and_then(|(frames, dependent, dynamic)| {
                         Ok(Raster {
                             images: frames
                                 .into_iter()
                                 .map(|frame| bgra_image(request.size, frame.pixels))
                                 .collect::<Result<_, _>>()?,
                             dependent,
+                            dynamic,
                         })
                     });
                 let _ = request.reply.send(result);

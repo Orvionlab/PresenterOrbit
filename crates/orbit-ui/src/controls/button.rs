@@ -204,6 +204,8 @@ pub struct IconButton {
     full_height: bool,
     inline: bool,
     large_icon: bool,
+    toolbar: bool,
+    dropdown: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -223,6 +225,8 @@ impl IconButton {
             full_height: false,
             inline: false,
             large_icon: false,
+            toolbar: false,
+            dropdown: false,
             on_click: None,
         }
     }
@@ -230,6 +234,17 @@ impl IconButton {
     /// The 20px icon of the prominent panel headers.
     pub fn large_icon(mut self) -> Self {
         self.large_icon = true;
+        self
+    }
+
+    /// A wider, full-height target for an icon-only editing toolbar.
+    pub fn toolbar(mut self) -> Self {
+        self.toolbar = true;
+        self
+    }
+
+    pub fn dropdown(mut self) -> Self {
+        self.dropdown = true;
         self
     }
 
@@ -283,10 +298,16 @@ impl RenderOnce for IconButton {
             .tooltip(tooltip_text(self.label))
             .size(if self.inline {
                 theme.metrics.space_lg
-            } else if self.full_height {
+            } else if self.full_height || self.toolbar {
                 theme.metrics.control_height
             } else {
                 theme.metrics.control_height_compact
+            })
+            .when(self.toolbar || self.dropdown, |this| {
+                this.w_auto()
+                    .min_w(theme.metrics.control_height + theme.metrics.space_md)
+                    .px(theme.metrics.space_snug)
+                    .gap(theme.metrics.space_2xs)
             })
             .flex_none()
             .rounded(theme.metrics.radius_sm)
@@ -306,9 +327,16 @@ impl RenderOnce for IconButton {
             })
             .child(
                 icon(&self.icon)
-                    .when(self.large_icon, |icon| icon.size_5())
+                    .when(self.large_icon || self.toolbar, |icon| icon.size_5())
                     .when(self.inline, |icon| icon.size(theme.metrics.space_md))
                     .text_color(colors.text),
             )
+            .when(self.dropdown, |this| {
+                this.child(
+                    icon("chevron-down")
+                        .size(theme.metrics.space_md)
+                        .text_color(colors.text),
+                )
+            })
     }
 }
