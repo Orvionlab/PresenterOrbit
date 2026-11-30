@@ -4,6 +4,7 @@ use super::{
     document::ThemeDocument,
     editing,
     geometry::{self, Gesture, Point},
+    sidebar::ThemeSlideMove,
     view::{History, SlideCanvas},
 };
 use gpui::{
@@ -17,11 +18,17 @@ use orbit_ui::controls::{
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 mod fill;
 mod object;
 mod visibility;
+
+enum ThemeChange {
+    Rename,
+    Open(String),
+    Reorder(Rc<ThemeSlideMove>),
+}
 
 pub(crate) fn slide_shortcut_key(key: &gpui::Keystroke) -> Option<String> {
     let modifiers = key.modifiers;
@@ -69,6 +76,7 @@ pub struct Editor {
     pub(super) note_open: bool,
     pub(super) shape_menu: bool,
     fill_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    text_settings_scope: Option<String>,
     pub(super) guides_hidden: bool,
     pub(super) text_closed: bool,
     pub(super) notes_closed: bool,
@@ -98,6 +106,7 @@ impl Editor {
         self.subscriptions.clear();
         self.scope.clear();
         self.fill_menu = None;
+        self.text_settings_scope = None;
         self.base = None;
         self.edit_nonce += 1;
         self.pen.clear();
@@ -1584,6 +1593,17 @@ impl SlideCanvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let label_width = (spec.key != "capitalization").then(|| cx.theme().metrics.space_lg * 4.);
+        self.inspector_field_with_label_width(spec, label_width, window, cx)
+    }
+
+    fn inspector_field_with_label_width(
+        &mut self,
+        spec: Spec,
+        label_width: Option<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = *cx.global::<Translator>();
         let label = if [
             "theme.",
@@ -1611,7 +1631,7 @@ impl SlideCanvas {
             || self.selected.is_some()
             || matches!(
                 self.kind,
-                DocumentKind::Stage | DocumentKind::Mask | DocumentKind::Prop
+                DocumentKind::Theme | DocumentKind::Stage | DocumentKind::Mask | DocumentKind::Prop
             );
         let compact_control = self.selected.is_some()
             && matches!(
@@ -1620,6 +1640,7 @@ impl SlideCanvas {
                     | "textFillMode"
                     | "fontFamily"
                     | "fontWeight"
+                    | "fontSize"
                     | "strokeStyle"
                     | "strokeWidth"
                     | "shadowBlur"
@@ -1638,7 +1659,6 @@ impl SlideCanvas {
                 && self
                     .selected
                     .is_some_and(|i| self.slide["layers"][i]["locked"] == true));
-        let label_width = cx.theme().metrics.space_lg * 4.;
         let id = SharedString::from(format!("theme-field-{}", spec.key));
         match spec.kind.clone() {
             Kind::Multiline => {
@@ -1774,7 +1794,7 @@ impl SlideCanvas {
                 Field::new(label, control)
                     .map(|field| {
                         if inline {
-                            field.inline().label_width(label_width)
+                            field.inline().when_some(label_width, Field::label_width)
                         } else {
                             field
                         }
@@ -1864,7 +1884,8 @@ impl SlideCanvas {
                         )
                         .stepper()
                         .when(
-                            spec.target == Target::Bounds || spec.key == "rotation",
+                            matches!(spec.target, Target::Bounds | Target::Text)
+                                || spec.key == "rotation",
                             |input| {
                                 let field = spec.clone();
                                 let weak = cx.weak_entity();
@@ -1915,7 +1936,10 @@ impl SlideCanvas {
                 }
                 let field = Field::new(label, control);
                 if inline {
-                    field.inline().label_width(label_width).into_any_element()
+                    field
+                        .inline()
+                        .when_some(label_width, Field::label_width)
+                        .into_any_element()
                 } else {
                     field.into_any_element()
                 }
@@ -2051,23 +2075,35 @@ impl SlideCanvas {
                     .debug_selector(|| "canvas-background-enabled".into())
                     .child(background),
             )
-            .child(
-                div()
-                    .debug_selector(|| "canvas-background-color".into())
-                    .flex_none()
-                    .w(theme.metrics.control_height * 2.)
-                    .child(color),
-            )
+            .when(enabled || self.kind != DocumentKind::Theme, |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "canvas-background-color".into())
+                        .flex_none()
+                        .w(theme.metrics.control_height * 2.)
+                        .child(color),
+                )
+            })
             .into_any_element()
     }
 
     fn layout_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        let title = self
-            .root_document(cx)
-            .map_or(Value::Null, |root| root["title"].clone());
-        let name =
-            Spec::new("documentTitle", Target::Document, Kind::Text, title).named("common.name");
+        let theme_slide = self.kind == DocumentKind::Theme;
+        let name = if theme_slide {
+            Spec::new(
+                "slideName",
+                Target::Slide,
+                Kind::Text,
+                self.slide["name"].clone(),
+            )
+        } else {
+            let title = self
+                .root_document(cx)
+                .map_or(Value::Null, |root| root["title"].clone());
+            Spec::new("documentTitle", Target::Document, Kind::Text, title)
+        }
+        .named("common.name");
         let size = super::documents_ui::presentation_size(&self.slide, &self.slide);
         let sizes = super::documents_ui::presentation_sizes(&self.slide, &self.slide);
         let size =
@@ -2079,6 +2115,7 @@ impl SlideCanvas {
         };
         div()
             .id("canvas-layout-fields")
+            .debug_selector(|| "canvas-layout-fields".into())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -2100,6 +2137,13 @@ impl SlideCanvas {
                 panel.child(self.background_field(None, cx))
             })
             .child(self.inspector_field(size, window, cx))
+            .when(theme_slide, |panel| {
+                panel
+                    .child(separator())
+                    .child(self.background_field(None, cx))
+                    .child(separator())
+                    .child(self.theme_media_action(cx))
+            })
             .when(self.kind == DocumentKind::Prop, |panel| {
                 panel.children(self.prop_options(cx))
             })
@@ -2192,6 +2236,14 @@ impl SlideCanvas {
             self.editor.tab,
             self.editor.doc_tab
         );
+        if self
+            .editor
+            .text_settings_scope
+            .as_ref()
+            .is_some_and(|open| open != &scope)
+        {
+            self.editor.text_settings_scope = None;
+        }
         if self.editor.scope != scope {
             self.editor.scope = scope;
             self.editor.inputs.clear();
@@ -2213,7 +2265,11 @@ impl SlideCanvas {
         let document_tabs = self.document_tabs();
         let layout = matches!(
             self.kind,
-            DocumentKind::Stage | DocumentKind::Mask | DocumentKind::Ccli | DocumentKind::Prop
+            DocumentKind::Theme
+                | DocumentKind::Stage
+                | DocumentKind::Mask
+                | DocumentKind::Ccli
+                | DocumentKind::Prop
         ) && self.selected.is_none();
         let tabs = if layout {
             TabList::new(
@@ -2222,6 +2278,7 @@ impl SlideCanvas {
                 vec![TabItem::new(
                     "layout",
                     t.t(match self.kind {
+                        DocumentKind::Theme => "theme.slide",
                         DocumentKind::Stage => "stage.layout",
                         DocumentKind::Ccli => "gpui.editor.tab.slide",
                         DocumentKind::Prop => "gpui.editor.tab.prop",
@@ -2566,11 +2623,11 @@ impl SlideCanvas {
     fn save_theme_change(
         &mut self,
         theme_id: String,
-        open_slide: Option<String>,
+        change: ThemeChange,
         edit: impl FnOnce(Option<&Value>, &[Value]) -> Result<Value, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        if open_slide.is_some() {
+        if matches!(change, ThemeChange::Open(_)) {
             self.navigation_id += 1;
         }
         let navigation = self.navigation_id;
@@ -2580,13 +2637,34 @@ impl SlideCanvas {
         cx.spawn(async move |view, cx| {
             let result = task.await;
             view.update(cx, |view, cx| {
-                if view.workspace != workspace
-                    || view.runtime.content.read(cx).load_generation != generation
-                {
+                let same_workspace = view.workspace == workspace
+                    && view.runtime.content.read(cx).load_generation == generation;
+                if let ThemeChange::Reorder(movement) = &change {
+                    if let Some(moves) = view.theme_slide_moves.get_mut(&theme_id) {
+                        if let Some(index) =
+                            moves.iter().position(|entry| Rc::ptr_eq(entry, movement))
+                        {
+                            if result.is_ok() && same_workspace {
+                                moves.drain(..=index);
+                            } else {
+                                moves.remove(index);
+                            }
+                        }
+                        if moves.is_empty() {
+                            view.theme_slide_moves.remove(&theme_id);
+                        }
+                    }
+                }
+                if !same_workspace {
+                    cx.notify();
                     return;
                 }
                 match result {
                     Ok(()) => {
+                        let open_slide = match change {
+                            ThemeChange::Open(slide) => Some(slide),
+                            _ => None,
+                        };
                         if let Some(slide) = open_slide.filter(|_| {
                             view.active
                                 && view.navigation_id == navigation
@@ -2691,7 +2769,7 @@ impl SlideCanvas {
                 let slide_id = editing::id("slide");
                 let theme_id = id.clone();
                 let slide = default_slide(&slide_id, "Theme Slide", 1920, 1080);
-                self.save_theme_change(id, Some(slide_id), move |current, themes| {
+                self.save_theme_change(id, ThemeChange::Open(slide_id), move |current, themes| {
                     if current.is_some() {
                         return Err("The new theme identity is already in use.".into());
                     }
@@ -2709,7 +2787,7 @@ impl SlideCanvas {
             "rename-theme" => {
                 self.save_theme_change(
                     self.theme_id.clone(),
-                    None,
+                    ThemeChange::Rename,
                     move |current, _| {
                         let mut theme = current.cloned().ok_or("The theme was removed.")?;
                         theme["title"] = json!(name);
@@ -2720,25 +2798,28 @@ impl SlideCanvas {
             }
             "new-slide" => {
                 let id = editing::id("slide");
+                let after = self.slide_id.clone();
                 self.save_theme_change(
                     self.theme_id.clone(),
-                    Some(id.clone()),
+                    ThemeChange::Open(id.clone()),
                     move |current, _| {
                         let mut theme = current.cloned().ok_or("The theme was removed.")?;
                         let width = theme["size"]["width"].as_u64().unwrap_or(1920);
                         let height = theme["size"]["height"].as_u64().unwrap_or(1080);
-                        let mut slide = default_slide(&id, &name, width, height);
+                        let slide = default_slide(&id, &name, width, height);
                         let slides = theme["slides"]
                             .as_array_mut()
                             .ok_or("The theme has no slide list.")?;
-                        if let Some(previous) = slides.last() {
-                            if !previous["background"].is_null() {
-                                slide["background"] = previous["background"].clone();
-                            }
-                            slide["backgroundEnabled"] =
-                                json!(previous["backgroundEnabled"] != false);
-                        }
-                        slides.push(slide);
+                        let index = if after.is_empty() {
+                            slides.len()
+                        } else {
+                            slides
+                                .iter()
+                                .position(|slide| slide["id"] == after)
+                                .ok_or("The active theme slide was removed.")?
+                                + 1
+                        };
+                        slides.insert(index, slide);
                         Ok(theme)
                     },
                     cx,
@@ -3219,7 +3300,8 @@ impl SlideCanvas {
             .flex()
             .items_center()
             .gap(theme.metrics.space_2xs)
-            .p(theme.metrics.space_2xs)
+            .px(theme.metrics.space_xs)
+            .py(theme.metrics.space_2xs)
             .rounded(theme.metrics.radius_sm)
             .bg(theme.colors.control_bg);
         let weak = cx.weak_entity();
@@ -3403,31 +3485,30 @@ impl SlideCanvas {
         if from == to {
             return;
         }
-        let slide_id = slide.value.clone();
-        let anchor_id = anchor.value.clone();
-        let before = to < from;
+        let movement = ThemeSlideMove {
+            slide: slide.value.clone(),
+            anchor: anchor.value.clone(),
+            before: to < from,
+        };
+        let preview = Rc::new(movement.clone());
+        self.theme_slide_moves
+            .entry(self.theme_id.clone())
+            .or_default()
+            .push(preview.clone());
         self.save_theme_change(
             self.theme_id.clone(),
-            None,
+            ThemeChange::Reorder(preview),
             move |current, _| {
                 let mut theme = current.cloned().ok_or("The theme was removed.")?;
                 let slides = theme["slides"]
                     .as_array_mut()
                     .ok_or("The theme has no slide list.")?;
-                let from = slides
-                    .iter()
-                    .position(|slide| slide["id"] == slide_id)
-                    .ok_or("The moved theme slide was removed.")?;
-                let anchor = slides
-                    .iter()
-                    .position(|slide| slide["id"] == anchor_id)
-                    .ok_or("The destination theme slide was removed.")?;
-                let to = anchor + usize::from(!before) - usize::from(from < anchor);
-                super::sidebar::moved(slides, from, to);
+                movement.apply(slides, |slide| slide["id"].as_str())?;
                 Ok(theme)
             },
             cx,
         );
+        cx.notify();
     }
     pub(super) fn object_action(&mut self, index: usize, action: &str, cx: &mut Context<Self>) {
         if self.saving {
@@ -3537,5 +3618,5 @@ impl SlideCanvas {
 }
 
 fn default_slide(id: &str, name: &str, width: u64, height: u64) -> Value {
-    json!({"id":id,"name":name,"text":"Text","background":editing::DEFAULT_SLIDE_BACKGROUND,"backgroundEnabled":true,"width":width,"height":height,"layers":[{"id":"text","name":"Text","type":"Text","role":"slide-text","hidden":false,"textStyle":editing::defaults()}]})
+    json!({"id":id,"name":name,"text":"Text","background":editing::DEFAULT_SLIDE_BACKGROUND,"backgroundEnabled":false,"width":width,"height":height,"layers":[{"id":"text","name":"Text","type":"Text","role":"slide-text","hidden":false,"textStyle":editing::defaults()}]})
 }

@@ -34,7 +34,7 @@ impl<T> SelectOption<T> {
         self.disabled = disabled;
         self
     }
-    /// Show a graphical sample instead of text, retaining the label for accessibility.
+    /// Show a graphical sample in the trigger and alongside the label in the list.
     pub fn preview_icon(mut self, name: impl Into<SharedString>) -> Self {
         self.preview_icon = Some(name.into());
         self
@@ -204,7 +204,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             })
             .child(div().flex_1().min_w_0().truncate().map(|label| {
                 if let Some(name) = current_icon {
-                    label.child(icon(&name).w_full())
+                    label.child(icon(&name).w_full().text_color(theme.colors.text))
                 } else {
                     label.children(current.clone())
                 }
@@ -218,21 +218,26 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 let handler = self.on_change.clone();
                 let value = option.value.clone();
                 let focus = trigger_focus.clone();
+                let label_color = if option.disabled {
+                    theme.colors.disabled_text
+                } else if index == highlighted {
+                    theme.colors.accent_text
+                } else {
+                    theme.colors.text
+                };
                 div()
                     .id(child_id(&self.id, format!("option-{index}")))
                     .role(Role::ListBoxOption)
                     .aria_label(option.label.clone())
                     .debug_selector(move || format!("select-option-{index}"))
                     .flex()
+                    .flex_none()
                     .items_center()
+                    .gap(theme.metrics.space_sm)
                     .min_h(theme.metrics.row_height)
                     .px(theme.metrics.space_sm)
                     .text_size(theme.metrics.font_sm)
-                    .text_color(if option.disabled {
-                        theme.colors.disabled_text
-                    } else {
-                        theme.colors.text
-                    })
+                    .text_color(label_color)
                     .when(chosen, |this| this.bg(theme.colors.selected))
                     .when(index == highlighted && !option.disabled, |this| {
                         this.bg(theme.colors.accent_hover)
@@ -256,13 +261,21 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                                 }
                             })
                     })
-                    .child(if let Some(name) = &option.preview_icon {
-                        div().flex_1().child(icon(name).w_full())
-                    } else {
-                        div().child(option.label.clone())
+                    .when_some(option.preview_icon.as_ref(), |row, name| {
+                        row.child(
+                            icon(name)
+                                .w(theme.metrics.control_height)
+                                .text_color(label_color)
+                                .debug_selector(move || format!("select-option-icon-{index}")),
+                        )
                     })
+                    .child(div().child(option.label.clone()))
             });
             let close_state = state.clone();
+            let edge = px(8.) + window.client_inset().unwrap_or_default();
+            let max_height = (window.viewport_size().height - edge * 2.)
+                .max(theme.metrics.row_height)
+                .min(MAX_MENU_HEIGHT);
             deferred(
                 div()
                     .id(child_id(&self.id, "menu"))
@@ -271,7 +284,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     .flex()
                     .flex_col()
                     .min_w(px(120.))
-                    .max_h(MAX_MENU_HEIGHT)
+                    .max_h(max_height)
                     .overflow_y_scroll()
                     .py(theme.metrics.space_2xs)
                     .border_1()

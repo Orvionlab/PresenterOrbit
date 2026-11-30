@@ -345,6 +345,11 @@ impl AppView {
         subscriptions.push(cx.subscribe(
             &canvas,
             |view, _, event: &crate::canvas::CanvasEvent, cx| {
+                if let crate::canvas::CanvasEvent::InspectMedia(id) = event {
+                    view.media
+                        .update(cx, |media, cx| media.open_inspector(id, cx));
+                    return;
+                }
                 if let crate::canvas::CanvasEvent::SlideActions { item, slide } = event {
                     view.open_slide_authoring(item.clone(), slide.clone(), None, Vec::new(), cx);
                     return;
@@ -364,6 +369,11 @@ impl AppView {
                 cx.notify();
             },
         ));
+        subscriptions.push(cx.observe(&media, |view, _, cx| {
+            if view.canvas_open {
+                cx.notify();
+            }
+        }));
         subscriptions.push(cx.subscribe(
             &cue_thumbnails,
             |view, _, event: &crate::cues::SlideMenuRequest, cx| match event {
@@ -2625,6 +2635,10 @@ impl Render for AppView {
                     .into_any_element()
             }
             Status::NoWorkspace | Status::Ready => {
+                let canvas_media_inspector = self.canvas_open.then(|| {
+                    self.media
+                        .update(cx, |media, cx| media.inspector(window, cx))
+                });
                 let menu = self.menu.as_ref().map(|menu| {
                     let id = menu.id;
                     ContextMenu::new(
@@ -2686,6 +2700,7 @@ impl Render for AppView {
                     cx.listener(|view, _, _, cx| view.end_drag(cx)),
                 )
                 .child(self.shell(width, cx))
+                .children(canvas_media_inspector)
                 .children(menu)
                 .child(self.search.clone())
                 .children(error)

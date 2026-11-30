@@ -311,6 +311,31 @@ fn apply_paragraph(target: &mut Value, patch: &Map<String, Value>) {
         }
     }
 }
+pub(super) fn rectangle_roundness(layer: &Value) -> Option<f32> {
+    if layer["pathPoints"]
+        .as_array()
+        .is_some_and(|points| points.len() >= 2)
+        || layer
+            .get("shapeSettings")
+            .is_some_and(|settings| !settings.is_object())
+    {
+        return None;
+    }
+    match layer["shape"].as_str()? {
+        "rectangle" => Some(0.),
+        "rounded-rect" => Some(
+            orbit_host::native_compositor::rounded_rectangle_roundness(layer.get("shapeSettings"))
+                .clamp(0., 1.) as f32,
+        ),
+        _ => None,
+    }
+}
+
+pub(super) fn set_rectangle_roundness(layer: &mut Value, roundness: f32) {
+    layer["shape"] = json!("rounded-rect");
+    layer["shapeSettings"]["roundness"] = json!(roundness);
+}
+
 pub fn patch_shape(
     slide: &Value,
     index: usize,
@@ -324,6 +349,24 @@ pub fn patch_shape(
     let mut slide = slide.clone();
     let layer = &mut slide["layers"][index];
     match field {
+        "starPoints" => {
+            if layer["shape"] != "star" || layer["locked"] == true {
+                return Err("Select an unlocked star.".into());
+            }
+            let points = value
+                .as_u64()
+                .filter(|points| orbit_host::native_compositor::STAR_POINTS.contains(points))
+                .ok_or("The star point count is outside the supported range.")?;
+            if layer
+                .get("shapeSettings")
+                .is_some_and(|settings| !settings.is_object())
+            {
+                return Err("The star has invalid shape settings.".into());
+            }
+            if layer["shapeSettings"]["points"].as_u64().unwrap_or(5) != points {
+                layer["shapeSettings"]["points"] = json!(points);
+            }
+        }
         "strokeWidth" | "strokeColor" | "strokeStyle" | "strokeEnabled" => {
             let width = stroke_width(layer);
             let color = stroke_color(layer);

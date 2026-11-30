@@ -143,6 +143,7 @@ impl Element for Surface {
                     .border_2()
                     .border_color(theme.colors.selected),
             );
+            root = root.children(super::guides::slide_overlay(view, cx));
             for handle in geometry::HANDLES {
                 let p = view.view.to_view(bounds.handle(handle));
                 root = root.child(
@@ -156,6 +157,20 @@ impl Element for Surface {
                         .border_color(theme.colors.selected),
                 );
             }
+        }
+        if let Some((position, _, _)) = view.radius_handle() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .debug_selector(|| "canvas-radius-handle".into())
+                    .left(px(position.x - 4.))
+                    .top(px(position.y - 4.))
+                    .size(px(8.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.colors.panel_bg)
+                    .bg(theme.colors.accent),
+            );
         }
         let mut paths = Vec::new();
         if view.editor.pen.len() > 1 {
@@ -376,6 +391,18 @@ impl Element for Surface {
         cx: &mut App,
     ) {
         self.inner.as_mut().unwrap().paint(window, cx);
+        let view = self.owner.read(cx);
+        if let Some(cursor) = view.drag_cursor() {
+            window.set_window_cursor_style(cursor);
+        } else {
+            let mouse = window.mouse_position();
+            let point = Point::new(mouse.x.into(), mouse.y.into()).minus(view.origin);
+            if view.editor.guides_hidden || !on_ruler(point) {
+                if let Some(cursor) = view.handle_cursor(point) {
+                    window.set_cursor_style(cursor, hitbox);
+                }
+            }
+        }
         let owner = self.owner.clone();
         let hit = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

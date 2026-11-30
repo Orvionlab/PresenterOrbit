@@ -78,6 +78,214 @@ fn group(tab: &str, key: &str) -> usize {
 }
 
 impl SlideCanvas {
+    fn change_star_points(&mut self, spec: &Spec, points: u64, cx: &mut Context<Self>) {
+        let current = self
+            .selected
+            .and_then(|index| self.slide["layers"].get(index));
+        if !self.document_controls_disabled()
+            && orbit_host::native_compositor::STAR_POINTS.contains(&points)
+            && current
+                .and_then(catalog::star_points_field)
+                .is_some_and(|field| field.value != points)
+        {
+            self.patch_inspector(spec, json!(points), cx);
+        }
+    }
+
+    fn star_points_input(
+        &mut self,
+        id: &'static str,
+        spec: &Spec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NumberInput {
+        let value = spec.value.to_string();
+        let state = if let Some(state) = self.editor.inputs.get(id) {
+            state.clone()
+        } else {
+            let state = input_state(value.clone(), window, cx);
+            let scope = self.editor.scope.clone();
+            let field = spec.clone();
+            self.editor
+                .subscriptions
+                .push(cx.subscribe(&state, move |view, state, event, cx| {
+                    if view.editor.scope == scope {
+                        match event {
+                            InputEvent::Change => {
+                                if let Ok(points) = state.read(cx).value().parse() {
+                                    view.change_star_points(&field, points, cx);
+                                }
+                            }
+                            InputEvent::Blur => cx.notify(),
+                            _ => {}
+                        }
+                    }
+                }));
+            self.editor.inputs.insert(id.into(), state.clone());
+            state
+        };
+        let model_changed = window
+            .use_keyed_state((id, state.entity_id()), cx, |_, _| Value::Null)
+            .update(cx, |last, _| {
+                let changed = *last != spec.value;
+                *last = spec.value.clone();
+                changed
+            });
+        let input = state.read(cx);
+        if input.value().as_ref() != value
+            && (model_changed || !input.focus_handle(cx).is_focused(window))
+        {
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        let range = orbit_host::native_compositor::STAR_POINTS;
+        let scope = self.editor.scope.clone();
+        let weak = cx.weak_entity();
+        let field = spec.clone();
+        NumberInput::new(id, &state)
+            .label(cx.global::<Translator>().t(&spec.label))
+            .range(*range.start() as f64, *range.end() as f64)
+            .stepper()
+            .disabled(
+                self.document_controls_disabled()
+                    || self
+                        .selected
+                        .is_some_and(|index| self.slide["layers"][index]["locked"] == true),
+            )
+            .on_step(move |points, _, cx| {
+                weak.update(cx, |view, cx| {
+                    if view.editor.scope == scope {
+                        view.change_star_points(&field, points as u64, cx);
+                    }
+                })
+                .ok();
+            })
+    }
+
+    pub(in crate::canvas) fn canvas_star_points(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.editor.pen_tool || !matches!(self.gesture, Gesture::Idle) {
+            return None;
+        }
+        let index = self.selected?;
+        let layer = self.slide["layers"].get(index)?;
+        if layer["hidden"] == true || layer["locked"] == true {
+            return None;
+        }
+        let spec = catalog::star_points_field(layer)?;
+        let range = orbit_host::native_compositor::STAR_POINTS;
+        let value = spec.value.as_u64().filter(|value| range.contains(value))? as f32;
+        let theme = *cx.theme();
+        let bounds = self.shown_bounds(index);
+        let top_left = self.view.to_view(Point::new(bounds.x, bounds.y));
+        let bottom_right = self.view.to_view(Point::new(
+            bounds.x + bounds.width,
+            bounds.y + bounds.height,
+        ));
+        let viewport = self.view.viewport;
+        let gap = theme.metrics.space_xs;
+        let height = theme.metrics.control_height + theme.metrics.space_2xs;
+        let width = (theme.metrics.control_height * 9.).min(px(viewport.x) - gap * 2.);
+        if width < theme.metrics.control_height * 4.
+            || px(viewport.y) < height + gap * 2.
+            || bottom_right.x <= 0.
+            || bottom_right.y <= 0.
+            || top_left.x >= viewport.x
+            || top_left.y >= viewport.y
+        {
+            return None;
+        }
+        let max_left = (px(viewport.x) - width - gap).max(gap);
+        let left = (px((top_left.x + bottom_right.x) / 2.) - width / 2.).clamp(gap, max_left);
+        let below = px(bottom_right.y) + gap;
+        let top = if below + height + gap <= px(viewport.y) {
+            below
+        } else {
+            (px(top_left.y) - height - gap).max(gap)
+        };
+        let slider_key = "canvas-star-points-slider";
+        let slider = if let Some(state) = self.editor.ranges.get(slider_key) {
+            state.clone()
+        } else {
+            let state = orbit_ui::controls::range_state(
+                *range.start() as f32,
+                *range.end() as f32,
+                1.,
+                value,
+                cx,
+            );
+            let scope = self.editor.scope.clone();
+            let field = spec.clone();
+            self.editor.subscriptions.push(cx.subscribe(
+                &state,
+                move |view, _, event: &SliderEvent, cx| {
+                    if view.editor.scope == scope {
+                        if let SliderEvent::Change(value) = event {
+                            view.change_star_points(&field, value.end() as u64, cx);
+                        }
+                    }
+                },
+            ));
+            self.editor.ranges.insert(slider_key.into(), state.clone());
+            state
+        };
+        if slider.read(cx).value().end() != value {
+            slider.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        let label = cx.global::<Translator>().t(&spec.label);
+        let number = self.star_points_input("canvas-star-points-number", &spec, window, cx);
+        Some(
+            div()
+                .id("canvas-star-points")
+                .debug_selector(|| "canvas-star-points".into())
+                .occlude()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .h(height)
+                .flex()
+                .items_center()
+                .gap(theme.metrics.space_sm)
+                .px(theme.metrics.space_sm)
+                .rounded(theme.metrics.radius_sm)
+                .border_1()
+                .border_color(theme.colors.control_border)
+                .bg(theme.colors.control_bg)
+                .text_color(theme.colors.text)
+                .text_size(theme.metrics.font_sm)
+                .when(width >= theme.metrics.control_height * 6., |row| {
+                    row.child(
+                        div()
+                            .max_w(theme.metrics.control_height * 3.)
+                            .truncate()
+                            .child(label.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .debug_selector(|| slider_key.into())
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            RangeInput::new(&slider)
+                                .label(label)
+                                .disabled(self.document_controls_disabled()),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "canvas-star-points-number".into())
+                        .flex_none()
+                        .w(theme.metrics.control_height * 2.)
+                        .child(number),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn object_field(
         &mut self,
         field: Spec,
@@ -125,6 +333,109 @@ impl SlideCanvas {
                     })),
             )
             .into_any_element()
+    }
+
+    fn text_settings_menu(
+        &mut self,
+        mut fields: Vec<Spec>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *cx.theme();
+        let t = *cx.global::<Translator>();
+        let open = self.editor.text_settings_scope.is_some();
+        let trigger = IconButton::new(
+            "object-text-settings",
+            "settings",
+            t.t("theme.text.settings"),
+        )
+        .variant(ButtonVariant::Secondary)
+        .dropdown()
+        .selected(open)
+        .disabled(self.document_controls_disabled())
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.editor.text_settings_scope = (!open).then(|| view.editor.scope.clone());
+            cx.notify();
+        }));
+        let weak = cx.weak_entity();
+        let mut menu = Popover::new("object-text-settings-menu", trigger)
+            .anchor(gpui::Anchor::TopRight)
+            .on_dismiss(move |_, _, cx| {
+                weak.update(cx, |view, cx| {
+                    view.editor.text_settings_scope = None;
+                    cx.notify();
+                })
+                .ok();
+            });
+        if open {
+            let common = [
+                "superscript",
+                "letterSpacing",
+                "textLineHeightMultiple",
+                "textLineSpacing",
+                "textParagraphSpacingBefore",
+                "textParagraphSpacingAfter",
+                "textMarginLeft",
+                "textMarginTop",
+                "textMarginBottom",
+                "textMarginRight",
+            ];
+            fields.sort_by_key(|field| {
+                common
+                    .iter()
+                    .position(|key| *key == field.key)
+                    .unwrap_or(common.len())
+            });
+            let viewport = window.viewport_size();
+            let margin = theme.metrics.space_lg;
+            let width = (theme.metrics.control_height * 11.)
+                .min((viewport.width - margin * 2.).max(theme.metrics.control_height));
+            let height = (theme.metrics.control_height * 14.)
+                .min((viewport.height - margin * 2.).max(theme.metrics.control_height));
+            let mut panel = div()
+                .id("object-text-settings-fields")
+                .debug_selector(|| "object-text-settings-fields".into())
+                .flex()
+                .flex_col()
+                .gap(theme.metrics.space_xs)
+                .w(width)
+                .max_h(height)
+                .overflow_y_scroll()
+                .p(theme.metrics.space_sm)
+                .border_1()
+                .border_color(theme.colors.border)
+                .bg(theme.colors.popover_bg);
+            for mut field in fields {
+                if !self.show_object_field(&field) {
+                    continue;
+                }
+                let key = field.key.clone();
+                field.label = match key.as_str() {
+                    "textLineHeightMultiple" => "theme.text.lineHeight".into(),
+                    "textLineSpacing" => "theme.text.lineSpacing".into(),
+                    "textMinimumLineHeight" => "theme.text.minimumLineHeight".into(),
+                    "textMaximumLineHeight" => "theme.text.maximumLineHeight".into(),
+                    _ => field.label,
+                };
+                panel = panel.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(move || format!("object-field-{key}"))
+                        .child(self.inspector_field_with_label_width(
+                            field,
+                            Some(width * 0.56),
+                            window,
+                            cx,
+                        )),
+                );
+            }
+            menu = menu.content(panel.child(div().flex_none().child(self.editor_collections(
+                "paragraph",
+                window,
+                cx,
+            ))));
+        }
+        menu.into_any_element()
     }
 
     fn text_alignment(&mut self, field: Spec, cx: &mut Context<Self>) -> AnyElement {
@@ -434,6 +745,19 @@ impl SlideCanvas {
                 );
             }
             body = body.child(self.object_transform(window, cx));
+            if let Some(points) = take(&mut specs, "starPoints") {
+                let label = t.t(&points.label);
+                let number = self.star_points_input("theme-field-starPoints", &points, window, cx);
+                body = body.child(
+                    div()
+                        .debug_selector(|| "object-field-starPoints".into())
+                        .child(
+                            Field::new(label, number)
+                                .inline()
+                                .label_width(theme.metrics.space_lg * 4.),
+                        ),
+                );
+            }
             if let Some(opacity) = take(&mut specs, "opacity") {
                 body = body.child(self.inspector_range(opacity, window, cx));
             }
@@ -542,6 +866,9 @@ impl SlideCanvas {
             ]
         };
         for (number, (label, toggle)) in sections.iter().enumerate() {
+            if tab == "text" && number == 9 {
+                continue;
+            }
             let mut fields: Vec<_> = specs
                 .iter()
                 .filter(|field| group(&tab, &field.key) == number)
@@ -637,12 +964,24 @@ impl SlideCanvas {
                     if let Some(font) = take(&mut fields, "fontFamily") {
                         section = section.child(self.object_field(font, window, cx));
                     }
-                    section = section.child(self.inspector_pair(
-                        &mut fields,
-                        ["fontWeight", "fontSize"],
-                        window,
-                        cx,
-                    ));
+                    let mut font_style = div().flex().gap(theme.metrics.space_xs).min_w_0();
+                    if let Some(weight) = take(&mut fields, "fontWeight") {
+                        font_style = font_style.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.object_field(weight, window, cx)),
+                        );
+                    }
+                    if let Some(size) = take(&mut fields, "fontSize") {
+                        font_style = font_style.child(
+                            div()
+                                .flex_none()
+                                .w(theme.metrics.control_height * 2.5)
+                                .child(self.object_field(size, window, cx)),
+                        );
+                    }
+                    section = section.child(font_style);
                     let mut formats = div().flex().gap(theme.metrics.space_2xs);
                     for key in ["bold", "italic", "underline", "strikethrough"] {
                         if let Some(field) = take(&mut fields, key) {
@@ -653,6 +992,7 @@ impl SlideCanvas {
                                     key,
                                     t.t(&field.label),
                                 )
+                                .variant(ButtonVariant::Secondary)
                                 .selected(active)
                                 .disabled(self.saving)
                                 .on_click(cx.listener(
@@ -663,7 +1003,20 @@ impl SlideCanvas {
                             );
                         }
                     }
-                    section = section.child(formats);
+                    let advanced = specs
+                        .iter()
+                        .filter(|field| group(&tab, &field.key) == 9)
+                        .cloned()
+                        .collect();
+                    section = section.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .gap(theme.metrics.space_xs)
+                            .child(formats)
+                            .child(self.text_settings_menu(advanced, window, cx)),
+                    );
                 }
                 if tab == "text" && number == 1 {
                     if let Some(mode) = take(&mut fields, "textFillMode") {
@@ -749,12 +1102,8 @@ impl SlideCanvas {
                     section = section.child(self.editor_collections("linked", window, cx));
                 }
             }
-            if tab == "text" && number == 9 || tab == "shape" && number == 5 {
-                let extra = self.editor_collections(
-                    if tab == "text" { "paragraph" } else { "path" },
-                    window,
-                    cx,
-                );
+            if tab == "shape" && number == 5 {
+                let extra = self.editor_collections("path", window, cx);
                 let key = format!("inspector-{tab}-advanced");
                 let open = self
                     .editor

@@ -8,8 +8,8 @@ use super::{
 };
 use crate::state::runtime::Runtime;
 use gpui::{
-    div, prelude::*, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    Render, Subscription, Window,
+    div, prelude::*, App, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, Render, Subscription, Window,
 };
 use orbit_host::native_compositor::CanvasRenderKind;
 use orbit_ui::controls::{ActionButton, ButtonVariant, EmptyState};
@@ -41,6 +41,7 @@ pub struct SlideCanvas {
     worker: Worker,
     request: u64,
     pub(super) memory: HashMap<String, CanvasView>,
+    pub(super) theme_slide_moves: HashMap<String, Vec<Rc<super::sidebar::ThemeSlideMove>>>,
     pub(super) focus: FocusHandle,
     pub(super) origin: Point,
     pub(super) canvas_pointer: Option<gpui::Point<gpui::Pixels>>,
@@ -62,8 +63,24 @@ pub struct SlideCanvas {
     pub(super) editor: super::inspector::Editor,
     pub(super) _subscriptions: Vec<Subscription>,
 }
+
+enum ShapeHandle {
+    Resize(&'static str),
+    Roundness { value: f32, travel: f32 },
+}
+
+fn resize_cursor(handle: &str) -> CursorStyle {
+    match handle {
+        "n" | "s" => CursorStyle::ResizeUpDown,
+        "w" | "e" => CursorStyle::ResizeLeftRight,
+        "nw" | "se" => CursorStyle::ResizeUpLeftDownRight,
+        "ne" | "sw" => CursorStyle::ResizeUpRightDownLeft,
+        _ => CursorStyle::Arrow,
+    }
+}
 pub enum CanvasEvent {
     Close,
+    InspectMedia(String),
     Reflow { item: String, slide: String },
     SlideActions { item: String, slide: String },
 }
@@ -141,6 +158,7 @@ impl SlideCanvas {
             worker: Worker::new(),
             request: 0,
             memory: HashMap::new(),
+            theme_slide_moves: HashMap::new(),
             focus: cx.focus_handle(),
             origin: Point::default(),
             canvas_pointer: None,
@@ -437,6 +455,7 @@ impl SlideCanvas {
     fn canonical_changed(&mut self, cx: &mut Context<Self>) {
         if self.runtime.content.read(cx).workspace_path != self.workspace {
             self.prop_collection = None;
+            self.theme_slide_moves.clear();
             self.document = None;
             self.rich = None;
             self.set_slide(Arc::new(Value::Null));
@@ -600,8 +619,11 @@ impl SlideCanvas {
         });
         let mut base =
             active.map(|index| geometry::layer_bounds(&slide["layers"][index], self.view.slide));
-        if self.dependent && self.raster_layer_index() == active {
-            if let (Some(index), Some(bounds)) = (active, self.gesture.current()) {
+        if let Some((index, roundness)) = active.zip(self.gesture.roundness()) {
+            super::editing::set_rectangle_roundness(&mut slide["layers"][index], roundness);
+        }
+        if let Some(index) = active {
+            if let Some(bounds) = self.gesture_raster_bounds(index) {
                 let layer = &slide["layers"][index];
                 slide["layers"][index] = geometry::patch_bounds(layer, self.view.slide, bounds);
                 base = Some(bounds);
@@ -649,12 +671,11 @@ impl SlideCanvas {
                                     frame.update(cx, |frame, cx| frame.clear(cx));
                                 }
                             }
-                            again |= view.dependent
-                                && active == view.selected
-                                && view
-                                    .gesture
-                                    .current()
-                                    .is_some_and(|bounds| Some(bounds) != base);
+                            again |= active == view.selected
+                                && active.is_some_and(|index| {
+                                    view.gesture_raster_bounds(index)
+                                        .is_some_and(|bounds| Some(bounds) != base)
+                                });
                             cx.notify();
                         }
                         Err(error) => {
@@ -671,6 +692,56 @@ impl SlideCanvas {
         })
         .detach();
     }
+    fn editable_canvas_layer(&self) -> Option<&Value> {
+        let layer = self.slide["layers"].get(self.selected?)?;
+        (layer["hidden"] != true && layer["locked"] != true).then_some(layer)
+    }
+
+    pub(super) fn radius_handle(&self) -> Option<(Point, f32, f32)> {
+        if self.saving || self.editor.pen_tool || self.space {
+            return None;
+        }
+        let layer = self.editable_canvas_layer()?;
+        let value = super::editing::rectangle_roundness(layer)?;
+        let bounds = self.shown_bounds(self.selected?);
+        let (position, travel) = geometry::roundness_handle(
+            bounds,
+            self.view,
+            self.gesture.roundness().unwrap_or(value),
+        )?;
+        Some((position, value, travel))
+    }
+
+    fn shape_handle_at(&self, p: Point) -> Option<ShapeHandle> {
+        if self.saving || self.editor.pen_tool || self.space {
+            return None;
+        }
+        self.editable_canvas_layer()?;
+        if let Some((position, value, travel)) = self.radius_handle() {
+            let delta = p.minus(position);
+            if delta.x.abs() <= 5. && delta.y.abs() <= 5. {
+                return Some(ShapeHandle::Roundness { value, travel });
+            }
+        }
+        geometry::hit_handle(self.shown_bounds(self.selected?), self.view, p)
+            .map(ShapeHandle::Resize)
+    }
+
+    pub(super) fn drag_cursor(&self) -> Option<CursorStyle> {
+        match self.gesture {
+            Gesture::Resizing { handle, .. } => Some(resize_cursor(handle)),
+            Gesture::Rounding { .. } => Some(CursorStyle::ResizeLeftRight),
+            _ => None,
+        }
+    }
+
+    pub(super) fn handle_cursor(&self, p: Point) -> Option<CursorStyle> {
+        match self.shape_handle_at(p)? {
+            ShapeHandle::Resize(handle) => Some(resize_cursor(handle)),
+            ShapeHandle::Roundness { .. } => Some(CursorStyle::ResizeLeftRight),
+        }
+    }
+
     pub(super) fn down(
         &mut self,
         p: Point,
@@ -712,16 +783,7 @@ impl SlideCanvas {
         if button != MouseButton::Left {
             return false;
         }
-        let handle = self
-            .selected
-            .filter(|index| self.slide["layers"][*index]["hidden"] != true)
-            .and_then(|index| {
-                geometry::hit_handle(
-                    geometry::layer_bounds(&self.slide["layers"][index], self.view.slide),
-                    self.view,
-                    p,
-                )
-            });
+        let handle = self.shape_handle_at(p);
         let index = if handle.is_some() {
             self.selected
         } else {
@@ -737,15 +799,20 @@ impl SlideCanvas {
                 return false;
             }
             self.status.clear();
-            self.gesture = if let Some(handle) = handle {
-                Gesture::Resizing {
+            self.gesture = match handle {
+                Some(ShapeHandle::Resize(handle)) => Gesture::Resizing {
                     start: p,
                     bounds,
                     current: bounds,
                     handle,
-                }
-            } else {
-                Gesture::PendingMove { start: p, bounds }
+                },
+                Some(ShapeHandle::Roundness { value, travel }) => Gesture::Rounding {
+                    start: p,
+                    original: value,
+                    current: value,
+                    travel,
+                },
+                None => Gesture::PendingMove { start: p, bounds },
             };
             if !self.raster_ready || self.raster_layer_index() != self.selected {
                 self.request_raster(cx);
@@ -757,6 +824,29 @@ impl SlideCanvas {
         cx.notify();
         index.is_some()
     }
+    fn update_gesture(&mut self, p: Point) {
+        let guides = &self.tools.guides;
+        let anchors = guides.object_anchors();
+        let objects = if (anchors.edges || anchors.centers)
+            && matches!(
+                self.gesture,
+                Gesture::PendingMove { .. } | Gesture::Moving { .. } | Gesture::Resizing { .. }
+            ) {
+            geometry::other_object_bounds(&self.slide, self.view.slide, self.selected).collect()
+        } else {
+            Vec::new()
+        };
+        self.gesture.update(
+            p,
+            &mut self.view,
+            &geometry::SnapTargets {
+                slide: guides.slide,
+                objects: &objects,
+                anchors,
+            },
+        );
+    }
+
     pub(super) fn motion(&mut self, p: Point, cx: &mut Context<Self>) {
         if self.node_motion(p, cx) {
             return;
@@ -764,12 +854,15 @@ impl SlideCanvas {
         if self.editor.pen_tool {
             self.editor.pen_preview = Some(self.view.to_slide(p));
         }
-        let before = self.gesture.current();
-        self.gesture.update(p, &mut self.view);
-        if self.gesture.current() != before
-            && self.dependent
-            && self.raster_layer_index() == self.selected
-        {
+        let before = self
+            .selected
+            .and_then(|index| self.gesture_raster_bounds(index));
+        let before_roundness = self.gesture.roundness();
+        self.update_gesture(p);
+        let after = self
+            .selected
+            .and_then(|index| self.gesture_raster_bounds(index));
+        if self.gesture.roundness() != before_roundness || (after.is_some() && before != after) {
             self.request_raster(cx);
         }
         cx.notify();
@@ -783,9 +876,19 @@ impl SlideCanvas {
         if matches!(self.gesture, Gesture::Idle) {
             return;
         }
-        self.gesture.update(p, &mut self.view);
+        self.update_gesture(p);
+        let roundness = match self.gesture {
+            Gesture::Rounding {
+                original, current, ..
+            } if original != current => Some(current),
+            _ => None,
+        };
         let change = self.gesture.finish();
-        if let (Some((bounds, _)), Some(index)) = (change, self.selected) {
+        if let Some((index, roundness)) = self.selected.zip(roundness) {
+            let mut slide = (*self.slide).clone();
+            super::editing::set_rectangle_roundness(&mut slide["layers"][index], roundness);
+            self.save(slide, History::Edit, cx);
+        } else if let (Some((bounds, _)), Some(index)) = (change, self.selected) {
             let mut slide = (*self.slide).clone();
             slide["layers"][index] =
                 geometry::patch_bounds(&slide["layers"][index], self.view.slide, bounds);
@@ -1126,6 +1229,18 @@ impl SlideCanvas {
             bounds
         }
     }
+    fn gesture_raster_bounds(&self, index: usize) -> Option<Bounds> {
+        let bounds = self.gesture.manipulating_bounds()?;
+        // Resizing a bitmap magnifies rounded edges. An image cropped by the slide also cannot
+        // reveal the missing pixels when its object moves back inside.
+        (matches!(self.gesture, Gesture::Resizing { .. })
+            || self.raster_layer_index() != Some(index)
+            || self.dependent
+            || self
+                .raster_bounds
+                .is_some_and(|base| !base.within_slide(self.view.slide)))
+        .then_some(bounds)
+    }
     fn raster_layer_index(&self) -> Option<usize> {
         let (index, id) = self.raster_layer.as_ref()?;
         (self.slide["layers"][*index]["id"] == *id).then_some(*index)
@@ -1238,11 +1353,14 @@ impl Render for SlideCanvas {
                 }),
             );
         let tools = self.editor_tools(cx);
+        let inspector = self.editor_inspector(window, cx);
+        let star_points = self.canvas_star_points(window, cx);
         let surface = div()
             .relative()
             .debug_selector(|| "canvas-viewport".into())
             .size_full()
             .child(Surface::new(cx.entity()))
+            .children(star_points)
             .child(
                 div()
                     .absolute()
@@ -1340,7 +1458,7 @@ impl Render for SlideCanvas {
                             )
                             .children(self.rich_panel(window, cx)),
                     )
-                    .child(self.editor_inspector(window, cx)),
+                    .child(inspector),
             )
             .children(self.canvas_zoom_menu(cx))
             .children(self.prop_transition_dialog(window, cx))

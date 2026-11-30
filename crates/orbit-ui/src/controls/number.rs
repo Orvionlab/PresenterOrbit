@@ -148,8 +148,10 @@ fn stepper_button(
     let release = move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
         stop.update(cx, |task, _| *task = None);
     };
+    let selector = format!("number-stepper-{id}");
     div()
         .id(id)
+        .debug_selector(move || selector.clone())
         .flex_1()
         .min_h_0()
         .flex()

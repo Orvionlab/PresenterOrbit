@@ -130,15 +130,24 @@ fn theme_slide_structure_saves_leave_the_canvas_editable(cx: &mut TestAppContext
 
     let first_tile: &'static str = Box::leak(format!("authoring-slide-{first}").into_boxed_str());
     let second_tile: &'static str = Box::leak(format!("authoring-slide-{second}").into_boxed_str());
-    let source = visual.debug_bounds(second_tile).unwrap().center();
-    let destination = visual.debug_bounds(first_tile).unwrap();
-    let target = gpui::point(destination.center().x, destination.top() + gpui::px(3.));
-    visual.simulate_mouse_down(source, gpui::MouseButton::Left, Default::default());
-    visual.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Default::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("canvas-reorder-marker").is_some());
-    visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-    visual.run_until_parked();
+    for (from, before) in [
+        (second_tile, first_tile),
+        (first_tile, second_tile),
+        (second_tile, first_tile),
+    ] {
+        let source = visual.debug_bounds(from).unwrap().center();
+        let destination = visual.debug_bounds(before).unwrap();
+        let target = gpui::point(destination.center().x, destination.top() + gpui::px(3.));
+        visual.simulate_mouse_down(source, gpui::MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("canvas-reorder-marker").is_some());
+        visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds(from).unwrap().top() < visual.debug_bounds(before).unwrap().top()
+        );
+    }
 
     click(&mut visual, "theme-select");
     assert!(visual.debug_bounds("select-option-1").is_some());
@@ -177,12 +186,126 @@ fn theme_slide_structure_saves_leave_the_canvas_editable(cx: &mut TestAppContext
             .unwrap();
         slides[0]["id"] == second
             && slides[1]["id"] == first
-            && slides.last().unwrap()["name"] == "Background save"
+            && slides[2]["name"] == "Background save"
+            && slides[2]["backgroundEnabled"] == false
             && slides[1]["layers"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|layer| layer["name"] == "Pen Stroke")
+    });
+}
+
+#[gpui::test]
+fn theme_media_action_is_editable_and_fires_on_take(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, true, |host| {
+        super::seed(host);
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let image = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/propresenter/orbit-int12-image.png");
+        host.invoke(
+            "saveMediaSettings",
+            vec![
+                path,
+                json!([{"id":"theme-action-image","title":"Theme action image","type":"image",
+                    "libraryId":"default-graphics","sourcePath":image}]),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let (theme_id, layout_id) = cx.update(|cx| {
+        let theme = &runtime.content.read(cx).themes[0];
+        (theme.id.clone(), theme.slides[0].0.clone())
+    });
+    let workspace = app.snapshot();
+    let item = &workspace["library"][0];
+    let asset_path = workspace["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["id"] == "theme-action-image")
+        .unwrap()["sourcePath"]
+        .clone();
+    let item_id = item["id"].as_str().unwrap().to_owned();
+    let slide_id = item["slides"][0]["id"].as_str().unwrap().to_owned();
+    let assignment = format!("{theme_id}::{layout_id}");
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("open-theme-canvas", false, window, cx)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-layout-fields").is_some());
+    assert!(visual.debug_bounds("canvas-background-enabled").is_some());
+    assert!(visual.debug_bounds("object-field-text").is_none());
+    click(&mut visual, "button-theme-media-action-add");
+    click(&mut visual, "select-theme-media-action-picker-trigger");
+    click(&mut visual, "select-option-1");
+    assert!(visual
+        .debug_bounds("button-theme-media-action-remove")
+        .is_some());
+    click(&mut visual, "button-theme-media-action-inspect");
+    assert!(visual.debug_bounds("media-inspector-tab-bar").is_some());
+    click(&mut visual, "dialog-close");
+    assert!(visual.debug_bounds("canvas-layout-fields").is_some());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"][0]["slides"][0]["actions"][0]["targetId"] == "theme-action-image"
+    });
+
+    cx.update(|cx| {
+        crate::cues::actions::mutate(
+            &runtime,
+            &item_id,
+            json!({"type":"setSlidesTheme", "slideIds":[slide_id], "assignment":assignment}),
+            cx,
+        )
+    });
+    app.wait(cx, |app, cx| {
+        app.snapshot()["library"][0]["slides"][0]["presentationThemeId"] == assignment
+            && app
+                .host
+                .state::<crate::output_process::OutputRoute>()
+                .0
+                .get()
+                .unwrap()
+                .attached()
+            && cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+    });
+    let screen = cx.update(|cx| {
+        crate::output::view::screens(runtime.output.read(cx).snapshot.as_ref().unwrap())[0]
+            .0
+            .clone()
+    });
+    visual.update(|window, cx| assert!(commands.run("close-canvas", false, window, cx)));
+    visual.run_until_parked();
+    click(&mut visual, "document-0");
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-thumbnail-0").is_some()
+    });
+    orbit_host::start_tickers(&app.host).unwrap();
+    click(&mut visual, "cue-thumbnail-0");
+    visual.simulate_keystrokes("enter");
+    app.wait_animated(cx, |app, _| {
+        crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+            .is_ok_and(|scene| {
+                scene["lookThemes"]["presentationThemeId"] == assignment
+                    && scene["backgroundMediaType"] == "image"
+                    && scene["backgroundMediaPath"] == asset_path
+            })
+    });
+    visual.update(|window, cx| assert!(commands.run("open-theme-canvas", false, window, cx)));
+    visual.run_until_parked();
+    click(&mut visual, "button-theme-media-action-remove");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"][0]["slides"][0]["actions"] == json!([])
     });
 }
 
@@ -242,6 +365,32 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
             && layer["webUrl"] == "https://orvionlab.com"
     });
 
+    let viewport = visual.update(|window, _| window.viewport_size());
+    let short = gpui::size(viewport.width, gpui::px(300.));
+    click(&mut visual, "button-canvas-fill-type");
+    assert!(visual.debug_bounds("menu-item-Color").is_some());
+    visual.simulate_resize(short);
+    visual.run_until_parked();
+    let first = visual.debug_bounds("menu-item-Color").unwrap();
+    assert!(first.top() >= gpui::px(0.));
+    visual.simulate_event(gpui::ScrollEvent {
+        position: first.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-600.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    let last = visual
+        .debug_bounds("menu-item-Capture Status Color")
+        .unwrap();
+    assert!(last.top() >= gpui::px(0.) && last.bottom() <= short.height);
+    click(&mut visual, "menu-item-Capture Status Color");
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        last_layer(app)["fillType"] == "capture-status-color"
+    });
+    visual.simulate_resize(viewport);
+    visual.run_until_parked();
+
     click(&mut visual, "button-canvas-fill-type");
     assert!(visual
         .debug_bounds("menu-item-Planning Center Live")
@@ -263,6 +412,92 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
     app.wait(cx, |app, _| {
         let layer = last_layer(app);
         layer["fillType"] == "video-input" && layer["videoInputId"] == "test-video"
+    });
+
+    click(&mut visual, "button-theme-shape-tool");
+    click(&mut visual, "canvas-shape-rectangle");
+    tick_save(cx);
+    app.wait(cx, |app, _| last_layer(app)["shape"] == "rectangle");
+    let handle = visual
+        .debug_bounds("canvas-radius-handle")
+        .unwrap()
+        .center();
+    let selection = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let target = gpui::point(handle.x + selection.size.height * 0.22, handle.y);
+    let release = super::support::hold_workspace_writes(&app, cx);
+    visual.simulate_mouse_down(handle, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Default::default());
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("canvas-radius-handle")
+            .unwrap()
+            .center()
+            .x
+            > handle.x
+    );
+    assert_eq!(
+        visual.debug_bounds("canvas-selected-bounds"),
+        Some(selection)
+    );
+    assert_eq!(last_layer(&app)["shape"], "rectangle");
+    visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        let layer = last_layer(app);
+        layer["shape"] == "rounded-rect"
+            && layer["shapeSettings"]["roundness"]
+                .as_f64()
+                .is_some_and(|value| value > 0. && value <= 1.)
+    });
+
+    click(&mut visual, "button-theme-shape-tool");
+    click(&mut visual, "canvas-shape-star");
+    let star_points = visual.debug_bounds("object-field-starPoints").unwrap();
+    let number = gpui::point(star_points.right() - gpui::px(40.), star_points.center().y);
+    visual.simulate_click(number, Default::default());
+    super::support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("8");
+    visual.run_until_parked();
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        let layer = last_layer(app);
+        layer["shape"] == "star" && layer["shapeSettings"]["points"] == 8
+    });
+
+    let selection = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let controls = visual.debug_bounds("canvas-star-points").unwrap();
+    assert!(controls.top() > selection.bottom());
+    let slider = visual.debug_bounds("canvas-star-points-slider").unwrap();
+    let position = gpui::point(slider.left() + slider.size.width * 0.25, slider.center().y);
+    visual.simulate_click(position, Default::default());
+    visual.run_until_parked();
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        last_layer(app)["shapeSettings"]["points"]
+            .as_u64()
+            .is_some_and(|points| points > 8 && points < 256)
+    });
+
+    let number = visual.debug_bounds("canvas-star-points-number").unwrap();
+    visual.simulate_click(
+        gpui::point(number.left() + gpui::px(12.), number.center().y),
+        Default::default(),
+    );
+    super::support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("10");
+    visual.run_until_parked();
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        last_layer(app)["shapeSettings"]["points"] == 10
+    });
+
+    click(&mut visual, "number-stepper-theme-field-starPoints-up");
+    visual.run_until_parked();
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        last_layer(app)["shapeSettings"]["points"] == 11
     });
 }
 

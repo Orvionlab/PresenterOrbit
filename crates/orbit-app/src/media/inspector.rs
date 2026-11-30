@@ -572,7 +572,7 @@ impl MediaBin {
         div().w_full().children(self.inspector_transition.clone())
     }
 
-    pub(super) fn inspector(
+    pub(crate) fn inspector(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

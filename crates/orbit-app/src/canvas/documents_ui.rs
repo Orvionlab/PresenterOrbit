@@ -173,7 +173,7 @@ impl SlideCanvas {
     pub(super) fn layout_choices(&self, cx: &App) -> Vec<SelectOption<String>> {
         let content = self.runtime.content.read(cx);
         if self.kind == DocumentKind::Theme {
-            return content
+            let mut choices = content
                 .themes
                 .iter()
                 .find(|theme| theme.id == self.theme_id)
@@ -182,9 +182,16 @@ impl SlideCanvas {
                         .slides
                         .iter()
                         .map(|(id, name)| SelectOption::new(id.clone(), name.clone()))
-                        .collect()
+                        .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            if let Some(moves) = self.theme_slide_moves.get(&self.theme_id) {
+                for movement in moves {
+                    // A concurrent deletion can make the pending move inapplicable to this snapshot.
+                    let _ = movement.apply(&mut choices, |slide| Some(slide.value.as_str()));
+                }
+            }
+            return choices;
         }
         if self.kind == DocumentKind::Slide {
             return content

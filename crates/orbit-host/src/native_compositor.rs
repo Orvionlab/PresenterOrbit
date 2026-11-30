@@ -2237,18 +2237,7 @@ impl ShapeGeometry {
             .to_ascii_lowercase();
         match shape.as_str() {
             "rounded-rect" => {
-                let settings = layer.get("shapeSettings");
-                let roundness = settings
-                    .and_then(Value::as_object)
-                    .and_then(|settings| settings.get("roundness"))
-                    .map(|value| json_number(Some(value)).unwrap_or(0.0))
-                    .unwrap_or_else(|| {
-                        if settings.is_some_and(|settings| !settings.is_object()) {
-                            0.0
-                        } else {
-                            0.14
-                        }
-                    });
+                let roundness = rounded_rectangle_roundness(layer.get("shapeSettings"));
                 let radius = (width.min(height) * roundness * 0.5).max(0.0);
                 Self::RoundedRectangle {
                     radius_x: (radius / width.max(1.0)).min(0.5) as f32,
@@ -2435,8 +2424,24 @@ fn normalized_arrow(corner: &Value) -> Option<Vec<(f32, f32)>> {
     ])
 }
 
+pub fn rounded_rectangle_roundness(settings: Option<&Value>) -> f64 {
+    settings
+        .and_then(Value::as_object)
+        .and_then(|settings| settings.get("roundness"))
+        .map(|value| json_number(Some(value)).unwrap_or(0.0))
+        .unwrap_or_else(|| {
+            if settings.is_some_and(|settings| !settings.is_object()) {
+                0.0
+            } else {
+                0.14
+            }
+        })
+}
+
+pub const STAR_POINTS: std::ops::RangeInclusive<u64> = 3..=256;
+
 fn regular_star(points: u64, inner: f64) -> Option<Vec<(f32, f32)>> {
-    if !(3..=256).contains(&points) || !(0.0..=1.0).contains(&inner) {
+    if !STAR_POINTS.contains(&points) || !(0.0..=1.0).contains(&inner) {
         return None;
     }
     let start = -std::f32::consts::FRAC_PI_2;
@@ -5731,11 +5736,10 @@ fn paint_rect_outline(
     let max_x = width as isize;
     let max_y = height as isize;
     let outside = stroke_width / 2;
-    let inside = stroke_width - outside;
     let outer_left = left - outside;
     let outer_top = top - outside;
-    let outer_right = right + inside;
-    let outer_bottom = bottom + inside;
+    let outer_right = right + outside;
+    let outer_bottom = bottom + outside;
     let rect_width = (right - left).max(1) as f32;
     let rect_height = (bottom - top).max(1) as f32;
     for y in outer_top.max(0)..outer_bottom.min(max_y) {

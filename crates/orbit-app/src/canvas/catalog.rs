@@ -64,6 +64,26 @@ pub fn choices(values: &[&str]) -> Kind {
             .collect(),
     )
 }
+
+pub(super) fn star_points_field(layer: &Value) -> Option<Field> {
+    if layer["shape"] != "star"
+        || layer["pathPoints"]
+            .as_array()
+            .is_some_and(|points| points.len() >= 2)
+    {
+        return None;
+    }
+    let range = orbit_host::native_compositor::STAR_POINTS;
+    Some(Field::new(
+        "starPoints",
+        Target::Shape,
+        Kind::Number(*range.start() as f64, *range.end() as f64),
+        layer["shapeSettings"]
+            .get("points")
+            .cloned()
+            .unwrap_or_else(|| json!(5)),
+    ))
+}
 /// A choice whose option labels are explicit translation keys, for values that more than one field shares.
 pub fn labeled(options: &[(&str, &str)]) -> Kind {
     Kind::Choice(
@@ -377,6 +397,7 @@ pub fn fields(
             }
         }
         "shape" => {
+            out.extend(star_points_field(layer));
             for (key, kind, default) in shape_fields() {
                 let value = match key.as_str() {
                     "fillColor" | "fillStartColor" => layer["fillColors"][0]

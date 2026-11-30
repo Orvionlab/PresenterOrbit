@@ -82,6 +82,33 @@ pub(super) fn moved<T>(rows: &mut Vec<T>, from: usize, to: usize) -> bool {
     true
 }
 
+#[derive(Clone)]
+pub(super) struct ThemeSlideMove {
+    pub slide: String,
+    pub anchor: String,
+    pub before: bool,
+}
+
+impl ThemeSlideMove {
+    pub fn apply<T>(
+        &self,
+        slides: &mut Vec<T>,
+        id: impl Fn(&T) -> Option<&str>,
+    ) -> Result<(), &'static str> {
+        let from = slides
+            .iter()
+            .position(|slide| id(slide) == Some(self.slide.as_str()))
+            .ok_or("The moved theme slide was removed.")?;
+        let anchor = slides
+            .iter()
+            .position(|slide| id(slide) == Some(self.anchor.as_str()))
+            .ok_or("The destination theme slide was removed.")?;
+        let to = anchor + usize::from(!self.before) - usize::from(from < anchor);
+        moved(slides, from, to);
+        Ok(())
+    }
+}
+
 /// Contiguous runs of slides that share a group, as `(group, first index, end index)`.
 fn group_runs(groups: &[String]) -> Vec<(&str, usize, usize)> {
     let mut runs: Vec<(&str, usize, usize)> = Vec::new();
@@ -424,7 +451,9 @@ impl SlideCanvas {
             (drag.source, drag.gap)
         };
         let target = drop_index(source, gap);
-        if target != source && !self.saving {
+        if target != source
+            && (!self.saving || (drag.lane == Lane::Slides && self.kind == DocumentKind::Theme))
+        {
             match drag.lane {
                 Lane::Slides => self.move_slide(source, target, cx),
                 Lane::Objects => self.move_object(source, target, cx),
@@ -800,7 +829,9 @@ impl SlideCanvas {
                 el.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |view, event: &MouseDownEvent, _, _| {
-                        if !view.saving && view.editor.rows.mask_order.is_none() {
+                        if theme_slide.is_some()
+                            || (!view.saving && view.editor.rows.mask_order.is_none())
+                        {
                             view.press_row(Lane::Slides, index, theme_slide.clone(), event)
                         }
                     }),

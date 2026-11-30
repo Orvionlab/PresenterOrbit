@@ -1882,6 +1882,15 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     visual.simulate_mouse_up(right, gpui::MouseButton::Left, Default::default());
     visual.run_until_parked();
     click(&mut visual, "object-field-strokeStyle");
+    for preview in [
+        "select-option-icon-0",
+        "select-option-icon-1",
+        "select-option-icon-2",
+        "select-option-icon-3",
+    ] {
+        let bounds = visual.debug_bounds(preview).unwrap();
+        assert!(bounds.size.width > gpui::px(0.) && bounds.size.height > gpui::px(0.));
+    }
     click(&mut visual, "select-option-2");
     click(&mut visual, "object-field-strokeEnabled");
     assert!(visual.debug_bounds("object-field-strokeWidth").is_none());
@@ -2161,8 +2170,36 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
         Default::default(),
     );
     visual.run_until_parked();
-    assert!(visual.debug_bounds("object-field-fontSize").is_some());
+    let size = visual.debug_bounds("object-field-fontSize").unwrap();
+    let weight = visual.debug_bounds("object-field-fontWeight").unwrap();
+    assert_eq!(size.top(), weight.top());
+    assert!(size.size.width < weight.size.width);
     assert!(visual.debug_bounds("button-build-add").is_none());
+    assert!(visual.debug_bounds("object-field-letterSpacing").is_none());
+    click(&mut visual, "button-object-text-settings");
+    assert!(visual.debug_bounds("object-text-settings-fields").is_some());
+    click(&mut visual, "number-stepper-theme-field-letterSpacing-up");
+    click(&mut visual, "select-theme-field-superscript-trigger");
+    click(&mut visual, "select-option-1");
+    assert!(visual.debug_bounds("object-text-settings-fields").is_some());
+    click(&mut visual, "button-object-text-settings");
+    assert!(visual.debug_bounds("object-text-settings-fields").is_none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["stageLayouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layout| layout["id"] == layouts[0]["id"])
+            .and_then(|layout| layout["slide"]["layers"].as_array())
+            .is_some_and(|layers| {
+                layers.iter().any(|layer| {
+                    layer["textStyle"]["superscript"] == 1
+                        && layer["textStyle"]["letterSpacing"].as_f64() == Some(0.1)
+                })
+            })
+    });
     let mut compositor = orbit_host::native_compositor::NativeCompositor::new_static_preview();
     let mut stage = json!({
         "width":640,"height":360,"backgroundEnabled":false,
@@ -2327,6 +2364,8 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             == 1
     });
     let previous_x = app.snapshot()["masks"][0]["slide"]["layers"][0]["bounds"]["x"].clone();
+    let previous_width =
+        app.snapshot()["masks"][0]["slide"]["layers"][0]["bounds"]["width"].clone();
     let layer = visual.debug_bounds("canvas-selected-bounds").unwrap();
     let slide = visual.debug_bounds("canvas-slide-bounds").unwrap();
     visual.simulate_mouse_down(layer.center(), gpui::MouseButton::Left, Default::default());
@@ -2339,27 +2378,135 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
         Default::default(),
     );
     visual.run_until_parked();
-    assert!(visual.debug_bounds("canvas-guides-overlay").is_none());
+    assert!(visual.debug_bounds("canvas-slide-guide-center-x").is_none());
     visual.simulate_mouse_move(
-        slide.center(),
+        slide.center() + gpui::point(gpui::px(4.), gpui::px(-4.)),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    let vertical = visual.debug_bounds("canvas-slide-guide-center-x").unwrap();
+    let horizontal = visual.debug_bounds("canvas-slide-guide-center-y").unwrap();
+    assert!((vertical.left() - slide.center().x).abs() <= gpui::px(1.));
+    assert!((horizontal.top() - slide.center().y).abs() <= gpui::px(1.));
+    let edge = gpui::point(
+        slide.right() - layer.size.width / 2. - gpui::px(4.),
+        slide.top() + slide.size.height * 0.36,
+    );
+    visual.simulate_mouse_move(edge, Some(gpui::MouseButton::Left), Default::default());
+    visual.run_until_parked();
+    let right = visual.debug_bounds("canvas-slide-guide-right").unwrap();
+    assert_eq!(right.right(), slide.right());
+    visual.simulate_mouse_up(edge, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-slide-guide-right").is_none());
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let slide = &snapshot["masks"][0]["slide"];
+        let bounds = &slide["layers"][0]["bounds"];
+        bounds["x"] != previous_x
+            && bounds["x"].as_i64().unwrap() + bounds["width"].as_i64().unwrap()
+                == slide["width"].as_i64().unwrap()
+    });
+    let layer = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let handle = gpui::point(layer.left(), layer.center().y);
+    let expanded = gpui::point(slide.center().x + gpui::px(4.), handle.y);
+    visual.simulate_mouse_down(handle, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(expanded, Some(gpui::MouseButton::Left), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-slide-guide-center-x").is_some());
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("canvas-plane-2") == Some(slide)
+    });
+    visual.simulate_mouse_up(expanded, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-slide-guide-center-x").is_none());
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let slide = &snapshot["masks"][0]["slide"];
+        let bounds = &slide["layers"][0]["bounds"];
+        bounds["width"] != previous_width
+            && bounds["x"].as_i64().unwrap() == slide["width"].as_i64().unwrap() / 2
+            && bounds["x"].as_i64().unwrap() + bounds["width"].as_i64().unwrap()
+                == slide["width"].as_i64().unwrap()
+    });
+
+    let reference = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    click(&mut visual, "button-theme-shape-tool");
+    click(&mut visual, "canvas-shape-rectangle");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(350));
+    app.wait(cx, |app, _| {
+        app.snapshot()["masks"][0]["slide"]["layers"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 2
+    });
+    let moving = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let near_center = gpui::point(reference.center().x - gpui::px(4.), moving.center().y);
+    visual.simulate_mouse_down(moving.center(), gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        near_center,
         Some(gpui::MouseButton::Left),
         Default::default(),
     );
     visual.run_until_parked();
     assert!(visual.debug_bounds("canvas-guides-overlay").is_some());
-    let edge = gpui::point(
-        slide.right() - layer.size.width / 2.,
-        slide.top() + slide.size.height * 0.36,
-    );
-    visual.simulate_mouse_move(edge, Some(gpui::MouseButton::Left), Default::default());
+    visual.simulate_mouse_up(near_center, gpui::MouseButton::Left, Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("canvas-guides-overlay").is_some());
-    visual.simulate_mouse_up(edge, gpui::MouseButton::Left, Default::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("canvas-guides-overlay").is_none());
     app.wait(cx, |app, _| {
-        app.snapshot()["masks"][0]["slide"]["layers"][0]["bounds"]["x"] != previous_x
+        let snapshot = app.snapshot();
+        let layers = &snapshot["masks"][0]["slide"]["layers"];
+        let center = |index: usize| {
+            let bounds = &layers[index]["bounds"];
+            bounds["x"].as_f64().unwrap() + bounds["width"].as_f64().unwrap() / 2.
+        };
+        (center(0) - center(1)).abs() <= 0.5
     });
+
+    let moved = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let left_handle = gpui::point(moved.left(), moved.center().y);
+    let near_object = gpui::point(reference.center().x + gpui::px(4.), left_handle.y);
+    visual.simulate_mouse_down(left_handle, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        near_object,
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    visual.simulate_mouse_up(near_object, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let layers = &snapshot["masks"][0]["slide"]["layers"];
+        let reference = &layers[0]["bounds"];
+        let resized = &layers[1]["bounds"];
+        resized["x"].as_f64().unwrap()
+            == reference["x"].as_f64().unwrap() + reference["width"].as_f64().unwrap() / 2.
+    });
+
+    let (preview, _, _) = compositor
+        .render_canvas(
+            &json!({"width":80,"height":80,"backgroundEnabled":false,"layers":[{
+                "id":"shape","type":"Shape","shape":"rectangle","fillType":"color",
+                "fill":"white","stroke":"1px white",
+                "bounds":{"x":10,"y":15,"width":40,"height":40}
+            }]}),
+            None,
+            80,
+            80,
+            None,
+            orbit_host::native_compositor::CanvasRenderKind::Presentation,
+        )
+        .unwrap();
+    for (index, pixel) in preview[0].pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (index % 80, index / 80);
+        assert_eq!(
+            pixel[3] != 0,
+            (10..50).contains(&x) && (15..55).contains(&y),
+            "pixel ({x}, {y})"
+        );
+    }
     let saved = app.snapshot();
     let render_mask = |index: usize| {
         orbit_host::native_compositor::render_mask_still(&saved["masks"][index]["slide"], 320, 180)

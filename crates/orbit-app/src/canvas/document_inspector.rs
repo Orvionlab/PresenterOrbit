@@ -1,15 +1,167 @@
 use super::{
     catalog::{Field as Spec, Kind, Target},
-    view::SlideCanvas,
+    content_document::DocumentKind,
+    view::{CanvasEvent, SlideCanvas},
 };
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::{
-    controls::{EmptyState, Field, IconButton, PanelHeader, Select, SelectOption},
+    controls::{
+        ActionButton, ButtonVariant, EmptyState, Field, IconButton, PanelHeader, Select,
+        SelectOption,
+    },
     ActiveTheme, Translator,
 };
 use serde_json::{json, Value};
 
 impl SlideCanvas {
+    pub(super) fn theme_media_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let t = *cx.global::<Translator>();
+        let label = t.t("gpui.editor.mediaAction");
+        let disabled = self.document_controls_disabled();
+        let action = self.slide["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|action| action["type"] == "media");
+        let action_id = action
+            .and_then(|action| action["id"].as_str())
+            .map(str::to_owned);
+        let target_id = action
+            .and_then(|action| action["targetId"].as_str())
+            .map(str::to_owned);
+        let content = self.runtime.content.read(cx);
+        let media = content.workspace["media"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|asset| matches!(asset["type"].as_str(), Some("image" | "video")));
+        let current = target_id
+            .as_deref()
+            .and_then(|id| media.clone().find(|asset| asset["id"] == id));
+        let title = current
+            .and_then(|asset| asset["title"].as_str())
+            .or(target_id.as_deref())
+            .map(str::to_owned);
+        let has_asset = current.is_some();
+        let glyph = if current.is_some_and(|asset| asset["type"] == "video") {
+            "video"
+        } else {
+            "polaroid"
+        };
+        let active = self.editor.action_picker == "theme-media";
+        let mut section = div().flex().flex_col().gap(theme.metrics.space_xs);
+        let header = PanelHeader::new(label.clone());
+        if let Some(id) = action_id.clone() {
+            section = section.child(
+                header.action(
+                    IconButton::new("theme-media-action-remove", "trash", t.t("common.remove"))
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.patch_inline_action("media", Some(&id), None, cx);
+                        })),
+                ),
+            );
+        } else {
+            section = section.child(
+                header.action(
+                    IconButton::new("theme-media-action-add", "plus", label.clone())
+                        .selected(active)
+                        .disabled(disabled)
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_theme_media_picker(cx))),
+                ),
+            );
+        }
+        if let Some(title) = title {
+            section = section
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.metrics.space_xs)
+                        .child(orbit_ui::icon(glyph).text_color(theme.colors.text_muted))
+                        .child(div().min_w_0().truncate().child(title)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(theme.metrics.space_xs)
+                        .child(
+                            ActionButton::new(
+                                "theme-media-action-inspect",
+                                t.t("theme.mediaAction.inspect"),
+                            )
+                            .compact()
+                            .variant(ButtonVariant::Secondary)
+                            .disabled(disabled || !has_asset)
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    if let Some(id) = target_id.clone() {
+                                        cx.emit(CanvasEvent::InspectMedia(id));
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            ActionButton::new(
+                                "theme-media-action-choose",
+                                t.t("theme.mediaAction.choose"),
+                            )
+                            .compact()
+                            .variant(ButtonVariant::Secondary)
+                            .disabled(disabled)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.toggle_theme_media_picker(cx);
+                            })),
+                        ),
+                );
+        }
+        if active {
+            let mut options = vec![SelectOption::new(
+                String::new(),
+                t.t("automation.macros.chooseTarget"),
+            )];
+            options.extend(media.filter_map(|asset| {
+                Some(SelectOption::new(
+                    asset["id"].as_str()?.to_owned(),
+                    asset["title"].as_str()?.to_owned(),
+                ))
+            }));
+            section = if options.len() == 1 {
+                section.child(EmptyState::new(t.t("gpui.editor.noActionTargets")))
+            } else {
+                let weak = cx.weak_entity();
+                section.child(
+                    Select::new("theme-media-action-picker", options, String::new())
+                        .compact()
+                        .label(label)
+                        .disabled(disabled)
+                        .on_change(move |target, _, cx| {
+                            weak.update(cx, |view, cx| {
+                                view.patch_inline_action(
+                                    "media",
+                                    action_id.as_deref(),
+                                    Some(&target),
+                                    cx,
+                                );
+                            })
+                            .ok();
+                        }),
+                )
+            };
+        }
+        section.into_any_element()
+    }
+
+    fn toggle_theme_media_picker(&mut self, cx: &mut Context<Self>) {
+        if self.editor.action_picker == "theme-media" {
+            self.editor.action_picker.clear();
+        } else {
+            self.editor.action_picker = "theme-media".into();
+        }
+        cx.notify();
+    }
+
     pub(super) fn document_inspector(
         &mut self,
         window: &mut Window,
@@ -336,7 +488,11 @@ impl SlideCanvas {
             let source = &self.runtime.content.read(cx).workspace;
             if !crate::automation::validate::target_options(source, kind, "")
                 .iter()
-                .any(|entry| entry["id"] == target)
+                .any(|entry| {
+                    entry["id"] == target
+                        && (self.kind != DocumentKind::Theme
+                            || matches!(entry["type"].as_str(), Some("image" | "video")))
+                })
             {
                 self.status = cx
                     .global::<Translator>()
@@ -348,7 +504,11 @@ impl SlideCanvas {
         match patch_action(&self.slide, kind, id, target) {
             Ok(slide) => {
                 self.editor.action_picker.clear();
-                self.save_inspector_slide(slide, cx);
+                if self.kind == DocumentKind::Theme {
+                    self.draft(slide, cx);
+                } else {
+                    self.save_inspector_slide(slide, cx);
+                }
             }
             Err(error) => {
                 self.status = error;

@@ -685,6 +685,8 @@
   "theme.name": "Themanaam",
   "theme.slide": "Themadia",
   "theme.slideName": "Dianaam",
+  "theme.mediaAction.inspect": "Inspector",
+  "theme.mediaAction.choose": "Kiezen",
   "theme.size": "Grootte",
   "theme.background": "Achtergrond",
   "theme.themes": "Thema's",
@@ -3834,6 +3836,7 @@
     "description": "Theme inspector field label"
   },
   "theme.gpui.strokeWidth": "Rand breedte",
+  "theme.gpui.starPoints": "Sterpunten",
   "@theme.gpui.strokeWidth": {
     "description": "Theme inspector field label"
   },
@@ -5440,6 +5443,7 @@
   "theme.inspector.buildOrder": "Buildvolgorde",
   "theme.inspector.addBuild": "Build toevoegen…",
   "theme.inspector.advanced": "Meer opties",
+  "theme.text.settings": "Tekstinstellingen",
   "screenTargets.system": "Systeem",
   "screenTargets.newNdi": "Nieuwe NDI",
   "screenTargets.newPlaceholder": "Nieuwe placeholder",

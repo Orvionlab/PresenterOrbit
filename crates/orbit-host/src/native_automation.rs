@@ -1057,13 +1057,48 @@ fn build_presentation_context(
         .get("liveSlide")
         .filter(|slide| slide.is_object())
         .unwrap_or(&Value::Null);
-    let composed;
-    let build_slide = if live_slide.get("primaryTextLayerId").is_some() {
+    let has_authored_layers = live_slide.get("primaryTextLayerId").is_some();
+    let mut cue_actions = build_cue_actions(live_slide)?;
+    let inherit_media = !live_slide["mediaBackgroundId"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty())
+        && !cue_actions
+            .iter()
+            .any(|action| action["type"] == "media" && action["enabled"] != false);
+    let media = document
+        .get("media")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let theme = if has_authored_layers
+        || inherit_media && !media.is_empty() && document.contains_key("themes")
+    {
         let input: crate::output_scene::OutputSceneStateInput =
             crate::output_scene::parse_scene_state(snapshot)
                 .map_err(|error| format!("Invalid authored slide automation snapshot: {error}"))?;
-        let theme = crate::output_scene::resolve_content_theme_id(&input)
-            .and_then(|id| crate::output_scene::resolve_look_theme_slide(&input.themes, &id));
+        crate::output_scene::resolve_content_theme_id(&input)
+            .and_then(|id| crate::output_scene::resolve_look_theme_slide(&input.themes, &id))
+    } else {
+        None
+    };
+    if inherit_media {
+        if let Some(action) = theme.as_ref().and_then(|theme| {
+            theme["actions"].as_array()?.iter().find(|action| {
+                action["type"] == "media"
+                    && action["enabled"] != false
+                    && action["targetId"].as_str().is_some_and(|id| {
+                        media.iter().any(|asset| {
+                            asset["id"] == id
+                                && matches!(asset["type"].as_str(), Some("image" | "video"))
+                        })
+                    })
+            })
+        }) {
+            cue_actions.insert(0, action.clone());
+        }
+    }
+    let composed;
+    let build_slide = if has_authored_layers {
         composed = crate::slide_composition::compose_slide(live_slide, theme);
         &composed
     } else {
@@ -1075,15 +1110,7 @@ fn build_presentation_context(
         document.get("slideTransition"),
     )?;
     let builds = build_relative_builds(build_slide, slide_transition.as_ref())?;
-    let completion = build_relative_completion(
-        live_slide,
-        document
-            .get("media")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default(),
-    );
-    let cue_actions = build_cue_actions(live_slide)?;
+    let completion = build_relative_completion(live_slide, media);
     let live_key = format!(
         "{item_id}:{live_slide_id}:{}",
         live_instance_id.unwrap_or_default()

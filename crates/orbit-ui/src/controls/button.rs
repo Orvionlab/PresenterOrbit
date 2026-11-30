@@ -237,7 +237,7 @@ impl IconButton {
         self
     }
 
-    /// A wider, full-height target for an icon-only editing toolbar.
+    /// A larger target for an icon-only editing toolbar.
     pub fn toolbar(mut self) -> Self {
         self.toolbar = true;
         self
@@ -298,14 +298,21 @@ impl RenderOnce for IconButton {
             .tooltip(tooltip_text(self.label))
             .size(if self.inline {
                 theme.metrics.space_lg
-            } else if self.full_height || self.toolbar {
+            } else if self.toolbar {
+                theme.metrics.control_height + theme.metrics.space_xs
+            } else if self.full_height {
                 theme.metrics.control_height
             } else {
                 theme.metrics.control_height_compact
             })
             .when(self.toolbar || self.dropdown, |this| {
+                let extra_width = if self.toolbar {
+                    theme.metrics.space_lg
+                } else {
+                    theme.metrics.space_md
+                };
                 this.w_auto()
-                    .min_w(theme.metrics.control_height + theme.metrics.space_md)
+                    .min_w(theme.metrics.control_height + extra_width)
                     .px(theme.metrics.space_snug)
                     .gap(theme.metrics.space_2xs)
             })
@@ -327,7 +334,10 @@ impl RenderOnce for IconButton {
             })
             .child(
                 icon(&self.icon)
-                    .when(self.large_icon || self.toolbar, |icon| icon.size_5())
+                    .when(self.large_icon, |icon| icon.size_5())
+                    .when(self.toolbar, |icon| {
+                        icon.size(theme.metrics.space_lg + theme.metrics.space_snug)
+                    })
                     .when(self.inline, |icon| icon.size(theme.metrics.space_md))
                     .text_color(colors.text),
             )

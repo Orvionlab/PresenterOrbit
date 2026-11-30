@@ -2200,6 +2200,14 @@
     "description": "A slide layout stored inside a reusable theme."
   },
   "theme.slideName": "Slide Name",
+  "theme.mediaAction.inspect": "Inspector",
+  "@theme.mediaAction.inspect": {
+    "description": "Opens the inspector for the theme slide's chosen media asset."
+  },
+  "theme.mediaAction.choose": "Choose",
+  "@theme.mediaAction.choose": {
+    "description": "Chooses a replacement media asset for the theme slide."
+  },
   "@theme.slideName": {
     "description": "User-facing slide name text in the theme interface."
   },
@@ -9391,6 +9399,10 @@
   "@theme.gpui.strokeWidth": {
     "description": "Theme inspector field label"
   },
+  "theme.gpui.starPoints": "Star points",
+  "@theme.gpui.starPoints": {
+    "description": "Number of outer points on a star shape."
+  },
   "theme.gpui.shadowEnabled": "Shadow Enabled",
   "@theme.gpui.shadowEnabled": {
     "description": "Theme inspector field label"
@@ -11521,6 +11533,8 @@
   "@theme.inspector.addBuild": {"description": "Object inspector control label."},
   "theme.inspector.advanced": "More options",
   "@theme.inspector.advanced": {"description": "Object inspector control label."},
+  "theme.text.settings": "Text settings",
+  "@theme.text.settings": {"description": "Opens the selected text object's advanced typography and paragraph controls."},
   "screenTargets.system": "System",
   "@screenTargets.system": {
     "description": "Output destination chooser: system"

@@ -5,7 +5,7 @@ use gpui::{
     FocusHandle, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window,
 };
 
-use gpui_base::Button;
+use gpui_base::{Button, Positioner};
 
 use super::{child_id, Handler};
 use crate::{icon, ActiveTheme};
@@ -100,9 +100,8 @@ impl From<MenuItem> for MenuEntry {
     }
 }
 
-fn fit_menu_x(x: Pixels, width: Pixels, viewport_width: Pixels) -> Pixels {
-    x.max(WINDOW_MARGIN)
-        .min((viewport_width - width - WINDOW_MARGIN).max(WINDOW_MARGIN))
+fn fit_menu_x(x: Pixels, width: Pixels, viewport_width: Pixels, edge: Pixels) -> Pixels {
+    x.max(edge).min((viewport_width - width - edge).max(edge))
 }
 
 /// Whether the submenu at `path` is open. Opening one replaces its siblings and their descendants.
@@ -114,6 +113,7 @@ struct MenuContext {
     open_path: Entity<Vec<usize>>,
     close: Handler<()>,
     viewport_width: Pixels,
+    edge: Pixels,
     max_height: Pixels,
     submenu_width: Pixels,
 }
@@ -214,6 +214,7 @@ fn panel(
         .relative()
         .flex()
         .flex_col()
+        .flex_none()
         .w(width)
         .py(px(3.))
         .border_1()
@@ -226,6 +227,7 @@ fn panel(
                 .id("menu-rows")
                 .flex()
                 .flex_col()
+                .flex_none()
                 .min_h_0()
                 .max_h(max_height - px(8.))
                 .overflow_y_scroll()
@@ -272,6 +274,7 @@ fn render_entries(
                         })
                         .flex()
                         .items_center()
+                        .flex_none()
                         .min_h(theme.metrics.control_height_compact)
                         .pr(theme.metrics.space_sm)
                         .text_size(theme.metrics.font_sm)
@@ -396,7 +399,7 @@ fn render_entries(
                     let child = opened.then(|| {
                         let width = context.submenu_width;
                         let room_right = context.viewport_width - menu_x - menu_width;
-                        let opens_left = room_right < width + WINDOW_MARGIN && menu_x > room_right;
+                        let opens_left = room_right < width + context.edge && menu_x > room_right;
                         let x = fit_menu_x(
                             if opens_left {
                                 menu_x - width
@@ -405,6 +408,7 @@ fn render_entries(
                             },
                             width,
                             context.viewport_width,
+                            context.edge,
                         );
                         let inner =
                             render_entries(&row_id, entries, &row_path, x, width, context, cx);
@@ -482,9 +486,10 @@ fn render_entries(
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let max_width = (viewport.width - WINDOW_MARGIN * 2.).max(px(1.));
+        let edge = WINDOW_MARGIN + window.client_inset().unwrap_or_default();
+        let max_width = (viewport.width - edge * 2.).max(px(1.));
         let width = self.width.min(max_width);
-        let x = fit_menu_x(self.position.x, width, viewport.width);
+        let x = fit_menu_x(self.position.x, width, viewport.width, edge);
         let open_path =
             window.use_keyed_state(child_id(&self.id, "open-path"), cx, |_, _| Vec::new());
         let close = self.on_close.clone();
@@ -514,7 +519,8 @@ impl RenderOnce for ContextMenu {
             open_path,
             close: self.on_close.clone(),
             viewport_width: viewport.width,
-            max_height: (viewport.height - WINDOW_MARGIN * 2.).max(px(16.)),
+            edge,
+            max_height: (viewport.height - edge * 2.).max(px(16.)),
             submenu_width: self.submenu_width.unwrap_or(self.width).min(max_width),
         });
         let entries = render_entries(&self.id, self.entries, &[], x, width, &context, cx);
@@ -525,6 +531,10 @@ impl RenderOnce for ContextMenu {
         );
         deferred(
             div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_0()
                 .child(
                     anchored().position(Point::default()).child(
                         div()
@@ -541,9 +551,8 @@ impl RenderOnce for ContextMenu {
                     ),
                 )
                 .child(
-                    anchored()
-                        .position(gpui::point(x, self.position.y))
-                        .snap_to_window_with_margin(WINDOW_MARGIN)
+                    Positioner::corner(Anchor::TopLeft, gpui::point(x, self.position.y))
+                        .margin(WINDOW_MARGIN)
                         .child(
                             panel(self.id, width, context.max_height, entries, cx)
                                 .track_focus(&focus)

@@ -1,6 +1,6 @@
 use super::{
     content_document::DocumentKind,
-    geometry::{self, Bounds, Gesture, Point},
+    geometry::{self, Bounds, Point},
     view::SlideCanvas,
 };
 use gpui::{canvas, div, fill, prelude::*, px, AnyElement, App, Rgba};
@@ -30,6 +30,15 @@ impl Default for Guides {
             slide_color: None,
             theme_color: None,
             alignment_color: None,
+        }
+    }
+}
+
+impl Guides {
+    pub fn object_anchors(&self) -> geometry::ObjectAnchors {
+        geometry::ObjectAnchors {
+            edges: self.edges,
+            centers: self.centers,
         }
     }
 }
@@ -74,21 +83,61 @@ fn outline(bounds: Bounds) -> [Line; 4] {
     ]
 }
 
-fn slide_lines(slide: Point, object: Bounds, tolerance: f32) -> Vec<Line> {
+pub(super) fn slide_overlay(view: &SlideCanvas, cx: &App) -> Option<AnyElement> {
+    let guides = &view.tools.guides;
+    if !guides.slide {
+        return None;
+    }
+    let object = view.gesture.manipulating_bounds()?;
+    let slide = view.view.slide;
+    let zoom = view.view.zoom;
+    let origin = view.view.origin();
+    let width = slide.x * zoom;
+    let height = slide.y * zoom;
+    let color = color(guides.slide_color.as_deref(), cx.theme().colors.slide_guide);
     let touches = |line: f32, start: f32, extent: f32| {
         [start, start + extent / 2., start + extent]
             .into_iter()
-            .any(|edge| (edge - line).abs() <= tolerance)
+            .any(|edge| (edge - line).abs() * zoom <= 2.)
     };
-    let vertical = [0., slide.x / 2., slide.x]
-        .into_iter()
-        .filter(|x| touches(*x, object.x, object.width))
-        .map(|x| Line(Point::new(x, 0.), Point::new(x, slide.y)));
-    let horizontal = [0., slide.y / 2., slide.y]
-        .into_iter()
-        .filter(|y| touches(*y, object.y, object.height))
-        .map(|y| Line(Point::new(0., y), Point::new(slide.x, y)));
-    vertical.chain(horizontal).collect()
+    let mut lines = Vec::new();
+    for (name, position, vertical) in [
+        ("left", 0., true),
+        ("center-x", slide.x / 2., true),
+        ("right", slide.x, true),
+        ("top", 0., false),
+        ("center-y", slide.y / 2., false),
+        ("bottom", slide.y, false),
+    ] {
+        let (start, extent, limit) = if vertical {
+            (object.x, object.width, width)
+        } else {
+            (object.y, object.height, height)
+        };
+        if touches(position, start, extent) {
+            let offset = px((position * zoom).min((limit - 1.).max(0.)));
+            let line = div()
+                .absolute()
+                .debug_selector(move || format!("canvas-slide-guide-{name}"))
+                .bg(color);
+            lines.push(if vertical {
+                line.left(offset).top_0().w(px(1.)).h_full()
+            } else {
+                line.left_0().top(offset).w_full().h(px(1.))
+            });
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        div()
+            .absolute()
+            .left(px(origin.x))
+            .top(px(origin.y))
+            .w(px(width))
+            .h(px(height))
+            .overflow_hidden()
+            .children(lines)
+            .into_any_element()
+    })
 }
 
 /// Return an equal gap only when the selection fits between two neighbours on this axis.
@@ -117,29 +166,25 @@ fn alignment(guides: &Guides, active: Bounds, others: &[Bounds], tolerance: f32)
     let (left, top) = (active.x, active.y);
     let (right, bottom) = (left + active.width, top + active.height);
     let (cx, cy) = (left + active.width / 2., top + active.height / 2.);
+    let anchors = guides.object_anchors();
     for other in others {
         let (ox, oy) = (other.x + other.width, other.y + other.height);
-        let (ocx, ocy) = (other.x + other.width / 2., other.y + other.height / 2.);
-        for x in [left, cx, right] {
-            let show = if x == cx {
-                guides.centers && near(x, ocx)
-            } else {
-                guides.edges && (near(x, other.x) || near(x, ox))
-            };
-            if show {
+        for x in anchors.positions(other.x, other.width) {
+            if anchors
+                .positions(left, active.width)
+                .any(|anchor| near(x, anchor))
+            {
                 lines.push(Line(
                     Point::new(x, top.min(other.y)),
                     Point::new(x, bottom.max(oy)),
                 ));
             }
         }
-        for y in [top, cy, bottom] {
-            let show = if y == cy {
-                guides.centers && near(y, ocy)
-            } else {
-                guides.edges && (near(y, other.y) || near(y, oy))
-            };
-            if show {
+        for y in anchors.positions(other.y, other.height) {
+            if anchors
+                .positions(top, active.height)
+                .any(|anchor| near(y, anchor))
+            {
                 lines.push(Line(
                     Point::new(left.min(other.x), y),
                     Point::new(right.max(ox), y),
@@ -219,30 +264,15 @@ pub(super) fn overlay(view: &SlideCanvas, cx: &App) -> Option<AnyElement> {
             ));
         }
     }
-    if let Gesture::Moving { current, .. } | Gesture::Resizing { current, .. } = view.gesture {
-        let others: Vec<_> = view.slide["layers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(index, layer)| Some(*index) != view.selected && layer["hidden"] != true)
-            .map(|(_, layer)| geometry::layer_bounds(layer, slide))
-            .collect();
+    if let Some(current) = view.gesture.manipulating_bounds() {
+        let others: Vec<_> =
+            geometry::other_object_bounds(&view.slide, slide, view.selected).collect();
         let lines = alignment(guides, current, &others, 1.5 / zoom);
         if !lines.is_empty() {
             batches.push((
                 color(guides.alignment_color.as_deref(), theme.colors.object_guide),
                 lines,
             ));
-        }
-        if guides.slide {
-            let lines = slide_lines(slide, current, 1.5 / zoom);
-            if !lines.is_empty() {
-                batches.push((
-                    color(guides.slide_color.as_deref(), theme.colors.slide_guide),
-                    lines,
-                ));
-            }
         }
     }
     let grid = tools.grid.enabled.then(|| {
