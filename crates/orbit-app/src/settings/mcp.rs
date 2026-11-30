@@ -98,7 +98,12 @@ impl SettingsView {
 }
 
 fn mcp_setup(t: &Translator, port: &str, cx: &gpui::App) -> gpui::Div {
-    let executable = std::env::current_exe().ok();
+    let executable = if cfg!(debug_assertions) {
+        std::env::var_os("PRESENTER_ORBIT_DEV_MCP_EXECUTABLE").map(std::path::PathBuf::from)
+    } else {
+        None
+    }
+    .or_else(|| std::env::current_exe().ok());
     let path = executable
         .as_ref()
         .and_then(|path| path.to_str())

@@ -1,0 +1,105 @@
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const args = process.argv.slice(2);
+if (args[0] === "--") args.shift();
+
+function errorCode(error: unknown) {
+  return (error as NodeJS.ErrnoException).code;
+}
+
+function isFileInUse(error: unknown) {
+  return ["EACCES", "EBUSY", "EPERM"].includes(errorCode(error) ?? "");
+}
+
+function removeCopy(path: string) {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if (isFileInUse(error)) return false;
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+  return true;
+}
+
+function buildForWindows() {
+  const output = spawnSync(
+    "cargo",
+    [
+      "build",
+      "-p",
+      "orbit-app",
+      "--target-dir",
+      join(root, "target", "dev-build"),
+      "--message-format=json-render-diagnostics",
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, CARGO_BUILD_BUILD_DIR: process.env.CARGO_BUILD_BUILD_DIR ?? join(root, "target") },
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["inherit", "pipe", "inherit"],
+    },
+  );
+  if (output.error) throw output.error;
+  if (output.status !== 0) process.exit(output.status ?? 1);
+  const executable = output.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find(
+      (message) => message.reason === "compiler-artifact" && message.target.name === "orbit-app" && message.executable,
+    )?.executable;
+  if (!executable) throw new Error("Cargo did not report the development executable.");
+  return executable as string;
+}
+
+function updateMcpCopy(build: string, destination: string, staging: string) {
+  const installed = statSync(destination, { throwIfNoEntry: false });
+  const source = statSync(build);
+  if (installed && installed.size === source.size && installed.mtimeMs >= source.mtimeMs) return;
+  copyFileSync(build, staging);
+  try {
+    renameSync(staging, destination);
+  } catch (error) {
+    // MCP clients keep the previous bridge loaded until their stdio session ends.
+    if (!isFileInUse(error) || !statSync(destination, { throwIfNoEntry: false })?.isFile()) throw error;
+  } finally {
+    removeCopy(staging);
+  }
+}
+
+function launch(command: string, args: string[], env: NodeJS.ProcessEnv, cleanUp: () => void = () => {}) {
+  const child = spawn(command, args, { cwd: root, env, stdio: "inherit" });
+  const interrupt = () => child.kill("SIGINT");
+  const terminate = () => child.kill("SIGTERM");
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  child.on("error", (error) => console.error(error.message));
+  child.on("close", (code, signal) => {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+    cleanUp();
+    process.exitCode = code ?? (signal === "SIGINT" ? 130 : 1);
+  });
+}
+
+if (process.platform === "win32") {
+  const build = buildForWindows();
+  const runtime = join(root, "target", "dev-run");
+  mkdirSync(runtime, { recursive: true });
+  const run = mkdtempSync(join(runtime, "run-"));
+  const executable = join(run, "orbit-app.exe");
+  const mcp = join(runtime, "orbit-mcp.exe");
+  copyFileSync(build, executable);
+  updateMcpCopy(build, mcp, join(run, "orbit-mcp-next.exe"));
+  launch(executable, args, { ...process.env, PRESENTER_ORBIT_DEV_MCP_EXECUTABLE: mcp }, () => {
+    // The output process can deliberately outlive a controller that was interrupted.
+    if (removeCopy(executable)) rmdirSync(run);
+  });
+} else {
+  launch("cargo", ["run", "-p", "orbit-app", "--", ...args], process.env);
+}

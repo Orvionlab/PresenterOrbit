@@ -44,7 +44,9 @@ cargo run -p orbit-app -- --workspace <folder with workspace.json>
 cargo run -p orbit-app -- --showcase
 ```
 
-`npm start` runs the same app without arguments. Debug builds keep their data in `com.presenterorbit.gpui` and import the release settings once; release builds use `com.presenterorbit.desktop`; `--data-dir <folder>` overrides both and should be used for any test run.
+`npm start` and `npm run dev` run the same development app. On Windows they build into `target/dev-build` and launch a separate copy from `target/dev-run`, so a running app or MCP bridge cannot lock the next build. Pass app arguments with `npm run dev -- --workspace "<folder with workspace.json>"`.
+
+Debug builds keep their data in `com.presenterorbit.gpui` and import the release settings once; release builds use `com.presenterorbit.desktop`; `--data-dir <folder>` overrides both and should be used for any test run.
 
 Dev builds retain optimization level 2 for `orbit-host` (native output) and reduced debug information to shorten compilation and linking. Inspecting Rust variables in a debugger requires `CARGO_PROFILE_DEV_DEBUG=2`.
 

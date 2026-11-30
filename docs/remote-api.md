@@ -45,9 +45,12 @@ on that computer. Use `/mcp` to check for `presenter_orbit`, then ask for your
 Orbit libraries. A hosted ChatGPT web session does not read this local
 configuration.
 
-A development build also works. Use its `target/debug/orbit-app` executable
-(`orbit-app.exe` on Windows) and enable Local MCP in that running build. Turn
-on **Create presentations** if you want Codex to save a presentation.
+A development build also works. On Windows, start it with `npm run dev` and
+copy the setup command from Local MCP settings. The command uses the dedicated
+bridge at `target/dev-run/orbit-mcp.exe`, so an open MCP session does not lock
+Cargo's build artifact. On macOS and Linux, use `target/debug/orbit-app`.
+Enable Local MCP in the running build, and turn on **Create presentations** if
+you want Codex to save a presentation.
 
 ### Claude Code
 
