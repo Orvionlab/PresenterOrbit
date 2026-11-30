@@ -418,14 +418,56 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
     click(&mut visual, "canvas-shape-rectangle");
     tick_save(cx);
     app.wait(cx, |app, _| last_layer(app)["shape"] == "rectangle");
+    assert!(visual.debug_bounds("canvas-radius-handle").is_none());
+    let plain_selection = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let plain_bounds = last_layer(&app)["bounds"].clone();
+    let width = visual.debug_bounds("object-field-strokeWidth").unwrap();
+    visual.simulate_click(
+        gpui::point(width.left() + gpui::px(12.), width.top() + gpui::px(10.)),
+        Default::default(),
+    );
+    super::support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("30");
+    visual.run_until_parked();
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        last_layer(app)["stroke"]
+            .as_str()
+            .is_some_and(|stroke| stroke.starts_with("30px"))
+    });
+    app.wait(cx, |app, cx| {
+        app.visual(cx)
+            .debug_bounds("canvas-selected-bounds")
+            .is_some_and(|outline| outline.size.width > plain_selection.size.width + gpui::px(4.))
+    });
+    assert_eq!(last_layer(&app)["bounds"], plain_bounds);
+
+    click(&mut visual, "button-theme-shape-tool");
+    click(&mut visual, "canvas-shape-rounded-rect");
+    tick_save(cx);
+    app.wait(cx, |app, _| last_layer(app)["shape"] == "rounded-rect");
     let handle = visual
         .debug_bounds("canvas-radius-handle")
         .unwrap()
         .center();
     let selection = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    assert!((handle.y - selection.top()).abs() <= gpui::px(1.));
     let target = gpui::point(handle.x + selection.size.height * 0.22, handle.y);
     let release = super::support::hold_workspace_writes(&app, cx);
     visual.simulate_mouse_down(handle, gpui::MouseButton::Left, Default::default());
+    for (direction, selector) in [
+        (-1., "canvas-radius-value-0"),
+        (1., "canvas-radius-value-100"),
+    ] {
+        let end = gpui::point(
+            handle.x + selection.size.height * 0.55 * direction,
+            handle.y,
+        );
+        visual.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
+        visual.run_until_parked();
+        let readout = visual.debug_bounds(selector).unwrap();
+        assert!(readout.bottom() < selection.top());
+    }
     visual.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Default::default());
     visual.run_until_parked();
     assert!(
@@ -440,16 +482,24 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
         visual.debug_bounds("canvas-selected-bounds"),
         Some(selection)
     );
-    assert_eq!(last_layer(&app)["shape"], "rectangle");
+    assert!(last_layer(&app)["shapeSettings"]["roundness"].is_null());
+    visual.simulate_mouse_move(
+        gpui::point(handle.x + selection.size.height * 0.55, handle.y),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-radius-value-100").is_some());
     visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
     visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-radius-value-100").is_none());
     release.send(()).unwrap();
     app.wait(cx, |app, _| {
         let layer = last_layer(app);
         layer["shape"] == "rounded-rect"
             && layer["shapeSettings"]["roundness"]
                 .as_f64()
-                .is_some_and(|value| value > 0. && value <= 1.)
+                .is_some_and(|value| value > 0.2 && value <= 1.)
     });
 
     click(&mut visual, "button-theme-shape-tool");

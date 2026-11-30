@@ -11,7 +11,7 @@ use gpui::{
     div, prelude::*, App, Context, CursorStyle, Entity, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, Render, Subscription, Window,
 };
-use orbit_host::native_compositor::CanvasRenderKind;
+use orbit_host::native_compositor::{CanvasRenderKind, NativeLayerBounds};
 use orbit_ui::controls::{ActionButton, ButtonVariant, EmptyState};
 use orbit_ui::{ActiveTheme, FrameSize, FrameView, Translator};
 use serde_json::Value;
@@ -33,6 +33,7 @@ pub struct SlideCanvas {
     pub(super) planes: bool,
     raster_layer: Option<(usize, String)>,
     raster_bounds: Option<Bounds>,
+    raster_selection: Option<(NativeLayerBounds, FrameSize)>,
     dependent: bool,
     raster_dynamic: bool,
     pub(super) raster_ready: bool,
@@ -150,6 +151,7 @@ impl SlideCanvas {
             planes: false,
             raster_layer: None,
             raster_bounds: None,
+            raster_selection: None,
             dependent: false,
             raster_dynamic: false,
             raster_ready: false,
@@ -536,6 +538,7 @@ impl SlideCanvas {
         self.planes = false;
         self.raster_layer = None;
         self.raster_bounds = None;
+        self.raster_selection = None;
         self.dependent = false;
         for frame in &self.frames {
             frame.update(cx, |frame, cx| frame.clear(cx));
@@ -654,6 +657,8 @@ impl SlideCanvas {
                             view.planes = raster.images.len() == 3;
                             view.raster_layer = raster_layer;
                             view.raster_bounds = base;
+                            view.raster_selection =
+                                raster.selected_pixels.map(|bounds| (bounds, frame_size));
                             let offset = if view.planes { 1 } else { 0 };
                             for (index, image) in raster.images.into_iter().enumerate() {
                                 view.frames[index + offset].update(cx, |frame, cx| {
@@ -703,12 +708,9 @@ impl SlideCanvas {
         }
         let layer = self.editable_canvas_layer()?;
         let value = super::editing::rectangle_roundness(layer)?;
-        let bounds = self.shown_bounds(self.selected?);
-        let (position, travel) = geometry::roundness_handle(
-            bounds,
-            self.view,
-            self.gesture.roundness().unwrap_or(value),
-        )?;
+        let bounds = self.selection_view_bounds(self.selected?);
+        let (position, travel) =
+            geometry::roundness_handle(bounds, self.gesture.roundness().unwrap_or(value))?;
         Some((position, value, travel))
     }
 
@@ -723,8 +725,7 @@ impl SlideCanvas {
                 return Some(ShapeHandle::Roundness { value, travel });
             }
         }
-        geometry::hit_handle(self.shown_bounds(self.selected?), self.view, p)
-            .map(ShapeHandle::Resize)
+        geometry::hit_handle(self.selection_view_bounds(self.selected?), p).map(ShapeHandle::Resize)
     }
 
     pub(super) fn drag_cursor(&self) -> Option<CursorStyle> {
@@ -1227,6 +1228,57 @@ impl SlideCanvas {
             }
         } else {
             bounds
+        }
+    }
+
+    pub(super) fn selection_view_bounds(&self, index: usize) -> Bounds {
+        let bounds = self.shown_bounds(index);
+        let origin = self.view.to_view(Point::new(bounds.x, bounds.y));
+        let zoom = self.view.zoom;
+        let logical = Bounds {
+            x: origin.x,
+            y: origin.y,
+            width: bounds.width * zoom,
+            height: bounds.height * zoom,
+        };
+        let layer = &self.slide["layers"][index];
+        if self.raster_layer_index() != Some(index)
+            || layer["type"] != "Shape"
+            || layer["shadowEnabled"] == true
+            || layer["featheringEnabled"] == true
+            || layer["text"].as_str().is_some_and(|text| !text.is_empty())
+            || layer["textStyle"]["linkedTextEnabled"] == true
+        {
+            return logical;
+        }
+        let (Some((paint, size)), Some((base, current))) =
+            (self.raster_selection, self.plane_transform())
+        else {
+            return logical;
+        };
+        // Use the same scale and translation as the selected bitmap. The logical box still
+        // includes any parts that are transparent or clipped at the edge of the slide.
+        let x = |pixel| {
+            origin.x
+                + (pixel as f32 / size.width as f32 * self.view.slide.x - base.x)
+                    * (current.width / base.width)
+                    * zoom
+        };
+        let y = |pixel| {
+            origin.y
+                + (pixel as f32 / size.height as f32 * self.view.slide.y - base.y)
+                    * (current.height / base.height)
+                    * zoom
+        };
+        let left = logical.x.min(x(paint.x));
+        let top = logical.y.min(y(paint.y));
+        let right = (logical.x + logical.width).max(x(paint.x + paint.width));
+        let bottom = (logical.y + logical.height).max(y(paint.y + paint.height));
+        Bounds {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
         }
     }
     fn gesture_raster_bounds(&self, index: usize) -> Option<Bounds> {

@@ -130,22 +130,29 @@ impl Element for Surface {
                 .as_array()
                 .is_some_and(|layers| *index < layers.len() && layers[*index]["hidden"] != true)
         }) {
-            let bounds = view.shown_bounds(index);
-            let position = view.view.to_view(Point::new(bounds.x, bounds.y));
+            let bounds = view.selection_view_bounds(index);
             root = root.child(
                 div()
                     .absolute()
                     .debug_selector(|| "canvas-selected-bounds".into())
-                    .left(px(position.x))
-                    .top(px(position.y))
-                    .w(px(bounds.width * zoom))
-                    .h(px(bounds.height * zoom))
-                    .border_2()
-                    .border_color(theme.colors.selected),
+                    .left(px(bounds.x))
+                    .top(px(bounds.y))
+                    .w(px(bounds.width))
+                    .h(px(bounds.height))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-1.))
+                            .right(px(-1.))
+                            .top(px(-1.))
+                            .bottom(px(-1.))
+                            .border_2()
+                            .border_color(theme.colors.selected),
+                    ),
             );
             root = root.children(super::guides::slide_overlay(view, cx));
             for handle in geometry::HANDLES {
-                let p = view.view.to_view(bounds.handle(handle));
+                let p = bounds.handle(handle);
                 root = root.child(
                     div()
                         .absolute()
@@ -171,6 +178,50 @@ impl Element for Surface {
                     .border_color(theme.colors.panel_bg)
                     .bg(theme.colors.accent),
             );
+            if let Some(roundness) = view.gesture.roundness() {
+                let metrics = theme.metrics;
+                let percentage = (roundness * 100.).round() as u32;
+                let width = metrics.font_xs * 4.;
+                let height = metrics.font_xs + metrics.space_xs * 2.;
+                let gap = px(4.) + metrics.space_xs;
+                let visible_left = px(if view.editor.guides_hidden {
+                    0.
+                } else {
+                    RULER_LEFT
+                });
+                let left = (px(position.x) - width / 2.).clamp(
+                    visible_left,
+                    (px(view.view.viewport.x) - width).max(visible_left),
+                );
+                let above = px(position.y) - gap - height;
+                let visible_top = if view.editor.guides_hidden {
+                    0.
+                } else {
+                    RULER_TOP
+                };
+                let top = if above >= px(visible_top) {
+                    above
+                } else {
+                    px(position.y) + gap
+                };
+                root = root.child(
+                    div()
+                        .absolute()
+                        .debug_selector(move || format!("canvas-radius-value-{percentage}"))
+                        .left(left)
+                        .top(top)
+                        .w(width)
+                        .h(height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(metrics.radius_sm)
+                        .bg(theme.colors.popover_bg)
+                        .text_color(theme.colors.text)
+                        .text_size(metrics.font_xs)
+                        .child(format!("{percentage}%")),
+                );
+            }
         }
         let mut paths = Vec::new();
         if view.editor.pen.len() > 1 {

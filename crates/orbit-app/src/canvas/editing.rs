@@ -322,7 +322,6 @@ pub(super) fn rectangle_roundness(layer: &Value) -> Option<f32> {
         return None;
     }
     match layer["shape"].as_str()? {
-        "rectangle" => Some(0.),
         "rounded-rect" => Some(
             orbit_host::native_compositor::rounded_rectangle_roundness(layer.get("shapeSettings"))
                 .clamp(0., 1.) as f32,
@@ -332,7 +331,6 @@ pub(super) fn rectangle_roundness(layer: &Value) -> Option<f32> {
 }
 
 pub(super) fn set_rectangle_roundness(layer: &mut Value, roundness: f32) {
-    layer["shape"] = json!("rounded-rect");
     layer["shapeSettings"]["roundness"] = json!(roundness);
 }
 

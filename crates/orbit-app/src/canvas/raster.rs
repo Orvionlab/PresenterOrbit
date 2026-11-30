@@ -1,7 +1,7 @@
 use crate::locked::Locked;
 use futures::channel::oneshot;
 use gpui::RenderImage;
-use orbit_host::native_compositor::{CanvasRenderKind, NativeCompositor};
+use orbit_host::native_compositor::{CanvasRenderKind, NativeCompositor, NativeLayerBounds};
 use orbit_ui::{bgra_image, FrameSize};
 use serde_json::Value;
 use std::sync::{mpsc, Arc, Mutex};
@@ -10,6 +10,7 @@ pub struct Raster {
     pub images: Vec<Arc<RenderImage>>,
     pub dependent: bool,
     pub dynamic: bool,
+    pub selected_pixels: Option<NativeLayerBounds>,
 }
 struct Request {
     slide: Arc<Value>,
@@ -45,14 +46,16 @@ impl Worker {
                         request.active,
                         request.kind,
                     )
-                    .and_then(|(frames, dependent, dynamic)| {
+                    .and_then(|raster| {
                         Ok(Raster {
-                            images: frames
+                            images: raster
+                                .frames
                                 .into_iter()
                                 .map(|frame| bgra_image(request.size, frame.pixels))
                                 .collect::<Result<_, _>>()?,
-                            dependent,
-                            dynamic,
+                            dependent: raster.dependent,
+                            dynamic: raster.dynamic,
+                            selected_pixels: raster.selected_pixels,
                         })
                     });
                 let _ = request.reply.send(result);

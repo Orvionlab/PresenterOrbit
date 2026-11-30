@@ -2208,7 +2208,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             "textStyle":{"fontSize":30,"linkedTextEnabled":true,"linkedTextSource":"Current Slide"}}]
     });
     let mut painted_pixels = |stage: &Value| {
-        let (frames, _, _) = compositor
+        let raster = compositor
             .render_canvas(
                 stage,
                 None,
@@ -2218,8 +2218,8 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
                 orbit_host::native_compositor::CanvasRenderKind::Stage,
             )
             .unwrap();
-        assert_eq!(frames[0].pixels[3], 0);
-        frames[0]
+        assert_eq!(raster.frames[0].pixels[3], 0);
+        raster.frames[0]
             .pixels
             .as_chunks::<4>()
             .0
@@ -2485,7 +2485,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             == reference["x"].as_f64().unwrap() + reference["width"].as_f64().unwrap() / 2.
     });
 
-    let (preview, _, _) = compositor
+    let preview = compositor
         .render_canvas(
             &json!({"width":80,"height":80,"backgroundEnabled":false,"layers":[{
                 "id":"shape","type":"Shape","shape":"rectangle","fillType":"color",
@@ -2499,7 +2499,13 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             orbit_host::native_compositor::CanvasRenderKind::Presentation,
         )
         .unwrap();
-    for (index, pixel) in preview[0].pixels.as_chunks::<4>().0.iter().enumerate() {
+    for (index, pixel) in preview.frames[0]
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let (x, y) = (index % 80, index / 80);
         assert_eq!(
             pixel[3] != 0,

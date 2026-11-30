@@ -423,21 +423,21 @@ pub fn hit_layer(slide: &Value, view: CanvasView, p: Point) -> Option<usize> {
         .iter()
         .rposition(|l| l["hidden"] != true && layer_bounds(l, view.slide).contains(p))
 }
-pub fn hit_handle(bounds: Bounds, view: CanvasView, p: Point) -> Option<&'static str> {
+pub fn hit_handle(bounds: Bounds, p: Point) -> Option<&'static str> {
     HANDLES.into_iter().find(|h| {
-        let c = view.to_view(bounds.handle(h));
+        let c = bounds.handle(h);
         (c.x - p.x).abs() <= 5. && (c.y - p.y).abs() <= 5.
     })
 }
 
-pub fn roundness_handle(bounds: Bounds, view: CanvasView, roundness: f32) -> Option<(Point, f32)> {
-    let travel = bounds.width.min(bounds.height) * view.zoom / 2. - 10.;
+pub fn roundness_handle(bounds: Bounds, roundness: f32) -> Option<(Point, f32)> {
+    let end = (bounds.height / 2.).min(bounds.width / 2. - 10.);
+    let travel = end - 10.;
     if travel < 6. {
         return None;
     }
-    let origin = view.to_view(Point::new(bounds.x, bounds.y));
     Some((
-        Point::new(origin.x + 10. + roundness * travel, origin.y + 10.),
+        Point::new(bounds.x + 10. + roundness * travel, bounds.y),
         travel,
     ))
 }

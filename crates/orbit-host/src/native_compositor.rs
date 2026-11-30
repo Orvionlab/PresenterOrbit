@@ -309,6 +309,13 @@ pub struct NativeLayerBounds {
     pub height: usize,
 }
 
+pub struct CanvasRaster {
+    pub frames: Vec<NativeFrame>,
+    pub dependent: bool,
+    pub dynamic: bool,
+    pub selected_pixels: Option<NativeLayerBounds>,
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeLayeredFrame {
     pub width: usize,
@@ -528,7 +535,7 @@ impl NativeCompositor {
         height: usize,
         active: Option<usize>,
         kind: CanvasRenderKind,
-    ) -> Result<(Vec<NativeFrame>, bool, bool), String> {
+    ) -> Result<CanvasRaster, String> {
         if !frame_dimensions_allowed(width as u64, height as u64) {
             return Err("Invalid canvas raster size.".into());
         }
@@ -580,9 +587,15 @@ impl NativeCompositor {
         let frame = self.try_render_layered_for("canvas", &content, width, height)?;
         let dynamic = frame.dynamic_media;
         let Some(active) = active.filter(|_| !dependent) else {
-            return Ok((vec![frame.flatten()], dependent, dynamic));
+            return Ok(CanvasRaster {
+                frames: vec![frame.flatten()],
+                dependent,
+                dynamic,
+                selected_pixels: None,
+            });
         };
         let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+        let mut selected_pixels = None;
         for layer in frame.layers {
             let index = layer
                 .id
@@ -593,14 +606,17 @@ impl NativeCompositor {
                 })
                 .and_then(|id| id.parse::<usize>().ok());
             let plane = match index {
-                Some(index) if index == active => 1,
+                Some(index) if index == active => {
+                    selected_pixels = layer.bounds.filter(|_| !layer.replace);
+                    1
+                }
                 Some(index) if index > active => 2,
                 _ => 0,
             };
             planes[plane].push(layer);
         }
-        Ok((
-            planes
+        Ok(CanvasRaster {
+            frames: planes
                 .into_iter()
                 .map(|layers| {
                     NativeLayeredFrame {
@@ -612,9 +628,10 @@ impl NativeCompositor {
                     .flatten()
                 })
                 .collect(),
-            false,
+            dependent: false,
             dynamic,
-        ))
+            selected_pixels,
+        })
     }
 
     pub fn new() -> Self {
