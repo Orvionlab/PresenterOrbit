@@ -18,8 +18,6 @@ fn group(tab: &str, key: &str) -> usize {
             2
         } else if key.starts_with("feathering") || key == "shapeFeatheringEnabled" {
             3
-        } else if matches!(key, "text" | "locked") {
-            4
         } else {
             0
         }
@@ -846,7 +844,6 @@ impl SlideCanvas {
                 ("theme.stroke", Some("strokeEnabled")),
                 ("theme.shadow", Some("shapeShadowEnabled")),
                 ("theme.feathering", Some("shapeFeatheringEnabled")),
-                ("theme.object", None),
             ]
         } else {
             &[
@@ -863,11 +860,6 @@ impl SlideCanvas {
             ]
         };
         for (number, (label, toggle)) in sections.iter().enumerate() {
-            if tab == "shape" && number == 4 {
-                if let Some(index) = self.selected {
-                    body = body.child(self.visibility_controls(index, window, cx));
-                }
-            }
             if tab == "text" && number == 9 {
                 continue;
             }
@@ -1099,33 +1091,30 @@ impl SlideCanvas {
                     section = section.child(self.editor_collections("linked", window, cx));
                 }
             }
-            if tab == "shape" && number == 4 {
-                let extra = self.editor_collections("path", window, cx);
-                let key = format!("inspector-{tab}-advanced");
-                let open = self
-                    .editor
-                    .open_sections
-                    .get(&key)
-                    .copied()
-                    .unwrap_or(false);
-                let weak = cx.weak_entity();
-                body = body.child(
-                    Disclosure::new(
-                        SharedString::from(key.clone()),
-                        t.t("theme.inspector.advanced"),
-                        open,
-                    )
-                    .child(section)
-                    .child(extra)
-                    .on_toggle(move |open, _, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.editor.open_sections.insert(key.clone(), open);
-                            cx.notify();
-                        });
-                    }),
-                );
-            } else {
-                body = body.child(section);
+            body = body.child(section);
+        }
+        if tab == "shape" {
+            if let Some(index) = self.selected {
+                body = body.child(self.visibility_controls(index, window, cx));
+                if self.slide["layers"][index]["pathPoints"]
+                    .as_array()
+                    .is_some_and(|points| !points.is_empty())
+                {
+                    let extra = self.editor_collections("path", window, cx);
+                    let key = "inspector-shape-path";
+                    let open = self.editor.open_sections.get(key).copied().unwrap_or(false);
+                    let weak = cx.weak_entity();
+                    body = body.child(
+                        Disclosure::new(key, t.t("theme.path.points"), open)
+                            .child(extra)
+                            .on_toggle(move |open, _, cx| {
+                                let _ = weak.update(cx, |view, cx| {
+                                    view.editor.open_sections.insert(key.into(), open);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
             }
         }
         body.into_any_element()

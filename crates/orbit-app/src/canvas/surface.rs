@@ -464,6 +464,13 @@ impl Element for Surface {
                     if !view.editor.guides_hidden && on_ruler(p) {
                         return true;
                     }
+                    if event.button == gpui::MouseButton::Left
+                        && event.click_count == 2
+                        && view.begin_object_text(p, window, cx)
+                    {
+                        cx.stop_propagation();
+                        return false;
+                    }
                     view.down(p, event.button, window, cx)
                 });
                 if capture {

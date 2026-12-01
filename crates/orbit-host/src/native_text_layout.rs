@@ -404,6 +404,9 @@ pub(crate) struct TextLayoutSpec<'a> {
 /// One laid-out piece of a paragraph at an offset inside the text box.
 pub(crate) struct TextBlock {
     buffer: Buffer,
+    pub source_offset: Option<isize>,
+    pub source_prefix: usize,
+    pub empty_x: f32,
     pub x: f32,
     pub y: f32,
     pub paragraph_index: usize,
@@ -414,6 +417,12 @@ pub(crate) struct TextBlock {
 }
 
 impl TextBlock {
+    fn at_source(mut self, offset: isize, prefix: usize) -> Self {
+        self.source_offset = Some(offset);
+        self.source_prefix = prefix;
+        self
+    }
+
     pub fn runs(&self) -> impl Iterator<Item = LayoutRun<'_>> {
         self.buffer
             .layout_runs()
@@ -554,7 +563,7 @@ pub(crate) fn layout_text(
             marker.as_deref(),
             &local,
             y,
-            &mut blocks,
+            (&mut blocks, *start as isize),
         );
         for block in &mut blocks[first_block..] {
             block.paragraph_index = index;
@@ -615,7 +624,7 @@ fn layout_paragraph(
     marker: Option<&str>,
     spec: &TextLayoutSpec,
     y: f32,
-    blocks: &mut Vec<TextBlock>,
+    (blocks, source_offset): (&mut Vec<TextBlock>, isize),
 ) {
     if text.contains('\u{2028}') {
         let mut offset = 0;
@@ -633,7 +642,7 @@ fn layout_paragraph(
                 if index == 0 { marker } else { None },
                 &local,
                 line_y,
-                blocks,
+                (blocks, source_offset + offset as isize),
             );
             line_y = text_height(blocks);
             offset += part.len() + '\u{2028}'.len_utf8();
@@ -643,7 +652,7 @@ fn layout_paragraph(
     let paragraph = &spec.paragraph;
     let hang = marker.and(paragraph.hang());
     let mut first_line_indent = paragraph.first_line_indent;
-    let (text, runs) = match (marker, hang) {
+    let (text, runs, prefix) = match (marker, hang) {
         (Some(marker), Some(_)) => {
             let line_start = paragraph.left_indent + paragraph.first_line_indent;
             blocks.push(new_block(
@@ -656,23 +665,36 @@ fn layout_paragraph(
                 y,
             ));
             first_line_indent = 0.0;
-            (Cow::Borrowed(text), runs)
+            (Cow::Borrowed(text), runs, 0)
         }
         (Some(marker), None) => {
             let prefix = marker.len() + 1;
             let runs = runs_within(&runs, 0, text.len(), prefix);
-            (Cow::Owned(format!("{marker} {text}")), runs)
+            (Cow::Owned(format!("{marker} {text}")), runs, prefix)
         }
-        (None, _) => (Cow::Borrowed(text), runs),
+        (None, _) => (Cow::Borrowed(text), runs, 0),
     };
+    let source_offset = source_offset - prefix as isize;
     let text = text.as_ref();
     let first_x = paragraph.left_indent + first_line_indent;
     if let Some(tabs) = paragraph.tabs.as_ref().filter(|_| text.contains('\t')) {
-        layout_tabbed(font_system, text, &runs, tabs, hang, spec, y, blocks);
+        layout_tabbed(
+            font_system,
+            text,
+            &runs,
+            tabs,
+            hang,
+            spec,
+            y,
+            (blocks, source_offset, prefix),
+        );
         return;
     }
     let Some(width) = spec.width else {
-        blocks.push(new_block(font_system, text, &runs, spec, None, first_x, y));
+        blocks.push(
+            new_block(font_system, text, &runs, spec, None, first_x, y)
+                .at_source(source_offset, prefix),
+        );
         return;
     };
     let available = (width - paragraph.left_indent - paragraph.right_indent).max(1.0);
@@ -685,7 +707,8 @@ fn layout_paragraph(
         Some(first_width),
         first_x,
         y,
-    );
+    )
+    .at_source(source_offset, prefix);
     // cosmic-text wraps every line at one width, so a paragraph with a first-line indent is laid
     // out twice: once at the first-line width, keeping only its first line, and the remainder
     // at the full width.
@@ -705,15 +728,21 @@ fn layout_paragraph(
     let rest = text[split..].trim_start_matches([' ', '\t']);
     if !rest.is_empty() {
         let rest_runs = runs_within(&runs, text.len() - rest.len(), text.len(), 0);
-        blocks.push(new_block(
-            font_system,
-            rest,
-            &rest_runs,
-            spec,
-            Some(available),
-            paragraph.left_indent,
-            tail_y,
-        ));
+        blocks.push(
+            new_block(
+                font_system,
+                rest,
+                &rest_runs,
+                spec,
+                Some(available),
+                paragraph.left_indent,
+                tail_y,
+            )
+            .at_source(
+                source_offset + (text.len() - rest.len()) as isize,
+                prefix.saturating_sub(text.len() - rest.len()),
+            ),
+        );
     }
 }
 
@@ -728,7 +757,7 @@ fn layout_tabbed(
     hang: Option<f32>,
     spec: &TextLayoutSpec,
     y: f32,
-    blocks: &mut Vec<TextBlock>,
+    (blocks, source_offset, source_prefix): (&mut Vec<TextBlock>, isize, usize),
 ) {
     let paragraph = &spec.paragraph;
     let scale = f64::from(paragraph.scale);
@@ -740,6 +769,8 @@ fn layout_tabbed(
     let mut space_before = false;
     for (index, source) in segments.iter().enumerate() {
         let prefix = usize::from(space_before);
+        let segment_offset = source_offset + start as isize - prefix as isize;
+        let segment_prefix = prefix + source_prefix.saturating_sub(start);
         let segment = if space_before {
             Cow::Owned(format!(" {source}"))
         } else {
@@ -830,7 +861,8 @@ fn layout_tabbed(
             width,
             position,
             cursor_y,
-        );
+        )
+        .at_source(segment_offset, segment_prefix);
         let split = first_line_end(&block);
         if let Some(split) = split {
             block.run_limit = 1;
@@ -850,6 +882,10 @@ fn layout_tabbed(
                 available,
                 paragraph.left_indent,
                 tail_y,
+            )
+            .at_source(
+                segment_offset + tail_start as isize,
+                segment_prefix.saturating_sub(tail_start),
             );
         }
         let last = block.runs().last().map(|run| (run.line_top, run.line_w));
@@ -952,6 +988,13 @@ fn new_block(
     }
     TextBlock {
         buffer,
+        source_offset: None,
+        source_prefix: 0,
+        empty_x: match spec.align {
+            Align::Center => width.unwrap_or_default() / 2.,
+            Align::Right => width.unwrap_or_default(),
+            _ => 0.,
+        },
         x,
         y,
         paragraph_index: 0,

@@ -14,6 +14,9 @@ pub const PROGRAM_PREVIEW_BG: Rgba = Rgba {
     a: 1.,
 };
 
+/// A light caret with a dark outline stays visible over arbitrary slide pixels.
+pub const CANVAS_CARET_COLORS: [gpui::Hsla; 2] = [gpui::black(), gpui::white()];
+
 /// Neutral gray behind transparent media, paired with black checker squares.
 pub const MEDIA_TRANSPARENCY_BG: Rgba = Rgba {
     r: 0.22,

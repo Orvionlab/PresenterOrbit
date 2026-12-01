@@ -45,6 +45,7 @@ pub(crate) fn slide_shortcut_key(key: &gpui::Keystroke) -> Option<String> {
 #[derive(Default)]
 pub struct Editor {
     pub base: Option<Arc<Value>>,
+    pub(super) object_text: Option<super::rich_panel::ObjectText>,
     pub edit_nonce: u64,
     pub pen_tool: bool,
     pub pen: Vec<Point>,
@@ -100,6 +101,7 @@ pub struct Editor {
 }
 impl Editor {
     pub fn reset(&mut self) {
+        self.object_text = None;
         self.inputs.clear();
         self.ranges.clear();
         self.textareas.clear();
@@ -318,22 +320,7 @@ impl SlideCanvas {
                 let mut slide = (*self.slide).clone();
                 if spec.target == Target::Layer {
                     if let Some(index) = self.selected {
-                        if spec.key == "text"
-                            && self.kind == super::content_document::DocumentKind::Slide
-                            && slide["layers"][index]["id"] == slide["primaryTextLayerId"]
-                        {
-                            slide = orbit_host::authoring::with_content(
-                                &slide,
-                                value.as_str().ok_or("Slide text must be text.")?,
-                            )?;
-                        } else if spec.key == "text"
-                            && self.kind == super::content_document::DocumentKind::Theme
-                            && editing::is_text(&slide["layers"][index])
-                        {
-                            slide["text"] = value;
-                        } else {
-                            slide["layers"][index][&spec.key] = value;
-                        }
+                        slide["layers"][index][&spec.key] = value;
                     }
                 } else {
                     if spec.key.starts_with("slideTransition")
@@ -429,10 +416,7 @@ impl SlideCanvas {
             Ok(slide) => {
                 if self.kind == super::content_document::DocumentKind::Slide
                     && spec.key == "text"
-                    && (spec.target == Target::Slide
-                        || self.selected.is_some_and(|index| {
-                            self.slide["layers"][index]["id"] == self.slide["primaryTextLayerId"]
-                        }))
+                    && spec.target == Target::Slide
                 {
                     self.rich = None;
                 }
@@ -1265,17 +1249,6 @@ impl SlideCanvas {
                     }
                 }
             }
-            let weak = cx.weak_entity();
-            body = body.child(
-                ActionButton::new("delete-object", t.t("common.delete")).on_click(
-                    move |_, window, cx| {
-                        weak.update(cx, |view, cx| {
-                            view.editor_action("delete-object", window, cx)
-                        })
-                        .ok();
-                    },
-                ),
-            );
         }
         if section == "media"
             && self.editor.tab == "shape"
@@ -2397,7 +2370,6 @@ impl SlideCanvas {
                 self.editor.paragraph,
                 &self.editor.transitions,
             );
-            geometry.retain(|field| field.key != "webUrl");
             geometry.append(&mut specs);
             specs = geometry;
         }

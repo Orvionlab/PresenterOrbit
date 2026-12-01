@@ -5,19 +5,20 @@ use super::{
 };
 use crate::{ActiveTheme, Translator};
 use gpui::{
-    div, prelude::*, px, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontStyle, FontWeight, HighlightStyle, Render, SharedString, StrikethroughStyle, Subscription,
-    UnderlineStyle, Window,
+    div, prelude::*, px, App, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, FontStyle, FontWeight, HighlightStyle, Render, SharedString, StrikethroughStyle,
+    Subscription, TextAlign, UnderlineStyle, Window,
 };
 use gpui_base::input::{
-    Editor, EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Redo,
-    Rope, Undo,
+    Editor, EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputEditorStyle,
+    InputHighlighter, Redo, Rope, Undo,
 };
 use serde_json::{json, Value};
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 struct Buffer {
     document: RunDocument,
+    canvas_ink: bool,
     before: Option<RunDocument>,
     edit: Option<(usize, usize, usize)>,
     error: String,
@@ -76,29 +77,50 @@ impl InputHighlighter for Highlights {
                 let style = &run["style"];
                 result.push((
                     start..stop,
-                    HighlightStyle {
-                        color: style["textColor"]
-                            .as_str()
-                            .and_then(super::rich_text_model::run_color)
-                            .map(|color| {
-                                let mut rgba = super::data_color(&color);
-                                rgba.a = f32::from(super::hex_alpha(&color)) / 255.;
-                                rgba.into()
+                    if buffer.canvas_ink {
+                        HighlightStyle {
+                            color: Some(gpui::transparent_black()),
+                            font_weight: style["bold"].as_bool().map(|bold| {
+                                if bold {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                }
                             }),
-                        font_weight: (style["bold"] == true).then_some(FontWeight::BOLD),
-                        font_style: (style["italic"] == true).then_some(FontStyle::Italic),
-                        underline: (style["underline"] == true).then_some(UnderlineStyle {
-                            thickness: px(1.),
-                            color: None,
-                            wavy: false,
-                        }),
-                        strikethrough: (style["strikethrough"] == true).then_some(
-                            StrikethroughStyle {
+                            font_style: style["italic"].as_bool().map(|italic| {
+                                if italic {
+                                    FontStyle::Italic
+                                } else {
+                                    FontStyle::Normal
+                                }
+                            }),
+                            ..Default::default()
+                        }
+                    } else {
+                        HighlightStyle {
+                            color: style["textColor"]
+                                .as_str()
+                                .and_then(super::rich_text_model::run_color)
+                                .map(|color| {
+                                    let mut rgba = super::data_color(&color);
+                                    rgba.a = f32::from(super::hex_alpha(&color)) / 255.;
+                                    rgba.into()
+                                }),
+                            font_weight: (style["bold"] == true).then_some(FontWeight::BOLD),
+                            font_style: (style["italic"] == true).then_some(FontStyle::Italic),
+                            underline: (style["underline"] == true).then_some(UnderlineStyle {
                                 thickness: px(1.),
                                 color: None,
-                            },
-                        ),
-                        ..Default::default()
+                                wavy: false,
+                            }),
+                            strikethrough: (style["strikethrough"] == true).then_some(
+                                StrikethroughStyle {
+                                    thickness: px(1.),
+                                    color: None,
+                                },
+                            ),
+                            ..Default::default()
+                        }
                     },
                 ));
             }
@@ -124,6 +146,7 @@ pub struct RichText {
     buffer: Rc<RefCell<Buffer>>,
     label: String,
     titled: bool,
+    inline: bool,
     notes: bool,
     focus: FocusHandle,
     font: Entity<InputState>,
@@ -304,6 +327,7 @@ impl RichText {
         let text = document.text();
         let buffer = Rc::new(RefCell::new(Buffer {
             document,
+            canvas_ink: false,
             before: None,
             edit: None,
             error: String::new(),
@@ -383,6 +407,7 @@ impl RichText {
             buffer,
             label,
             titled: true,
+            inline: false,
             notes,
             focus,
             font,
@@ -456,6 +481,52 @@ impl RichText {
     }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Keep caret, selection and IME handling while the canvas paints the text.
+    pub fn on_canvas(mut self, alignment: TextAlign, cx: &mut Context<Self>) -> Self {
+        self.inline = true;
+        self.titled = false;
+        self.buffer.borrow_mut().canvas_ink = true;
+        self.input.update(cx, |input, cx| {
+            input.set_text_align(alignment, cx);
+            input.set_editor_style(InputEditorStyle {
+                // A zero alpha asks GPUI Base to use its default caret; the canvas draws its own.
+                caret: gpui::black().opacity(f32::EPSILON),
+                selection: gpui::black().opacity(f32::EPSILON),
+                ..InputEditorStyle::default()
+            });
+        });
+        self
+    }
+
+    pub fn canvas_text_rows(&self, cx: &App) -> usize {
+        self.input.read(cx).display_map().wrap_row_count().max(1)
+    }
+
+    pub fn canvas_caret(&self, cx: &App) -> (usize, Option<gpui::Bounds<gpui::Pixels>>) {
+        let input = self.input.read(cx);
+        (
+            input.cursor(),
+            input.cursor_layout().map(|(bounds, _)| bounds),
+        )
+    }
+
+    pub fn canvas_selection(&self, cx: &App) -> Range<usize> {
+        self.input.read(cx).selected_range()
+    }
+
+    pub fn select_canvas_range(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            let range = anchor.min(head)..anchor.max(head);
+            if input.selected_range() != range || input.cursor() != head {
+                input.set_selected_range_with_direction(range, head < anchor, cx);
+            }
+        });
+    }
+
+    pub fn input_focus(&self, cx: &App) -> FocusHandle {
+        self.input.read(cx).focus_handle(cx)
     }
     pub fn value(&self) -> Value {
         self.buffer.borrow().document.value(self.notes)
@@ -728,10 +799,13 @@ impl Render for RichText {
             .flex()
             .flex_col()
             .min_h_0()
+            .when(self.inline, |body| {
+                body.size_full().text_color(gpui::transparent_black())
+            })
             .track_focus(&self.focus)
             .children(self.titled.then(|| PanelHeader::new(self.label.clone())))
-            .child(tools)
-            .children(decoration)
+            .children((!self.inline).then_some(tools))
+            .children(decoration.filter(|_| !self.inline))
             .capture_key_down(cx.listener(|view, _, window, cx| {
                 if view.composition.is_some()
                     && !view.input.update(cx, |input, cx| {
@@ -755,15 +829,19 @@ impl Render for RichText {
             }))
             .child(
                 div()
-                    .h(theme.metrics.row_height * 5.)
+                    .when(self.inline, |frame| frame.flex_1())
+                    .when(!self.inline, |frame| frame.h(theme.metrics.row_height * 5.))
                     .min_h_0()
-                    .bg(theme.colors.field_bg)
-                    .border_1()
-                    .border_color(theme.colors.control_border)
-                    .when(
-                        self.input.read(cx).focus_handle(cx).is_focused(window),
-                        |frame| super::focus_ring(frame, cx),
-                    )
+                    .when(!self.inline, |frame| {
+                        frame
+                            .bg(theme.colors.field_bg)
+                            .border_1()
+                            .border_color(theme.colors.control_border)
+                            .when(
+                                self.input.read(cx).focus_handle(cx).is_focused(window),
+                                |frame| super::focus_ring(frame, cx),
+                            )
+                    })
                     .child(Editor::new(&self.input)),
             )
             .when(!self.buffer.borrow().error.is_empty(), |body| {

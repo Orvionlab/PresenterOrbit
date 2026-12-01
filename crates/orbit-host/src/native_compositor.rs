@@ -314,7 +314,10 @@ pub struct CanvasRaster {
     pub dependent: bool,
     pub dynamic: bool,
     pub selected_pixels: Option<NativeLayerBounds>,
+    pub text_layout: CanvasTextLayout,
 }
+
+pub use crate::native_render::{CanvasCaret, CanvasTextLayout};
 
 #[derive(Debug, Clone)]
 pub struct NativeLayeredFrame {
@@ -533,7 +536,7 @@ impl NativeCompositor {
         snapshot: Option<&Value>,
         width: usize,
         height: usize,
-        active: Option<usize>,
+        active: Option<(usize, bool)>,
         kind: CanvasRenderKind,
     ) -> Result<CanvasRaster, String> {
         if !frame_dimensions_allowed(width as u64, height as u64) {
@@ -542,15 +545,17 @@ impl NativeCompositor {
         let mut slide = slide.clone();
         slide["ignoreBuilds"] = json!(true);
         let parsed = parse_scene_slide(&slide)?;
-        let active = active
-            .map(|index| {
+        let selection = active
+            .map(|(index, editing_text)| {
                 parsed
                     .layers
                     .iter()
                     .position(|layer| layer.source_index == index)
+                    .map(|index| (index, editing_text))
                     .ok_or_else(|| "The active canvas layer is not visible.".to_string())
             })
             .transpose()?;
+        let active = selection.map(|(index, _)| index);
         let dependent = active.is_some_and(|index| {
             parsed
                 .layers
@@ -584,7 +589,24 @@ impl NativeCompositor {
             }
         };
         native_stage_previews::freeze_video_playback(&mut content);
-        let frame = self.try_render_layered_for("canvas", &content, width, height)?;
+        if let Some((index, true)) = selection {
+            self.renderer.canvas_text_layer = parsed.layers[index]
+                .source
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let id = match kind {
+                CanvasRenderKind::Stage => format!("stage-layer-{index}"),
+                CanvasRenderKind::Mask => format!("mask-layer-{index}"),
+                _ => format!("theme-layer-{index}"),
+            };
+            self.layer_cache
+                .retain(|(namespace, layer, _, _, _), _| namespace != "canvas" || layer != &id);
+        }
+        let frame = self.try_render_layered_for("canvas", &content, width, height);
+        self.renderer.canvas_text_layer = None;
+        let text_layout = std::mem::take(&mut self.renderer.canvas_text_layout);
+        let frame = frame?;
         let dynamic = frame.dynamic_media;
         let Some(active) = active.filter(|_| !dependent) else {
             return Ok(CanvasRaster {
@@ -592,6 +614,7 @@ impl NativeCompositor {
                 dependent,
                 dynamic,
                 selected_pixels: None,
+                text_layout,
             });
         };
         let mut planes = [Vec::new(), Vec::new(), Vec::new()];
@@ -631,6 +654,7 @@ impl NativeCompositor {
             dependent: false,
             dynamic,
             selected_pixels,
+            text_layout,
         })
     }
 
@@ -4516,6 +4540,7 @@ fn draw_scene_layer(
         .and_then(Value::as_bool)
         != Some(false);
     let layer = &resolved_layer;
+    let map_carets = renderer.captures_canvas_text(&layer.source);
     let mut draw = |target: &mut RenderTarget<'_>, slide: &SceneSlide, layer: &SceneLayer| {
         draw_scene_layer_content(
             target,
@@ -4530,7 +4555,15 @@ fn draw_scene_layer(
         )
     };
     if let Some(transform) = object_transform::Transform::new(output, slide, layer) {
-        transform.draw(output, slide, layer, draw)
+        let rendered = transform.draw(output, slide, layer, draw);
+        if map_carets {
+            transform.map_text_layout(
+                output.width,
+                output.height,
+                &mut renderer.canvas_text_layout,
+            );
+        }
+        rendered
     } else {
         draw(output, slide, layer)
     }
@@ -4597,7 +4630,7 @@ fn draw_scene_layer_content(
             if paint_box && !line_mask {
                 draw_shape_layer(output, slide, layer, renderer);
             }
-            layer.text_layer
+            (layer.text_layer || renderer.captures_canvas_text(&layer.source))
                 && draw_text_layer(
                     output,
                     slide,
@@ -6610,6 +6643,9 @@ fn draw_text_layer(
             .unwrap_or("None"),
         style.get("lineTransformDelimiter").and_then(Value::as_str),
     );
+    let scrolling = style.get("scrollingEnabled").and_then(Value::as_bool) == Some(true);
+    let caret_source =
+        (renderer.captures_canvas_text(source) && base_text == linked_text).then_some(base_text);
     let line_mask = (paint_box
         && style.get("linesOnlyEnabled").and_then(Value::as_bool) == Some(true))
     .then(|| {
@@ -6761,14 +6797,16 @@ fn draw_text_layer(
         rendered = true;
     }
 
-    if text.is_empty() {
+    let cleared_ticker = text.is_empty() && crate::native_ticker::is_enabled_ticker(&style);
+    if text.is_empty() && caret_source.is_none() {
         // A cleared ticker owns empty text and must suppress the cue fallback.
-        return rendered || crate::native_ticker::is_enabled_ticker(&style);
+        return rendered || cleared_ticker;
     }
-    let media_fill_enabled = style
-        .get("textFillMode")
-        .and_then(Value::as_str)
-        .is_some_and(|value| value.eq_ignore_ascii_case("Media Fill"));
+    let media_fill_enabled = !text.is_empty()
+        && style
+            .get("textFillMode")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.eq_ignore_ascii_case("Media Fill"));
     let media_fill = if media_fill_enabled {
         text_media_fill_image(&style, renderer)
     } else {
@@ -6789,7 +6827,7 @@ fn draw_text_layer(
     ];
     let text_font_size = (font_size * font_scale).max(1.0) as f32;
     renderer.cut_out_backdrop = cut_out;
-    let text_rendered = if style.get("scrollingEnabled").and_then(Value::as_bool) == Some(true) {
+    let text_rendered = if scrolling && !text.is_empty() {
         renderer.draw_scrolling_text_box_with_media(
             &mut output.pixels,
             output.width,
@@ -6805,6 +6843,7 @@ fn draw_text_layer(
             slide_width,
             ticker_elapsed.unwrap_or(output.scroll_elapsed_seconds),
             media_fill_image,
+            caret_source,
         )
     } else {
         renderer.draw_text_box_with_media(
@@ -6821,13 +6860,14 @@ fn draw_text_layer(
             &style,
             media_fill_image,
             None,
+            caret_source,
         )
     };
     renderer.cut_out_backdrop = None;
     if text_rendered {
         rendered = true;
     }
-    rendered
+    rendered || cleared_ticker
 }
 
 fn text_media_fill_image(
@@ -6886,6 +6926,10 @@ fn text_media_fill_image(
         image,
         dynamic: frame.dynamic || animated,
     })
+}
+
+pub fn text_line_height(style: &serde_json::Map<String, Value>, font_size: f32) -> f32 {
+    crate::native_text_layout::ParagraphStyle::from_style(style, 1.0).line_height(font_size)
 }
 
 fn merged_text_style(

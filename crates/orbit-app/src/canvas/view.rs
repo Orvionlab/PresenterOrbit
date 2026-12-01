@@ -633,11 +633,21 @@ impl SlideCanvas {
             }
         }
         let frame_size = FrameSize { width, height };
+        let text_editor = self
+            .editor
+            .object_text
+            .as_ref()
+            .filter(|editor| {
+                raster_layer
+                    .as_ref()
+                    .is_some_and(|(_, id)| id == &editor.layer)
+            })
+            .map(|editor| editor.text.clone());
         let answer = self.worker.render(
             Arc::new(slide),
             self.runtime.output.read(cx).snapshot.clone(),
             frame_size,
-            active,
+            active.map(|index| (index, text_editor.is_some())),
             self.render_kind(),
         );
         cx.spawn(async move |view, cx| {
@@ -650,6 +660,14 @@ impl SlideCanvas {
                 if request == view.request {
                     match result {
                         Ok(raster) => {
+                            if let Some(editor) = view
+                                .editor
+                                .object_text
+                                .as_mut()
+                                .filter(|editor| Some(&editor.text) == text_editor.as_ref())
+                            {
+                                editor.set_layout(raster.text_layout, frame_size, view.view, cx);
+                            }
                             view.raster_ready = true;
                             view.raster_dynamic = raster.dynamic;
                             view.dependent = raster.dependent;
@@ -750,6 +768,9 @@ impl SlideCanvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(button, MouseButton::Left | MouseButton::Right) {
+            self.editor.object_text = None;
+        }
         self.focus.focus(window, cx);
         if self.editor.pen_tool && self.editor_pen_down(p, button, cx) {
             return false;
@@ -1321,6 +1342,14 @@ impl Focusable for SlideCanvas {
 }
 impl Render for SlideCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor.object_text.as_ref().is_some_and(|editor| {
+            !self
+                .selected
+                .and_then(|index| self.slide["layers"].get(index))
+                .is_some_and(|layer| editor.matches(layer))
+        }) {
+            self.editor.object_text = None;
+        }
         if self.focus_hook.is_none() {
             self._subscriptions
                 .push(cx.observe_window_activation(window, |view, window, cx| {
@@ -1413,6 +1442,16 @@ impl Render for SlideCanvas {
             .size_full()
             .child(Surface::new(cx.entity()))
             .children(star_points)
+            .children(self.object_text_editor(cx).map(|editor| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(editor)
+                    .children(self.object_text_marks(cx))
+            }))
             .child(
                 div()
                     .absolute()

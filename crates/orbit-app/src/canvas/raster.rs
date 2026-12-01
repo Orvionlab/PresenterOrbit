@@ -1,7 +1,9 @@
 use crate::locked::Locked;
 use futures::channel::oneshot;
 use gpui::RenderImage;
-use orbit_host::native_compositor::{CanvasRenderKind, NativeCompositor, NativeLayerBounds};
+use orbit_host::native_compositor::{
+    CanvasRenderKind, CanvasTextLayout, NativeCompositor, NativeLayerBounds,
+};
 use orbit_ui::{bgra_image, FrameSize};
 use serde_json::Value;
 use std::sync::{mpsc, Arc, Mutex};
@@ -11,12 +13,13 @@ pub struct Raster {
     pub dependent: bool,
     pub dynamic: bool,
     pub selected_pixels: Option<NativeLayerBounds>,
+    pub text_layout: CanvasTextLayout,
 }
 struct Request {
     slide: Arc<Value>,
     context: Option<Arc<Value>>,
     size: FrameSize,
-    active: Option<usize>,
+    active: Option<(usize, bool)>,
     kind: CanvasRenderKind,
     reply: oneshot::Sender<Result<Raster, String>>,
 }
@@ -56,6 +59,7 @@ impl Worker {
                             dependent: raster.dependent,
                             dynamic: raster.dynamic,
                             selected_pixels: raster.selected_pixels,
+                            text_layout: raster.text_layout,
                         })
                     });
                 let _ = request.reply.send(result);
@@ -68,7 +72,7 @@ impl Worker {
         slide: Arc<Value>,
         context: Option<Arc<Value>>,
         size: FrameSize,
-        active: Option<usize>,
+        active: Option<(usize, bool)>,
         kind: CanvasRenderKind,
     ) -> oneshot::Receiver<Result<Raster, String>> {
         let (reply, receive) = oneshot::channel();

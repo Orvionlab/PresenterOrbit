@@ -236,10 +236,12 @@ pub fn store(source: &Value, edited: &Value, theme: Option<&Value>) -> Result<Va
             continue;
         }
         let mut layer = layer.clone();
-        layer
+        let fields = layer
             .as_object_mut()
-            .ok_or("Slide layers must be objects.")?
-            .remove("textRuns");
+            .ok_or("Slide layers must be objects.")?;
+        if fields.get("id") == edited.get("primaryTextLayerId") {
+            fields.remove("textRuns");
+        }
         own.push(layer);
     }
     result["layers"] = json!(own);

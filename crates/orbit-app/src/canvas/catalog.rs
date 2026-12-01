@@ -294,28 +294,6 @@ pub fn fields(
     };
     match tab {
         "object" => {
-            for key in ["text", "webUrl"] {
-                out.push(Field::new(
-                    key,
-                    Target::Layer,
-                    if key == "text" {
-                        Kind::Multiline
-                    } else {
-                        Kind::Text
-                    },
-                    if key == "text" && editing::is_text(layer) {
-                        slide["text"].clone()
-                    } else {
-                        layer.get(key).cloned().unwrap_or(json!(""))
-                    },
-                ));
-            }
-            out.push(Field::new(
-                "locked",
-                Target::Layer,
-                Kind::Bool,
-                json!(layer["locked"] == true),
-            ));
             let bounds = super::geometry::layer_bounds(layer, super::geometry::slide_size(slide));
             let bounds = bounds.value();
             for key in ["x", "y", "width", "height"] {

@@ -15,6 +15,28 @@ pub(super) struct Transform {
 }
 
 impl Transform {
+    pub(super) fn map_text_layout(
+        &self,
+        width: usize,
+        height: usize,
+        layout: &mut super::CanvasTextLayout,
+    ) {
+        let region = self.source_region(width, height);
+        let forward = |(x, y): (f32, f32)| {
+            let (x, y) = self.forward(f64::from(x) + region.x, f64::from(y) + region.y);
+            (x as f32, y as f32)
+        };
+        for caret in layout.carets.iter_mut().chain(
+            layout
+                .spans
+                .iter_mut()
+                .flat_map(|span| [&mut span.start, &mut span.end]),
+        ) {
+            caret.top = forward(caret.top);
+            caret.bottom = forward(caret.bottom);
+        }
+    }
+
     pub(super) fn new(
         output: &RenderTarget,
         slide: &SceneSlide,

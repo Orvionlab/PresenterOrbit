@@ -311,6 +311,7 @@ fn theme_media_action_is_editable_and_fires_on_take(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestAppContext) {
+    assert_canvas_caret_layout();
     let mut app = Scenario::new(cx, false, |host| {
         let path =
             host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
@@ -552,8 +553,11 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
 
     for removed in [
         "object-field-shapeVisibilityEnabled",
+        "object-field-text",
         "object-field-name",
+        "object-field-locked",
         "button-rename-object",
+        "button-delete-object",
     ] {
         assert!(visual.debug_bounds(removed).is_none(), "{removed}");
     }
@@ -582,14 +586,79 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
         .debug_bounds("select-theme-field-visibilityKind:1-trigger")
         .is_none());
 
+    let before_edit = last_layer(&app);
+    let object_bounds = visual.debug_bounds("canvas-selected-bounds").unwrap();
+    let position = object_bounds.center();
+    visual.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+        modifiers: Default::default(),
+    });
+    visual.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        modifiers: Default::default(),
+    });
+    visual.run_until_parked();
+    let edit_bounds = visual.debug_bounds("canvas-object-text-editor").unwrap();
+    assert!(edit_bounds.contains(&object_bounds.center()));
+    visual.simulate_input("Typed on the canvas");
+    visual.run_until_parked();
     tick_save(cx);
     app.wait(cx, |app, _| {
         let layer = last_layer(app);
-        layer["hidden"] == false
+        layer["text"] == "Typed on the canvas"
+            && layer["bounds"] == before_edit["bounds"]
+            && layer["textStyle"] == before_edit["textStyle"]
+            && layer["hidden"] == false
             && layer["visibilityLink"]["conditions"]
                 .as_array()
                 .is_some_and(|conditions| conditions.len() == 1)
     });
+    assert_eq!(
+        visual.debug_bounds("canvas-object-text-editor"),
+        Some(edit_bounds)
+    );
+    let visibility = visual
+        .debug_bounds("object-conditional-visibility")
+        .unwrap();
+    visual.simulate_click(
+        gpui::point(
+            visibility.left() + gpui::px(8.),
+            visibility.top() + gpui::px(12.),
+        ),
+        Default::default(),
+    );
+    tick_save(cx);
+    app.wait(cx, |app, _| last_layer(app)["visibilityLink"].is_null());
+    visual.simulate_click(edit_bounds.center(), Default::default());
+    super::support::primary_shortcut(&mut visual, "a");
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("canvas-object-text-selection")
+        .is_some());
+
+    let tabs = visual.debug_bounds("canvas-inspector-tabs").unwrap();
+    visual.simulate_click(tabs.center(), Default::default());
+    visual.run_until_parked();
+    click(&mut visual, "number-stepper-theme-field-fontSize-up");
+    assert!(visual
+        .debug_bounds("canvas-object-text-selection")
+        .is_some());
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        last_layer(app)["textStyle"]["fontSize"].is_number()
+    });
+    assert!(visual
+        .debug_bounds("canvas-object-text-selection")
+        .is_some());
+    visual.simulate_click(edit_bounds.center(), Default::default());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-object-text-editor").is_none());
 
     let workspace = app.snapshot();
     let theme = workspace["themes"]
@@ -622,7 +691,10 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
     visual.run_until_parked();
     assert!(visual.debug_bounds(name_selector).is_some());
     tick_save(cx);
-    app.wait(cx, |app, _| last_layer(app)["name"] == "Named star");
+    app.wait(cx, |app, _| {
+        let layer = last_layer(app);
+        layer["name"] == "Named star" && layer["text"] == "Typed on the canvas"
+    });
 
     super::support::context(&mut visual, name_selector);
     click(&mut visual, "menu-item-Rename");
@@ -634,6 +706,68 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
     assert!(visual.debug_bounds(name_selector).is_some());
     tick_save(cx);
     assert_eq!(last_layer(&app)["name"], "Named star");
+}
+
+fn assert_canvas_caret_layout() {
+    use orbit_host::native_compositor::{CanvasRenderKind, NativeCompositor};
+
+    let mut slide = json!({
+        "width": 640, "height": 360, "backgroundEnabled": false,
+        "layers": [{
+            "id": "text", "type": "Text", "text": "Wide é\nSecond line", "usePresentationText": false,
+            "bounds": {"x": 80, "y": 80, "width": 480, "height": 200},
+            "textStyle": {"fontSize": 36, "textHorizontalAlign": "center", "textVerticalAlign": "middle"},
+        }],
+    });
+    let mut compositor = NativeCompositor::new_static_preview();
+    let mut render = |slide: &Value| {
+        compositor
+            .render_canvas(
+                slide,
+                None,
+                640,
+                360,
+                Some((0, true)),
+                CanvasRenderKind::Presentation,
+            )
+            .unwrap()
+            .text_layout
+    };
+    let plain = render(&slide);
+    let first = plain.carets.iter().find(|caret| caret.offset == 0).unwrap();
+    let one = plain.carets.iter().find(|caret| caret.offset == 1).unwrap();
+    let next = plain
+        .carets
+        .iter()
+        .find(|caret| caret.offset == "Wide é\n".len())
+        .unwrap();
+    assert!(first.top.0 > 80. && first.top.1 > 80.);
+    assert!(one.top.0 > first.top.0 && one.top.1 == first.top.1);
+    assert!(next.top.1 > first.top.1);
+    let span = plain
+        .spans
+        .iter()
+        .find(|span| span.start.offset == 0 && span.end.offset == 1)
+        .unwrap();
+    assert_eq!((span.start.top, span.end.top), (first.top, one.top));
+
+    slide["layers"][0]["rotation"] = json!(90);
+    let rotated = render(&slide);
+    let turned = rotated
+        .carets
+        .iter()
+        .find(|caret| caret.offset == 0)
+        .unwrap();
+    assert!((turned.top.0 - (320. - (first.top.1 - 180.))).abs() < 1.);
+    assert!((turned.top.1 - (180. + (first.top.0 - 320.))).abs() < 1.);
+    assert!(turned.bottom.0 < turned.top.0);
+    let rotated_span = rotated
+        .spans
+        .iter()
+        .find(|span| span.start.offset == 0 && span.end.offset == 1)
+        .unwrap();
+    assert_eq!(rotated_span.start.top, turned.top);
+    assert!(rotated_span.end.top.1 > rotated_span.start.top.1);
 }
 
 #[gpui::test]

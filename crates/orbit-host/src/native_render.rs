@@ -31,6 +31,58 @@ use crate::native_text_layout::{
 #[path = "native_media_preload.rs"]
 pub(crate) mod media_preload;
 
+#[derive(Clone, Copy)]
+pub struct CanvasCaret {
+    pub offset: usize,
+    pub top: (f32, f32),
+    pub bottom: (f32, f32),
+}
+
+pub struct CanvasTextSpan {
+    pub start: CanvasCaret,
+    pub end: CanvasCaret,
+}
+
+#[derive(Default)]
+pub struct CanvasTextLayout {
+    pub carets: Vec<CanvasCaret>,
+    pub spans: Vec<CanvasTextSpan>,
+}
+
+impl CanvasTextLayout {
+    fn append_scrolled(
+        &mut self,
+        layout: &Self,
+        origin: (isize, isize),
+        offset: (isize, isize),
+        size: (usize, usize),
+    ) {
+        let project = |mut caret: CanvasCaret, clip_horizontal: bool| {
+            let x = caret.top.0 + offset.0 as f32;
+            let top = caret.top.1 + offset.1 as f32;
+            let bottom = caret.bottom.1 + offset.1 as f32;
+            let (width, height) = (size.0 as f32, size.1 as f32);
+            if bottom <= 0. || top >= height || (!clip_horizontal && !(0. ..=width).contains(&x)) {
+                return None;
+            }
+            let x = x.clamp(0., width) + origin.0 as f32;
+            caret.top = (x, top.max(0.) + origin.1 as f32);
+            caret.bottom = (x, bottom.min(height) + origin.1 as f32);
+            Some(caret)
+        };
+        self.carets.extend(
+            layout
+                .carets
+                .iter()
+                .filter_map(|&caret| project(caret, false)),
+        );
+        self.spans.extend(layout.spans.iter().filter_map(|span| {
+            let (start, end) = (project(span.start, true)?, project(span.end, true)?);
+            (start.top != end.top).then_some(CanvasTextSpan { start, end })
+        }));
+    }
+}
+
 pub struct NativeRenderRuntime {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -47,6 +99,8 @@ pub struct NativeRenderRuntime {
     pub(crate) static_images: bool,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
     pub(crate) cut_out_backdrop: Option<CutOutBackdrop>,
+    pub(crate) canvas_text_layer: Option<String>,
+    pub(crate) canvas_text_layout: CanvasTextLayout,
 }
 
 /// The pixels beneath a text box before its fill was painted. Text Cut Out glyphs cut through
@@ -474,6 +528,8 @@ impl NativeRenderRuntime {
             stage_preview_frames: HashMap::new(),
             static_images: false,
             cut_out_backdrop: None,
+            canvas_text_layer: None,
+            canvas_text_layout: CanvasTextLayout::default(),
         }
     }
 
@@ -961,6 +1017,7 @@ impl NativeRenderRuntime {
             style,
             None,
             Some((box_width, box_height)),
+            None,
         )
     }
 
@@ -987,6 +1044,7 @@ impl NativeRenderRuntime {
         slide_width: f64,
         elapsed_seconds: f64,
         media_fill: Option<&DynamicImage>,
+        caret_source: Option<&str>,
     ) -> bool {
         if text.is_empty() || box_width == 0 || box_height == 0 || font_size <= 0.0 {
             return false;
@@ -1050,6 +1108,7 @@ impl NativeRenderRuntime {
                 &glyphs_style,
                 None,
                 None,
+                None,
             ) {
                 coverage = Some(glyphs);
             }
@@ -1072,7 +1131,9 @@ impl NativeRenderRuntime {
             &static_style,
             media_fill,
             Some((box_width, box_height)),
+            caret_source,
         ) || coverage.is_some();
+        let layout = caret_source.map(|_| std::mem::take(&mut self.canvas_text_layout));
         self.cut_out_backdrop = cut_out;
         if !rendered {
             self.scroll_buffer = scroll_buffer;
@@ -1202,6 +1263,14 @@ impl NativeRenderRuntime {
                 (offset_x + (second_x - offset_x) * copy as f64).round() as isize,
                 (offset_y + (second_y - offset_y) * copy as f64).round() as isize,
             );
+            if let Some(layout) = &layout {
+                self.canvas_text_layout.append_scrolled(
+                    layout,
+                    (left, top),
+                    offset,
+                    (box_width, box_height),
+                );
+            }
             let mut blit = |source: &[u8], backdrop: Option<&CutOutBackdrop>| {
                 blit_scrolling_copy(
                     pixels,
@@ -1226,6 +1295,14 @@ impl NativeRenderRuntime {
                 blit(coverage, self.cut_out_backdrop.as_ref());
             }
         }
+        if caret_source.is_some() {
+            self.canvas_text_layout
+                .carets
+                .sort_by_key(|caret| caret.offset);
+            self.canvas_text_layout
+                .carets
+                .dedup_by_key(|caret| caret.offset);
+        }
         self.scroll_buffer = scroll_buffer;
         // A valid off-screen frame owns blank output and must suppress static cue fallback.
         true
@@ -1247,27 +1324,33 @@ impl NativeRenderRuntime {
         style: &Map<String, Value>,
         media_fill: Option<&DynamicImage>,
         gradient_object_bounds: Option<(usize, usize)>,
+        caret_source: Option<&str>,
     ) -> bool {
-        if text.is_empty() || box_width == 0 || box_height == 0 || font_size <= 0.0 {
+        if (text.is_empty() && caret_source.is_none())
+            || box_width == 0
+            || box_height == 0
+            || font_size <= 0.0
+        {
             return false;
         }
 
         let scale = text_scale(style, font_size);
         let (blocks, runs) = self.wrapped_text_blocks(text, box_width, font_size, style);
 
-        let content_height = text_height(&blocks).ceil() as isize;
-        let free_height = box_height as isize - content_height;
-        let vertical_offset = match style
-            .get("textVerticalAlign")
-            .and_then(Value::as_str)
-            .unwrap_or("middle")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "top" => 0,
-            "bottom" => free_height.max(0),
-            _ => free_height.max(0) / 2,
-        };
+        let vertical_offset = text_vertical_offset(&blocks, box_height, style);
+        if let Some(source) = caret_source {
+            self.capture_canvas_carets(
+                source,
+                text,
+                (left, top),
+                (box_width, box_height),
+                &blocks,
+                vertical_offset,
+            );
+        }
+        if text.is_empty() {
+            return false;
+        }
         let gradient_bounds =
             text_gradient_layout_bounds(&blocks, vertical_offset, box_width, box_height);
 
@@ -1594,6 +1677,113 @@ impl NativeRenderRuntime {
             .collect()
     }
 
+    pub(crate) fn captures_canvas_text(&self, layer: &Map<String, Value>) -> bool {
+        self.canvas_text_layer
+            .as_deref()
+            .is_some_and(|id| layer.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    fn capture_canvas_carets(
+        &mut self,
+        source: &str,
+        text: &str,
+        origin: (isize, isize),
+        size: (usize, usize),
+        blocks: &[TextBlock],
+        vertical: isize,
+    ) {
+        let (width, height) = size;
+        let offsets = if source == text {
+            None
+        } else {
+            let indices = |value: &str| {
+                value
+                    .char_indices()
+                    .map(|(index, _)| index)
+                    .chain(std::iter::once(value.len()))
+                    .collect::<Vec<_>>()
+            };
+            let (display, original) = (indices(text), indices(source));
+            if display.len() != original.len() {
+                return;
+            }
+            Some((display, original))
+        };
+        let offset_in_source = |offset| match &offsets {
+            Some((display, original)) => display
+                .binary_search(&offset)
+                .ok()
+                .map(|index| original[index]),
+            None => source.is_char_boundary(offset).then_some(offset),
+        };
+        let mut layout = CanvasTextLayout::default();
+        for block in blocks {
+            let Some(start) = block.source_offset else {
+                continue;
+            };
+            for run in block.runs() {
+                let y = vertical as f32 + block.y + run.line_top;
+                let bottom = (y + run.line_height).min(height as f32);
+                if bottom <= y {
+                    continue;
+                }
+                let caret_at = |index, x: f32| {
+                    let offset = usize::try_from(start + index as isize)
+                        .ok()
+                        .and_then(offset_in_source)?;
+                    let x = origin.0 as f32 + (block.x + x).clamp(0., width as f32);
+                    Some(CanvasCaret {
+                        offset,
+                        top: (x, origin.1 as f32 + y),
+                        bottom: (x, origin.1 as f32 + bottom),
+                    })
+                };
+                if run.glyphs.is_empty() {
+                    layout
+                        .carets
+                        .extend(caret_at(block.source_prefix, block.empty_x));
+                }
+                for glyph in run
+                    .glyphs
+                    .iter()
+                    .filter(|glyph| glyph.start >= block.source_prefix)
+                {
+                    let Some(cluster) = run.text.get(glyph.start..glyph.end) else {
+                        continue;
+                    };
+                    let count = cluster.chars().count().max(1) as f32;
+                    let mut previous = None;
+                    for (step, index) in cluster
+                        .char_indices()
+                        .map(|(index, _)| index)
+                        .chain(std::iter::once(cluster.len()))
+                        .enumerate()
+                    {
+                        let fraction = step as f32 / count;
+                        let fraction = if glyph.level.is_rtl() {
+                            1. - fraction
+                        } else {
+                            fraction
+                        };
+                        if let Some(end) =
+                            caret_at(glyph.start + index, glyph.x + glyph.w * fraction)
+                        {
+                            layout.carets.push(end);
+                            if let Some(start) = previous {
+                                layout.spans.push(CanvasTextSpan { start, end });
+                            }
+                            previous = Some(end);
+                        }
+                    }
+                }
+            }
+        }
+        layout.carets.reverse();
+        layout.carets.sort_by_key(|caret| caret.offset);
+        layout.carets.dedup_by_key(|caret| caret.offset);
+        self.canvas_text_layout = layout;
+    }
+
     /// Paragraph-aware wrapping shared by drawing and `text_fits_box`, so both agree.
     fn wrapped_text_blocks(
         &mut self,
@@ -1725,6 +1915,21 @@ impl NativeRenderRuntime {
             width.ceil().max(1.0) as usize,
             text_height(&blocks).ceil().max(line_height).max(1.0) as usize,
         )
+    }
+}
+
+fn text_vertical_offset(blocks: &[TextBlock], height: usize, style: &Map<String, Value>) -> isize {
+    let free = (height as isize - text_height(blocks).ceil() as isize).max(0);
+    match style
+        .get("textVerticalAlign")
+        .and_then(Value::as_str)
+        .unwrap_or("middle")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "top" => 0,
+        "bottom" => free,
+        _ => free / 2,
     }
 }
 
