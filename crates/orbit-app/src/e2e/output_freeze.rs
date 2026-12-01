@@ -1,4 +1,4 @@
-use super::{click, seed, support, Scenario};
+use super::{click, context, seed, support, Scenario};
 use gpui::TestAppContext;
 use serde_json::{json, Value};
 use std::{
@@ -41,20 +41,15 @@ fn recorded_pixel(path: &Path, seconds: f64) -> [u8; 4] {
 }
 
 #[gpui::test]
-fn preview_freeze_holds_recorded_output_while_cues_and_logo_change(cx: &mut TestAppContext) {
+fn preview_freeze_holds_recorded_output_while_cues_change_and_clear(cx: &mut TestAppContext) {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/gpui-output-freeze.json"
     ))
     .unwrap();
     let files = support::Folder::new();
-    let logo = files.0.join("logo.svg");
-    std::fs::write(&logo, fixture["logoSvg"].as_str().unwrap()).unwrap();
     let mut app = Scenario::new(cx, true, |host| {
         seed(host);
         let settings = host.invoke("getSettings", vec![]).unwrap();
-        host.invoke("saveSettings", vec![json!({"generalSettings":{
-            "logoImagePath":logo,"logoImageUrl":url::Url::from_file_path(&logo).unwrap().as_str()
-        }}),settings["settingsRevision"].clone()]).unwrap();
         let path = settings["presenterOrbitWorkspacePath"].clone();
         let snapshot = host
             .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -87,10 +82,17 @@ fn preview_freeze_holds_recorded_output_while_cues_and_logo_change(cx: &mut Test
     let runtime = app.runtime(cx);
     let mut visual = app.visual(cx);
     let chooser = visual.debug_bounds("preview-screen-controls").unwrap();
-    let clear = visual.debug_bounds("preview-clear-logo").unwrap();
+    assert!(visual.debug_bounds("preview-clear-logo").is_none());
+    assert!(visual.debug_bounds("cue-clear-all-live").is_none());
+    context(&mut visual, "cue-clear-all");
+    assert!(visual.debug_bounds("menu-item-Clear to Logo").is_none());
+    assert!(visual
+        .debug_bounds("menu-item-Configure clear groups")
+        .is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
     let freeze = visual.debug_bounds("preview-freeze").unwrap();
-    assert!(chooser.size.width > clear.size.width);
-    assert!((f32::from(clear.size.width - freeze.size.width)).abs() <= 1.);
+    assert!(chooser.size.width > freeze.size.width);
     let sidebar = visual.debug_bounds("region-right").unwrap();
     assert!((f32::from(sidebar.right() - freeze.right())).abs() <= 1.);
     click(&mut visual, "document-0");
@@ -129,19 +131,11 @@ fn preview_freeze_holds_recorded_output_while_cues_and_logo_change(cx: &mut Test
         &preview.pixels[(18 * 64 + 32) * 4..(18 * 64 + 32) * 4 + 4],
         &[255, 0, 0, 255]
     );
-    click(&mut visual, "preview-clear-logo");
-    app.wait(cx, |app, _| {
-        call(app, "getOutputContent", vec![json!(screen)])["backgroundMediaPath"]
-            == logo.to_string_lossy().as_ref()
-    });
-    let preview = app.host.render_output_bgra_frame(&screen, 64, 36).unwrap();
-    assert_eq!(
-        &preview.pixels[(18 * 64 + 32) * 4..(18 * 64 + 32) * 4 + 4],
-        &[0, 255, 0, 255]
-    );
-    click(&mut visual, "look-layer-media");
-    app.wait(cx, |app, _| {
-        call(app, "getOutputContent", vec![json!(screen)])["backgroundMediaPath"] == ""
+    assert!(visual.debug_bounds("cue-clear-all-live").is_some());
+    click(&mut visual, "cue-clear-all");
+    app.wait(cx, |app, cx| {
+        call(app, "getOutputContent", vec![json!(screen)])["presentationThemeSlide"].is_null()
+            && app.visual(cx).debug_bounds("cue-clear-all-live").is_none()
     });
     click(&mut visual, "cue-thumbnail-1");
     visual.simulate_keystrokes("enter");

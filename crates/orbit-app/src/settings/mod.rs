@@ -82,6 +82,7 @@ pub const PANELS: [(&str, &str, &str); 15] = [
 
 /// The panel request that opens Video on its Looks section.
 pub const LOOKS_PANEL: &str = "video/looks";
+pub const CLEAR_GROUPS_PANEL: &str = "groups/clear";
 
 /// `getInitialPanel`: an unknown or missing panel opens General.
 pub fn initial_panel(requested: &str) -> &'static str {

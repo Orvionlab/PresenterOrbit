@@ -232,6 +232,19 @@ impl SceneInput {
                 }
             }
         }
+        let group = self.workspace["clearGroups"]
+            .as_array()
+            .and_then(|groups| orbit_host::clear_groups::builtin(groups))
+            .unwrap_or(&Value::Null);
+        scene.insert(
+            "clearAll".into(),
+            json!({
+                "layers": group["layers"].as_array().map(Vec::as_slice).unwrap_or_default(),
+                "stopPresentationTimeline": group["stopPresentationTimeline"] != false,
+                "stopAnnouncementsTimeline": group["stopAnnouncementsTimeline"] != false,
+                "clearPresentationNext": group["clearPresentationNext"] == true,
+            }),
+        );
         scene.insert(
             "playbackWorkspacePath".into(),
             self.workspace["workspacePath"].clone(),

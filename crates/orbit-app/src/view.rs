@@ -1110,7 +1110,6 @@ impl AppView {
             "clearAudio",
             "clearMessages",
             "clearAnnouncements",
-            "clearToLogo",
             "editCue",
             "takeCue",
         ] {
@@ -1657,33 +1656,36 @@ impl AppView {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
-                let mut clears = vec![command(
-                    t.t("presentation.command.clearAll"),
-                    "clearAll",
-                    self.mappings.shortcut("clearAll"),
-                )];
-                clears.extend(groups.iter().filter_map(|group| {
-                    let id = group["id"].as_str()?.to_owned();
-                    let title = group["title"].as_str()?.to_owned();
-                    let runtime = self.runtime.clone();
-                    Some(
-                        MenuItem::new(title)
-                            .on_click(move |_, _, cx| {
-                                crate::cues::actions::clear_group(&runtime, &id, cx)
-                            })
-                            .into(),
-                    )
-                }));
-                clears.push(command(
-                    t.t("presentation.command.clearToLogo"),
-                    "clearToLogo",
-                    self.mappings.shortcut("clearToLogo"),
-                ));
-                entries.push(MenuEntry::Submenu {
-                    label: t.t("clearGroups.title").into(),
-                    disabled: false,
-                    entries: clears,
-                });
+                let builtin = orbit_host::clear_groups::builtin(&groups);
+                let clears = groups
+                    .iter()
+                    .filter_map(|group| {
+                        let title = crate::output::clear_icons::title(group, &t);
+                        if Some(group) == builtin {
+                            return Some(command(
+                                title,
+                                "clearAll",
+                                self.mappings.shortcut("clearAll"),
+                            ));
+                        }
+                        let id = group["id"].as_str()?.to_owned();
+                        let runtime = self.runtime.clone();
+                        Some(
+                            MenuItem::new(title)
+                                .on_click(move |_, _, cx| {
+                                    crate::cues::actions::clear_group(&runtime, &id, cx)
+                                })
+                                .into(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !clears.is_empty() {
+                    entries.push(MenuEntry::Submenu {
+                        label: t.t("clearGroups.title").into(),
+                        disabled: false,
+                        entries: clears,
+                    });
+                }
                 for id in [
                     "clearSlide",
                     "clearMedia",

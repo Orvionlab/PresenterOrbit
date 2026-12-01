@@ -1217,6 +1217,7 @@ fn add_presentation_groups(normalized: &mut Map<String, Value>, library: &[Value
 pub fn normalize_key_mappings_value(value: &Value) -> Value {
     let mut normalized = default_key_mappings();
     normalized.extend(string_entries(value));
+    normalized.remove("clearToLogo");
     Value::Object(normalized)
 }
 
@@ -1533,7 +1534,6 @@ fn default_key_mappings() -> Map<String, Value> {
         ("clearAudio", "F5"),
         ("clearMessages", "F6"),
         ("clearAnnouncements", "F7"),
-        ("clearToLogo", "F12"),
         ("themeShapeRoundedRect", "O"),
         ("themeShapeRectangle", "R"),
         ("themeShapeEllipse", "E"),

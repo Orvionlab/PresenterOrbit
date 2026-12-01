@@ -537,48 +537,8 @@ fn take_document_edge(
     .detach();
 }
 
-pub fn clear_patch(live: &mut Value, layer: &str) {
-    match layer {
-        "slide" => {
-            for key in [
-                "liveItemId",
-                "liveSlideId",
-                "liveItem",
-                "liveSlide",
-                "liveCueInstanceId",
-                "livePlaylistId",
-                "livePlaylistEntryId",
-            ] {
-                live[key] = Value::Null;
-            }
-        }
-        "media" | "background" => {
-            live["backgroundId"] = json!("");
-            live["backgroundSelectionId"] =
-                json!(live["backgroundSelectionId"].as_u64().unwrap_or(0) + 1);
-            live["backgroundPlaybackState"] = Value::Null;
-            live["transportPlaybackPaused"]["media"] = json!(false);
-        }
-        "music" | "audio" => {
-            live["audioId"] = Value::Null;
-        }
-        "videoInput" | "video-input" => {
-            live["liveVideoInputId"] = Value::Null;
-        }
-        "stage-messages" => {
-            live["stageMessage"] = json!({"text":"","state":"cleared"});
-        }
-        "props" | "prop" | "messages" | "announcements" => {
-            let layer = if layer == "prop" { "props" } else { layer };
-            if let Some(screens) = live["screenConfig"].as_object_mut() {
-                for screen in screens.values_mut() {
-                    screen["lookLayers"][layer] = json!(false);
-                }
-            }
-        }
-        _ => {}
-    }
-}
+pub use orbit_host::clear_groups::clear_patch;
+
 pub(crate) fn edit_native(
     runtime: &Runtime,
     cx: &mut App,
@@ -641,7 +601,7 @@ pub fn clear(runtime: &Runtime, layer: &str, cx: &mut App) {
         });
         return;
     }
-    if matches!(layer, "props" | "messages") {
+    if layer == "props" {
         let layer_name = layer.to_string();
         edit_live(runtime, cx, true, move |live| {
             clear_patch(live, &layer_name);
@@ -654,103 +614,53 @@ pub fn clear(runtime: &Runtime, layer: &str, cx: &mut App) {
         );
         return;
     }
-    if matches!(layer, "all" | "logo" | "slide") {
+    if layer == "all" {
+        let group = runtime.content.read(cx).workspace["clearGroups"]
+            .as_array()
+            .and_then(|groups| orbit_host::clear_groups::builtin(groups));
+        if let Some(id) = group
+            .and_then(|group| group["id"].as_str())
+            .map(str::to_owned)
+        {
+            clear_group(runtime, &id, cx);
+        }
+        return;
+    }
+    if layer == "slide" {
         runtime.lanes.cancel_pending_cues();
     }
     let layer = layer.to_string();
-    let logo = runtime.output.read(cx).settings["generalSettings"]["logoImageUrl"]
-        .as_str()
-        .is_some_and(|url| !url.is_empty());
     edit_live(runtime, cx, true, move |live| {
-        if layer == "all" || layer == "logo" {
-            for layer in ["slide", "media", "music", "videoInput"] {
-                clear_patch(live, layer);
-            }
-            live["liveBuildStepStartedAtMsByStep"] = json!({});
-            live["transportPlaybackPaused"] = json!({"media":false,"music":false});
-            if layer != "logo" || !logo {
-                clear_patch(live, "stage-messages");
-            }
-        } else {
-            clear_patch(live, &layer);
-        }
-        if matches!(layer.as_str(), "all" | "logo" | "slide") {
+        clear_patch(live, &layer);
+        if layer == "slide" {
             live["presentationNextAnchor"] = Value::Null;
-        }
-        if layer == "logo" && logo {
-            live["backgroundId"] = json!("__presenter-orbit-logo");
-            live["backgroundScale"] = json!("fit");
-            live["backgroundPlayback"] = json!("stop");
-            if let Some(screens) = live["screenConfig"].as_object_mut() {
-                for screen in screens.values_mut() {
-                    screen["lookLayers"]["media"] = json!(true);
-                }
-            }
         }
         Ok(())
     });
 }
-pub fn clear_group_patch(live: &mut Value, group: &Value) -> Result<(), String> {
-    let layers = group["layers"]
-        .as_array()
-        .ok_or("The clear group has no layer list.")?;
-    for layer in layers {
-        match layer
-            .as_str()
-            .ok_or("A clear-group layer is not a string.")?
-        {
-            "slide" if group["stopPresentationTimeline"] == false => {
-                if let Some(screens) = live["screenConfig"].as_object_mut() {
-                    for screen in screens.values_mut() {
-                        screen["lookLayers"]["slide"] = json!(false);
-                    }
-                }
-            }
-            "slide" => {
-                live["presentationNextAnchor"] = if group["clearPresentationNext"] == true
-                    || live["liveItemId"].is_null()
-                {
-                    Value::Null
-                } else {
-                    json!({"itemId":live["liveItemId"],"slideId":live["liveSlideId"],"cueInstanceId":live["liveCueInstanceId"],"playlistId":live["livePlaylistId"],"playlistEntryId":live["livePlaylistEntryId"]})
-                };
-                clear_patch(live, "slide");
-                live["timelineStartedAtMs"] = Value::Null;
-                live["timelineTransport"] = Value::Null;
-                live["liveBuildStepStartedAtMsByStep"] = json!({});
-            }
-            "announcements" if group["stopAnnouncementsTimeline"] != false => {
-                live["announcements"] = Value::Null;
-            }
-            "audio-effects" => {}
-            layer @ ("background" | "prop" | "audio" | "messages" | "stage-messages"
-            | "announcements" | "video-input") => clear_patch(live, layer),
-            _ => return Err("The clear group contains an unsupported output layer.".into()),
-        }
-    }
-    Ok(())
-}
+
+pub use orbit_host::clear_groups::apply_group as clear_group_patch;
+
 pub fn clear_group(runtime: &Runtime, id: &str, cx: &mut App) {
-    let output = runtime.output.read(cx);
-    let Some(snapshot) = output.snapshot.clone() else {
-        return;
-    };
-    let Some(group) = snapshot["clearGroups"]
+    let groups = runtime.content.read(cx).workspace["clearGroups"]
         .as_array()
-        .and_then(|groups| groups.iter().find(|group| group["id"] == id))
-        .cloned()
-    else {
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let Some(group) = groups.iter().find(|group| group["id"] == id) else {
         error(runtime, cx, "The clear group is unavailable.".into());
         return;
     };
-    if group["layers"]
-        .as_array()
-        .is_some_and(|layers| layers.iter().any(|layer| layer == "slide"))
-    {
+    let all = Some(group) == orbit_host::clear_groups::builtin(groups);
+    let group = group.clone();
+    if orbit_host::clear_groups::clears_presentation(&group) {
         runtime.lanes.cancel_pending_cues();
     }
     edit_live(runtime, cx, true, move |live| {
-        clear_group_patch(live, &group)
+        if all {
+            orbit_host::clear_groups::apply_all(live, &group)
+        } else {
+            clear_group_patch(live, &group)
+        }
     });
 }
 

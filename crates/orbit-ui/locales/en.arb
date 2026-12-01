@@ -1415,10 +1415,6 @@
   "@presentation.command.clearAnnouncements": {
     "description": "User-facing clear announcements text in the presentation interface."
   },
-  "presentation.command.clearToLogo": "Clear to Logo",
-  "@presentation.command.clearToLogo": {
-    "description": "User-facing clear to logo text in the presentation interface."
-  },
   "theme.shapeCommand.rounded-rect": "Theme: Rounded Rect",
   "@theme.shapeCommand.rounded-rect": {
     "description": "User-facing rounded rect text in the theme interface."
@@ -5517,7 +5513,7 @@
   "clearGroups.title": "Clear groups",
   "clearGroups.description": "Choose layers and timeline options for reusable clear controls beside the preview.",
   "clearGroups.name": "Group name",
-  "clearGroups.new": "New clear group",
+  "clearGroups.new": "Clear group",
   "clearGroups.add": "Add clear group",
   "clearGroups.delete": "Delete group",
   "clearGroups.save": "Save clear groups",
@@ -7340,6 +7336,10 @@
   "@clearGroups.icon": {
     "description": "Operator configuration and execution of named output clear groups."
   },
+  "clearGroups.importIcon": "Import icon…",
+  "clearGroups.layerOptions": "{layer} options",
+  "@clearGroups.importIcon": {"description": "Opens the image picker for a custom clear-group icon."},
+  "@clearGroups.layerOptions": {"description": "Accessible label for a clear layer options button.", "placeholders": {"layer": {"type": "String"}}},
   "clearGroups.tint": "Tint",
   "@clearGroups.tint": {
     "description": "Operator configuration and execution of named output clear groups."

@@ -6,6 +6,7 @@ mod window;
 pub use events::HostEvents;
 pub use host::{Host, HostParts, HostStates, PathResolver, WeakHost};
 pub use macro_image::decode_data as decode_macro_image_data;
+pub use macro_image::render_custom_clear_group_icon;
 pub use platform::{DesktopIntegration, Updater, WindowSystem};
 pub use settings::{
     mutate_group_settings_value, mutate_key_mappings_value, mutate_screen_config_value,
@@ -30,6 +31,7 @@ use chrono::Utc;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use serde_json::{json, Value};
 
+pub mod clear_groups;
 mod general_settings_options;
 pub mod ndi_find_options;
 mod os_trash;
@@ -4371,99 +4373,34 @@ fn clear_audio_in_output_snapshot(snapshot: &Value) -> Result<Value, String> {
 }
 
 fn clear_all_in_output_snapshot(snapshot: &Value) -> Result<(Value, Value), String> {
-    let mut snapshot = snapshot.clone();
-    let snapshot_object = snapshot
-        .as_object_mut()
-        .ok_or_else(|| "Cached output scene snapshot must be an object.".to_string())?;
-
-    let already_cleared = snapshot_object.get("liveItem").is_none_or(Value::is_null)
-        && snapshot_object.get("liveItemId").is_none_or(Value::is_null)
-        && snapshot_object.get("liveSlide").is_none_or(Value::is_null)
-        && snapshot_object
-            .get("liveSlideId")
-            .is_none_or(Value::is_null)
-        && snapshot_object
-            .get("liveCueInstanceId")
-            .is_none_or(Value::is_null)
-        && snapshot_object
-            .get("livePlaylistId")
-            .is_none_or(Value::is_null)
-        && snapshot_object
-            .get("livePlaylistEntryId")
-            .is_none_or(Value::is_null)
-        && snapshot_object
-            .get("activeActionSlide")
-            .is_none_or(Value::is_null)
-        && snapshot_object.get("audioId").is_none_or(Value::is_null)
-        && snapshot_object
-            .get("liveVideoInputId")
-            .is_none_or(Value::is_null)
-        && snapshot_object
-            .get("selectedAudio")
-            .is_none_or(Value::is_null)
-        && snapshot_object.get("backgroundId") == Some(&json!(""))
-        && snapshot_object
-            .get("backgroundPlaybackState")
-            .is_none_or(Value::is_null)
-        && snapshot_object
-            .get("transportPlaybackPaused")
-            .and_then(Value::as_object)
-            .is_some_and(|playback| {
-                playback.get("media").and_then(Value::as_bool) == Some(false)
-                    && playback.get("music").and_then(Value::as_bool) == Some(false)
-            });
-    let selection_id = if already_cleared {
-        snapshot_object
-            .get("backgroundSelectionId")
-            .cloned()
-            .unwrap_or_else(|| json!(0.0))
+    let before = snapshot
+        .as_object()
+        .ok_or("Cached output scene snapshot must be an object.")?;
+    let mut next = snapshot.clone();
+    let default;
+    let group = if let Some(group) = snapshot.get("clearAll").filter(|group| !group.is_null()) {
+        group
     } else {
-        json!(
-            snapshot_object
-                .get("backgroundSelectionId")
-                .and_then(media_action_number_value)
-                .unwrap_or(0.0)
-                + 1.0
-        )
+        default = clear_groups::default_group();
+        &default
     };
-    let transport_playback_paused = json!({ "media": false, "music": false });
-
-    // Keep this mutation aligned with the renderer's clearLiveOutput action,
-    // while also removing the derived live values that native automation uses
-    // to decide whether a presentation is active.
-    snapshot_object.insert("activeActionSlide".to_string(), Value::Null);
-    snapshot_object.insert("liveItem".to_string(), Value::Null);
-    snapshot_object.insert("liveItemId".to_string(), Value::Null);
-    snapshot_object.insert("liveVideoInputId".to_string(), Value::Null);
-    snapshot_object.insert("liveSlide".to_string(), Value::Null);
-    snapshot_object.insert("liveSlideId".to_string(), Value::Null);
-    snapshot_object.insert("liveCueInstanceId".to_string(), Value::Null);
-    snapshot_object.insert("livePlaylistId".to_string(), Value::Null);
-    snapshot_object.insert("livePlaylistEntryId".to_string(), Value::Null);
-    snapshot_object.insert("audioId".to_string(), Value::Null);
-    snapshot_object.insert("selectedAudio".to_string(), Value::Null);
-    snapshot_object.insert("backgroundId".to_string(), json!(""));
-    snapshot_object.insert("backgroundSelectionId".to_string(), selection_id.clone());
-    snapshot_object.insert("backgroundPlaybackState".to_string(), Value::Null);
-    snapshot_object.insert(
-        "transportPlaybackPaused".to_string(),
-        transport_playback_paused.clone(),
-    );
-
-    let patch = json!({
-        "activeActionSlide": null,
-        "liveVideoInputId": null,
-        "liveItemId": null,
-        "liveSlideId": null,
-        "liveCueInstanceId": null,
-        "livePlaylistId": null,
-        "audioId": null,
-        "backgroundId": "",
-        "backgroundSelectionId": selection_id,
-        "backgroundPlaybackState": null,
-        "transportPlaybackPaused": transport_playback_paused,
-    });
-    Ok((snapshot, patch))
+    clear_groups::apply_all(&mut next, group)?;
+    if snapshot["backgroundId"] == ""
+        && snapshot["backgroundPlaybackState"].is_null()
+        && snapshot["transportPlaybackPaused"]["media"] == false
+    {
+        if let Some(id) = snapshot.get("backgroundSelectionId") {
+            next["backgroundSelectionId"] = id.clone();
+        }
+    }
+    let patch = next
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Ok((next, Value::Object(patch)))
 }
 
 fn replace_output_snapshot_screen_config(

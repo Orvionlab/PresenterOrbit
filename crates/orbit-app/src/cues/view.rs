@@ -678,7 +678,6 @@ impl CueView {
             "clearProps" => actions::clear(&self.runtime, "props", cx),
             "clearMessages" => actions::clear(&self.runtime, "messages", cx),
             "clearAnnouncements" => actions::clear(&self.runtime, "announcements", cx),
-            "clearToLogo" => actions::clear(&self.runtime, "logo", cx),
             "newSlide" => {
                 if let Some(document) =
                     model::seed(self.runtime.content.read(cx), self.runtime.ui.read(cx))

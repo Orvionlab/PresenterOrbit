@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod clear_icons;
 pub mod looks;
 pub mod meters;
 pub mod preview;

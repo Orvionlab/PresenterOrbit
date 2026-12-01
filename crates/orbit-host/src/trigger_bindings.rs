@@ -208,7 +208,6 @@ fn known_target(document: &Map<String, Value>, kind: &str, target: &str) -> bool
                 | "clearAudio"
                 | "clearMessages"
                 | "clearAnnouncements"
-                | "clearToLogo"
         ),
         "cue" => slides().any(|slide| {
             slide

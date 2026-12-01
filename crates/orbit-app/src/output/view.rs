@@ -4,13 +4,14 @@ use gpui::{
     Subscription, WeakEntity, Window,
 };
 use orbit_ui::controls::NativeButton as Button;
-use orbit_ui::controls::{
-    tooltip_text, ContextMenu, EmptyState, MenuEntry, MenuItem, Select, SelectOption,
-};
+use orbit_ui::controls::{tooltip_text, ContextMenu, EmptyState, MenuItem, Select, SelectOption};
 use orbit_ui::{ActiveTheme, FrameSize, Translator};
 use serde_json::Value;
 
-use super::preview::{Preview, Source};
+use super::{
+    clear_icons::ClearIcon,
+    preview::{Preview, Source},
+};
 use crate::collections::model::natural_cmp;
 use crate::state::runtime::Runtime;
 
@@ -95,11 +96,10 @@ pub struct OutputView {
     runtime: Runtime,
     preview: Entity<Preview>,
     meters: Entity<super::meters::ProgramMeters>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
     menu: Option<Point<Pixels>>,
     focus: FocusHandle,
     owner: WeakEntity<crate::view::AppView>,
-    clear_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
 }
 
 impl OutputView {
@@ -110,16 +110,18 @@ impl OutputView {
     ) -> Self {
         let preview = cx.new(|cx| Preview::new(runtime.host.clone(), runtime.frames.clone(), cx));
         let meters = cx.new(|cx| super::meters::ProgramMeters::new(&runtime, cx));
-        let subscription = cx.observe(&runtime.output, |_, _, cx| cx.notify());
+        let subscriptions = [
+            cx.observe(&runtime.output, |_, _, cx| cx.notify()),
+            cx.observe(&runtime.content, |_, _, cx| cx.notify()),
+        ];
         Self {
             runtime,
             preview,
             meters,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
             menu: None,
             focus: cx.focus_handle(),
             owner,
-            clear_bounds: Default::default(),
         }
     }
 }
@@ -134,53 +136,15 @@ impl OutputView {
     fn clear_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let position = self.menu?;
         let t = *cx.global::<Translator>();
-        let output = self.runtime.output.read(cx);
-        let mut entries: Vec<MenuEntry> = Vec::new();
-        if let Some(groups) = output
-            .snapshot
-            .as_ref()
-            .and_then(|s| s["clearGroups"].as_array())
-        {
-            for group in groups.iter().filter(|g| g["hiddenInPreview"] != true) {
-                let Some(id) = group["id"].as_str().map(str::to_owned) else {
-                    continue;
-                };
-                let title = group["title"].as_str().unwrap_or(&id).to_owned();
-                let weak = cx.weak_entity();
-                entries.push(
-                    MenuItem::new(title)
-                        .on_click(move |_, window, cx| {
-                            weak.update(cx, |view, cx| {
-                                view.close_menu(window, cx);
-                                actions::clear_group(&view.runtime, &id, cx);
-                            })
-                            .ok();
-                        })
-                        .into(),
-                );
-            }
-        }
         let weak = cx.weak_entity();
-        entries.push(
-            MenuItem::new(t.t("presentation.command.clearToLogo"))
-                .on_click(move |_, window, cx| {
-                    weak.update(cx, |view, cx| {
-                        view.close_menu(window, cx);
-                        actions::clear(&view.runtime, "logo", cx);
-                    })
-                    .ok();
-                })
-                .into(),
-        );
-        let weak = cx.weak_entity();
-        entries.push(
+        let entries = vec![
             MenuItem::new(t.t("clearGroups.configure"))
                 .on_click(move |_, window, cx| {
                     weak.update(cx, |view, cx| {
                         view.close_menu(window, cx);
                         crate::view::request_auxiliary(
                             view.runtime.host.clone(),
-                            serde_json::json!({"kind":"settings","panel":"groups"}),
+                            serde_json::json!({"kind":"settings","panel":crate::settings::CLEAR_GROUPS_PANEL}),
                             view.owner.clone(),
                             cx,
                         );
@@ -188,7 +152,7 @@ impl OutputView {
                     .ok();
                 })
                 .into(),
-        );
+        ];
         let weak = cx.weak_entity();
         Some(ContextMenu::new(
             "preview-clear-menu",
@@ -222,6 +186,71 @@ impl Render for OutputView {
             .or_else(|| output.device_error.clone());
         let settings = output.settings.clone();
         let frozen = output.live["outputFrozen"] == true;
+        let content = self.runtime.content.read(cx);
+        let all = content.workspace["clearGroups"]
+            .as_array()
+            .and_then(|groups| orbit_host::clear_groups::builtin(groups));
+        let live = &output.live;
+        let has_live = [
+            ("slide", !live["liveSlideId"].is_null()),
+            ("video-input", !live["liveVideoInputId"].is_null()),
+            ("messages", !live["activeMessageId"].is_null()),
+            ("stage-messages", live["stageMessage"]["state"] == "visible"),
+            ("announcements", !live["announcements"].is_null()),
+            (
+                "audio",
+                live["audioId"].as_str().is_some_and(|id| !id.is_empty()),
+            ),
+            (
+                "background",
+                live["backgroundId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+            ),
+            (
+                "prop",
+                live["livePropIds"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty()),
+            ),
+        ]
+        .into_iter()
+        .any(|(layer, active)| {
+            active
+                && all.is_none_or(|group| {
+                    group["layers"]
+                        .as_array()
+                        .is_some_and(|layers| layers.iter().any(|item| item == layer))
+                })
+        });
+        let clear_groups = preview_clear_groups(&content.workspace)
+            .enumerate()
+            .filter_map(|(index, group)| {
+                let built_in = Some(group) == all;
+                let active = built_in && has_live;
+                let icon = ClearIcon::new(
+                    group,
+                    if built_in {
+                        "x".to_owned()
+                    } else {
+                        (index + 1).to_string()
+                    },
+                    if active {
+                        theme.colors.text_strong
+                    } else {
+                        theme.colors.text_muted
+                    },
+                    theme.metrics.space_lg,
+                );
+                Some((
+                    group["id"].as_str()?.to_owned(),
+                    super::clear_icons::title(group, &t),
+                    built_in,
+                    active,
+                    icon,
+                ))
+            })
+            .collect::<Vec<_>>();
         self.meters
             .update(cx, |meters, cx| meters.set_layout(&settings, cx));
         self.preview
@@ -239,60 +268,91 @@ impl Render for OutputView {
             })
             .collect();
         let ready = revision > 0;
-        let clear_runtime = self.runtime.clone();
-        let clear_label = t.t("presentation.command.clearAll");
-        let clear_bounds = self.clear_bounds.clone();
-        let clear = Button::new("cue-clear-all")
-            .debug_selector(|| "cue-clear-all".into())
-            .track_focus(&self.focus)
-            .accessibility_label(clear_label.clone())
-            .tooltip(tooltip_text(clear_label.clone()))
-            .disabled(!ready)
-            .h_full()
-            .flex_none()
-            .w(theme.metrics.control_height)
-            .min_w_0()
-            .bg(theme.colors.border)
-            .text_color(theme.colors.text)
-            .hover(|s| {
-                s.bg(orbit_ui::color::mix_srgb(
-                    theme.colors.danger,
-                    0.42,
-                    theme.colors.panel_bg,
+        let clear_rail = (!clear_groups.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .w(theme.metrics.control_height)
+                .bg(theme.colors.panel_bg)
+                .children(clear_groups.into_iter().enumerate().map(
+                    |(index, (id, title, built_in, active, icon))| {
+                        let runtime = self.runtime.clone();
+                        let selector = if built_in {
+                            "cue-clear-all".into()
+                        } else {
+                            format!("cue-clear-group-{id}")
+                        };
+                        let bounds = std::rc::Rc::new(std::cell::Cell::new(
+                            gpui::Bounds::<Pixels>::default(),
+                        ));
+                        let anchor = bounds.clone();
+                        let background = if active {
+                            theme.colors.danger
+                        } else {
+                            theme.colors.panel_bg
+                        };
+                        Button::new(gpui::SharedString::from(selector.clone()))
+                            .debug_selector(move || selector.clone())
+                            .when(index == 0, |button| button.track_focus(&self.focus))
+                            .accessibility_label(title.clone())
+                            .tooltip(tooltip_text(title))
+                            .disabled(!ready)
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .bg(background)
+                            .when(index > 0, |button| {
+                                button.border_t_1().border_color(theme.colors.border_strong)
+                            })
+                            .hover(|style| {
+                                style.bg(if active {
+                                    theme.colors.danger
+                                } else {
+                                    theme.colors.control_bg_hover
+                                })
+                            })
+                            .focus_visible(|style| {
+                                style.border_2().border_color(theme.colors.focus_ring)
+                            })
+                            .child(
+                                div()
+                                    .when(active, |el| {
+                                        el.debug_selector(|| "cue-clear-all-live".into())
+                                    })
+                                    .child(icon),
+                            )
+                            .child(
+                                gpui::canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
+                            .on_click(move |_, _, cx| actions::clear_group(&runtime, &id, cx))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                                    view.menu = Some(event.position);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
+                            .on_key_down(cx.listener(
+                                move |view, event: &gpui::KeyDownEvent, _, cx| {
+                                    if event.keystroke.key == "contextmenu"
+                                        || (event.keystroke.key == "f10"
+                                            && event.keystroke.modifiers.shift)
+                                    {
+                                        view.menu = Some(anchor.get().bottom_left());
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                    },
                 ))
-            })
-            .focus_visible(|s| s.border_2().border_color(theme.colors.focus_ring))
-            .child(
-                orbit_ui::icon("circle-x")
-                    .size(theme.metrics.control_height_compact)
-                    .text_color(theme.colors.text),
-            )
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| clear_bounds.set(bounds),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .on_click(move |_, _, cx| actions::clear(&clear_runtime, "all", cx))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
-                    view.menu = Some(event.position);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "contextmenu"
-                    || (event.keystroke.key == "f10" && event.keystroke.modifiers.shift)
-                {
-                    view.menu = Some(view.clear_bounds.get().bottom_left());
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }));
+        });
         let menu = self.clear_menu(cx);
         div()
             .size_full()
@@ -315,7 +375,7 @@ impl Render for OutputView {
                             .child(self.preview.clone())
                             .child(self.meters.clone()),
                     )
-                    .child(clear)
+                    .children(clear_rail)
                     .child(crate::cues::layer_rail(&self.runtime, cx)),
             )
             .when_some(error, |element, error| {
@@ -380,42 +440,39 @@ impl Render for OutputView {
                             .border_color(theme.colors.border_soft)
                             .child(
                                 preview_action(
-                                    "preview-clear-logo",
-                                    t.t("presentation.command.clearToLogo"),
-                                    "polaroid",
+                                    "preview-freeze",
+                                    t.t("output.freeze"),
+                                    "player-pause",
                                     ready,
-                                    false,
+                                    frozen,
                                     cx,
                                 )
-                                .tooltip(tooltip_text(t.t("presentation.command.clearToLogo")))
+                                .tooltip(tooltip_text(t.t(if frozen {
+                                    "output.unfreeze"
+                                } else {
+                                    "output.freeze"
+                                })))
                                 .on_click(cx.listener(
-                                    |this, _, _, cx| actions::clear(&this.runtime, "logo", cx),
+                                    |this, _, _, cx| {
+                                        super::scene::toggle_freeze(&this.runtime, cx);
+                                    },
                                 )),
                             ),
-                    )
-                    .child(
-                        div().flex_none().w(gpui::relative(0.28)).min_w_0().child(
-                            preview_action(
-                                "preview-freeze",
-                                t.t("output.freeze"),
-                                "player-pause",
-                                ready,
-                                frozen,
-                                cx,
-                            )
-                            .tooltip(tooltip_text(t.t(if frozen {
-                                "output.unfreeze"
-                            } else {
-                                "output.freeze"
-                            })))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                super::scene::toggle_freeze(&this.runtime, cx);
-                            })),
-                        ),
                     ),
             )
             .when_some(menu, |el, menu| el.child(menu))
     }
+}
+
+fn preview_clear_groups(workspace: &Value) -> impl Iterator<Item = &Value> {
+    let groups = workspace["clearGroups"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    groups
+        .iter()
+        .filter(|group| group["hiddenInPreview"] != true)
+        .take(5)
 }
 
 fn preview_action(

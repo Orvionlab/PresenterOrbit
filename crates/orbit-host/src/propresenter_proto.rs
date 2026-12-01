@@ -4191,7 +4191,6 @@ fn decode_key_mapping(fields: &[Field]) -> Option<Value> {
             "MAIN_MENU_PRESENTATION_CLEAR_AUDIO_title" => Some("clearAudio"),
             "MAIN_MENU_PRESENTATION_CLEAR_MESSAGES_title" => Some("clearMessages"),
             "MAIN_MENU_PRESENTATION_CLEAR_ANNOUNCEMENTS_title" => Some("clearAnnouncements"),
-            "MAIN_MENU_PRESENTATION_CLEAR_TO_LOGO_title" => Some("clearToLogo"),
             _ => None,
         };
         if let Some(command) = command {

@@ -10,6 +10,337 @@ use gpui::{AppContext, TestAppContext};
 use serde_json::{json, Value};
 use support::{click, context, Scenario};
 
+#[gpui::test]
+fn builtin_clear_all_reuses_the_existing_group_and_respects_its_layer_selection(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Scenario::new(cx, false, |host| {
+        seed(host);
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        let path = settings["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let mut group = orbit_host::clear_groups::default_group();
+        group["id"] = json!("existing-clear-all");
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path,
+                json!({"clearGroups": [group]}),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let settings = cx.add_window({
+        let runtime = runtime.clone();
+        move |window, cx| {
+            let view = cx.new(|cx| crate::settings::SettingsView::new(runtime, cx));
+            view.update(cx, |view, cx| {
+                view.select(crate::settings::CLEAR_GROUPS_PANEL, cx)
+            });
+            orbit_ui::controls::Root::new(view, window, cx)
+        }
+    });
+    let mut visual = gpui::VisualTestContext::from_window(settings.into(), cx);
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("clear-group-row-existing-clear-all")
+        .is_some());
+    assert!(visual
+        .debug_bounds("clear-layer-toggle-stage-messages")
+        .is_none());
+    assert!(visual
+        .debug_bounds("clear-layer-option-stopPresentationTimeline")
+        .is_none());
+    click(&mut visual, "clear-options-slide");
+    assert!(visual
+        .debug_bounds("clear-layer-option-stopPresentationTimeline")
+        .is_some());
+    click(&mut visual, "clear-options-slide");
+    click(&mut visual, "clear-icon-picker");
+    for (name, _, _) in crate::output::clear_icons::PRESETS {
+        assert!(visual
+            .debug_bounds(Box::leak(
+                format!("clear-icon-option-{name}").into_boxed_str()
+            ))
+            .is_some());
+    }
+    click(&mut visual, "clear-icon-option-Star");
+    let picker = visual.debug_bounds("clear-icon-picker").unwrap();
+    let tint = visual.debug_bounds("clear-icon-tint-toggle").unwrap();
+    let color = visual.debug_bounds("clear-icon-color").unwrap();
+    assert!(picker.center().x < tint.center().x && tint.center().x < color.center().x);
+    assert!((picker.center().y - color.center().y).abs() <= gpui::px(1.));
+    click(&mut visual, "clear-icon-color");
+    assert!(visual.debug_bounds("color-swatch-transparent").is_none());
+    click(&mut visual, "clear-icon-tint-toggle");
+    click(&mut visual, "clear-icon-color");
+    assert!(visual.debug_bounds("color-swatch-transparent").is_some());
+    let yellow = orbit_ui::controls::STANDARD_COLORS[6];
+    click(
+        &mut visual,
+        Box::leak(format!("color-swatch-{yellow}").into_boxed_str()),
+    );
+    click(&mut visual, "clear-icon-tint-toggle");
+    click(&mut visual, "clear-layer-toggle-slide");
+    app.wait(cx, |app, _| {
+        let workspace = app.snapshot();
+        let group = &workspace["clearGroups"][0];
+        group["imageType"] == "ImageTypeStar"
+            && group["iconTinted"] == false
+            && group["iconTint"] == yellow
+            && group["layers"].as_array().is_some_and(|layers| {
+                layers.len() == 7 && !layers.iter().any(|layer| layer == "slide")
+            })
+    });
+    let mut main = app.visual(cx);
+    main.run_until_parked();
+    assert!(main.debug_bounds("cue-clear-all").is_some());
+    assert!(main
+        .debug_bounds("cue-clear-group-existing-clear-all")
+        .is_none());
+    click(&mut main, "document-0");
+    click(&mut main, "cue-thumbnail-0");
+    main.simulate_keystrokes("enter");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| !runtime.output.read(cx).live["liveSlideId"].is_null())
+    });
+    let slide_id = cx.update(|cx| runtime.output.read(cx).live["liveSlideId"].clone());
+    cx.update(|cx| {
+        crate::cues::actions::edit_native(&runtime, cx, |live| {
+            live["activeMessageId"] = json!("audience-message");
+            live["activeMessageText"] = json!("For the audience");
+            live["stageMessage"] = json!({"text":"On stage","state":"visible"});
+            Ok(())
+        })
+    });
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let live = &runtime.output.read(cx).live;
+            live["activeMessageId"] == "audience-message"
+                && live["stageMessage"]["state"] == "visible"
+        })
+    });
+    click(&mut main, "cue-clear-all");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["activeMessageId"].is_null())
+    });
+    assert_eq!(
+        cx.update(|cx| runtime.output.read(cx).live["stageMessage"].clone()),
+        json!({"text":"On stage","state":"visible"})
+    );
+    assert_eq!(
+        cx.update(|cx| runtime.output.read(cx).live["liveSlideId"].clone()),
+        slide_id
+    );
+    let row = "clear-group-row-existing-clear-all";
+    context(&mut visual, row);
+    click(&mut visual, "menu-item-Rename");
+    visual.simulate_input("Front clear");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        let saved = app.snapshot();
+        saved["clearGroups"][0]["title"] == "Front clear"
+            && saved["clearGroups"][0]["isClearAll"] == true
+    });
+    context(&mut visual, row);
+    click(&mut visual, "menu-item-Hide");
+    main.run_until_parked();
+    assert!(main.debug_bounds("cue-clear-all").is_none());
+    context(&mut visual, row);
+    click(&mut visual, "menu-item-Show");
+    main.run_until_parked();
+    assert!(main.debug_bounds("cue-clear-all").is_some());
+    context(&mut visual, row);
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| app.snapshot()["clearGroups"] == json!([]));
+    app.restart(cx);
+    assert_eq!(app.snapshot()["clearGroups"], json!([]));
+    assert!(app.visual(cx).debug_bounds("cue-clear-all").is_none());
+}
+
+#[gpui::test]
+fn clear_groups_autosave_and_follow_the_preview_order(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        seed(host);
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        let path = settings["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path,
+                json!({"keyMappings": {"clearToLogo": "F12"}}),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    assert!(app.snapshot()["keyMappings"].get("clearToLogo").is_none());
+    let runtime = app.runtime(cx);
+    let settings = cx.add_window({
+        let runtime = runtime.clone();
+        move |window, cx| {
+            let view = cx.new(|cx| crate::settings::SettingsView::new(runtime, cx));
+            view.update(cx, |view, cx| view.select("groups", cx));
+            orbit_ui::controls::Root::new(view, window, cx)
+        }
+    });
+    let mut visual = gpui::VisualTestContext::from_window(settings.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-clear-groups").is_none());
+    let tabs = visual.debug_bounds("settings-groups-tabs").unwrap();
+    visual.simulate_click(
+        gpui::point(tabs.left() + tabs.size.width * 0.75, tabs.center().y),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-clear-groups").is_some());
+    let builtin = &app.snapshot()["clearGroups"][0];
+    assert_eq!(builtin["id"], orbit_host::clear_groups::BUILTIN_ID);
+    assert_eq!(builtin["layers"], json!(orbit_host::clear_groups::LAYERS));
+    context(
+        &mut visual,
+        &format!("clear-group-row-{}", orbit_host::clear_groups::BUILTIN_ID),
+    );
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| app.snapshot()["clearGroups"] == json!([]));
+    let release = support::hold_workspace_writes(&app, cx);
+    for _ in 0..6 {
+        click(&mut visual, "button-clear-add");
+    }
+    assert_eq!(app.snapshot()["clearGroups"], json!([]));
+    let ids = cx.update(|cx| {
+        let clear_groups = runtime.content.read(cx).workspace["clearGroups"]
+            .as_array()
+            .unwrap();
+        assert_eq!(clear_groups[0]["title"], "Clear group 1");
+        assert_eq!(clear_groups[0]["imageType"], "ImageTypeOne");
+        assert_eq!(
+            clear_groups[0]["layers"],
+            json!(orbit_host::clear_groups::LAYERS)
+        );
+        clear_groups
+            .iter()
+            .map(|group| group["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ids.len(), 6);
+    let first = format!("clear-group-row-{}", ids[0]);
+    let sixth = format!("clear-group-row-{}", ids[5]);
+    let preview_button = |index: usize| {
+        Box::leak(format!("cue-clear-group-{}", ids[index]).into_boxed_str()) as &'static str
+    };
+    let mut main = app.visual(cx);
+    main.run_until_parked();
+    assert!(main.debug_bounds(preview_button(0)).is_some());
+    assert!(main.debug_bounds(preview_button(4)).is_some());
+    assert!(main.debug_bounds(preview_button(5)).is_none());
+    context(&mut main, preview_button(0));
+    assert!(main
+        .debug_bounds("menu-item-Configure clear groups")
+        .is_some());
+    assert!(main.debug_bounds("menu-item-Clear group 1").is_none());
+    main.simulate_keystrokes("escape");
+    main.run_until_parked();
+
+    let position = visual
+        .debug_bounds(Box::leak(first.clone().into_boxed_str()))
+        .unwrap()
+        .center();
+    visual.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+        modifiers: Default::default(),
+    });
+    visual.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        modifiers: Default::default(),
+    });
+    visual.simulate_input("Presentation clear");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    for layer in orbit_host::clear_groups::LAYERS {
+        click(
+            &mut visual,
+            Box::leak(format!("clear-layer-toggle-{layer}").into_boxed_str()),
+        );
+    }
+
+    context(&mut visual, &sixth);
+    click(&mut visual, "menu-item-Rename");
+    visual.simulate_input("House lights");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    support::drag_row(&mut visual, &sixth, &first, false, "clear-group-drop");
+    main.run_until_parked();
+    assert!(
+        main.debug_bounds(preview_button(5)).unwrap().top()
+            < main.debug_bounds(preview_button(0)).unwrap().top()
+    );
+    assert!(main.debug_bounds(preview_button(4)).is_none());
+    context(&mut visual, &first);
+    click(&mut visual, "menu-item-Hide");
+    let hidden = Box::leak(format!("clear-group-hidden-{}", ids[0]).into_boxed_str());
+    assert!(visual.debug_bounds(hidden).is_some());
+    main.run_until_parked();
+    assert!(main.debug_bounds(preview_button(0)).is_none());
+    assert!(main.debug_bounds(preview_button(4)).is_some());
+    context(&mut visual, &first);
+    click(&mut visual, "menu-item-Show");
+    assert!(visual.debug_bounds(hidden).is_none());
+
+    context(&mut visual, &first);
+    click(&mut visual, "menu-item-Copy");
+    context(&mut visual, &sixth);
+    click(&mut visual, "menu-item-Paste");
+    let copy_id = cx.update(|cx| {
+        let content = runtime.content.read(cx);
+        let copy = &content.workspace["clearGroups"][1];
+        assert_eq!(copy["title"], "Presentation clear Copy");
+        copy["id"].as_str().unwrap().to_owned()
+    });
+    let copy = format!("clear-group-row-{copy_id}");
+    context(&mut visual, &copy);
+    click(&mut visual, "menu-item-Cut");
+    assert!(visual
+        .debug_bounds(Box::leak(copy.clone().into_boxed_str()))
+        .is_none());
+    context(&mut visual, &first);
+    click(&mut visual, "menu-item-Paste");
+    assert!(visual
+        .debug_bounds(Box::leak(copy.clone().into_boxed_str()))
+        .is_some());
+    context(&mut visual, &copy);
+    click(&mut visual, "menu-item-Delete");
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        let saved = app.snapshot();
+        saved["clearGroups"][0]["id"] == ids[5]
+            && saved["clearGroups"][0]["title"] == "House lights"
+            && saved["clearGroups"][1]["title"] == "Presentation clear"
+            && saved["clearGroups"][1]["layers"] == json!([])
+    });
+    context(&mut visual, &sixth);
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| {
+        app.snapshot()["clearGroups"]
+            .as_array()
+            .is_some_and(|groups| groups.len() == 5 && groups[0]["id"] == ids[0])
+    });
+    app.restart(cx);
+    assert_eq!(app.snapshot()["clearGroups"][0]["id"], ids[0]);
+}
+
 fn looks_window(app: &Scenario, cx: &mut TestAppContext) -> gpui::VisualTestContext {
     let runtime = app.runtime(cx);
     let window = cx.add_window(move |window, cx| {

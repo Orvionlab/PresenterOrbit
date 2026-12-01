@@ -2,6 +2,7 @@
 
 use std::{io::Cursor, path::Path, sync::OnceLock};
 
+use crate::macro_image::{apply_tint, color_components, custom_image};
 use image::{DynamicImage, ImageReader};
 use serde_json::{json, Value};
 
@@ -185,14 +186,6 @@ fn render_clear_group(document: &Value, source_id: &str) -> Result<Vec<u8>, Stri
     )
 }
 
-fn custom_image(item: &Value) -> Result<DynamicImage, String> {
-    let encoded = required_string(item, "imageData", "Custom icon data is unavailable.")?;
-    let bytes = crate::macro_image::decode_data(encoded)?;
-    crate::macro_image::validate(&bytes)?;
-    image::load_from_memory(&bytes)
-        .map_err(|error| format!("Custom icon image is invalid: {error}"))
-}
-
 fn icon_symbol(image_type: &str) -> Result<&'static str, String> {
     let symbols = declaration("symbols")?;
     for entry in symbols.split('|') {
@@ -314,40 +307,8 @@ fn encode_png(image: DynamicImage) -> Result<Vec<u8>, String> {
     Ok(bytes.into_inner())
 }
 
-fn apply_tint(image: &mut DynamicImage, color: &str) -> Result<(), String> {
-    let [red, green, blue, alpha] = color_components(color)?;
-    let mut rgba = image.to_rgba8();
-    for pixel in rgba.pixels_mut() {
-        pixel[0] = red;
-        pixel[1] = green;
-        pixel[2] = blue;
-        pixel[3] = ((u16::from(pixel[3]) * u16::from(alpha)) / 255) as u8;
-    }
-    *image = DynamicImage::ImageRgba8(rgba);
-    Ok(())
-}
-
 fn validate_color(color: &str) -> Result<(), String> {
     color_components(color).map(|_| ())
-}
-
-fn color_components(color: &str) -> Result<[u8; 4], String> {
-    let hex = color
-        .strip_prefix('#')
-        .ok_or("Icon color must be a hexadecimal color.")?;
-    if !matches!(hex.len(), 6 | 8) || !hex.chars().all(|value| value.is_ascii_hexdigit()) {
-        return Err("Icon color must be a hexadecimal color.".into());
-    }
-    let component = |index| {
-        u8::from_str_radix(&hex[index..index + 2], 16)
-            .map_err(|_| "Icon color is invalid.".to_string())
-    };
-    Ok([
-        component(0)?,
-        component(2)?,
-        component(4)?,
-        if hex.len() == 8 { component(6)? } else { 255 },
-    ])
 }
 
 fn required_string<'a>(item: &'a Value, field: &str, message: &str) -> Result<&'a str, String> {

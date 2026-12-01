@@ -248,6 +248,9 @@ pub struct OutputScreenConfigInput {
 pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub output_frozen: bool,
+    /// Settings for the operator's remote clear command. They do not affect rendering.
+    #[serde(rename = "clearAll", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) _clear_all: Option<crate::clear_groups::OutputClearAll>,
     /// Controller workspace identity for music EOF; never used to read or write a workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_workspace_path: Option<String>,
@@ -648,6 +651,7 @@ fn hash_json(value: &Value) -> String {
 
 const OUTPUT_SCENE_PATCH_FIELDS: &[&str] = &[
     "outputFrozen",
+    "clearAll",
     "activeAudienceLookId",
     "focusedPresentation",
     "focusedPlaylistId",

@@ -481,7 +481,6 @@
   "presentation.command.clearAudio": "Audio wissen",
   "presentation.command.clearMessages": "Berichten wissen",
   "presentation.command.clearAnnouncements": "Aankondigingen wissen",
-  "presentation.command.clearToLogo": "Wissen naar logo",
   "theme.shapeCommand.rounded-rect": "Thema: afgeronde rechthoek",
   "theme.shapeCommand.rectangle": "Thema: rechthoek",
   "theme.shapeCommand.ellipse": "Thema: ellips",
@@ -1819,7 +1818,7 @@
   "clearGroups.title": "Wisgroepen",
   "clearGroups.description": "Kies lagen en timeline-opties voor herbruikbare wisknoppen naast de preview.",
   "clearGroups.name": "Groepsnaam",
-  "clearGroups.new": "Nieuwe wisgroep",
+  "clearGroups.new": "Wisgroep",
   "clearGroups.add": "Wisgroep toevoegen",
   "clearGroups.delete": "Groep verwijderen",
   "clearGroups.save": "Wisgroepen opslaan",
@@ -2467,7 +2466,7 @@
   "@ticker.retired": {
     "description": "Ticker collection and native playback controls."
   },
-  "clearGroups.configure": "Clear groups configureren",
+  "clearGroups.configure": "Wisgroepen instellen",
   "@clearGroups.configure": {
     "description": "Parity authoring and output controls."
   },
@@ -2927,6 +2926,8 @@
   "clearGroups.layer.video-input": "Video-input",
   "clearGroups.clearPresentationNext": "Volgende dia wissen bij wissen van de presentatie",
   "clearGroups.icon": "Icoon",
+  "clearGroups.importIcon": "Icoon importeren…",
+  "clearGroups.layerOptions": "Opties voor {layer}",
   "clearGroups.tint": "Tint",
   "clearGroups.nameExists": "Een andere wisgroep gebruikt deze naam al.",
   "clearGroups.noContentLayers": "Orbit heeft geen geluidseffect- of video-inputbron; deze lagen blijven voor ProPresenter bewaard.",

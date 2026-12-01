@@ -24,7 +24,7 @@ pub(crate) const THEME_SHAPES: [(&str, &str); 10] = [
     ("arrow", "A"),
 ];
 
-const PRESENTATION_DEFAULTS: [(&str, &str); 14] = [
+const PRESENTATION_DEFAULTS: [(&str, &str); 13] = [
     ("newSlide", "Ctrl+Shift+N"),
     ("nextSlide", "ArrowRight"),
     ("previousSlide", "ArrowLeft"),
@@ -37,7 +37,6 @@ const PRESENTATION_DEFAULTS: [(&str, &str); 14] = [
     ("clearAudio", "F5"),
     ("clearMessages", "F6"),
     ("clearAnnouncements", "F7"),
-    ("clearToLogo", "F12"),
     ("openLooks", "Ctrl+Shift+1"),
 ];
 const SHELL_DEFAULTS: &[(&str, &str)] = &[
@@ -72,7 +71,7 @@ const SHELL_DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// The items of the Presentation menu in order, `None` for a separator.
-pub const PRESENTATION_MENU_ITEMS: [Option<&str>; 15] = [
+pub const PRESENTATION_MENU_ITEMS: [Option<&str>; 14] = [
     Some("newSlide"),
     Some("nextSlide"),
     Some("previousSlide"),
@@ -87,7 +86,6 @@ pub const PRESENTATION_MENU_ITEMS: [Option<&str>; 15] = [
     Some("clearMessages"),
     Some("clearAnnouncements"),
     None,
-    Some("clearToLogo"),
 ];
 
 /// `Ctrl+N` is fixed and does not appear in the key mappings.

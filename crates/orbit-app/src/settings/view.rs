@@ -34,6 +34,7 @@ pub struct SettingsView {
     pub(super) link: super::network_link::NetworkLink,
     pub(super) membership: super::membership::Membership,
     pub(super) clear_groups: super::clear_groups::ClearGroups,
+    show_clear_groups: bool,
     pub(super) composition: super::composition::Composition,
     pub(super) capture: super::capture::Capture,
     pub(super) patterns: super::patterns::Patterns,
@@ -84,6 +85,7 @@ impl SettingsView {
             link: Default::default(),
             membership: Default::default(),
             clear_groups: Default::default(),
+            show_clear_groups: false,
             composition: Default::default(),
             capture: Default::default(),
             patterns: Default::default(),
@@ -113,7 +115,18 @@ impl SettingsView {
             self.video.section = VideoSection::Looks;
             cx.notify();
         }
-        let panel = initial_panel(if looks { "video" } else { panel });
+        let clear = panel == super::CLEAR_GROUPS_PANEL;
+        if clear && !self.show_clear_groups {
+            self.show_clear_groups = true;
+            cx.notify();
+        }
+        let panel = initial_panel(if looks {
+            "video"
+        } else if clear {
+            "groups"
+        } else {
+            panel
+        });
         if self.panel != panel {
             self.panel = panel;
             self.page = None;
@@ -182,9 +195,50 @@ impl SettingsView {
             "remote" => self.remote_panel(window, cx),
             "mcp" => self.mcp_panel(window, cx),
             "groups" => {
-                let groups = self.groups_panel(window, cx);
-                let clear = self.clear_groups_panel(window, cx);
-                fill_then(groups, clear, window, cx)
+                let weak = cx.weak_entity();
+                let metrics = cx.theme().metrics;
+                let sections = SegmentedControl::new(
+                    "groups-sections",
+                    t.t("settings.nav.groups"),
+                    vec![
+                        SegmentedOption::text(false, t.t("settings.nav.groups")),
+                        SegmentedOption::text(true, t.t("clearGroups.title")),
+                    ],
+                    self.show_clear_groups,
+                )
+                .on_change(move |clear, _, cx| {
+                    weak.update(cx, |view, cx| {
+                        view.show_clear_groups = clear;
+                        cx.notify();
+                    })
+                    .ok();
+                });
+                let panel = if self.show_clear_groups {
+                    self.clear_groups_panel(window, cx)
+                } else {
+                    let header = metrics.control_height + metrics.space_md * 2.;
+                    let height = window.viewport_size().height
+                        - header
+                        - metrics.panel_padding * 2.
+                        - metrics.control_height_compact
+                        - metrics.panel_gap;
+                    div()
+                        .h(height)
+                        .child(self.groups_panel(window, cx))
+                        .into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(metrics.panel_gap)
+                    .child(
+                        div()
+                            .self_start()
+                            .debug_selector(|| "settings-groups-tabs".into())
+                            .child(sections),
+                    )
+                    .child(panel)
+                    .into_any_element()
             }
             "keys" => {
                 let keys = self.keys_panel(window, cx);
@@ -425,18 +479,4 @@ fn content_column(body: AnyElement) -> impl IntoElement {
         .max_w(gpui::px(super::rows::CONTENT_MAX_WIDTH))
         .mx_auto()
         .child(body)
-}
-
-/// A panel that fills the window with its own scrolling list, as `groups-settings` does with `height: 100%`, and a second section below it that the window scroll reaches.
-fn fill_then(first: AnyElement, second: AnyElement, window: &Window, cx: &gpui::App) -> AnyElement {
-    let metrics = cx.theme().metrics;
-    let header = metrics.control_height + metrics.space_md * 2. + gpui::px(1.);
-    let height = window.viewport_size().height - header - metrics.panel_padding * 2.;
-    div()
-        .flex()
-        .flex_col()
-        .gap(metrics.panel_gap)
-        .child(div().flex_none().h(height).child(first))
-        .child(second)
-        .into_any_element()
 }

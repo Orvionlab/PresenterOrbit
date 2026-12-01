@@ -209,7 +209,7 @@ pub fn ensure_workspace(path: &Path) -> Result<(), String> {
             "updatedAt": "1970-01-01T00:00:00.000Z", "importedFrom": null,
             "storage": { "layout": "folders", "libraryFolder": "Libraries", "playlistsFolder": "Playlists", "mediaFolder": "Media", "themesFolder": "Themes", "masksFolder": "Masks", "propsFolder": "Configuration/Props" },
             "stats": { "scannedFileCount": 0, "skippedFileCount": 0 },
-            "importWarnings": [], "mediaEffectPresets": [], "transitionPresets": [], "triggerBindings": [], "communicationDevices": [], "clearGroups": []
+            "importWarnings": [], "mediaEffectPresets": [], "transitionPresets": [], "triggerBindings": [], "communicationDevices": [], "clearGroups": [crate::clear_groups::default_group()]
             , "lastUsedPresentationThemeId": "basic-black::general-text-slide",
             "ccliTemplate": crate::ccli_template::default_slide()
         }),
@@ -692,7 +692,6 @@ fn validate_clear_groups(value: Option<&Value>) -> Result<(), String> {
         let layers = group
             .get("layers")
             .and_then(Value::as_array)
-            .filter(|layers| !layers.is_empty())
             .ok_or("Clear group layers are required.")?;
         for layer in layers {
             if !matches!(
@@ -714,6 +713,7 @@ fn validate_clear_groups(value: Option<&Value>) -> Result<(), String> {
         }
         for key in [
             "hiddenInPreview",
+            "isClearAll",
             "stopPresentationTimeline",
             "stopAnnouncementsTimeline",
             "clearPresentationNext",
