@@ -497,7 +497,6 @@ pub fn patch_shape(
         "opacity" | "mediaVolume" => layer[field] = numeric(number(&value)?.clamp(0., 100.)),
         "mediaCropTop" | "mediaCropRight" | "mediaCropBottom" | "mediaCropLeft" | "mediaRampIn"
         | "mediaRampOut" => layer[field] = numeric(number(&value)?.max(0.)),
-        "shapeVisibilityEnabled" => layer["hidden"] = json!(value != true),
         "shapeShadowEnabled" => {
             layer["shadowEnabled"] = value;
             for (key, value) in [

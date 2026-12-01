@@ -5,7 +5,7 @@ use super::{
 };
 use crate::canvas::object_fields;
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
-use orbit_ui::controls::{ActionButton, ButtonVariant, IconButton};
+use orbit_ui::controls::IconButton;
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
@@ -26,22 +26,31 @@ impl SlideCanvas {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *cx.global::<Translator>();
-        let gap = cx.theme().metrics.space_xs;
+        let theme = *cx.theme();
+        let gap = theme.metrics.space_xs;
         let layer = self.slide["layers"][index].clone();
         let link = layer["visibilityLink"].clone();
-        let mut body = div().flex().flex_col().gap(gap).child(
-            self.inspector_field(
-                Spec::new(
-                    "visibilityEnabled",
-                    Target::Object,
-                    Kind::Bool,
-                    json!(link.is_object()),
-                )
-                .named("theme.visibility.conditional"),
-                window,
-                cx,
-            ),
-        );
+        let mut body = div()
+            .debug_selector(|| "object-conditional-visibility".into())
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .py(gap)
+            .border_t_1()
+            .border_color(theme.colors.border)
+            .child(
+                self.inspector_field(
+                    Spec::new(
+                        "visibilityEnabled",
+                        Target::Object,
+                        Kind::Bool,
+                        json!(link.is_object()),
+                    )
+                    .named("theme.visibility.conditional"),
+                    window,
+                    cx,
+                ),
+            );
         if !link.is_object() {
             return body.into_any_element();
         }
@@ -76,24 +85,45 @@ impl SlideCanvas {
                 Some((id.into(), other["name"].as_str().unwrap_or(id).into()))
             })
             .collect();
-        body = body.child(
-            self.inspector_field(
-                Spec::new(
-                    "visibilityCriterion",
-                    Target::Object,
-                    catalog::labeled(&[
-                        ("all", "theme.visibility.all"),
-                        ("any", "theme.visibility.any"),
-                        ("none", "theme.visibility.none"),
-                    ]),
-                    link["criterion"].clone(),
-                )
-                .named("theme.visibility.showWhen"),
-                window,
-                cx,
-            ),
-        );
         let conditions = link["conditions"].as_array().cloned().unwrap_or_default();
+        let weak = cx.weak_entity();
+        let disabled = self.document_controls_disabled();
+        let condition_button = |id: SharedString, icon, label, key: &str| {
+            let weak = weak.clone();
+            let spec = Spec::new(key, Target::Object, Kind::Bool, Value::Null);
+            IconButton::new(id, icon, t.t(label))
+                .disabled(disabled)
+                .on_click(move |_, _, cx| {
+                    weak.update(cx, |view, cx| view.patch_inspector(&spec, Value::Null, cx))
+                        .ok();
+                })
+        };
+        let add_button =
+            |id| condition_button(id, "plus", "theme.visibility.addCondition", "visibilityAdd");
+        let criterion = self.inspector_field(
+            Spec::new(
+                "visibilityCriterion",
+                Target::Object,
+                catalog::labeled(&[
+                    ("all", "theme.visibility.all"),
+                    ("any", "theme.visibility.any"),
+                    ("none", "theme.visibility.none"),
+                ]),
+                link["criterion"].clone(),
+            )
+            .named("theme.visibility.showWhen"),
+            window,
+            cx,
+        );
+        body = body.child(
+            div()
+                .flex()
+                .gap(theme.metrics.space_2xs)
+                .child(div().flex_1().min_w_0().child(criterion))
+                .when(conditions.is_empty(), |row| {
+                    row.child(add_button("visibility-add".into()))
+                }),
+        );
         for (row, condition) in conditions.iter().enumerate() {
             let kind = object_fields::kind(condition);
             let available = |name: &str| match name {
@@ -112,19 +142,25 @@ impl SlideCanvas {
                     )
                 })
                 .collect();
-            body = body.child(
-                self.inspector_field(
-                    Spec::new(
-                        &format!("visibilityKind:{row}"),
-                        Target::Object,
-                        Kind::Choice(kinds),
-                        json!(kind),
-                    )
-                    .named("theme.visibility.kind"),
-                    window,
-                    cx,
-                ),
-            );
+            let mut fields = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(theme.metrics.space_2xs)
+                .child(
+                    self.inspector_field(
+                        Spec::new(
+                            &format!("visibilityKind:{row}"),
+                            Target::Object,
+                            Kind::Choice(kinds),
+                            json!(kind),
+                        )
+                        .named("theme.visibility.kind"),
+                        window,
+                        cx,
+                    ),
+                );
             // A reference that no longer resolves stays selectable under its stored name, as in the renderer.
             let reference = |key: &str, name: &str, known: &[(String, String)]| {
                 let mut options = known.to_vec();
@@ -146,7 +182,7 @@ impl SlideCanvas {
             };
             match kind {
                 "timer" => {
-                    body = body.child(
+                    fields = fields.child(
                         self.inspector_field(
                             Spec::new(
                                 &format!("visibilityTimer:{row}"),
@@ -161,7 +197,7 @@ impl SlideCanvas {
                     );
                 }
                 "element" => {
-                    body = body.child(
+                    fields = fields.child(
                         self.inspector_field(
                             Spec::new(
                                 &format!("visibilityObject:{row}"),
@@ -190,7 +226,7 @@ impl SlideCanvas {
                             ),
                         );
                     }
-                    body = body.child(
+                    fields = fields.child(
                         self.inspector_field(
                             Spec::new(
                                 &format!("visibilityInput:{row}"),
@@ -215,7 +251,7 @@ impl SlideCanvas {
                     )
                 })
                 .collect();
-            body = body.child(
+            fields = fields.child(
                 self.inspector_field(
                     Spec::new(
                         &format!("visibilityCondition:{row}"),
@@ -228,37 +264,21 @@ impl SlideCanvas {
                     cx,
                 ),
             );
-            let weak = cx.weak_entity();
-            let remove = Spec::new(
-                &format!("visibilityRemove:{row}"),
-                Target::Object,
-                Kind::Bool,
-                Value::Null,
-            );
             body = body.child(
-                IconButton::new(
-                    SharedString::from(format!("visibility-remove-{row}")),
-                    "x",
-                    t.t("theme.linkedText.removeTrigger"),
-                )
-                .on_click(move |_, _, cx| {
-                    weak.update(cx, |view, cx| {
-                        view.patch_inspector(&remove, Value::Null, cx)
-                    })
-                    .ok();
-                }),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(theme.metrics.space_2xs)
+                    .child(fields)
+                    .child(condition_button(
+                        format!("visibility-remove-{row}").into(),
+                        "minus",
+                        "theme.visibility.removeCondition",
+                        &format!("visibilityRemove:{row}"),
+                    ))
+                    .child(add_button(format!("visibility-add-{row}").into())),
             );
         }
-        let weak = cx.weak_entity();
-        let add = Spec::new("visibilityAdd", Target::Object, Kind::Bool, Value::Null);
-        body = body.child(
-            ActionButton::new("visibility-add", t.t("theme.visibility.addCondition"))
-                .variant(ButtonVariant::Ghost)
-                .on_click(move |_, _, cx| {
-                    weak.update(cx, |view, cx| view.patch_inspector(&add, Value::Null, cx))
-                        .ok();
-                }),
-        );
         body.into_any_element()
     }
 }

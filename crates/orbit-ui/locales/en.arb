@@ -10979,7 +10979,7 @@
   "@theme.text.mask.horizontalOffset": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.conditional": "Conditional visibility",
+  "theme.visibility.conditional": "Visibility",
   "@theme.visibility.conditional": {
     "description": "Theme editor line background or conditional visibility control label."
   },
@@ -10987,15 +10987,15 @@
   "@theme.visibility.showWhen": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.all": "All conditions match",
+  "theme.visibility.all": "All match",
   "@theme.visibility.all": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.any": "Any condition matches",
+  "theme.visibility.any": "Any match",
   "@theme.visibility.any": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.none": "No conditions match",
+  "theme.visibility.none": "None match",
   "@theme.visibility.none": {
     "description": "Theme editor line background or conditional visibility control label."
   },
@@ -11086,6 +11086,10 @@
   "theme.visibility.addCondition": "Add condition",
   "@theme.visibility.addCondition": {
     "description": "Theme editor line background or conditional visibility control label."
+  },
+  "theme.visibility.removeCondition": "Remove condition",
+  "@theme.visibility.removeCondition": {
+    "description": "Tooltip for removing a conditional visibility rule."
   },
   "theme.visibility.noTimers": "Create a timer to add a visibility condition.",
   "@theme.visibility.noTimers": {

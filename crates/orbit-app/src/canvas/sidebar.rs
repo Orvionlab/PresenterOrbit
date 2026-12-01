@@ -4,10 +4,14 @@ use super::{content_document::DocumentKind, geometry, view::SlideCanvas};
 use crate::output::preview::{Frames, Preview, Source};
 use gpui::{
     canvas, div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, FocusHandle,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Stateful, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Stateful,
+    Subscription, Window,
 };
 use orbit_ui::{
-    controls::{list_row, ContextMenu, IconButton, MenuEntry, MenuItem, PanelHeader},
+    controls::{
+        input_state, list_row, ContextMenu, IconButton, InputEvent, InputState, MenuEntry,
+        MenuItem, PanelHeader, TextInput,
+    },
     icon, ActiveTheme, FrameSize, Translator,
 };
 use serde_json::Value;
@@ -34,6 +38,12 @@ struct Drag {
     start: Point<Pixels>,
 }
 
+struct ObjectRename {
+    layer_id: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 type Tiles = Rc<RefCell<HashMap<(Lane, usize), Bounds<Pixels>>>>;
 /// A thumbnail's content generation, its preview, and the slide's aspect ratio.
 type Thumb = ((u64, u64), Entity<Preview>, f32);
@@ -46,6 +56,7 @@ pub struct Rows {
     drag: Option<Drag>,
     suppress_click: bool,
     menu: Option<(Point<Pixels>, usize)>,
+    object_rename: Option<ObjectRename>,
     slide_menu: Option<(Point<Pixels>, String)>,
     pub(super) mask_order: Option<Vec<String>>,
     pub(super) mask_clipboard: Option<(String, Value)>,
@@ -61,6 +72,7 @@ impl Rows {
     pub fn reset(&mut self) {
         self.drag = None;
         self.menu = None;
+        self.object_rename = None;
         self.slide_menu = None;
         self.mask_order = None;
         self.objects_resize = None;
@@ -946,6 +958,71 @@ impl SlideCanvas {
         )
     }
 
+    fn start_object_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let layer = &self.slide["layers"][index];
+        let Some(layer_id) = layer["id"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let input = input_state(layer["name"].as_str().unwrap_or_default(), window, cx);
+        let subscription = cx.subscribe_in(&input, window, |view, input, event, window, cx| {
+            if view
+                .editor
+                .rows
+                .object_rename
+                .as_ref()
+                .map(|rename| &rename.input)
+                != Some(input)
+            {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    view.commit_object_rename(cx);
+                    view.focus.focus(window, cx);
+                }
+                InputEvent::Blur => view.commit_object_rename(cx),
+                _ => {}
+            }
+        });
+        self.editor.rows.object_rename = Some(ObjectRename {
+            layer_id,
+            input: input.clone(),
+            _subscription: subscription,
+        });
+        self.selected = Some(index);
+        self.request_raster(cx);
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_object_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(rename) = self.editor.rows.object_rename.take() else {
+            return;
+        };
+        cx.notify();
+        let value = rename.input.read(cx).value();
+        let name = value.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(index) = self.slide["layers"].as_array().and_then(|layers| {
+            layers.iter().position(|layer| {
+                layer["id"].as_str() == Some(rename.layer_id.as_str())
+                    && layer["name"].as_str() != Some(name)
+            })
+        }) {
+            let mut slide = (*self.slide).clone();
+            slide["layers"][index]["name"] = Value::String(name.to_owned());
+            self.draft(slide, cx);
+        }
+    }
+
     pub(super) fn object_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
@@ -957,7 +1034,19 @@ impl SlideCanvas {
             .tiles
             .borrow_mut()
             .retain(|(lane, index), _| *lane != Lane::Objects || *index < count);
-        let mut list = div().flex().flex_col();
+        let mut list = div()
+            .id("theme-object-rows")
+            .flex()
+            .flex_col()
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && view.editor.rows.object_rename.take().is_some()
+                {
+                    view.focus.focus(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }));
         list = list.child(PanelHeader::new(t.t("theme.objects")));
         for (position, (index, layer)) in layers.into_iter().enumerate().rev().enumerate() {
             let selected = self.selected == Some(index);
@@ -965,11 +1054,42 @@ impl SlideCanvas {
             let (before, after) = self.row_marker(Lane::Objects, position, count);
             let dragging = self.row_drag_state(Lane::Objects, position);
             let hidden = layer["hidden"] == true;
-            let name = layer["name"]
-                .as_str()
-                .or_else(|| layer["type"].as_str())
-                .unwrap_or("")
-                .to_string();
+            let rename = self
+                .editor
+                .rows
+                .object_rename
+                .as_ref()
+                .filter(|rename| layer["id"].as_str() == Some(rename.layer_id.as_str()));
+            let editing_name = rename.is_some();
+            let title = div().flex_1().min_w_0();
+            let title = if let Some(rename) = rename {
+                title
+                    .debug_selector(|| "canvas-object-rename".to_owned())
+                    .child(TextInput::new("canvas-object-name-input", &rename.input).compact())
+                    .into_any_element()
+            } else {
+                let name = layer["name"]
+                    .as_str()
+                    .or_else(|| layer["type"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                title
+                    .id(("canvas-object-name", index))
+                    .debug_selector(move || format!("canvas-object-name-{index}"))
+                    .line_height(name_line_height)
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name)
+                    .on_click(
+                        cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() == 2 && !view.editor.rows.suppress_click {
+                                view.start_object_rename(index, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            };
             let weak = cx.weak_entity();
             let mut row = list_row(
                 SharedString::from(format!("theme-object-row-{index}")),
@@ -986,19 +1106,11 @@ impl SlideCanvas {
             .when(dragging, |el| el.opacity(0.6).cursor_grabbing())
             .child(self.tile_canvas(Lane::Objects, position))
             .child(icon(type_icon(&layer)).text_color(theme.colors.text_muted))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .line_height(name_line_height)
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(name),
-            )
+            .child(title)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, _, _| {
-                    if !view.saving {
+                    if !view.saving && !editing_name {
                         view.press_row(Lane::Objects, position, None, event)
                     }
                 }),
@@ -1067,7 +1179,7 @@ impl SlideCanvas {
             }
             list = list.child(row);
         }
-        list.id("theme-object-rows").into_any_element()
+        list.into_any_element()
     }
 
     /// The right-click menu of an object row.
@@ -1138,7 +1250,7 @@ impl SlideCanvas {
     ) {
         self.selected = Some(index);
         match action {
-            "rename" => self.editor_action("rename-object", window, cx),
+            "rename" => self.start_object_rename(index, window, cx),
             "delete" => self.editor_action("delete-object", window, cx),
             _ => self.object_action(index, action, cx),
         }

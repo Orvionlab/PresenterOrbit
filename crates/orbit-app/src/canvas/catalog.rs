@@ -294,7 +294,7 @@ pub fn fields(
     };
     match tab {
         "object" => {
-            for key in ["name", "text", "webUrl"] {
+            for key in ["text", "webUrl"] {
                 out.push(Field::new(
                     key,
                     Target::Layer,
@@ -310,14 +310,12 @@ pub fn fields(
                     },
                 ));
             }
-            for key in ["hidden", "locked"] {
-                out.push(Field::new(
-                    key,
-                    Target::Layer,
-                    Kind::Bool,
-                    json!(layer[key] == true),
-                ));
-            }
+            out.push(Field::new(
+                "locked",
+                Target::Layer,
+                Kind::Bool,
+                json!(layer["locked"] == true),
+            ));
             let bounds = super::geometry::layer_bounds(layer, super::geometry::slide_size(slide));
             let bounds = bounds.value();
             for key in ["x", "y", "width", "height"] {
@@ -410,7 +408,6 @@ pub fn fields(
                         .or_else(|| layer["fillColors"][0].as_str())
                         .map(|s| json!(s))
                         .unwrap_or(default),
-                    "shapeVisibilityEnabled" => json!(layer["hidden"] != true),
                     "shapeShadowEnabled" => json!(layer["shadowEnabled"] == true),
                     "shapeFeatheringEnabled" => json!(layer["featheringEnabled"] == true),
                     "fillEnabled" => json!(layer["fillType"] != "none"),
@@ -1041,7 +1038,6 @@ fn shape_fields() -> Vec<(String, Kind, Value)> {
             json!("solid"),
         ),
         ("opacity".into(), Kind::Number(0., 100.), json!(100)),
-        ("shapeVisibilityEnabled".into(), Kind::Bool, json!(true)),
         ("shapeShadowEnabled".into(), Kind::Bool, json!(false)),
         ("shadowColor".into(), Kind::Color, json!("#000000")),
         ("shadowOpacity".into(), Kind::Number(0., 100.), json!(75)),

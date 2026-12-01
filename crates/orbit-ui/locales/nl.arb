@@ -5125,7 +5125,7 @@
   "@theme.text.mask.horizontalOffset": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.conditional": "Voorwaardelijke zichtbaarheid",
+  "theme.visibility.conditional": "Zichtbaarheid",
   "@theme.visibility.conditional": {
     "description": "Theme editor line background or conditional visibility control label."
   },
@@ -5133,15 +5133,15 @@
   "@theme.visibility.showWhen": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.all": "Alle voorwaarden gelden",
+  "theme.visibility.all": "Alles geldt",
   "@theme.visibility.all": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.any": "Een voorwaarde geldt",
+  "theme.visibility.any": "Minstens één geldt",
   "@theme.visibility.any": {
     "description": "Theme editor line background or conditional visibility control label."
   },
-  "theme.visibility.none": "Geen voorwaarden gelden",
+  "theme.visibility.none": "Niets geldt",
   "@theme.visibility.none": {
     "description": "Theme editor line background or conditional visibility control label."
   },
@@ -5232,6 +5232,10 @@
   "theme.visibility.addCondition": "Voorwaarde toevoegen",
   "@theme.visibility.addCondition": {
     "description": "Theme editor line background or conditional visibility control label."
+  },
+  "theme.visibility.removeCondition": "Voorwaarde verwijderen",
+  "@theme.visibility.removeCondition": {
+    "description": "Tooltip for removing a conditional visibility rule."
   },
   "theme.visibility.noTimers": "Maak een timer om een zichtbaarheidsvoorwaarde toe te voegen.",
   "@theme.visibility.noTimers": {

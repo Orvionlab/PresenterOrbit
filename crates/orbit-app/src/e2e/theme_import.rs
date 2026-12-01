@@ -549,6 +549,91 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
     app.wait(cx, |app, _| {
         last_layer(app)["shapeSettings"]["points"] == 11
     });
+
+    for removed in [
+        "object-field-shapeVisibilityEnabled",
+        "object-field-name",
+        "button-rename-object",
+    ] {
+        assert!(visual.debug_bounds(removed).is_none(), "{removed}");
+    }
+    let visibility = visual
+        .debug_bounds("object-conditional-visibility")
+        .unwrap();
+    visual.simulate_click(
+        gpui::point(visibility.left() + gpui::px(8.), visibility.center().y),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("select-theme-field-visibilityCriterion-trigger")
+        .is_some());
+    click(&mut visual, "button-visibility-add");
+    click(&mut visual, "button-visibility-add-0");
+    let first = visual
+        .debug_bounds("select-theme-field-visibilityKind:0-trigger")
+        .unwrap();
+    let second = visual
+        .debug_bounds("select-theme-field-visibilityKind:1-trigger")
+        .unwrap();
+    assert!(second.top() >= first.bottom());
+    click(&mut visual, "button-visibility-remove-0");
+    assert!(visual
+        .debug_bounds("select-theme-field-visibilityKind:1-trigger")
+        .is_none());
+
+    tick_save(cx);
+    app.wait(cx, |app, _| {
+        let layer = last_layer(app);
+        layer["hidden"] == false
+            && layer["visibilityLink"]["conditions"]
+                .as_array()
+                .is_some_and(|conditions| conditions.len() == 1)
+    });
+
+    let workspace = app.snapshot();
+    let theme = workspace["themes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|theme| theme["id"] == theme_id)
+        .unwrap();
+    let index = theme["slides"][0]["layers"].as_array().unwrap().len() - 1;
+    let name_selector = Box::leak(format!("canvas-object-name-{index}").into_boxed_str());
+    let position = visual.debug_bounds(name_selector).unwrap().center();
+    visual.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+        modifiers: Default::default(),
+    });
+    visual.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        modifiers: Default::default(),
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-object-rename").is_some());
+    assert!(visual.debug_bounds("button-theme-dialog-submit").is_none());
+    visual.simulate_input("Named star");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(name_selector).is_some());
+    tick_save(cx);
+    app.wait(cx, |app, _| last_layer(app)["name"] == "Named star");
+
+    super::support::context(&mut visual, name_selector);
+    click(&mut visual, "menu-item-Rename");
+    assert!(visual.debug_bounds("canvas-object-rename").is_some());
+    assert!(visual.debug_bounds("button-theme-dialog-submit").is_none());
+    visual.simulate_input("Discarded name");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(name_selector).is_some());
+    tick_save(cx);
+    assert_eq!(last_layer(&app)["name"], "Named star");
 }
 
 #[gpui::test]

@@ -18,10 +18,8 @@ fn group(tab: &str, key: &str) -> usize {
             2
         } else if key.starts_with("feathering") || key == "shapeFeatheringEnabled" {
             3
-        } else if key == "shapeVisibilityEnabled" {
+        } else if matches!(key, "text" | "locked") {
             4
-        } else if matches!(key, "name" | "text" | "locked") {
-            5
         } else {
             0
         }
@@ -848,7 +846,6 @@ impl SlideCanvas {
                 ("theme.stroke", Some("strokeEnabled")),
                 ("theme.shadow", Some("shapeShadowEnabled")),
                 ("theme.feathering", Some("shapeFeatheringEnabled")),
-                ("theme.visibility", Some("shapeVisibilityEnabled")),
                 ("theme.object", None),
             ]
         } else {
@@ -866,6 +863,11 @@ impl SlideCanvas {
             ]
         };
         for (number, (label, toggle)) in sections.iter().enumerate() {
+            if tab == "shape" && number == 4 {
+                if let Some(index) = self.selected {
+                    body = body.child(self.visibility_controls(index, window, cx));
+                }
+            }
             if tab == "text" && number == 9 {
                 continue;
             }
@@ -1090,11 +1092,6 @@ impl SlideCanvas {
                         );
                     }
                 }
-                if tab == "shape" && number == 4 {
-                    if let Some(index) = self.selected {
-                        section = section.child(self.visibility_controls(index, window, cx));
-                    }
-                }
                 if tab == "shape" && number == 0 || tab == "text" && number == 1 {
                     section = section.child(self.editor_collections("media", window, cx));
                 }
@@ -1102,7 +1099,7 @@ impl SlideCanvas {
                     section = section.child(self.editor_collections("linked", window, cx));
                 }
             }
-            if tab == "shape" && number == 5 {
+            if tab == "shape" && number == 4 {
                 let extra = self.editor_collections("path", window, cx);
                 let key = format!("inspector-{tab}-advanced");
                 let open = self

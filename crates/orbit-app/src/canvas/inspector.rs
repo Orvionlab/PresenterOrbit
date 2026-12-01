@@ -1265,20 +1265,17 @@ impl SlideCanvas {
                     }
                 }
             }
-            for (action, key) in [
-                ("rename-object", "common.rename"),
-                ("delete-object", "common.delete"),
-            ] {
-                let weak = cx.weak_entity();
-                body = body.child(
-                    ActionButton::new(SharedString::from(action), t.t(key)).on_click(
-                        move |_, window, cx| {
-                            weak.update(cx, |view, cx| view.editor_action(action, window, cx))
-                                .ok();
-                        },
-                    ),
-                );
-            }
+            let weak = cx.weak_entity();
+            body = body.child(
+                ActionButton::new("delete-object", t.t("common.delete")).on_click(
+                    move |_, window, cx| {
+                        weak.update(cx, |view, cx| {
+                            view.editor_action("delete-object", window, cx)
+                        })
+                        .ok();
+                    },
+                ),
+            );
         }
         if section == "media"
             && self.editor.tab == "shape"
@@ -1633,26 +1630,27 @@ impl SlideCanvas {
                 self.kind,
                 DocumentKind::Theme | DocumentKind::Stage | DocumentKind::Mask | DocumentKind::Prop
             );
-        let compact_control = self.selected.is_some()
-            && matches!(
-                spec.key.as_str(),
-                "fillType"
-                    | "textFillMode"
-                    | "fontFamily"
-                    | "fontWeight"
-                    | "fontSize"
-                    | "strokeStyle"
-                    | "strokeWidth"
-                    | "shadowBlur"
-                    | "shadowOpacity"
-                    | "shadowAngle"
-                    | "shadowOffset"
-                    | "rotation"
-                    | "x"
-                    | "y"
-                    | "width"
-                    | "height"
-            );
+        let compact_control = (spec.target == Target::Object && spec.key.starts_with("visibility"))
+            || (self.selected.is_some()
+                && matches!(
+                    spec.key.as_str(),
+                    "fillType"
+                        | "textFillMode"
+                        | "fontFamily"
+                        | "fontWeight"
+                        | "fontSize"
+                        | "strokeStyle"
+                        | "strokeWidth"
+                        | "shadowBlur"
+                        | "shadowOpacity"
+                        | "shadowAngle"
+                        | "shadowOffset"
+                        | "rotation"
+                        | "x"
+                        | "y"
+                        | "width"
+                        | "height"
+                ));
         let disabled = self.document_controls_disabled()
             || self.ccli_field_read_only(&spec)
             || ((spec.target == Target::Bounds || spec.key == "rotation")
@@ -2399,7 +2397,7 @@ impl SlideCanvas {
                 self.editor.paragraph,
                 &self.editor.transitions,
             );
-            geometry.retain(|field| !matches!(field.key.as_str(), "hidden" | "webUrl"));
+            geometry.retain(|field| field.key != "webUrl");
             geometry.append(&mut specs);
             specs = geometry;
         }
@@ -2526,7 +2524,7 @@ impl SlideCanvas {
         }
         match action {
             "new-theme" | "rename-theme" | "new-slide" | "delete-theme" | "delete-slide"
-            | "rename-object" | "delete-object" => {
+            | "delete-object" => {
                 let initial = if action == "rename-theme" {
                     self.runtime
                         .content
@@ -2536,11 +2534,6 @@ impl SlideCanvas {
                         .find(|theme| theme.id == self.theme_id)
                         .map(|theme| theme.title.clone())
                         .unwrap_or_default()
-                } else if action == "rename-object" {
-                    self.selected
-                        .and_then(|i| self.slide["layers"][i]["name"].as_str())
-                        .unwrap_or("")
-                        .into()
                 } else {
                     String::new()
                 };
@@ -2751,15 +2744,6 @@ impl SlideCanvas {
         if name.is_empty() {
             self.status = cx.global::<Translator>().t("theme.gpui.nameRequired");
             cx.notify();
-            return;
-        }
-        if action == "rename-object" {
-            if let Some(index) = self.selected {
-                let mut slide = (*self.slide).clone();
-                slide["layers"][index]["name"] = json!(name);
-                self.draft(slide, cx);
-            }
-            self.editor.dialog = None;
             return;
         }
         self.editor.dialog = None;
