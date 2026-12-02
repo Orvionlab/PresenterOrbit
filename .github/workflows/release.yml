@@ -17,6 +17,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: release
+    outputs:
+      propresenter_schema_version: ${{ steps.propresenter.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +34,10 @@ jobs:
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Check latest ProPresenter schema version
+        id: propresenter
+        continue-on-error: true
+        run: node scripts/prepare-propresenter-proto.mts --check-latest
 
   windows-media:
     needs: check
@@ -83,6 +89,7 @@ jobs:
       - name: Build installer and sign updater artifact
         run: node scripts/package-gpui.mts --platform windows --x64 --updater
         env:
+          PRESENTER_ORBIT_PROPRESENTER_SCHEMA_VERSION: ${{ needs.check.outputs.propresenter_schema_version }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -144,6 +151,7 @@ jobs:
       - name: Build installer and sign updater artifact
         run: node scripts/package-gpui.mts --platform ${{ matrix.platform }} --${{ matrix.arch }} --updater
         env:
+          PRESENTER_ORBIT_PROPRESENTER_SCHEMA_VERSION: ${{ needs.check.outputs.propresenter_schema_version }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

@@ -1017,9 +1017,10 @@ pub(crate) fn draw_blocks(
     child_opacities: Option<&std::collections::HashMap<usize, f32>>,
     initial_visible_underlines: usize,
     isolated_child: Option<usize>,
-    mut callback: impl FnMut(i32, i32, u32, u32, Color, f32),
+    grouping: crate::native_text_animation::Grouping,
+    mut callback: impl FnMut(crate::native_text_animation::GroupKey, i32, i32, u32, u32, Color, f32),
 ) {
-    for block in blocks {
+    for (block_index, block) in blocks.iter().enumerate() {
         let paragraph_opacity = paragraph_opacities
             .and_then(|opacities| opacities.get(block.paragraph_index))
             .copied()
@@ -1030,6 +1031,7 @@ pub(crate) fn draw_blocks(
         if isolated_child.is_none() && !(base_underline && visible_underlines == Some(0)) {
             for &(x, y, width, height) in &block.bar_rules {
                 callback(
+                    grouping.key(block_index, 0, 0, &[]),
                     x.round() as i32,
                     y.round() as i32,
                     width.ceil() as u32,
@@ -1039,7 +1041,8 @@ pub(crate) fn draw_blocks(
                 );
             }
         }
-        for run in block.runs() {
+        for (line, run) in block.runs().enumerate() {
+            let words = grouping.words(run.text);
             for glyph in run.glyphs {
                 if visible_underlines.is_some_and(|count| {
                     !underline_glyph_visible(glyph.metadata, count, base_underline)
@@ -1074,12 +1077,21 @@ pub(crate) fn draw_blocks(
                 }
                 let physical = glyph.physical((block.x, block.y + run.line_y), 1.0);
                 let glyph_color = glyph.color_opt.unwrap_or(color);
+                let key = grouping.key(block_index, line, glyph.start, &words);
                 cache.with_pixels(
                     font_system,
                     physical.cache_key,
                     glyph_color,
                     |x, y, pixel| {
-                        callback(physical.x + x, physical.y + y, 1, 1, pixel, reveal_opacity)
+                        callback(
+                            key,
+                            physical.x + x,
+                            physical.y + y,
+                            1,
+                            1,
+                            pixel,
+                            reveal_opacity,
+                        )
                     },
                 );
             }

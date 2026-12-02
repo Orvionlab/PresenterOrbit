@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{BufReader, Read},
     path::{Component, Path, PathBuf},
@@ -18,6 +18,9 @@ pub use crate::workspace_import_selection::ImportSelection;
 
 #[path = "propresenter_proto.rs"]
 pub(crate) mod propresenter_proto;
+
+#[path = "propresenter22.rs"]
+mod propresenter22;
 
 #[path = "import_export_report.rs"]
 mod import_export_report;
@@ -82,7 +85,7 @@ struct ImportStats {
     scanned_file_count: u64,
     skipped_file_count: u64,
     warnings: Vec<String>,
-    newer_application_versions: Vec<String>,
+    application_versions: BTreeSet<String>,
 }
 
 impl ImportStats {
@@ -98,20 +101,19 @@ impl ImportStats {
         self.scanned_file_count = self.scanned_file_count.saturating_add(1);
     }
 
-    /// Reports once per ProPresenter release newer than the verified one, whose added fields
-    /// the decoder skips.
+    /// Records each release and reports versions ahead of the importer's reference schemas.
     fn source_version(&mut self, path: &Path, bytes: &[u8]) {
-        let Some(version) = propresenter_proto::newer_application_version(bytes) else {
+        let Some((version, newer)) = propresenter_proto::application_version(bytes) else {
             return;
         };
-        if self.newer_application_versions.contains(&version) {
-            return;
+        if self.application_versions.insert(version.clone()) && newer {
+            self.warn(
+                path,
+                &format!(
+                    "written by ProPresenter {version}, newer than the importer's reference schemas; unknown fields are skipped"
+                ),
+            );
         }
-        self.warnings.push(format!(
-            "{}: written by {version}, newer than the newest verified ProPresenter version; fields added after it are skipped",
-            path.display()
-        ));
-        self.newer_application_versions.push(version);
     }
 
     fn warn(&mut self, path: &Path, finding: &str) {
@@ -11017,7 +11019,11 @@ fn canonical_source(source: &Path) -> Result<PathBuf, String> {
 /// are counted as `.pro` files instead of decoded, which dominates the cost of a full read.
 pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
     let source = canonical_source(source)?;
-    let libraries_root = source.join("Libraries");
+    let projection = propresenter22::Projection::open(&source, None)?;
+    let documents = projection
+        .as_ref()
+        .map_or(source.as_path(), propresenter22::Projection::path);
+    let libraries_root = documents.join("Libraries");
     if !libraries_root.is_dir() {
         return Err("The ProPresenter workspace does not contain a Libraries folder.".to_string());
     }
@@ -11058,8 +11064,19 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
     }
     let categories = crate::workspace_import_selection::CATEGORIES;
     let selection = ImportSelection::parse(&json!({ "libraries": [], "categories": categories }))?;
-    let content =
-        read_pro_presenter_content(&source, None, json!({}), &json!({}), None, true, &selection)?;
+    let content = read_pro_presenter_content(
+        (
+            documents,
+            &source,
+            projection.as_ref().is_some_and(|value| value.empty_masks),
+        ),
+        None,
+        json!({}),
+        &json!({}),
+        None,
+        true,
+        &selection,
+    )?;
     let mut inventory = crate::workspace_import_selection::inventory(&content);
     inventory["libraries"] = Value::Array(libraries);
     Ok(inventory)
@@ -11076,6 +11093,10 @@ pub fn import_pro_presenter_workspace_media(
 ) -> Result<Value, String> {
     let source = canonical_source(source)?;
     crate::workspace_import::validate_destination(&source, destination)?;
+    let projection = propresenter22::Projection::open(&source, Some(selection))?;
+    let documents = projection
+        .as_ref()
+        .map_or(source.as_path(), propresenter22::Projection::path);
     let existing_group_settings = if destination.exists() {
         read_workspace(destination)?
             .get("groupSettings")
@@ -11085,14 +11106,21 @@ pub fn import_pro_presenter_workspace_media(
         json!({})
     };
     let mut imported_content = read_pro_presenter_content(
-        &source,
+        (
+            documents,
+            &source,
+            projection.as_ref().is_some_and(|value| value.empty_masks),
+        ),
         Some(destination),
         existing_group_settings,
         current_group_settings,
-        preferences,
+        preferences.filter(|_| projection.is_none()),
         manage_media,
         selection,
     )?;
+    if let Some(projection) = projection {
+        projection.attach_report(&source, &mut imported_content)?;
+    }
     screen_preview_import::resolve_sources(&mut imported_content)?;
     let import_destination = crate::workspace_import::Destination::reserve(destination)?;
     ensure_workspace(destination)?;
@@ -11104,7 +11132,7 @@ pub fn import_pro_presenter_workspace_media(
 /// Decodes the selected parts of `source` into one workspace patch. Without a destination
 /// (the scan), sample themes are not loaded.
 fn read_pro_presenter_content(
-    source: &Path,
+    (source, original, empty_masks): (&Path, &Path, bool),
     destination: Option<&Path>,
     existing_group_settings: Value,
     current_group_settings: &Value,
@@ -11170,7 +11198,7 @@ fn read_pro_presenter_content(
         Vec::new()
     };
     let (mut media_libraries, mut media) = if selection.wants("media") {
-        import_native_media(source, &mut import_stats)?
+        import_native_media(original, &mut import_stats)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -11186,7 +11214,7 @@ fn read_pro_presenter_content(
         let (smart_libraries, smart_media) =
             import_native_smart_folders(source, &mut import_stats)?;
         media_libraries.extend(smart_libraries);
-        import_native_media_bin_settings(source, &mut media, &mut import_stats)?;
+        import_native_media_bin_settings(source, original, &mut media, &mut import_stats)?;
         media.extend(smart_media);
         import_native_media_bin_audio(source, &mut media, &mut import_stats);
         selection.retain_items("media", &mut [&mut media])?;
@@ -11244,7 +11272,7 @@ fn read_pro_presenter_content(
             }
         }
     }
-    let masks = if selection.wants("masks") {
+    let masks = if selection.wants("masks") && !empty_masks {
         let mut masks = import_native_masks(source, &mut import_stats)?;
         selection.retain_items("masks", &mut [&mut masks])?;
         masks
@@ -11322,7 +11350,7 @@ fn read_pro_presenter_content(
         workspace_config.get("screenConfig"),
     );
     let imported_content = json!({
-        "title": source.file_name().and_then(|value| value.to_str()).unwrap_or("Imported Workspace"),
+        "title": original.file_name().and_then(|value| value.to_str()).unwrap_or("Imported Workspace"),
         "libraries": libraries,
         "library": items,
         "playlist": playlist,
@@ -11372,12 +11400,13 @@ fn read_pro_presenter_content(
         "stats": {
             "scannedFileCount": import_stats.scanned_file_count,
             "skippedFileCount": import_stats.skipped_file_count,
+            "proPresenterVersions": import_stats.application_versions,
             "importedStageLayoutCount": stage_layouts.len(),
             "importedMaskCount": masks.len(),
             "importedThemeCount": imported_theme_count
         },
         "importWarnings": import_stats.warnings,
-        "importedFrom": source
+        "importedFrom": original
     });
     Ok(imported_content)
 }
@@ -11922,6 +11951,7 @@ fn import_native_timers(source: &Path, stats: &mut ImportStats) -> Result<Vec<Va
 /// to the imported assets with the same file.
 fn import_native_media_bin_settings(
     source: &Path,
+    original: &Path,
     media: &mut Vec<Value>,
     stats: &mut ImportStats,
 ) -> Result<(), String> {
@@ -11936,7 +11966,7 @@ fn import_native_media_bin_settings(
     };
     let mut applied = HashSet::new();
     for (path, chain, unsupported) in propresenter_proto::decode_media_bin_effects(&bytes) {
-        let Some(asset) = media_bin_asset(source, media, &path, stats, &file) else {
+        let Some(asset) = media_bin_asset(original, media, &path, stats, &file) else {
             stats.findings(&file, &json!({ "unsupportedMediaEffectSource": path }));
             continue;
         };
@@ -11954,7 +11984,7 @@ fn import_native_media_bin_settings(
         asset["mediaEffects"] = Value::Array(chain);
     }
     for (path, seconds) in propresenter_proto::decode_media_bin_thumbnails(&bytes) {
-        match media_bin_asset(source, media, &path, stats, &file) {
+        match media_bin_asset(original, media, &path, stats, &file) {
             Some(asset) if asset["type"] == "video" => {
                 asset["thumbnailTimeSeconds"] = json!(seconds)
             }
@@ -11965,7 +11995,7 @@ fn import_native_media_bin_settings(
     for (path, settings) in propresenter_proto::decode_media_bin_transports(&bytes) {
         let settings = settings
             .map_err(|error| format!("Invalid ProPresenter media transport for {path}: {error}"))?;
-        let Some(asset) = media_bin_asset(source, media, &path, stats, &file) else {
+        let Some(asset) = media_bin_asset(original, media, &path, stats, &file) else {
             stats.findings(&file, &json!({"unsupportedMediaTransportSource":path}));
             continue;
         };

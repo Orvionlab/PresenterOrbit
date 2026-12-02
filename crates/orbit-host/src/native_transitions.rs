@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use std::f64::consts::{PI, TAU};
 use std::time::Instant;
 
+pub use crate::native_text_animation::TextEffect;
+
 /// How an effect places its outgoing and incoming planes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionKind {
@@ -46,6 +48,7 @@ pub enum TransitionKind {
     RandomPixels,
     RandomSquares,
     RandomSquaresFlicker,
+    TextReveal(TextEffect),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +133,18 @@ pub const CATALOG: &[CatalogEntry] = &[
     entry("E4650E1F-B42E-4492-9824-BE4D8E27E833", "Random Squares Flicker", "Objects", TransitionKind::RandomSquaresFlicker, 0, 0),
 ];
 
+// Text animations are resolved for object builds without adding them to the
+// slide transition picker. UUIDs and direction masks come from effect metadata.
+#[rustfmt::skip]
+const TEXT_ANIMATIONS: &[CatalogEntry] = &[
+    entry("1F5074C8-6F81-45F6-ABC9-BF6EDBEDF1A2", "Mask Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Mask), ALL_EDGES, 128),
+    entry("8448FC67-6E70-4B7F-AC7A-A423952E69FC", "Blur Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Blur), 56, 8),
+    entry("E33DBC2C-502B-4D1E-8C97-95B51D1E9E60", "Blur Reveal Random", "TextAnimation", TransitionKind::TextReveal(TextEffect::RandomBlur), 0, 0),
+    entry("D455B154-7036-4F88-8242-0D6B9B4F9418", "Fade Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Fade), 56, 8),
+    entry("FD363A7E-3204-46BD-B2DB-43F8BD842091", "Zoom Blur Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::ZoomBlur), 0, 0),
+    entry("4CD58DE3-5427-477E-A549-F88B09C025B8", "Zoom Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Zoom), 0, 0),
+];
+
 /// ProPresenter's `EffectDirection` bitmask values and their Orbit names.
 pub const DIRECTIONS: &[(u32, &str)] = &[
     (1, "top-left"),
@@ -155,6 +170,7 @@ pub enum VariableKind {
 }
 
 /// One adjustable effect setting from the library descriptor.
+#[derive(Clone, Copy)]
 pub struct VariableSpec {
     pub effect_id: &'static str,
     pub name: &'static str,
@@ -206,9 +222,27 @@ pub const VARIABLES: &[VariableSpec] = &[
 
 /// The variables of one library effect.
 pub fn effect_variables(effect_id: &str) -> impl Iterator<Item = &'static VariableSpec> + '_ {
+    const CHARACTER_REVEAL: &[VariableSpec] = &[
+        number("", "grouping", "Grouping", (1.0, 8.0), 1.0, 1.0),
+        number("", "motion", "Motion", (1.0, 16.0), 2.0, 2.0),
+        number("", "motionStyle", "Motion Style", (1.0, 4.0), 2.0, 2.0),
+    ];
+    const LINE_REVEAL: &[VariableSpec] = &[
+        number("", "grouping", "Grouping", (1.0, 8.0), 4.0, 4.0),
+        CHARACTER_REVEAL[1],
+        CHARACTER_REVEAL[2],
+    ];
+    const MASK_REVEAL: &[VariableSpec] = &[LINE_REVEAL[0]];
+    let text = match catalog_entry(effect_id).map(|entry| entry.kind) {
+        Some(TransitionKind::TextReveal(TextEffect::Mask)) => MASK_REVEAL,
+        Some(TransitionKind::TextReveal(TextEffect::Zoom | TextEffect::ZoomBlur)) => LINE_REVEAL,
+        Some(TransitionKind::TextReveal(_)) => CHARACTER_REVEAL,
+        _ => &[],
+    };
     VARIABLES
         .iter()
         .filter(move |variable| variable.effect_id.eq_ignore_ascii_case(effect_id))
+        .chain(text)
 }
 
 /// Formats an RGB color in `0..=1` as `#rrggbb`.
@@ -239,6 +273,9 @@ pub fn variable_value(variable: &VariableSpec, value: &Value) -> Option<[f64; 3]
         VariableKind::Number { min, max } => value
             .as_f64()
             .filter(|number| number.is_finite() && (min..=max).contains(number))
+            .filter(|number| {
+                !variable.effect_id.is_empty() || matches!(*number, 1.0 | 2.0 | 4.0 | 8.0 | 16.0)
+            })
             .map(|number| [number, 0.0, 0.0]),
         VariableKind::Color => value.as_str().and_then(parse_color_hex),
     }
@@ -295,6 +332,7 @@ pub fn catalog_value() -> Value {
 pub fn catalog_entry(id: &str) -> Option<&'static CatalogEntry> {
     CATALOG
         .iter()
+        .chain(TEXT_ANIMATIONS)
         .find(|entry| entry.id.eq_ignore_ascii_case(id))
 }
 
@@ -1191,7 +1229,7 @@ impl<'a> Frame<'a> {
                 self.a(xi - self.outgoing_offset.0, yi - self.outgoing_offset.1),
                 scaled(b(), e),
             ),
-            TransitionKind::Wipe => {
+            TransitionKind::Wipe | TransitionKind::TextReveal(TextEffect::Mask) => {
                 let along_x = if side_x < 0.0 { u } else { 1.0 - u };
                 let along_y = if side_y < 0.0 { v } else { 1.0 - v };
                 let edges = side_x.abs() + side_y.abs();
@@ -1200,6 +1238,7 @@ impl<'a> Frame<'a> {
                 let reveal = 1.0 - smoothstep(front - 0.1, front + 0.1, distance);
                 mix(a(), b(), reveal)
             }
+            TransitionKind::TextReveal(_) => mix(a(), b(), e),
             TransitionKind::Iris => {
                 let (cu, cv) = (u - 0.5, v - 0.5);
                 let outside = (((cu * cu + cv * cv).sqrt() - e + 0.05) * 20.0).clamp(0.0, 1.0);

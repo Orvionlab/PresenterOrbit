@@ -126,11 +126,26 @@ entries.push({
   files: [{ name: "LICENSE", textId: addText(tablerText, tabler) }],
 });
 
+const proPresenterSchemas = "ProPresenter7-Proto";
+const schemaLicense = readFileSync(
+  new URL("../crates/orbit-host/assets/propresenter22-proto-license.txt", import.meta.url),
+  "utf8",
+).trim();
+entries.push({
+  name: proPresenterSchemas,
+  version: "22.0.1",
+  license: "MIT",
+  repository: "https://github.com/greyshirtguy/ProPresenter7-Proto",
+  source:
+    "https://github.com/greyshirtguy/ProPresenter7-Proto/tree/ab67c6ad9c52e7dacba191044239296330fa309e/autogen-proto",
+  files: [{ name: "LICENSE", textId: addText(schemaLicense, proPresenterSchemas) }],
+});
+
 const lines = [
   "Presenter Orbit: Third-party notices",
   "",
-  "Presenter Orbit is distributed under GPL-3.0-only (see LICENSE). This notice lists the Rust dependencies and",
-  "Tabler Icons with their own license terms. The source links identify the versions included in this build.",
+  "Presenter Orbit is distributed under GPL-3.0-only (see LICENSE). This notice lists third-party components",
+  "with their own license terms. The source links identify the versions included in this build.",
   "",
   `Components (${entries.length}, target ${target})`,
   "",

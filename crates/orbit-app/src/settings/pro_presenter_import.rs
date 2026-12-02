@@ -106,6 +106,8 @@ pub enum ProImport {
 pub struct Report {
     pub counts: Vec<(&'static str, usize)>,
     pub presentations: usize,
+    pub source_versions: String,
+    pub sqlite_workspace: bool,
     pub groups: Vec<Group>,
     /// Referenced files that are not on this computer, as the ProPresenter files name them.
     pub missing: Vec<String>,
@@ -337,6 +339,14 @@ pub fn report_from(workspace: &Value) -> Report {
     Report {
         counts,
         presentations: len("library"),
+        source_versions: workspace["stats"]["proPresenterVersions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        sqlite_workspace: workspace["stats"]["proPresenterStorage"] == "sqlite-v1",
         missing: files,
         partial: partly_imported(&groups),
         skipped: workspace["stats"]["skippedFileCount"].as_u64().unwrap_or(0),
@@ -663,7 +673,21 @@ impl Render for ImportReport {
         let max_height = window.viewport_size().height * 0.6;
         let scroll =
             |id: &'static str, body: gpui::Div| body.id(id).max_h(max_height).overflow_y_scroll();
-        let mut body = column();
+        let mut body = column().child(
+            div()
+                .text_size(theme.metrics.font_sm)
+                .text_color(theme.colors.text_muted)
+                .child(if report.sqlite_workspace {
+                    t.t("settings.import.result.sqlite_workspace")
+                } else if report.source_versions.is_empty() {
+                    t.t("settings.import.result.source_version_unknown")
+                } else {
+                    t.format(
+                        "settings.import.result.source_versions",
+                        &[("versions", &report.source_versions)],
+                    )
+                }),
+        );
         let mut counts = column().child(subheading(t.t("settings.import.result.imported"), cx));
         let line = |label: String, count: usize| {
             div()

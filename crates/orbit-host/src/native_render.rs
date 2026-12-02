@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::{BufRead, BufReader, Cursor, Read},
     path::{Path, PathBuf},
@@ -22,6 +22,7 @@ use image::{
 };
 use serde_json::{json, Map, Value};
 
+use crate::native_text_animation::{GroupKey, Grouping, TextAnimation};
 use crate::native_text_layout::{
     decoration_source_index, draw_blocks, layout_text, text_height, underline_glyph_visible,
     underline_reveal_index, with_superscript, ParagraphStyle, TextBlock, TextLayoutSpec, TextRun,
@@ -99,6 +100,7 @@ pub struct NativeRenderRuntime {
     pub(crate) static_images: bool,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
     pub(crate) cut_out_backdrop: Option<CutOutBackdrop>,
+    pub(crate) text_animation: Option<TextAnimation>,
     pub(crate) canvas_text_layer: Option<String>,
     pub(crate) canvas_text_layout: CanvasTextLayout,
 }
@@ -528,6 +530,7 @@ impl NativeRenderRuntime {
             stage_preview_frames: HashMap::new(),
             static_images: false,
             cut_out_backdrop: None,
+            text_animation: None,
             canvas_text_layer: None,
             canvas_text_layout: CanvasTextLayout::default(),
         }
@@ -1400,64 +1403,83 @@ impl NativeRenderRuntime {
         } else {
             0
         };
-        let mut fragments = Vec::new();
-        for block in blocks.iter().filter(|block| {
-            paragraph_opacity(paragraph_opacities.as_deref(), block.paragraph_index) > 0.0
-        }) {
-            draw_blocks(
-                std::slice::from_ref(block),
-                &mut self.font_system,
-                &mut self.swash_cache,
-                default_color,
-                visible_underlines,
-                base_underline,
-                paragraph_opacities.as_deref(),
-                child_underline_opacities,
-                initial_visible_underlines,
-                isolated_underline_child,
-                |x, y, width, height, color, opacity| {
-                    fragments.push((x, y, width, height, color, opacity))
-                },
-            );
-        }
-        for (x, y, width, height, color, opacity) in fragments {
-            let (_, _, _, alpha) = color.as_rgba_tuple();
-            let alpha = (alpha as f32 * opacity).round() as u8;
-            for row in 0..height as isize {
-                for column in 0..width as isize {
-                    let mask_x = x as isize + column;
-                    let mask_y = vertical_offset + y as isize + row;
-                    if mask_x < 0
-                        || mask_y < 0
-                        || mask_x >= box_width as isize
-                        || mask_y >= box_height as isize
+        let grouping = self
+            .text_animation
+            .map_or(Grouping::All, |animation| animation.grouping);
+        let mut groups = BTreeMap::<GroupKey, GlyphGroup>::new();
+        draw_blocks(
+            &blocks,
+            &mut self.font_system,
+            &mut self.swash_cache,
+            default_color,
+            visible_underlines,
+            base_underline,
+            paragraph_opacities.as_deref(),
+            child_underline_opacities,
+            initial_visible_underlines,
+            isolated_underline_child,
+            grouping,
+            |key, x, y, width, height, color, opacity| {
+                let alpha = (color.a() as f32 * opacity).round() as u8;
+                let run_color = (color != default_color).then_some(color);
+                let y = y as isize + vertical_offset;
+                for row in y.max(0)..(y + height as isize).min(box_height as isize) {
+                    for column in
+                        (x as isize).max(0)..(x as isize + width as isize).min(box_width as isize)
                     {
-                        continue;
+                        if self.text_animation.is_some() {
+                            groups.entry(key).or_default().put(
+                                column as i32,
+                                row as i32,
+                                alpha,
+                                run_color,
+                            );
+                        } else {
+                            masks.put(
+                                row as usize * box_width + column as usize,
+                                alpha,
+                                run_color,
+                                bgra[3],
+                            );
+                        }
                     }
-                    masks.put(
-                        mask_y as usize * box_width + mask_x as usize,
-                        alpha,
-                        (color != default_color).then_some(color),
-                        bgra[3],
-                    );
                 }
-            }
-        }
+            },
+        );
         append_text_decorations(
-            &mut masks,
             box_width,
             box_height,
             &blocks,
             vertical_offset,
             style,
-            bgra[3],
             paragraph_opacities.as_deref(),
             visible_underlines,
             base_underline,
             child_underline_opacities,
             initial_visible_underlines,
             isolated_underline_child,
+            grouping,
+            |key, x, y, alpha, color| {
+                if self.text_animation.is_some() {
+                    groups
+                        .entry(key)
+                        .or_default()
+                        .put(x as i32, y as i32, alpha, color);
+                } else {
+                    masks.put(y * box_width + x, alpha, color, bgra[3]);
+                }
+            },
         );
+        if let Some(animation) = self.text_animation {
+            apply_glyph_animation(
+                &mut masks,
+                groups,
+                animation,
+                (box_width, box_height),
+                font_size,
+                bgra[3],
+            );
+        }
         let TextMasks {
             all: mask,
             fill,
@@ -2184,6 +2206,125 @@ struct TextMasks {
     overlays: Vec<(Color, Vec<u8>)>,
 }
 
+type GlyphPixel = (i32, i32, u8, Option<Color>);
+
+#[derive(Default)]
+struct GlyphGroup {
+    pixels: Vec<GlyphPixel>,
+    bounds: [i32; 4],
+}
+
+impl GlyphGroup {
+    fn put(&mut self, x: i32, y: i32, alpha: u8, color: Option<Color>) {
+        if alpha == 0 {
+            return;
+        }
+        let [left, top, right, bottom] = self.bounds;
+        self.bounds = if self.pixels.is_empty() {
+            [x, y, x + 1, y + 1]
+        } else {
+            [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
+        };
+        self.pixels.push((x, y, alpha, color));
+    }
+}
+
+fn apply_glyph_animation(
+    masks: &mut TextMasks,
+    groups: BTreeMap<GroupKey, GlyphGroup>,
+    animation: TextAnimation,
+    (width, height): (usize, usize),
+    font_size: f32,
+    base_alpha: u8,
+) {
+    let mut groups: Vec<_> = groups
+        .into_iter()
+        .filter(|(_, group)| !group.pixels.is_empty())
+        .enumerate()
+        .collect();
+    let count = groups.len();
+    groups.sort_by_key(|(index, (key, group))| {
+        let [left, top, right, bottom] = group.bounds;
+        animation.order(
+            *key,
+            ((left + right) / 2, (top + bottom) / 2),
+            width as i32 / 2,
+            *index,
+        )
+    });
+    for (rank, (_, (_, group))) in groups.into_iter().enumerate() {
+        let frame = animation.frame(rank, count, font_size);
+        if frame.opacity == 0.0 {
+            continue;
+        }
+        if frame.opacity == 1.0
+            && frame.scale == 1.0
+            && frame.shift_y == 0.0
+            && frame.blur == 0
+            && frame.mask.is_none()
+        {
+            for (x, y, alpha, color) in group.pixels {
+                masks.put(y as usize * width + x as usize, alpha, color, base_alpha);
+            }
+            continue;
+        }
+        let [left, top, right, bottom] = group.bounds;
+        let pad = frame.blur as i32;
+        let local_width = (right - left + pad * 2) as usize;
+        let local_height = (bottom - top + pad * 2) as usize;
+        let mut local = TextMasks::new(local_width * local_height, masks.fill.is_some());
+        for (x, y, alpha, color) in group.pixels {
+            let index = (y - top + pad) as usize * local_width + (x - left + pad) as usize;
+            local.put(index, alpha, color, base_alpha);
+        }
+
+        let center_x = (left + right) as f32 * 0.5;
+        let center_y = (top + bottom) as f32 * 0.5;
+        let half_width = local_width as f32 * frame.scale * 0.5;
+        let half_height = local_height as f32 * frame.scale * 0.5;
+        let dst_left = (center_x - half_width).floor().max(0.0) as usize;
+        let dst_top = (center_y + frame.shift_y - half_height).floor().max(0.0) as usize;
+        let dst_right = ((center_x + half_width).ceil() as usize).min(width);
+        let dst_bottom = ((center_y + frame.shift_y + half_height).ceil() as usize).min(height);
+        let merge = |source: Vec<u8>, destination: &mut [u8]| {
+            let source = if frame.blur > 0 {
+                blur_alpha_mask(&source, local_width, local_height, frame.blur)
+            } else {
+                source
+            };
+            for y in dst_top..dst_bottom {
+                let v = (y as f32 + 0.5 - center_y - frame.shift_y) / frame.scale;
+                let sy = (v + local_height as f32 * 0.5).floor() as isize;
+                if !(0..local_height as isize).contains(&sy) {
+                    continue;
+                }
+                for x in dst_left..dst_right {
+                    let u = (x as f32 + 0.5 - center_x) / frame.scale;
+                    let sx = (u + local_width as f32 * 0.5).floor() as isize;
+                    if !(0..local_width as isize).contains(&sx) {
+                        continue;
+                    }
+                    let coverage = frame.coverage(
+                        u / (right - left) as f32 + 0.5,
+                        v / (bottom - top) as f32 + 0.5,
+                    );
+                    let alpha = (source[sy as usize * local_width + sx as usize] as f32 * coverage)
+                        .round() as u8;
+                    let index = y * width + x;
+                    destination[index] = destination[index].max(alpha);
+                }
+            }
+        };
+        merge(local.all, &mut masks.all);
+        if let Some((source, destination)) = local.fill.zip(masks.fill.as_mut()) {
+            merge(source, destination);
+        }
+        for (color, source) in local.overlays {
+            merge(source, masks.overlay(color));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TextGradientBounds {
     left: f32,
@@ -2255,33 +2396,37 @@ impl TextMasks {
             fill[index] = fill[index].max(alpha);
             return;
         };
+        let overlay = self.overlay(color);
+        overlay[index] = overlay[index].max((alpha as u16 * base_alpha as u16 / 255) as u8);
+    }
+
+    fn overlay(&mut self, color: Color) -> &mut [u8] {
         let position = self
             .overlays
             .iter()
             .position(|(overlay, _)| *overlay == color)
             .unwrap_or_else(|| {
-                self.overlays.push((color, vec![0; fill.len()]));
+                self.overlays.push((color, vec![0; self.all.len()]));
                 self.overlays.len() - 1
             });
-        let overlay = &mut self.overlays[position].1;
-        overlay[index] = overlay[index].max((alpha as u16 * base_alpha as u16 / 255) as u8);
+        &mut self.overlays[position].1
     }
 }
 
 fn append_text_decorations(
-    masks: &mut TextMasks,
     width: usize,
     height: usize,
     blocks: &[TextBlock],
     vertical_offset: isize,
     style: &Map<String, Value>,
-    base_alpha: u8,
     paragraph_opacities: Option<&[f32]>,
     visible_underlines: Option<usize>,
     base_underline: bool,
     child_opacities: Option<&HashMap<usize, f32>>,
     initial_visible_underlines: usize,
     isolated_child: Option<usize>,
+    grouping: Grouping,
+    mut paint: impl FnMut(GroupKey, usize, usize, u8, Option<Color>),
 ) {
     let mut layer_flags = 0;
     if style.get("underline").and_then(Value::as_bool) == Some(true) {
@@ -2290,17 +2435,26 @@ fn append_text_decorations(
     if style.get("strikethrough").and_then(Value::as_bool) == Some(true) {
         layer_flags |= RUN_STRIKETHROUGH;
     }
-    for (block, run) in blocks
+    for (block_index, block, line_index, run) in blocks
         .iter()
-        .filter(|block| paragraph_opacity(paragraph_opacities, block.paragraph_index) > 0.0)
-        .flat_map(|block| block.runs().map(move |run| (block, run)))
+        .enumerate()
+        .filter(|(_, block)| paragraph_opacity(paragraph_opacities, block.paragraph_index) > 0.0)
+        .flat_map(|(index, block)| {
+            block
+                .runs()
+                .enumerate()
+                .map(move |(line, run)| (index, block, line, run))
+        })
     {
         let paragraph_opacity = paragraph_opacity(paragraph_opacities, block.paragraph_index);
         let thickness = (run.line_height * 0.055).round().max(1.0) as usize;
         let baseline = vertical_offset as f32 + block.y + run.line_y;
+        let words = grouping.words(run.text);
+        let group_key = |byte| grouping.key(block_index, line_index, byte, &words);
         // Consecutive glyphs with the same decorations and color share one line.
         for group in run.glyphs.chunk_by(|a, b| {
-            a.metadata == b.metadata
+            group_key(a.start) == group_key(b.start)
+                && a.metadata == b.metadata
                 && a.color_opt == b.color_opt
                 && run
                     .text
@@ -2411,11 +2565,12 @@ fn append_text_decorations(
                                 _ => true,
                             };
                             if painted {
-                                masks.put(
-                                    y as usize * width + x,
+                                paint(
+                                    group_key(first.start),
+                                    x,
+                                    y as usize,
                                     (255.0 * opacity).round() as u8,
                                     color,
-                                    base_alpha,
                                 );
                             }
                         }

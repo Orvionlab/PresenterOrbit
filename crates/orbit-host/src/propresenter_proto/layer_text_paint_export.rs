@@ -250,11 +250,16 @@ fn inspect_gradient_fill(
     } else {
         Some(90.0)
     };
-    if has_field(&gradient, 3) {
+    let stops = nested_fields(&gradient, 4).collect::<Vec<_>>();
+    // The regular two-color fill uses the full extent. The native store supplies
+    // length 0 or 1 for that fill, while the protobuf export can omit it.
+    let standard_length = matches!(f64_field(&gradient, 3), Some(0.0 | 1.0))
+        && varint_field(&gradient, 1).unwrap_or(0) == 0
+        && stops.len() == 2;
+    if has_field(&gradient, 3) && !standard_length {
         push_unsupported(unsupported, "text gradient length");
     }
 
-    let stops = nested_fields(&gradient, 4).collect::<Vec<_>>();
     if stops.len() < 2 {
         push_unsupported(unsupported, "text gradient requires two color stops");
         return;

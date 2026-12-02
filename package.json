@@ -1,9 +1,8 @@
 {
   "name": "presenter-orbit",
-  "version": "0.0.1-alpha.4",
+  "version": "0.0.1-alpha.5",
   "description": "Presenter Orbit - modular presentation control app",
   "scripts": {
-    "postinstall": "npm run proto:prepare",
     "proto:prepare": "node scripts/prepare-propresenter-proto.mts",
     "version": "node scripts/sync-app-version.mts",
     "start": "node scripts/dev.mts",

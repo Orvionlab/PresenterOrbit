@@ -4,6 +4,269 @@ use serde_json::{json, Value};
 use super::support::{Folder, Scenario};
 
 #[gpui::test]
+fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
+    let app = Scenario::new(cx, false, |_| {});
+    let fixture = Folder::new();
+    let store = fixture.0.join("DocumentStore");
+    let assets = fixture.0.join("Media/Assets");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(&assets).unwrap();
+    let database = store.join("workspace-v1.sqlite3");
+    let bytes = include_bytes!("../../../../tests/fixtures/propresenter/workspace-v22.sqlite3");
+    std::fs::write(&database, bytes).unwrap();
+    std::fs::write(
+        assets.join("orbit-int12-image.png"),
+        include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-image.png"),
+    )
+    .unwrap();
+    let inventory = orbit_host::scan_pro_presenter_workspace_at(&fixture.0).unwrap();
+    assert_eq!(inventory["libraries"][0]["title"], "Empty");
+    assert_eq!(inventory["libraries"][1]["title"], "Fixture");
+    let presentation = &inventory["libraries"][1]["presentations"][0]["id"];
+    let result = app
+        .host
+        .invoke(
+            "selectProPresenterWorkspace",
+            vec![
+                json!(fixture.0),
+                json!({
+                    "libraries": ["Empty", "Fixture"],
+                    "categories": ["playlists", "timers", "themes", "stageLayouts", "media",
+                        "settings", "masks", "messages", "props"],
+                    "items": {"presentations": [presentation]}
+                }),
+            ],
+        )
+        .unwrap();
+    let workspace = &result["workspace"];
+    let item = &workspace["library"][0];
+    assert_eq!(item["title"], "Fixture presentation");
+    let slides = item["slides"].as_array().unwrap();
+    assert_eq!(slides.len(), 2);
+    assert_eq!(slides[0]["name"], "First cue");
+    assert!(slides[0].to_string().contains("First line"));
+    assert!(slides[1].to_string().contains("Second line"));
+    assert_eq!(slides[1]["disabled"], true);
+    let media = slides[0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["type"] == "media")
+        .expect("The first cue retains its media action.");
+    let copied = url::Url::parse(
+        media["details"]["sourceUrl"]
+            .as_str()
+            .unwrap_or_else(|| panic!("The media action lost its source URL: {media:?}")),
+    )
+    .unwrap()
+    .to_file_path()
+    .unwrap()
+    .canonicalize()
+    .unwrap();
+    assert!(
+        copied.starts_with(app.workspace.0.canonicalize().unwrap()),
+        "{copied:?}"
+    );
+    assert_eq!(
+        std::fs::read(copied).unwrap(),
+        std::fs::read(assets.join("orbit-int12-image.png")).unwrap(),
+    );
+    assert_eq!(workspace["playlist"][1]["items"][0]["itemId"], item["id"]);
+    assert_eq!(
+        workspace["countdownTimers"][0]["durationSeconds"].as_f64(),
+        Some(300.0)
+    );
+    assert_eq!(workspace["stats"]["importedStageLayoutCount"], 1);
+    assert!(workspace["stageLayouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|layout| layout["title"] == "Fixture stage"));
+    assert_eq!(workspace["stats"]["importedThemeCount"], 1);
+    let theme = workspace["themes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|theme| theme["title"] == "Fixture Design")
+        .unwrap();
+    let theme_layers = &theme["slides"];
+    let children = &theme_layers[0]["layers"][0]["textReveal"]["children"];
+    assert_eq!(children[0]["step"], 1);
+    assert_eq!(children[1]["step"], 2);
+    for slide in &theme_layers.as_array().unwrap()[..2] {
+        let style = &slide["layers"][0]["textStyle"];
+        assert_eq!(style["textFillMode"], "Text Gradient");
+        assert!(style["textGradientStart"]
+            .as_str()
+            .is_some_and(|color| color.trim_start_matches('#').eq_ignore_ascii_case("ffffff")));
+        assert!(style["textGradientEnd"]
+            .as_str()
+            .is_some_and(|color| color.trim_start_matches('#').eq_ignore_ascii_case("00ffff")));
+    }
+    assert_imported_text_reveals(&theme_layers.as_array().unwrap()[3..]);
+    let warnings = workspace["importWarnings"].as_array().unwrap();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning.as_str().unwrap().contains("text gradient length"))
+            .count(),
+        1
+    );
+    assert!(
+        !warnings.iter().any(|warning| {
+            let warning = warning.as_str().unwrap();
+            warning.contains("child build missing")
+                || warning.contains("file is not a supported")
+                || warning.contains("Reveal")
+        }),
+        "{warnings:?}"
+    );
+    assert_eq!(workspace["stats"]["proPresenterStorage"], "sqlite-v1");
+    assert_eq!(std::fs::read(&database).unwrap(), bytes);
+    assert!(!fixture.0.join("Libraries").exists());
+    std::fs::write(store.join("workspace-storage-v1"), "unsupported").unwrap();
+    assert!(orbit_host::scan_pro_presenter_workspace_at(&fixture.0)
+        .unwrap_err()
+        .contains("Unsupported ProPresenter workspace storage version"));
+}
+
+fn assert_imported_text_reveals(slides: &[Value]) {
+    use orbit_host::native_compositor::NativeCompositor;
+    use orbit_host::native_transitions::{catalog_entry, TextEffect, TransitionKind};
+
+    let expected = [
+        (TextEffect::Mask, 2, Some("bottom")),
+        (TextEffect::Blur, 4, Some("left")),
+        (TextEffect::RandomBlur, 1, None),
+        (TextEffect::Fade, 1, Some("right")),
+        (TextEffect::ZoomBlur, 8, None),
+        (TextEffect::Zoom, 2, None),
+    ];
+    assert_eq!(slides.len(), expected.len());
+    let mut compositor = NativeCompositor::new_static_preview();
+    let mut partial_frames = std::collections::HashSet::new();
+    for (index, (slide, (effect, grouping, direction))) in slides.iter().zip(expected).enumerate() {
+        let transition = &slide["layers"][0]["build"]["transition"];
+        let entry = catalog_entry(transition["effectId"].as_str().unwrap()).unwrap();
+        assert_eq!(entry.kind, TransitionKind::TextReveal(effect));
+        if grouping != 1 {
+            assert_eq!(
+                transition["variables"]["grouping"].as_f64(),
+                Some(f64::from(grouping))
+            );
+        }
+        assert_eq!(transition["direction"].as_str(), direction);
+        if effect != TextEffect::Mask {
+            assert_eq!(transition["variables"]["motion"].as_f64(), Some(8.0));
+            assert_eq!(transition["variables"]["motionStyle"].as_f64(), Some(4.0));
+        }
+        let build_out = &slide["layers"][0]["buildOut"];
+        assert_eq!(build_out["transition"], *transition);
+        let build_out_step = build_out["step"].as_u64().unwrap();
+        let text = slide["layers"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Alpha bravo") && text.contains("Charlie delta"));
+        let mut render = |step: u64, elapsed_ms: i64, ignore_builds: bool| {
+            let mut slide = slide.clone();
+            slide["buildStep"] = json!(step);
+            slide["ignoreBuilds"] = json!(ignore_builds);
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut clock = json!({"0": now - 9000});
+            clock[step.to_string()] = json!(now - elapsed_ms);
+            let scene = json!({
+                "type": "presentation",
+                "text": text,
+                "presentationThemeSlide": slide,
+                "objectBuildEntryKey": format!("imported-reveal-{index}"),
+                "objectBuildStepStartedAtMsByStep": clock,
+            });
+            compositor
+                .try_render_layered_for("imported-reveal", &scene, 480, 270)
+                .unwrap()
+                .flatten()
+                .pixels
+        };
+        let complete = render(0, 9000, false);
+        assert!(
+            complete == render(0, 9000, true),
+            "{effect:?} changed after completion"
+        );
+        let partial = render(0, 2400, false);
+        let outgoing = render(build_out_step, 2400, false);
+        let gone = render(build_out_step, 9000, false);
+        assert!(complete != gone, "{effect:?} has no visible text");
+        assert!(
+            partial != complete && partial != gone,
+            "{effect:?} has no intermediate Build In"
+        );
+        assert!(
+            outgoing != complete && outgoing != gone,
+            "{effect:?} has no intermediate Build Out"
+        );
+        assert!(partial_frames.insert(partial), "{effect:?}");
+    }
+}
+
+#[gpui::test]
+fn propresenter22_imports_a_local_sample_when_supplied(cx: &mut TestAppContext) {
+    let Some(source) = std::env::var_os("PRESENTER_ORBIT_PROPRESENTER22_E2E_SOURCE") else {
+        return;
+    };
+    let source = std::path::PathBuf::from(source);
+    let app = Scenario::new(cx, false, |_| {});
+    let inventory = orbit_host::scan_pro_presenter_workspace_at(&source).unwrap();
+    let libraries = inventory["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["title"].clone())
+        .collect::<Vec<_>>();
+    let result = app
+        .host
+        .invoke(
+            "selectProPresenterWorkspace",
+            vec![
+                json!(source),
+                json!({"libraries": libraries, "categories": [
+                    "playlists", "media", "themes", "stageLayouts", "props", "masks", "macros",
+                    "messages", "groups", "timers", "presets", "settings"
+                ]}),
+            ],
+        )
+        .unwrap();
+    let workspace = &result["workspace"];
+    let count = |category: &str| workspace[category].as_array().unwrap().len();
+    let slides: usize = workspace["library"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["slides"].as_array().unwrap().len())
+        .sum();
+    assert!(count("library") > 0 && slides > 0);
+    assert!(workspace["library"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|item| item["slides"].as_array().unwrap())
+        .any(|slide| slide["content"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())));
+    assert_eq!(workspace["stats"]["proPresenterStorage"], "sqlite-v1");
+    eprintln!(
+        "ProPresenter 22 sample imported: {} presentations, {slides} slides, {} playlists/folders, {} themes, {} stage layouts, {} timers, {} media items, {} diagnostics.",
+        count("library"), count("playlist"), workspace["stats"]["importedThemeCount"],
+        workspace["stats"]["importedStageLayoutCount"], count("countdownTimers"), count("media"), count("importWarnings"),
+    );
+    for warning in workspace["importWarnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+    {
+        eprintln!("{warning}");
+    }
+}
+
+#[gpui::test]
 fn presentation_file_batch_uses_one_destination_and_reports_failures(cx: &mut TestAppContext) {
     let app = Scenario::new(cx, false, super::seed);
     let transfer = Folder::new();
@@ -186,6 +449,7 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
     ]
     .concat();
     let named_cues = [
+        message(1, &[vec![0x18, 1], message(4, &[8, 22, 24, 1])].concat()),
         message(3, b"Named cues"),
         message(12, &cue_group),
         message(
@@ -245,6 +509,10 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
         )
         .unwrap();
     let workspace = &result["workspace"];
+    assert_eq!(
+        workspace["stats"]["proPresenterVersions"],
+        json!(["21.4.2", "22.0.1"])
+    );
     let presentations = workspace["library"].as_array().unwrap();
     assert_eq!(presentations.len(), 2);
     let slides = &presentations
@@ -270,6 +538,10 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
     }
     assert_eq!(workspace["screenConfig"]["audience-1"]["enabled"], false);
     let warnings = workspace["importWarnings"].as_array().unwrap();
+    assert!(!warnings.iter().any(|warning| warning
+        .as_str()
+        .unwrap()
+        .contains("newer than the importer's reference schemas")));
     assert!(warnings.iter().any(|warning| warning
         .as_str()
         .unwrap()

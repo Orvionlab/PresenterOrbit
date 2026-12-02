@@ -35,7 +35,11 @@ Install Rust through rustup (use MSVC on Windows) and Node.js 26.5.1 with npm 12
 npm install
 ```
 
-Installation downloads the ProPresenter reference schemas and upstream license from the fixed commit in `scripts/prepare-propresenter-proto.mts` into the Git-ignored `vendor/ProPresenter7-Proto` directory; no Git submodule is needed. The first download requires internet access. Run `npm run proto:prepare` to restore the cache before invoking Cargo tests directly. Updates are manual: change the pinned commit and run the importer tests.
+Run `npm run proto:prepare` to download the importer's reference snapshot into the Git-ignored `vendor/ProPresenter7-Proto` directory. It includes every schema directory in that commit and the upstream license. Add `-- --latest` to fetch the latest upstream snapshot into its own commit directory. Installation, builds, and tests run without the reference checkout.
+
+The **ProPresenter schema compatibility** workflow checks the latest upstream snapshot daily. Release builds adopt the latest ProPresenter version automatically when its `.proto` files match the pinned reference. If the check cannot confirm a match, packaging uses the pinned reference and the daily workflow reports the failure. Changed schemas need importer review and end-to-end tests before the pin is updated. The importer reads known protobuf fields across releases and shows the versions it detected in the workspace import report.
+
+Orbit's **Import ProPresenter Workspace** accepts both a legacy folder with `Libraries` and a ProPresenter 22 workspace folder containing `DocumentStore/workspace-v1.sqlite3`. Select the workspace folder itself so media stored under `Media` is available. The database is opened read-only, including committed changes in the SQLite WAL. The importer uses the local copies of documents and reports records that have yet to download from ProPresenter Cloud.
 
 Run the app against a copy of a workspace:
 

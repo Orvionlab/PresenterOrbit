@@ -102,6 +102,7 @@ mod native_output;
 mod native_props;
 mod native_render;
 mod native_soundtrack;
+mod native_text_animation;
 mod native_text_layout;
 mod native_text_list;
 mod native_text_tabs;
@@ -159,7 +160,8 @@ mod workspace;
 pub use workspace::{
     export_pro_presenter_workspace as export_pro_presenter_workspace_to,
     import_pro_presenter_workspace_media, plan_media_library_move, plan_props_mutation,
-    ImportSelection, PropsMutationResult,
+    scan_pro_presenter_workspace as scan_pro_presenter_workspace_at, ImportSelection,
+    PropsMutationResult,
 };
 mod workspace_export;
 mod workspace_import;
@@ -2961,7 +2963,7 @@ fn scan_pro_presenter_workspace() -> Result<Value, String> {
     else {
         return Ok(json!({ "canceled": true }));
     };
-    let inventory = workspace::scan_pro_presenter_workspace(&source)?;
+    let inventory = scan_pro_presenter_workspace_at(&source)?;
     Ok(json!({ "canceled": false, "path": source, "inventory": inventory }))
 }
 

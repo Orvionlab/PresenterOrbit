@@ -2862,11 +2862,31 @@ fn apply_object_build_visual(
     beneath: &[NativeLayerFrame],
     width: usize,
     height: usize,
+    text_effect_rendered: bool,
 ) {
     if visual.active {
         layer.dynamic_media = true;
     }
-    native_object_effects::apply(layer, &visual.effects, beneath, width, height);
+    native_object_effects::apply(
+        layer,
+        &visual.effects,
+        beneath,
+        width,
+        height,
+        text_effect_rendered,
+    );
+}
+
+fn text_build_animation(
+    effects: &[native_object_builds::BuildEffect],
+) -> Option<crate::native_text_animation::TextAnimation> {
+    effects.iter().rev().find_map(|effect| {
+        crate::native_text_animation::TextAnimation::from_transition(
+            &effect.transition,
+            effect.progress,
+            effect.outgoing,
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2888,6 +2908,7 @@ fn apply_text_reveal_child_effects(
     beneath: &[NativeLayerFrame],
 ) {
     for (child_index, effects) in &reveal.child_effects {
+        let animation = text_build_animation(effects);
         let mut isolated = reveal.clone();
         isolated.child_opacities.clear();
         isolated.child_opacities.insert(*child_index, 1.0);
@@ -2896,9 +2917,11 @@ fn apply_text_reveal_child_effects(
         let key_source = json!({
             "base": layer_key,
             "textRevealVisual": isolated.cache_value(),
+            "textAnimation": animation.map(|animation| animation.visible_progress()),
         });
         let id = format!("{id_prefix}-text-child-{child_index}");
         let draw = |target: &mut RenderTarget<'_>| {
+            let previous = std::mem::replace(&mut renderer.text_animation, animation);
             draw_scene_layer(
                 target,
                 slide,
@@ -2910,6 +2933,7 @@ fn apply_text_reveal_child_effects(
                 renderer,
                 Some(&isolated),
             );
+            renderer.text_animation = previous;
         };
 
         if text_layer_uses_backdrop(slide, scene_layer) {
@@ -2927,7 +2951,14 @@ fn apply_text_reveal_child_effects(
                 cache,
                 draw,
             );
-            native_object_effects::apply(&mut child, effects, &backdrop, width, height);
+            native_object_effects::apply(
+                &mut child,
+                effects,
+                &backdrop,
+                width,
+                height,
+                animation.is_some(),
+            );
             *layer = child;
         } else {
             let mut child = render_native_layer(
@@ -2941,7 +2972,14 @@ fn apply_text_reveal_child_effects(
                 cache,
                 draw,
             );
-            native_object_effects::apply(&mut child, effects, &[], width, height);
+            native_object_effects::apply(
+                &mut child,
+                effects,
+                &[],
+                width,
+                height,
+                animation.is_some(),
+            );
             let mut hasher = DefaultHasher::new();
             layer.visual_key.hash(&mut hasher);
             child.visual_key.hash(&mut hasher);
@@ -3095,6 +3133,9 @@ fn compose_layered_frame(
                 continue;
             }
             let text_reveal_visual = build_visual.and_then(|visual| visual.text_reveal.as_ref());
+            let animation = build_visual
+                .filter(|_| scene_layer.text_layer || scene_layer.kind == SceneLayerKind::Text)
+                .and_then(|visual| text_build_animation(&visual.effects));
             let mut key_source =
                 scene_layer_key_source(slide, scene_layer, text, linked_text_context, true);
             if let Some(reveal) = text_reveal_visual {
@@ -3104,11 +3145,33 @@ fn compose_layered_frame(
                 });
             }
             let child_layer_key = key_source.clone();
+            if let Some(animation) = animation {
+                key_source = json!({
+                    "layer": key_source,
+                    "textAnimation": animation.visible_progress(),
+                });
+            }
             let dynamic = (!renderer.static_images
                 && content_requires_continuous_render(&key_source))
+                || animation.is_some()
                 || text_reveal_visual.is_some_and(|visual| visual.active || visual.pending)
                 || (media_download_pending && contains_media_source(&key_source));
             let id = format!("theme-layer-{index}");
+            let draw = |target: &mut RenderTarget<'_>| {
+                let previous = std::mem::replace(&mut renderer.text_animation, animation);
+                draw_scene_layer(
+                    target,
+                    slide,
+                    scene_layer,
+                    text,
+                    linked_text_context,
+                    true,
+                    true,
+                    renderer,
+                    text_reveal_visual,
+                );
+                renderer.text_animation = previous;
+            };
             let layer = if scene_layer_uses_backdrop(slide, scene_layer) {
                 render_backdrop_dependent_layer(
                     &layers,
@@ -3120,19 +3183,7 @@ fn compose_layered_frame(
                     height,
                     scroll_elapsed_seconds,
                     cache,
-                    |target| {
-                        draw_scene_layer(
-                            target,
-                            slide,
-                            scene_layer,
-                            text,
-                            linked_text_context,
-                            true,
-                            true,
-                            renderer,
-                            text_reveal_visual,
-                        );
-                    },
+                    draw,
                 )
             } else {
                 render_native_layer(
@@ -3144,19 +3195,7 @@ fn compose_layered_frame(
                     height,
                     scroll_elapsed_seconds,
                     cache,
-                    |target| {
-                        draw_scene_layer(
-                            target,
-                            slide,
-                            scene_layer,
-                            text,
-                            linked_text_context,
-                            true,
-                            true,
-                            renderer,
-                            text_reveal_visual,
-                        );
-                    },
+                    draw,
                 )
             };
             let mut layer = layer;
@@ -3182,7 +3221,14 @@ fn compose_layered_frame(
                 );
             }
             if let Some(visual) = build_visual {
-                apply_object_build_visual(&mut layer, visual, &layers, width, height);
+                apply_object_build_visual(
+                    &mut layer,
+                    visual,
+                    &layers,
+                    width,
+                    height,
+                    animation.is_some(),
+                );
             }
             layers.push(layer);
         }

@@ -14,8 +14,16 @@ pub(super) fn apply(
     beneath: &[NativeLayerFrame],
     width: usize,
     height: usize,
+    text_effect_rendered: bool,
 ) {
-    if effects.is_empty() {
+    let is_raster_effect = |effect: &&BuildEffect| {
+        !text_effect_rendered
+            || !matches!(
+                effect.transition.kind,
+                native_transitions::TransitionKind::TextReveal(_)
+            )
+    };
+    if !effects.iter().any(|effect| is_raster_effect(&effect)) {
         return;
     }
     let background = if layer.replace {
@@ -42,7 +50,7 @@ pub(super) fn apply(
     let mut object = crop(layer.pixels.as_slice(), width, bounds);
     let mut hasher = std::hash::DefaultHasher::new();
     layer.visual_key.hash(&mut hasher);
-    for effect in effects {
+    for effect in effects.iter().filter(is_raster_effect) {
         format!("{:?}", effect.transition).hash(&mut hasher);
         effect.progress.to_bits().hash(&mut hasher);
         effect.outgoing.hash(&mut hasher);

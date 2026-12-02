@@ -46,6 +46,12 @@ rodio = { version = "0.22.2", default-features = false, features = [
 ] }
 # Reads ProPresenter .proBundle/.proPlaylist archives.
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
+# Reads ProPresenter 22's SQLite document store and projects its Loro snapshots to protobuf.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+loro = "1.19"
+prost = "0.14"
+prost-reflect = "0.16"
+tempfile = "3"
 # DOM parser for .pptx OOXML parts; already in the lockfile through the SVG renderer.
 roxmltree = "0.21.1"
 # Native MIDI trigger input; WKWebView and WebKitGTK do not provide Web MIDI.

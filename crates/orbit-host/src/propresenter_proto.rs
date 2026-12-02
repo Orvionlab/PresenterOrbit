@@ -1,13 +1,10 @@
 //! Small, dependency-free ProPresenter protobuf reader/writer.
 //!
-//! The schemas in `vendor/ProPresenter7-Proto` are intentionally not generated
-//! into the Tauri binary.  ProPresenter documents are protobuf wire messages,
-//! and the importer only needs a stable subset of those messages.  This module
-//! implements that subset directly using the field numbers from the vendored
-//! schemas.  Unknown fields are skipped, so documents produced by newer
-//! ProPresenter versions remain readable when they retain the known fields.
+//! The importer reads a subset of ProPresenter's protobuf wire format directly
+//! using field numbers from the upstream reference schemas. The same reader
+//! handles releases that retain those fields and skips unknown fields.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -286,13 +283,27 @@ fn unknown_enum(name: &str, value: u64, max: u64, unsupported: &mut Vec<String>)
     unknown
 }
 
-/// Newest ProPresenter release whose documents (the authentic 21.4.2 fixtures) and schemas
-/// (the vendored 21.4) were compared with this decoder.
-const VERIFIED_APPLICATION_VERSION: [u64; 3] = [21, 4, 2];
+// The 22.0.1 autogen .proto files are identical to the schema snapshot used for the 21.4 importer.
+const REFERENCE_APPLICATION_VERSION: [u64; 3] = [22, 0, 1];
 
-/// Describes the writer recorded in a document's `ApplicationInfo` (field 1) when it is a
-/// ProPresenter release newer than the verified one, whose added fields are skipped.
-pub fn newer_application_version(bytes: &[u8]) -> Option<String> {
+// Packaging can supply a newer release after confirming its .proto files are unchanged.
+static SCHEMA_APPLICATION_VERSION: LazyLock<[u64; 3]> = LazyLock::new(|| {
+    option_env!("PRESENTER_ORBIT_PROPRESENTER_SCHEMA_VERSION")
+        .and_then(|version| {
+            version
+                .split('.')
+                .map(str::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?
+                .try_into()
+                .ok()
+        })
+        .unwrap_or(REFERENCE_APPLICATION_VERSION)
+        .max(REFERENCE_APPLICATION_VERSION)
+});
+
+/// Returns the writer's release and whether it is newer than the importer's reference schemas.
+pub fn application_version(bytes: &[u8]) -> Option<(String, bool)> {
     let fields = decode_message(bytes).ok()?;
     let info = nested_field(&fields, 1)?;
     // ApplicationInfo.Application 1 is ProPresenter; other applications number differently.
@@ -301,16 +312,11 @@ pub fn newer_application_version(bytes: &[u8]) -> Option<String> {
     }
     let version = nested_field(&info, 4)?;
     let part = |field| varint_field(&version, field).unwrap_or(0);
-    let parts = [part(1), part(2), part(3)];
-    (parts > VERIFIED_APPLICATION_VERSION).then(|| {
-        format!(
-            "ProPresenter {}.{}.{} (build {})",
-            parts[0],
-            parts[1],
-            parts[2],
-            string_field(&version, 4).unwrap_or_default()
-        )
-    })
+    let parts @ [major, minor, patch] = [varint_field(&version, 1)?, part(2), part(3)];
+    Some((
+        format!("{major}.{minor}.{patch}"),
+        parts > *SCHEMA_APPLICATION_VERSION,
+    ))
 }
 
 /// Plain text of an RTF document with tabs reduced to spaces, for notes and labels.
@@ -5644,6 +5650,12 @@ fn decode_effect_variable(
             rgb
         }
     };
+    if spec.effect_id.is_empty() {
+        return crate::native_transitions::variable_value(
+            spec,
+            &crate::native_transitions::variable_json(spec, value),
+        );
+    }
     Some(value)
 }
 
@@ -5682,6 +5694,12 @@ pub fn encode_transition_preset(preset: &Value) -> Option<Vec<u8>> {
 /// Writes an Orbit transition as ProPresenter's built-in library effect.
 fn encode_transition(value: &Value) -> Option<Vec<u8>> {
     let entry = crate::native_transitions::catalog_entry(value.get("effectId")?.as_str()?)?;
+    if matches!(
+        entry.kind,
+        crate::native_transitions::TransitionKind::TextReveal(_)
+    ) {
+        return None;
+    }
     let mut effect = Vec::new();
     put_varint(2, 1, &mut effect);
     put_string(3, entry.name, &mut effect);

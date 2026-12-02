@@ -12,7 +12,7 @@ The whole app is Rust. The UI is GPUI (`crates/orbit-app/`), built on the Presen
 - Node.js/npm are used only for repository scripts: packaging, maintenance checks, and the ProPresenter schema cache. `package.json` has one dev dependency (Prettier) and no production dependencies.
 - Core crates: `gpui`, `wry` (web fills), `wgpu`, `cosmic-text`, `resvg`, `ffmpeg-sidecar`, `rodio`, and the ProPresenter parsing and NDI modules in `orbit-host`.
 
-Run `npm install` once (it also prepares `vendor/ProPresenter7-Proto/`, which import tooling uses). Do not add new dependencies unless they are clearly necessary. Prefer existing crates and local utilities.
+Run `npm install` once. Run `npm run proto:prepare` when you need the ProPresenter reference schemas. Do not add new dependencies unless they are clearly necessary. Prefer existing crates and local utilities.
 
 ## Common Commands
 
@@ -139,7 +139,7 @@ Do not leave known failing checks unexplained. If a check cannot be run because 
 
 ## Gotchas
 
-- `vendor/ProPresenter7-Proto/` is downloaded external reference material, prepared by `npm install` or `npm run proto:prepare`. Update its pinned commit through `scripts/prepare-propresenter-proto.mts`, rather than editing cached schemas.
+- `vendor/ProPresenter7-Proto/` is downloaded external reference material. Use `npm run proto:prepare` for the pinned reference and `npm run proto:prepare -- --latest` for the latest upstream snapshot. Update the pin through `scripts/prepare-propresenter-proto.mts`, rather than editing cached schemas.
 - `dist/` and `node_modules/` are generated and should normally be ignored.
 - The app may have user data outside the repo. Do not assume a clean first-run state during manual testing, and never point a test at `com.presenterorbit.desktop` or `com.presenterorbit.gpui`.
 - Some NDI behavior depends on whether the NDI runtime is installed on the host machine.

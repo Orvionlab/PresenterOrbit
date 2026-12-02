@@ -1,5 +1,14 @@
 # ProPresenter import semantic corpus
 
+`workspace-v22.sqlite3` is a synthetic ProPresenter 22 document store.
+`generate-v22.mjs` writes it with Node's SQLite module and `loro-crdt` 1.19.1.
+Pass the path to the installed package's `nodejs/index.js` to regenerate the
+fixture. The E2E test checks the import of libraries, cue order and text,
+linked playlists, scoped timers, managed media, themes, and stage layouts.
+It also renders all six imported Reveal effects during Build In and Build Out.
+Set `PRESENTER_ORBIT_PROPRESENTER22_E2E_SOURCE` to a private ProPresenter 22
+workspace folder to exercise the same importer against a real workspace.
+
 The six generated inputs below are **synthetic fixtures**, authored against the
 vendored `Proto7.16.2` schemas. The additional authentic fixtures are described
 separately. The synthetic inputs do not establish real-version compatibility.

@@ -71,6 +71,34 @@ own connection, and the LTC biphase-mark decoder and MTC parser are first-party
 code. The soundtrack plays through the existing `rodio` and Symphonia stack. The
 native audio maintainer owns upgrades and review of these paths.
 
+## ProPresenter 22 workspace import
+
+The explicit workspace import reads ProPresenter's SQLite database with
+`rusqlite` (MIT) and bundled SQLite (public domain) on Windows, macOS, and
+Linux. It reads Loro snapshots with `loro` (MIT) and projects
+the shared fields through `prost` and `prost-reflect` (MIT or Apache-2.0) so
+the existing ProPresenter converters can handle both workspace layouts.
+`tempfile` (MIT or Apache-2.0) owns the temporary projection and deletes it
+when the import finishes or fails. The SQLite connection is read-only,
+snapshot size is bounded, and projected paths are constrained to the temporary
+directory. The workspace-import maintainer owns review and upgrades for this
+adapter and can remove these dependencies if the native import is retired.
+
+The protobuf descriptor is built from `autogen-proto` at commit
+`ab67c6ad9c52e7dacba191044239296330fa309e` in
+[ProPresenter7-Proto](https://github.com/greyshirtguy/ProPresenter7-Proto).
+Keep the checked-in descriptor and its license together. To regenerate it
+after reviewing a schema update, run `protoc` from the repository root with
+the following arguments and run the workspace import E2E workflow:
+
+```sh
+protoc -I <upstream-checkout>/autogen-proto --include_imports \
+  --descriptor_set_out=crates/orbit-host/assets/propresenter22-workspace.pb \
+  presentation.proto proworkspace.proto template.proto stage.proto propDocument.proto \
+  groups.proto propresenter.proto timers.proto macros.proto messages.proto \
+  clearGroups.proto keymapping.proto communications.proto
+```
+
 ## Desktop automatic startup
 
 `orbit-app` uses `auto-launch` 0.5.x (MIT), from

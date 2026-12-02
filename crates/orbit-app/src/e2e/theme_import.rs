@@ -29,6 +29,10 @@ fn imported_slide_formatting_stays_out_of_the_theme_editor_catalog(cx: &mut Test
             .clone()
     };
     let presentations_only = import(json!([]));
+    assert_eq!(
+        presentations_only["stats"]["proPresenterVersions"],
+        json!(["7.16.2"])
+    );
     assert_eq!(presentations_only["stats"]["importedThemeCount"], 0);
     assert_eq!(
         orbit_host::authoring::reusable_themes(&presentations_only["themes"]).count(),

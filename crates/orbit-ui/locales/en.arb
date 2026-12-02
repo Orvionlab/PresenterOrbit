@@ -11411,6 +11411,18 @@
   "@settings.import.result.presentations": {
     "description": "Import result row: number of presentations imported."
   },
+  "settings.import.result.source_versions": "Detected ProPresenter versions: {versions}",
+  "@settings.import.result.source_versions": {
+    "description": "The ProPresenter versions recorded in the source files read during import."
+  },
+  "settings.import.result.source_version_unknown": "No ProPresenter version detected in the source files.",
+  "@settings.import.result.source_version_unknown": {
+    "description": "Shown when no ProPresenter version metadata was found during import."
+  },
+  "settings.import.result.sqlite_workspace": "ProPresenter 22 workspace format (SQLite)",
+  "@settings.import.result.sqlite_workspace": {
+    "description": "Identifies the ProPresenter 22 workspace storage format in the import report."
+  },
   "settings.import.result.clean": "Everything selected was imported.",
   "@settings.import.result.clean": {
     "description": "Shown when the import produced no diagnostics."
@@ -11443,9 +11455,9 @@
   "@settings.import.result.missingHelp": {
     "description": "Explains the list of missing files in the ProPresenter import result."
   },
-  "settings.import.result.baseline": "Decoder baseline: ProPresenter 7.16.2. Properties outside the decoded subset and newer versions have not been validated. The full list is stored with the workspace.",
+  "settings.import.result.baseline": "Orbit saves these import warnings with the workspace.",
   "@settings.import.result.baseline": {
-    "description": "Footnote of the import result dialog."
+    "description": "Tells the operator where the ProPresenter import warnings are saved."
   },
   "gpui.editor.tab.presentation": "Presentation",
   "@gpui.editor.tab.presentation": {
