@@ -242,7 +242,8 @@ for (const feed of feeds) {
   }
 }
 
-let releaseJson = command("gh", ["release", "view", tag, "--repo", repo, "--json", "isDraft"], /release not found/iu);
+const viewRelease = ["release", "view", tag, "--repo", repo, "--json", "isDraft,assets"];
+let releaseJson = command("gh", viewRelease, /release not found/iu);
 if (!releaseJson) {
   command("gh", [
     "release",
@@ -257,14 +258,12 @@ if (!releaseJson) {
     `Presenter Orbit ${tag}`,
     ...(version.includes("-") ? ["--prerelease"] : []),
   ]);
-  releaseJson = command("gh", ["release", "view", tag, "--repo", repo, "--json", "isDraft"]);
+  releaseJson = command("gh", viewRelease);
 }
 const release = JSON.parse(releaseJson!);
-const existingAssets = JSON.parse(
-  command("gh", ["api", `repos/${repo}/releases`, "--jq", `.[] | select(.tag_name == "${tag}") | .assets`]) ?? "[]",
-);
+const existingAssets = release.assets as { name: string; digest: string }[];
 for (const path of assets) {
-  const existing = existingAssets.find((asset: { name: string }) => asset.name === basename(path));
+  const existing = existingAssets.find((asset) => asset.name === basename(path));
   if (existing) {
     const digest = `sha256:${createHash("sha256")
       .update(await readFile(path))

@@ -31,7 +31,9 @@ Build public releases from the exact tagged source. Link that source on the down
 
 Push a `v` tag matching the workspace version to run the Presenter Orbit release workflow. It builds Windows x64, macOS Apple Silicon and Intel, and Linux x64. It publishes the installers and portable downloads to GitHub Releases, marks pre-release versions as pre-releases, and publishes signed update artifacts and per-platform manifests to R2. A failed publication can be retried by re-running the failed jobs so it reuses the same packages.
 
-Configure the GitHub environment named `release` with a deployment tag rule for `v*`.
+If publication needs a script fix, keep the original version tag and dispatch the release workflow from a branch named `<tag>-publish` at the fix. Set `package_run_id` to the completed run triggered by the original tag. The workflow verifies the run against the tag and publishes its signed packages without rebuilding them.
+
+Configure the GitHub environment named `release` with a deployment tag rule for `v*` and a deployment branch rule for `v*-publish` to allow publication retries from a fix branch.
 
 - Variables are `PRESENTER_ORBIT_UPDATE_BASE_URL` (currently `https://presenter-update.orvionlab.com`), `PRESENTER_ORBIT_UPDATE_PUBLIC_KEY` (the `.pub` file contents), `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_R2_BUCKET`.
 - Secrets are `TAURI_SIGNING_PRIVATE_KEY` (the encrypted key file contents), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, and `CLOUDFLARE_R2_SECRET_ACCESS_KEY`. Scope the R2 token to Object Read & Write on the release bucket.

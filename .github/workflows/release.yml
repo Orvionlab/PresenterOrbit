@@ -4,6 +4,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      package_run_id:
+        description: Reuse the packages from this tagged release run
+        type: string
 
 permissions:
   contents: read
@@ -14,7 +18,7 @@ concurrency:
 
 jobs:
   check:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.package_run_id
     runs-on: ubuntu-24.04
     environment: release
     outputs:
@@ -169,9 +173,11 @@ jobs:
 
   publish:
     needs: [package-windows, package]
+    if: ${{ !cancelled() && (inputs.package_run_id || (needs.package-windows.result == 'success' && needs.package.result == 'success')) }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -181,12 +187,31 @@ jobs:
         with:
           node-version: 26.5.1
           package-manager-cache: false
+      - name: Verify the original package run
+        if: inputs.package_run_id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+        run: |
+          [[ "$PACKAGE_RUN_ID" =~ ^[0-9]+$ ]]
+          tag="v$(node -p 'require("./package.json").version')"
+          [[ "$GITHUB_REF" == "refs/heads/$tag-publish" ]]
+          git fetch --depth=1 origin "refs/tags/$tag"
+          sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN_ID" |
+            jq -e --arg sha "$sha" --arg tag "$tag" '
+              .path == ".github/workflows/release.yml"
+              and .event == "push" and .head_branch == $tag and .head_sha == $sha
+              and .status == "completed"'
+          echo "ORBIT_RELEASE_REF=refs/tags/$tag" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-package-*
           path: ${{ runner.temp }}/release-packages
+          github-token: ${{ inputs.package_run_id && github.token || '' }}
+          run-id: ${{ inputs.package_run_id || github.run_id }}
       - name: Publish GitHub assets and the R2 update feed
-        run: node scripts/publish-gpui-release.mts "$RUNNER_TEMP/release-packages"
+        run: GITHUB_REF="${ORBIT_RELEASE_REF:-$GITHUB_REF}" node scripts/publish-gpui-release.mts "$RUNNER_TEMP/release-packages"
         env:
           GH_TOKEN: ${{ github.token }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
