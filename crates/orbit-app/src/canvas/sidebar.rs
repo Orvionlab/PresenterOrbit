@@ -14,7 +14,7 @@ use orbit_ui::{
     },
     icon, ActiveTheme, FrameSize, Translator,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     collections::{hash_map::DefaultHasher, HashMap, HashSet},
@@ -44,6 +44,13 @@ struct ObjectRename {
     _subscription: Subscription,
 }
 
+struct SlideRename {
+    id: String,
+    title: SharedString,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 type Tiles = Rc<RefCell<HashMap<(Lane, usize), Bounds<Pixels>>>>;
 /// A thumbnail's content generation, its preview, and the slide's aspect ratio.
 type Thumb = ((u64, u64), Entity<Preview>, f32);
@@ -52,13 +59,14 @@ type Thumb = ((u64, u64), Entity<Preview>, f32);
 pub struct Rows {
     frames: Frames,
     thumbs: HashMap<String, Thumb>,
+    shape_thumbs: HashMap<String, Entity<Preview>>,
     tiles: Tiles,
     drag: Option<Drag>,
     suppress_click: bool,
     menu: Option<(Point<Pixels>, usize)>,
     object_rename: Option<ObjectRename>,
     slide_menu: Option<(Point<Pixels>, String)>,
-    pub(super) mask_order: Option<Vec<String>>,
+    slide_rename: Option<SlideRename>,
     pub(super) mask_clipboard: Option<(String, Value)>,
     pub(super) mask_focus: Option<FocusHandle>,
     collapsed: HashSet<String>,
@@ -74,7 +82,7 @@ impl Rows {
         self.menu = None;
         self.object_rename = None;
         self.slide_menu = None;
-        self.mask_order = None;
+        self.slide_rename = None;
         self.objects_resize = None;
     }
 }
@@ -141,6 +149,15 @@ fn type_icon(layer: &Value) -> &'static str {
         (_, Some("web")) => "world",
         _ => "stack-front",
     }
+}
+
+fn shape_thumbnail_id(layer: &Value) -> Option<&str> {
+    let shape = layer["type"]
+        .as_str()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("shape"));
+    layer["id"]
+        .as_str()
+        .filter(|_| shape && type_icon(layer) == "stack-front")
 }
 
 impl SlideCanvas {
@@ -283,8 +300,8 @@ impl SlideCanvas {
                 .map(|layout| layout["slide"].clone()),
             DocumentKind::Ccli => None,
             DocumentKind::Mask => {
-                let mask = content.workspace["masks"]
-                    .as_array()?
+                let mask = self
+                    .mask_documents(cx)
                     .iter()
                     .find(|mask| mask["id"] == owner)?;
                 let mut slide = mask["slide"].as_object()?.clone();
@@ -464,7 +481,9 @@ impl SlideCanvas {
         };
         let target = drop_index(source, gap);
         if target != source
-            && (!self.saving || (drag.lane == Lane::Slides && self.kind == DocumentKind::Theme))
+            && (!self.saving
+                || (drag.lane == Lane::Slides
+                    && (self.kind == DocumentKind::Theme || self.accepts_mask_list_changes())))
         {
             match drag.lane {
                 Lane::Slides => self.move_slide(source, target, cx),
@@ -490,7 +509,7 @@ impl SlideCanvas {
             return;
         }
         self.selected = selected.and_then(|id| layers.iter().position(|layer| layer["id"] == id));
-        self.draft(slide, cx);
+        self.save_object_edit(slide, cx);
     }
 
     /// Wires the pointer tracking that the rows' drag needs onto a sidebar.
@@ -500,6 +519,14 @@ impl SlideCanvas {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         sidebar
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && view.editor.rows.slide_rename.take().is_some()
+                {
+                    view.focus.focus(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(
                 cx.listener(|view, event: &MouseMoveEvent, _, cx| view.rows_moved(event, cx)),
             )
@@ -760,14 +787,51 @@ impl SlideCanvas {
         let click_id = id.clone();
         let theme_slide = (self.kind == DocumentKind::Theme).then_some(id.clone());
         let click_owner = owner.to_string();
-        let menu_id = if mask { owner.to_string() } else { id.clone() };
+        let menu_id = if standalone {
+            owner.to_owned()
+        } else {
+            id.clone()
+        };
+        let rename_id = menu_id.clone();
+        let rename = self
+            .editor
+            .rows
+            .slide_rename
+            .as_ref()
+            .filter(|rename| rename.id == rename_id);
+        let editing_name = rename.is_some();
+        let label = if let Some(rename) = rename {
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(|| "canvas-slide-rename".into())
+                .child(TextInput::new("canvas-slide-name-input", &rename.input).compact())
+                .into_any_element()
+        } else {
+            div()
+                .id(("authoring-slide-name", index))
+                .debug_selector(move || format!("authoring-slide-name-{index}"))
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .child(label)
+                .on_click(
+                    cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                        if event.click_count() == 2 && !view.editor.rows.suppress_click {
+                            view.start_slide_rename(&rename_id, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .into_any_element()
+        };
         div()
             .id(SharedString::from(if standalone {
                 format!("{id_prefix}-{owner}")
             } else {
                 format!("authoring-slide-{id}")
             }))
-            .when(self.kind == DocumentKind::Theme, |tile| {
+            .when(!standalone, |tile| {
                 let selector = format!("authoring-slide-{id}");
                 tile.debug_selector(move || selector.clone())
             })
@@ -831,19 +895,18 @@ impl SlideCanvas {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap(theme.metrics.space_2xs)
                     .child(div().flex_none().child(format!("{}.", index + 1)))
-                    .child(div().min_w_0().truncate().child(label)),
+                    .child(label),
             )
             .when(before, |el| el.child(self.marker(cx, true)))
             .when(after, |el| el.child(self.marker(cx, false)))
-            .when(draggable, |el| {
+            .when(draggable && !editing_name, |el| {
                 el.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |view, event: &MouseDownEvent, _, _| {
-                        if theme_slide.is_some()
-                            || (!view.saving && view.editor.rows.mask_order.is_none())
-                        {
+                        if theme_slide.is_some() || view.accepts_mask_list_changes() {
                             view.press_row(Lane::Slides, index, theme_slide.clone(), event)
                         }
                     }),
@@ -852,7 +915,9 @@ impl SlideCanvas {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    if view.saving || !matches!(view.kind, DocumentKind::Slide | DocumentKind::Mask)
+                    if view.saving
+                        && view.kind != DocumentKind::Slide
+                        && !view.accepts_mask_list_changes()
                     {
                         return;
                     }
@@ -869,6 +934,9 @@ impl SlideCanvas {
             })
             .on_click(move |_, window, cx| {
                 weak.update(cx, |view, cx| {
+                    if editing_name {
+                        return;
+                    }
                     if mask {
                         if let Some(focus) = &view.editor.rows.mask_focus {
                             window.focus(focus, cx);
@@ -895,8 +963,10 @@ impl SlideCanvas {
             MenuItem::new(label).on_click(move |_, window, cx| {
                 weak.update(cx, |view, cx| {
                     view.editor.rows.slide_menu = None;
-                    if mask {
-                        view.mask_action(&id, action, window, cx);
+                    if action == "rename" {
+                        view.start_slide_rename(&id, window, cx);
+                    } else if mask {
+                        view.mask_action(&id, action, cx);
                     } else {
                         view.slide_structure(action, &id, cx);
                     }
@@ -917,15 +987,18 @@ impl SlideCanvas {
             ]
             .into_iter()
             .map(|(label, action)| {
-                let mut entry = item(t.t(label), action)
-                    .disabled(action == "paste" && self.mask_clipboard(cx).is_none());
+                let mut entry = item(t.t(label), action).disabled(
+                    (matches!(action, "duplicate" | "paste")
+                        && (self.saving || self.editor.pending_operation.is_some()))
+                        || (action == "paste" && self.mask_clipboard(cx).is_none()),
+                );
                 if let Some(shortcut) = mappings.shortcut(action) {
                     entry = entry.meta(shortcut.to_string());
                 }
                 entry.into()
             })
             .collect()
-        } else {
+        } else if self.kind == DocumentKind::Slide {
             let slides = self.layout_choices(cx);
             let index = slides.iter().position(|slide| slide.value == id)?;
             vec![
@@ -937,8 +1010,11 @@ impl SlideCanvas {
                     .disabled(index + 1 >= slides.len())
                     .into(),
                 MenuEntry::Separator,
+                item(t.t("common.rename"), "rename").into(),
                 item(t.t("common.delete"), "delete").into(),
             ]
+        } else {
+            vec![item(t.t("common.rename"), "rename").into()]
         };
         let weak = cx.weak_entity();
         Some(
@@ -956,6 +1032,68 @@ impl SlideCanvas {
             )
             .into_any_element(),
         )
+    }
+
+    fn start_slide_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving && !self.accepts_mask_list_changes() && self.kind != DocumentKind::Slide {
+            return;
+        }
+        let title = match self.kind {
+            DocumentKind::Slide | DocumentKind::Theme => self
+                .layout_choices(cx)
+                .into_iter()
+                .find(|slide| slide.value == id)
+                .map(|slide| slide.label),
+            _ => self
+                .document_choices(cx)
+                .into_iter()
+                .find(|(owner, _, _)| owner == id)
+                .map(|(_, _, title)| title.into()),
+        };
+        let Some(title) = title else { return };
+        let input = input_state(title.clone(), window, cx);
+        let subscription = cx.subscribe_in(&input, window, |view, input, event, window, cx| {
+            if view
+                .editor
+                .rows
+                .slide_rename
+                .as_ref()
+                .map(|rename| &rename.input)
+                != Some(input)
+            {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    view.commit_slide_rename(cx);
+                    view.focus.focus(window, cx);
+                }
+                InputEvent::Blur => view.commit_slide_rename(cx),
+                _ => {}
+            }
+        });
+        self.editor.rows.slide_rename = Some(SlideRename {
+            id: id.into(),
+            title,
+            input: input.clone(),
+            _subscription: subscription,
+        });
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_slide_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some(rename) = self.editor.rows.slide_rename.take() {
+            let value = rename.input.read(cx).value();
+            let name = value.trim();
+            if !name.is_empty() && name != rename.title.as_ref() {
+                self.rename_sidebar_document(&rename.id, name, cx);
+            }
+            cx.notify();
+        }
     }
 
     fn start_object_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1019,16 +1157,88 @@ impl SlideCanvas {
         }) {
             let mut slide = (*self.slide).clone();
             slide["layers"][index]["name"] = Value::String(name.to_owned());
-            self.draft(slide, cx);
+            self.save_object_edit(slide, cx);
         }
+    }
+
+    fn object_thumbnail(
+        &mut self,
+        layer: &Value,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *cx.theme();
+        let Some(id) = shape_thumbnail_id(layer) else {
+            return icon(type_icon(layer))
+                .size(theme.metrics.control_height_compact)
+                .text_color(theme.colors.text_muted)
+                .into_any_element();
+        };
+        let slide_size = geometry::slide_size(&self.slide);
+        let mut bounds = geometry::layer_bounds(layer, slide_size);
+        let side = (bounds.width.max(bounds.height) * 1.15).ceil();
+        bounds.x = ((side - bounds.width) / 2.).floor();
+        bounds.y = ((side - bounds.height) / 2.).floor();
+        let mut layer = geometry::patch_bounds(layer, slide_size, bounds);
+        layer["hidden"] = json!(false);
+        let slide = json!({
+            "width": side,
+            "height": side,
+            "backgroundEnabled": false,
+            "ignoreBuilds": true,
+            "layers": [layer],
+        });
+        let mut hasher = DefaultHasher::new();
+        slide.hash(&mut hasher);
+        let preview = self
+            .editor
+            .rows
+            .shape_thumbs
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                let host = self.runtime.host.clone();
+                let frames = self.editor.rows.frames.clone();
+                cx.new(|cx| Preview::new(host, frames, cx))
+            })
+            .clone();
+        preview.update(cx, |preview, cx| {
+            preview.set_source(
+                Some(Source::Still {
+                    key: format!("editor-object:{:x}", hasher.finish()),
+                    slide: Arc::new(slide),
+                    transparent: true,
+                }),
+                None,
+                0,
+                cx,
+            );
+        });
+        div()
+            .debug_selector(move || format!("canvas-object-shape-preview-{index}"))
+            .size(theme.metrics.control_height_compact)
+            .flex_none()
+            .overflow_hidden()
+            .rounded(theme.metrics.radius_xs)
+            .bg(theme.colors.canvas_transparent_bg)
+            .child(preview)
+            .into_any_element()
     }
 
     pub(super) fn object_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
-        let layers = self.slide["layers"].as_array().cloned().unwrap_or_default();
+        let layers = self.slide["layers"]
+            .as_array()
+            .filter(|_| !self.selected_mask_removed())
+            .cloned()
+            .unwrap_or_default();
         let count = layers.len();
-        let name_line_height = theme.metrics.font_sm + theme.metrics.space_xs;
+        let shapes: HashSet<_> = layers.iter().filter_map(shape_thumbnail_id).collect();
+        self.editor
+            .rows
+            .shape_thumbs
+            .retain(|id, _| shapes.contains(id.as_str()));
+        let name_line_height = theme.metrics.font_md + theme.metrics.space_xs;
         self.editor
             .rows
             .tiles
@@ -1097,15 +1307,16 @@ impl SlideCanvas {
                 cx,
             )
             .relative()
+            .text_size(theme.metrics.font_md)
             .h(theme
                 .metrics
-                .row_height
-                .max(name_line_height + theme.metrics.space_2xs))
+                .control_height
+                .max(name_line_height + theme.metrics.space_xs))
             .debug_selector(move || format!("canvas-object-{index}"))
             .when(hidden, |el| el.opacity(0.6))
             .when(dragging, |el| el.opacity(0.6).cursor_grabbing())
             .child(self.tile_canvas(Lane::Objects, position))
-            .child(icon(type_icon(&layer)).text_color(theme.colors.text_muted))
+            .child(self.object_thumbnail(&layer, index, cx))
             .child(title)
             .on_mouse_down(
                 MouseButton::Left,

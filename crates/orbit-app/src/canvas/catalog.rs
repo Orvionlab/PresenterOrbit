@@ -735,7 +735,7 @@ fn text_fields() -> Vec<(String, Kind)> {
         ("lineTransformDelimiter".into(), Kind::Text),
         (
             "textHorizontalAlign".into(),
-            choices(&["left", "center", "right", "justify", "natural"]),
+            choices(&["left", "center", "right", "justify"]),
         ),
         (
             "textVerticalAlign".into(),

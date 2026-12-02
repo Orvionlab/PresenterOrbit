@@ -1266,6 +1266,67 @@ fn validate_stage_message(message: &Value) -> Result<(), String> {
 /// identity and the persisted collection. Updating a mask replaces only its
 /// authored title, size, and slide so imported metadata remains intact.
 pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult, String> {
+    let workspace = read_workspace(path)?;
+    let document = workspace
+        .as_object()
+        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let mut masks = value_array(document, "masks")?;
+    let original_masks = masks.clone();
+    let ids = apply_mask_mutation(&mut masks, mutation)?;
+    let changed = masks != original_masks;
+    let workspace = if changed {
+        let mut patch = json!({ "masks": masks });
+        if mutation["type"] == "delete" {
+            let removed = &mutation["maskId"];
+            let mut looks = value_array(document, "audienceLooks")?;
+            for look in &mut looks {
+                if let Some(screens) = look["screenLooks"].as_array_mut() {
+                    for screen in screens
+                        .iter_mut()
+                        .filter(|screen| &screen["maskId"] == removed)
+                    {
+                        screen["maskId"] = json!("");
+                    }
+                }
+            }
+            patch["audienceLooks"] = json!(looks);
+            let mut screens = workspace["screenConfig"].clone();
+            if let Some(screens) = screens.as_object_mut() {
+                for screen in screens
+                    .values_mut()
+                    .filter(|screen| &screen["lookThemes"]["maskId"] == removed)
+                {
+                    screen["lookThemes"]["maskId"] = json!("");
+                }
+            }
+            patch["screenConfig"] = screens;
+        }
+        save_read_workspace(path, workspace, &patch, &[])?
+    } else {
+        workspace
+    };
+    Ok(MaskMutationResult {
+        workspace,
+        changed,
+        created_mask_id: ids.mask,
+        created_layer_id: ids.layer,
+    })
+}
+
+pub fn preview_mask_collection(
+    masks: &mut Vec<Value>,
+    mutation: &Value,
+) -> Result<Option<String>, String> {
+    apply_mask_mutation(masks, mutation).map(|ids| ids.mask)
+}
+
+#[derive(Default)]
+struct CreatedMaskIds {
+    mask: Option<String>,
+    layer: Option<String>,
+}
+
+fn apply_mask_mutation(masks: &mut Vec<Value>, mutation: &Value) -> Result<CreatedMaskIds, String> {
     let mutation = mutation
         .as_object()
         .ok_or_else(|| "Mask mutation must be an object.".to_string())?;
@@ -1275,16 +1336,9 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
         .ok_or_else(|| "Mask mutation type is required.".to_string())?;
     validate_mask_mutation_keys(mutation, operation)?;
 
-    let workspace = read_workspace(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let mut masks = value_array(document, "masks")?;
-    let original_masks = masks.clone();
-    let mut created_mask_id = None;
-    let mut created_layer_id = None;
-    let find_mask = |id: &str| {
-        original_masks
+    let mut ids = CreatedMaskIds::default();
+    let find_mask = |masks: &[Value], id: &str| {
+        masks
             .iter()
             .position(|mask| mask["id"] == id)
             .ok_or("Mask was not found.")
@@ -1298,9 +1352,9 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
             if title.is_empty() {
                 return Err("Mask base title must not be empty.".to_string());
             }
-            let id = unique_collection_id("mask", title, &masks);
+            let id = unique_collection_id("mask", title, masks);
             masks.push(new_mask_document(&id, title));
-            created_mask_id = Some(id);
+            ids.mask = Some(id);
         }
         "reorder" => {
             let id = required_mutation_string(mutation, "maskId", "Mask id is required.")?;
@@ -1310,8 +1364,8 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
                 .get("before")
                 .and_then(Value::as_bool)
                 .ok_or("Mask drop position is required.")?;
-            let from = find_mask(id)?;
-            let target = find_mask(target)?;
+            let from = find_mask(masks, id)?;
+            let target = find_mask(masks, target)?;
             if from != target {
                 let gap = target + usize::from(!before);
                 let moved = masks.remove(from);
@@ -1320,7 +1374,7 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
         }
         "duplicate" | "paste" => {
             let id = required_mutation_string(mutation, "maskId", "Mask id is required.")?;
-            let index = find_mask(id)?;
+            let index = find_mask(masks, id)?;
             let source = if operation == "duplicate" {
                 &masks[index]
             } else {
@@ -1330,7 +1384,7 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
                 .as_str()
                 .filter(|title| !title.trim().is_empty())
                 .ok_or("Mask title is required.")?;
-            let title = unique_copy_title(title, &masks);
+            let title = unique_copy_title(title, masks);
             let id = format!("mask-{}", Uuid::new_v4());
             let mut copy = new_mask_document(&id, &title);
             validate_mask_size(&source["size"])?;
@@ -1346,11 +1400,11 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
             copy["slide"] = Value::Object(slide);
             validate_mask_slide(&copy["slide"])?;
             masks.insert(index + 1, copy);
-            created_mask_id = Some(id);
+            ids.mask = Some(id);
         }
         "delete" => {
             let id = required_mutation_string(mutation, "maskId", "Mask id is required.")?;
-            masks.remove(find_mask(id)?);
+            masks.remove(find_mask(masks, id)?);
         }
         "updateDocument" => {
             let mask_id = required_mutation_string(mutation, "maskId", "Mask id is required.")?;
@@ -1444,49 +1498,12 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
             layer.insert("id".to_string(), json!(id));
             layers.push(Value::Object(layer));
             validate_mask_slide(&Value::Object(slide.clone()))?;
-            created_layer_id = Some(id);
+            ids.layer = Some(id);
         }
         _ => return Err("Unsupported mask mutation type.".to_string()),
     }
 
-    let changed = masks != original_masks;
-    let workspace = if changed {
-        let mut patch = json!({ "masks": masks });
-        if operation == "delete" {
-            let removed = &mutation["maskId"];
-            let mut looks = value_array(document, "audienceLooks")?;
-            for look in &mut looks {
-                if let Some(screens) = look["screenLooks"].as_array_mut() {
-                    for screen in screens
-                        .iter_mut()
-                        .filter(|screen| &screen["maskId"] == removed)
-                    {
-                        screen["maskId"] = json!("");
-                    }
-                }
-            }
-            patch["audienceLooks"] = json!(looks);
-            let mut screens = workspace["screenConfig"].clone();
-            if let Some(screens) = screens.as_object_mut() {
-                for screen in screens
-                    .values_mut()
-                    .filter(|screen| &screen["lookThemes"]["maskId"] == removed)
-                {
-                    screen["lookThemes"]["maskId"] = json!("");
-                }
-            }
-            patch["screenConfig"] = screens;
-        }
-        save_workspace(path, &patch)?
-    } else {
-        workspace
-    };
-    Ok(MaskMutationResult {
-        workspace,
-        changed,
-        created_mask_id,
-        created_layer_id,
-    })
+    Ok(ids)
 }
 
 fn new_mask_document(id: &str, title: &str) -> Value {
@@ -3861,6 +3878,7 @@ fn validate_presentation_item_mutation_keys(
         "setTitle" => &["type", "title"][..],
         "setPresentationSetting" => &["type", "field", "value"][..],
         "setSlideShortcut" => &["type", "slideId", "shortcut", "replaceSlideId"][..],
+        "setSlideName" => &["type", "slideId", "name"][..],
         "setTimeline" => &["type", "timeline"][..],
         "setOperatorNotes" => &["type", "operatorNotes"][..],
         "setDestination" => &["type", "destination"][..],
@@ -4224,6 +4242,21 @@ fn mutate_presentation_item(
             }
             set_presentation_item_slides(&mut next_item, next_slides)?;
             normalize_presentation_item_groups(&mut next_item);
+        }
+        "setSlideName" => {
+            let name =
+                required_mutation_string(operation, "name", "Slide name is required.")?.trim();
+            if name.is_empty() {
+                return Err("Slide name is required.".into());
+            }
+            let slide_id = required_mutation_string(operation, "slideId", "Slide id is required.")?;
+            let mut slides = presentation_item_slides(&next_item)?;
+            let slide = slides
+                .iter_mut()
+                .find(|slide| slide["id"] == slide_id)
+                .ok_or("The authoring slide was removed.")?;
+            slide["name"] = json!(name);
+            set_presentation_item_slides(&mut next_item, slides)?;
         }
         "setSlideEnabled" | "setSlidesEnabled" => {
             let enabled = operation

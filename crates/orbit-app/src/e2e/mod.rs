@@ -2148,6 +2148,58 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     click(&mut visual, "cue-thumbnail-0");
     visual.update(|window, cx| assert!(commands.run("open-slide-canvas", false, window, cx)));
     visual.run_until_parked();
+    let slide_name = visual
+        .debug_bounds("authoring-slide-name-0")
+        .unwrap()
+        .center();
+    visual.simulate_event(gpui::MouseDownEvent {
+        position: slide_name,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+        modifiers: Default::default(),
+    });
+    visual.simulate_event(gpui::MouseUpEvent {
+        position: slide_name,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        modifiers: Default::default(),
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-slide-rename").is_some());
+    visual.simulate_input("Opening title");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["id"] == item_id
+                    && item["slides"][0]["name"] == "Opening title"
+                    && item["slides"][0]["content"] == original[0]["content"]
+            })
+    });
+    assert!(visual.debug_bounds("canvas-slide-rename").is_none());
+    let path = cx.update(|cx| runtime.content.read(cx).workspace_path.clone());
+    let revision = app
+        .host
+        .invoke("readWorkspaceSnapshot", vec![json!(path)])
+        .unwrap()["revision"]
+        .clone();
+    assert!(app
+        .host
+        .invoke(
+            "mutatePresentationLibrary",
+            vec![
+                json!(path),
+                json!({"type":"mutateItem","itemId":item_id,
+                "operation":{"type":"setSlideName","slideId":original[0]["id"],"name":" "}}),
+                revision,
+            ],
+        )
+        .unwrap_err()
+        .contains("Slide name is required."));
     let assert_background_row = |visual: &mut gpui::VisualTestContext| {
         let toggle = visual.debug_bounds("canvas-background-enabled").unwrap();
         let color = visual.debug_bounds("canvas-background-color").unwrap();
@@ -2649,6 +2701,46 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     click(&mut visual, "button-canvas-zoom");
     click(&mut visual, "menu-item-Fit");
     assert!(visual.debug_bounds("canvas-zoom-fit").is_some());
+    let viewport = visual.debug_bounds("canvas-viewport").unwrap();
+    assert_eq!(
+        visual.debug_bounds("canvas-scrollbar-overlay"),
+        Some(viewport)
+    );
+    let centered = visual.debug_bounds("canvas-slide-bounds").unwrap();
+    assert!((centered.center().x - viewport.center().x).abs() <= gpui::px(1.));
+    assert!((centered.center().y - viewport.center().y).abs() <= gpui::px(1.));
+    let half_track = visual.update(|_, cx| orbit_ui::ActiveTheme::theme(cx).metrics.space_md / 2.);
+    let horizontal = gpui::point(
+        viewport.center().x - half_track,
+        viewport.bottom() - half_track,
+    );
+    let vertical = gpui::point(viewport.right() - half_track, viewport.center().y);
+    let drag_scrollbar = |visual: &mut gpui::VisualTestContext, from, to| {
+        visual.simulate_mouse_move(from, None, Default::default());
+        visual.run_until_parked();
+        visual.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+        visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        visual.debug_bounds("canvas-slide-bounds").unwrap()
+    };
+    let panned_x = drag_scrollbar(
+        &mut visual,
+        horizontal,
+        horizontal + gpui::point(gpui::px(35.), gpui::px(0.)),
+    );
+    assert!(panned_x.left() < centered.left());
+    assert_eq!(panned_x.top(), centered.top());
+    let panned_y = drag_scrollbar(
+        &mut visual,
+        vertical,
+        vertical + gpui::point(gpui::px(0.), gpui::px(35.)),
+    );
+    assert_eq!(panned_y.left(), panned_x.left());
+    assert!(panned_y.top() < panned_x.top());
+    click(&mut visual, "button-canvas-zoom");
+    click(&mut visual, "menu-item-Fit");
+    assert_eq!(visual.debug_bounds("canvas-slide-bounds"), Some(centered));
     assert_eq!(app.snapshot()["masks"], before["masks"]);
     for tool in [
         "theme-text-tool",
@@ -2685,8 +2777,6 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     click(&mut visual, default_tile);
     click(&mut visual, "button-theme-shape-tool");
     click(&mut visual, "canvas-shape-rectangle");
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(350));
     app.wait(cx, |app, _| {
         app.snapshot()["masks"][0]["slide"]["layers"]
             .as_array()
@@ -2878,19 +2968,24 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             < visual.debug_bounds(default_tile).unwrap().top()
     );
     assert_eq!(app.snapshot()["masks"][1]["id"], new_mask["id"]);
+    context(&mut visual, default_tile);
+    click(&mut visual, "menu-item-Rename");
+    assert!(visual.debug_bounds("canvas-slide-rename").is_some());
+    assert!(visual.debug_bounds("canvas-document-name").is_none());
+    visual.simulate_input("Main mask");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_ne!(app.snapshot()["masks"][0]["title"], "Main mask");
     release.send(()).unwrap();
     let runtime = app.runtime(cx);
     let mask_state = |cx: &mut TestAppContext| {
         cx.update(|cx| runtime.content.read(cx).workspace["masks"].clone())
     };
-    app.wait(cx, |_, cx| mask_state(cx)[0]["id"] == new_mask["id"]);
+    app.wait(cx, |_, cx| {
+        let masks = mask_state(cx);
+        masks[0]["id"] == new_mask["id"] && masks[1]["title"] == "Main mask"
+    });
     assert_eq!(app.snapshot()["masks"][0]["id"], new_mask["id"]);
-
-    context(&mut visual, default_tile);
-    click(&mut visual, "menu-item-Rename");
-    visual.simulate_input("Main mask");
-    click(&mut visual, "button-theme-dialog-submit");
-    app.wait(cx, |_, cx| mask_state(cx)[1]["title"] == "Main mask");
     context(&mut visual, default_tile);
     click(&mut visual, "menu-item-Copy");
     context(&mut visual, new_tile);
@@ -2908,15 +3003,19 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let duplicate = app.snapshot()["masks"][1].clone();
     assert_eq!(duplicate["slide"]["layers"], json!([]));
     let duplicate_tile = format!("authoring-mask-{}", duplicate["id"].as_str().unwrap());
+    let release = support::hold_workspace_writes(&app, cx);
     context(&mut visual, &duplicate_tile);
     click(&mut visual, "menu-item-Delete");
+    assert!(visual
+        .debug_bounds(Box::leak(duplicate_tile.into_boxed_str()))
+        .is_none());
+    assert_eq!(app.snapshot()["masks"].as_array().unwrap().len(), 4);
+    release.send(()).unwrap();
     app.wait(cx, |_, cx| mask_state(cx).as_array().unwrap().len() == 3);
     assert_eq!(app.snapshot()["masks"][1]["id"], pasted["id"]);
 
     click(&mut visual, default_tile);
     click(&mut visual, "button-theme-text-tool");
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(350));
     app.wait(cx, |_, cx| {
         mask_state(cx)[2]["slide"]["layers"]
             .as_array()
@@ -2924,6 +3023,13 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             .len()
             == 2
     });
+    let tabs = visual.debug_bounds("canvas-inspector-tabs").unwrap();
+    visual.simulate_click(
+        gpui::point(tabs.left() + tabs.size.width * 0.83, tabs.center().y),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("object-field-textFillMode").is_some());
     let original_bottom = mask_state(cx)[2]["slide"]["layers"][0]["id"].clone();
     context(&mut visual, "canvas-object-1");
     for item in ["Rename", "Hide", "Lock", "Delete"] {
@@ -2942,11 +3048,19 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     visual.simulate_mouse_down(source, gpui::MouseButton::Left, Default::default());
     visual.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Default::default());
     visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(350));
     app.wait(cx, |app, _| {
         app.snapshot()["masks"][2]["slide"]["layers"][1]["id"] == original_bottom
     });
+
+    let release = support::hold_workspace_writes(&app, cx);
+    click(&mut visual, "button-new-editor-document");
+    click(&mut visual, "button-new-editor-document");
+    assert!(visual.debug_bounds("authoring-mask-mask-mask-2").is_some());
+    assert_eq!(app.snapshot()["masks"].as_array().unwrap().len(), 3);
+    release.send(()).unwrap();
+    app.wait(cx, |_, cx| mask_state(cx).as_array().unwrap().len() == 5);
+    let masks = app.snapshot()["masks"].as_array().unwrap().clone();
+    assert_eq!(masks[4]["title"], "Mask-2");
 }
 
 #[gpui::test]

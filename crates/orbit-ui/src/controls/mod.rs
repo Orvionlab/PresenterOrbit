@@ -36,7 +36,7 @@ pub use fields::{
 };
 pub use gpui_base::input::{Backspace, Delete, InputEvent, InputState, TextareaState};
 pub use gpui_base::slider::{SliderEvent, SliderState};
-pub use gpui_base::Root;
+pub use gpui_base::{Root, Scrollbar, ScrollbarHandle, ScrollbarMode};
 // Specialist preview controls own their rail geometry while retaining native button semantics.
 pub use gpui_base::Button as NativeButton;
 pub use menu::{ContextMenu, MenuEntry, MenuItem};

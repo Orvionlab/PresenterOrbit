@@ -16,6 +16,7 @@ pub use window::{
     WindowEvent, WindowEventHandler,
 };
 pub use workspace::new_transition_preset;
+pub use workspace::preview_mask_collection;
 
 use std::{
     collections::{HashMap, HashSet},

@@ -57,6 +57,9 @@ pub struct Editor {
     pub(super) document_before_slide: Option<Arc<Value>>,
     pub(super) document_operations:
         std::collections::VecDeque<super::documents_ui::DocumentOperation>,
+    pub(super) mask_preview: Option<Vec<Value>>,
+    pub(super) mask_operations:
+        std::collections::VecDeque<(super::documents_ui::DocumentOperation, Option<String>)>,
     pub(super) action_picker: String,
     pub(super) artwork_data: String,
     pub(super) artwork_image: Option<Result<Arc<gpui::Image>, String>>,
@@ -157,18 +160,16 @@ impl SlideCanvas {
         self.set_slide(Arc::new(slide));
         self.editor.edit_nonce += 1;
         let nonce = self.editor.edit_nonce;
-        let self_kind = self.kind;
+        let delay = if self.kind == DocumentKind::Mask {
+            350
+        } else {
+            700
+        };
         self.request_raster(cx);
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(
-                    if self_kind == super::content_document::DocumentKind::Mask {
-                        350
-                    } else {
-                        700
-                    },
-                ))
+                .timer(Duration::from_millis(delay))
                 .await;
             view.update(cx, |view, cx| {
                 if nonce == view.editor.edit_nonce
@@ -184,6 +185,14 @@ impl SlideCanvas {
         })
         .detach();
     }
+    pub(super) fn save_object_edit(&mut self, slide: Value, cx: &mut Context<Self>) {
+        if self.kind == DocumentKind::Mask {
+            self.save(slide, History::Edit, cx);
+        } else {
+            self.draft(slide, cx);
+        }
+    }
+
     fn patch_inspector(&mut self, spec: &Spec, value: Value, cx: &mut Context<Self>) {
         if self.ccli_field_read_only(spec) {
             return;
@@ -422,6 +431,8 @@ impl SlideCanvas {
                 }
                 if self.document_tabs() && spec.target == Target::Slide {
                     self.save_inspector_slide(slide, cx);
+                } else if spec.target == Target::Bounds && matches!(spec.key.as_str(), "x" | "y") {
+                    self.save_object_edit(slide, cx);
                 } else {
                     self.draft(slide, cx);
                 }
@@ -1624,7 +1635,8 @@ impl SlideCanvas {
                         | "width"
                         | "height"
                 ));
-        let disabled = self.document_controls_disabled()
+        let editable_mask_name = self.accepts_mask_list_changes() && spec.key == "documentTitle";
+        let disabled = (self.document_controls_disabled() && !editable_mask_name)
             || self.ccli_field_read_only(&spec)
             || ((spec.target == Target::Bounds || spec.key == "rotation")
                 && self
@@ -2194,8 +2206,8 @@ impl SlideCanvas {
             }
             .into();
         }
-        let stage = self.kind == DocumentKind::Stage;
-        if stage && self.editor.tab == "build" {
+        let show_build = !matches!(self.kind, DocumentKind::Stage | DocumentKind::Mask);
+        if !show_build && self.editor.tab == "build" {
             self.editor.tab = "shape".into();
         }
         let scope = format!(
@@ -2290,7 +2302,7 @@ impl SlideCanvas {
                     ("build", "theme.inspector.build"),
                 ]
                 .into_iter()
-                .filter(|(tab, _)| !stage || *tab != "build")
+                .filter(|(tab, _)| show_build || *tab != "build")
                 .map(|(tab, label)| TabItem::new(tab, t.t(label)))
                 .collect(),
                 match self.editor.tab.as_str() {
@@ -2652,6 +2664,31 @@ impl SlideCanvas {
         })
         .detach();
     }
+    pub(super) fn rename_theme_slide(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        if self.slide_id == id {
+            let mut slide = (*self.slide).clone();
+            slide["name"] = json!(name);
+            self.save_object_edit(slide, cx);
+            return;
+        }
+        let id = id.to_owned();
+        let name = name.to_owned();
+        self.save_theme_change(
+            self.theme_id.clone(),
+            ThemeChange::Rename,
+            move |current, _| {
+                let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                let slide = theme["slides"]
+                    .as_array_mut()
+                    .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == id))
+                    .ok_or("The theme slide was removed.")?;
+                slide["name"] = json!(name);
+                Ok(theme)
+            },
+            cx,
+        );
+    }
+
     fn dialog_submit(&mut self, cx: &mut Context<Self>) {
         let Some((action, input)) = self.editor.dialog.as_ref() else {
             return;
@@ -2671,20 +2708,6 @@ impl SlideCanvas {
                 self.status = cx.global::<Translator>().t("theme.gpui.invalidValue");
                 cx.notify();
             }
-            return;
-        }
-        if let Some(id) = action.strip_prefix("rename-mask:") {
-            if name.is_empty() {
-                self.status = cx.global::<Translator>().t("theme.gpui.nameRequired");
-                cx.notify();
-                return;
-            }
-            self.editor.dialog = None;
-            self.mutate_mask(
-                json!({"type":"updateDocument","maskId":id,"title":name}),
-                cx,
-            );
-            cx.notify();
             return;
         }
         if let Some(prefix) = action.strip_prefix("preset:") {
@@ -2863,8 +2886,6 @@ impl SlideCanvas {
                 "common.delete"
             } else if action == "prop-auto-clear" {
                 "props.autoClear.title"
-            } else if action.starts_with("rename-mask:") {
-                "common.rename"
             } else if action.starts_with("preset:") {
                 "transition.favoriteName"
             } else if action == "new-slide" {
@@ -2881,9 +2902,7 @@ impl SlideCanvas {
                 .ok();
             },
         );
-        if action.starts_with("rename-mask:")
-            || matches!(action.as_str(), "prop-auto-clear" | "new-slide")
-        {
+        if matches!(action.as_str(), "prop-auto-clear" | "new-slide") {
             dialog = dialog.initial_focus(input.read(cx).focus_handle(cx));
         }
         if action == "media" {
@@ -3155,7 +3174,7 @@ impl SlideCanvas {
             return;
         }
         self.editor.scope.clear();
-        self.draft(slide, cx);
+        self.save_object_edit(slide, cx);
     }
     /// The shapes tool: an icon whose menu lists every shape with its shortcut.
     fn shape_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {

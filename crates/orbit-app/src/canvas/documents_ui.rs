@@ -39,12 +39,27 @@ pub(super) fn presentation_sizes(root: &Value, slide: &Value) -> Vec<(String, St
         .collect()
 }
 
+#[derive(Clone)]
 pub struct DocumentOperation {
     pub(super) method: &'static str,
     pub(super) mutation: Value,
     pub(super) created: Option<&'static str>,
 }
+impl DocumentOperation {
+    fn previews_masks(&self) -> bool {
+        self.method == "mutateMasks"
+            && (matches!(
+                self.mutation["type"].as_str(),
+                Some("create" | "reorder" | "delete")
+            ) || (self.mutation["type"] == "updateDocument"
+                && self.mutation.get("title").is_some()))
+    }
+}
 impl SlideCanvas {
+    pub(super) fn accepts_mask_list_changes(&self) -> bool {
+        self.kind == DocumentKind::Mask && (!self.saving || !self.editor.mask_operations.is_empty())
+    }
+
     pub(super) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.kind, DocumentKind::Stage | DocumentKind::Mask) {
             let mask = self.kind == DocumentKind::Mask;
@@ -141,10 +156,15 @@ impl SlideCanvas {
                 .collect();
         }
         let folder = (self.kind == DocumentKind::Prop).then(|| self.selected_prop_collection(cx));
-        let mut choices: Vec<_> = content.workspace[self.kind.collection()]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let documents: &[Value] = if self.kind == DocumentKind::Mask {
+            self.mask_documents(cx)
+        } else {
+            content.workspace[self.kind.collection()]
+                .as_array()
+                .map_or(&[], Vec::as_slice)
+        };
+        documents
+            .iter()
             .filter(|document| {
                 folder
                     .as_ref()
@@ -157,18 +177,15 @@ impl SlideCanvas {
                     document["title"].as_str()?.into(),
                 ))
             })
-            .collect();
-        if self.kind == DocumentKind::Mask {
-            if let Some(order) = &self.editor.rows.mask_order {
-                choices.sort_by_key(|(id, _, _)| {
-                    order
-                        .iter()
-                        .position(|candidate| candidate == id)
-                        .unwrap_or(usize::MAX)
-                });
-            }
-        }
-        choices
+            .collect()
+    }
+
+    pub(super) fn mask_documents<'a>(&'a self, cx: &'a App) -> &'a [Value] {
+        self.editor.mask_preview.as_deref().unwrap_or_else(|| {
+            self.runtime.content.read(cx).workspace["masks"]
+                .as_array()
+                .map_or(&[], Vec::as_slice)
+        })
     }
     pub(super) fn layout_choices(&self, cx: &App) -> Vec<SelectOption<String>> {
         let content = self.runtime.content.read(cx);
@@ -197,7 +214,10 @@ impl SlideCanvas {
             return content
                 .items
                 .get(&self.theme_id)
-                .and_then(|item| item.value["slides"].as_array())
+                .map(|item| item.value.as_ref())
+                .and_then(|canonical| {
+                    self.editor.document_preview.as_ref().unwrap_or(canonical)["slides"].as_array()
+                })
                 .into_iter()
                 .flatten()
                 .filter_map(|slide| {
@@ -265,7 +285,7 @@ impl SlideCanvas {
             header = header.action(
                 IconButton::new("new-editor-document", "plus", t.t("common.new"))
                     .disabled(
-                        self.document_controls_disabled()
+                        (self.document_controls_disabled() && !self.accepts_mask_list_changes())
                             || self.runtime.content.read(cx).workspace_path.is_empty(),
                     )
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -473,22 +493,15 @@ impl SlideCanvas {
     }
     pub(super) fn move_slide(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if self.kind == DocumentKind::Mask {
-            let mut order: Vec<_> = self
-                .document_choices(cx)
-                .into_iter()
-                .map(|(id, _, _)| id)
-                .collect();
-            let (Some(id), Some(target)) = (order.get(from).cloned(), order.get(to).cloned())
-            else {
+            let choices = self.document_choices(cx);
+            let Some(((id, _, _), (target, _, _))) = choices.get(from).zip(choices.get(to)) else {
                 return;
             };
-            if super::sidebar::moved(&mut order, from, to) {
-                self.editor.rows.mask_order = Some(order);
+            if from != to {
                 self.mutate_mask(
                     json!({"type":"reorder","maskId":id,"targetMaskId":target,"before":to < from}),
                     cx,
                 );
-                cx.notify();
             }
             return;
         }
@@ -522,22 +535,15 @@ impl SlideCanvas {
             .map(|(_, mask)| mask)
     }
 
-    pub(super) fn mask_action(
-        &mut self,
-        id: &str,
-        action: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.kind != DocumentKind::Mask || self.saving || self.editor.pending_operation.is_some()
+    pub(super) fn mask_action(&mut self, id: &str, action: &str, cx: &mut Context<Self>) {
+        if !self.accepts_mask_list_changes()
+            || (matches!(action, "duplicate" | "paste")
+                && (self.saving || self.editor.pending_operation.is_some()))
         {
             return;
         }
         let content = self.runtime.content.read(cx);
-        let Some(mask) = content.workspace["masks"]
-            .as_array()
-            .and_then(|masks| masks.iter().find(|mask| mask["id"] == id))
-        else {
+        let Some(mask) = self.mask_documents(cx).iter().find(|mask| mask["id"] == id) else {
             return;
         };
         match action {
@@ -555,21 +561,56 @@ impl SlideCanvas {
                     self.mutate_mask(json!({"type":"paste","maskId":id,"mask":mask}), cx);
                 }
             }
-            "rename" => {
-                let Some(title) = mask["title"].as_str().map(str::to_owned) else {
-                    return;
-                };
-                let input = input_state(title, window, cx);
-                input.update(cx, |state, cx| {
-                    state.focus(window, cx);
-                    state.select_all(window, cx);
-                });
-                self.editor.dialog = Some((format!("rename-mask:{id}"), input));
-                cx.notify();
-            }
             "duplicate" | "delete" => self.mutate_mask(json!({"type":action,"maskId":id}), cx),
             _ => {}
         }
+    }
+
+    pub(super) fn rename_sidebar_document(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let (method, mutation) = match self.kind {
+            DocumentKind::Mask => {
+                self.mutate_mask(
+                    json!({"type":"updateDocument","maskId":id,"title":name}),
+                    cx,
+                );
+                return;
+            }
+            DocumentKind::Theme => {
+                self.rename_theme_slide(id, name, cx);
+                return;
+            }
+            DocumentKind::Slide => (
+                "mutatePresentationLibrary",
+                json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlideName","slideId":id,"name":name}}),
+            ),
+            DocumentKind::Prop => (
+                "mutateProps",
+                json!({"type":"rename","propId":id,"title":name}),
+            ),
+            DocumentKind::Stage => (
+                "mutateStageContent",
+                json!({"type":"replaceLayout","layoutId":id,"layout":{"title":name}}),
+            ),
+            DocumentKind::Ccli => return,
+        };
+        self.run_document_operation(
+            DocumentOperation {
+                method,
+                mutation,
+                created: None,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn selected_mask_removed(&self) -> bool {
+        self.kind == DocumentKind::Mask
+            && !self.theme_id.is_empty()
+            && self
+                .editor
+                .mask_preview
+                .as_ref()
+                .is_some_and(|masks| !masks.iter().any(|mask| mask["id"] == self.theme_id))
     }
 
     pub(super) fn mutate_mask(&mut self, mutation: Value, cx: &mut Context<Self>) {
@@ -631,6 +672,11 @@ impl SlideCanvas {
                     .get(&self.theme_id)
                     .map(|item| (*item.value).clone())
             })
+        } else if self.kind == DocumentKind::Mask {
+            self.mask_documents(cx)
+                .iter()
+                .find(|document| document["id"] == self.theme_id)
+                .cloned()
         } else {
             content.workspace[self.kind.collection()]
                 .as_array()?
@@ -1376,6 +1422,59 @@ impl SlideCanvas {
         operation: DocumentOperation,
         cx: &mut Context<Self>,
     ) {
+        if operation.previews_masks() {
+            if !self.accepts_mask_list_changes() {
+                return;
+            }
+            let mut masks = self.mask_documents(cx).to_vec();
+            let removed_selection = (operation.mutation["type"] == "delete")
+                .then(|| {
+                    self.editor
+                        .navigate
+                        .as_ref()
+                        .map_or(self.theme_id.as_str(), |(_, id, _)| id)
+                })
+                .filter(|id| operation.mutation["maskId"] == *id)
+                .and_then(|id| masks.iter().position(|mask| mask["id"] == id));
+            match orbit_host::preview_mask_collection(&mut masks, &operation.mutation) {
+                Ok(created) => {
+                    if let Some(id) = &created {
+                        let slide = masks
+                            .iter()
+                            .find(|mask| mask["id"] == id.as_str())
+                            .and_then(|mask| mask["slide"]["id"].as_str());
+                        if let Some(slide) = slide {
+                            self.editor.navigate =
+                                Some((DocumentKind::Mask, id.clone(), slide.to_owned()));
+                        }
+                    }
+                    if let Some(position) = removed_selection {
+                        let target = masks.get(position).or_else(|| masks.last());
+                        self.editor.navigate = Some((
+                            DocumentKind::Mask,
+                            target
+                                .and_then(|mask| mask["id"].as_str())
+                                .unwrap_or_default()
+                                .into(),
+                            target
+                                .and_then(|mask| mask["slide"]["id"].as_str())
+                                .unwrap_or_default()
+                                .into(),
+                        ));
+                    }
+                    self.editor.mask_preview = Some(masks);
+                    self.editor
+                        .mask_operations
+                        .push_back((operation.clone(), created));
+                    if !self.saving && self.pending_saves == 0 {
+                        self.save_document_operation(operation, cx);
+                    }
+                }
+                Err(error) => self.status = error,
+            }
+            cx.notify();
+            return;
+        }
         let kind = operation.mutation["operation"]["type"].as_str();
         if operation.method == "mutatePresentationLibrary"
             && operation.created.is_none()
@@ -1386,6 +1485,7 @@ impl SlideCanvas {
                         | "setSlideDocument"
                         | "setSlideEnabled"
                         | "setSlideGroup"
+                        | "setSlideName"
                         | "setSlideShortcut"
                         | "setTransition"
                 )
@@ -1403,10 +1503,13 @@ impl SlideCanvas {
         mut operation: DocumentOperation,
         cx: &mut Context<Self>,
     ) {
+        let previews_masks = operation.previews_masks();
         self.flush_rich(cx);
         if self.saving || self.pending_saves > 0 || self.editor.base.is_some() {
-            self.editor.pending_operation = Some(operation);
-            if !self.saving {
+            if !previews_masks {
+                self.editor.pending_operation = Some(operation);
+            }
+            if !self.saving && (!previews_masks || self.editor.base.is_some()) {
                 self.save((*self.slide).clone(), History::Edit, cx);
             }
             return;
@@ -1447,18 +1550,6 @@ impl SlideCanvas {
         let revisions = runtime.lanes.revisions().clone();
         let kind = self.kind;
         let current = (self.theme_id.clone(), self.slide_id.clone());
-        let mask_reorder =
-            operation.method == "mutateMasks" && operation.mutation["type"] == "reorder";
-        let removed_current_mask = operation.method == "mutateMasks"
-            && operation.mutation["type"] == "delete"
-            && operation.mutation["maskId"] == current.0;
-        let removed_index = if removed_current_mask {
-            self.document_choices(cx)
-                .iter()
-                .position(|(id, _, _)| id == &current.0)
-        } else {
-            None
-        };
         let previewing = self.editor.document_preview.is_some();
         let answer = runtime.lanes.workspace(&path, move |revision| {
             let mut mutation = operation.mutation;
@@ -1481,10 +1572,7 @@ impl SlideCanvas {
                 vec![json!(scope), mutation, json!(revision)],
             )?;
             revisions.remember(&scope, &result);
-            if matches!(
-                operation.method,
-                "mutateProps" | "mutateMasks" | "mutateStageContent"
-            ) {
+            if matches!(operation.method, "mutateProps" | "mutateStageContent") {
                 // These mutations return saved sections; the document loader needs a complete snapshot.
                 let canonical = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
                 result["workspace"] = canonical["workspace"].clone();
@@ -1527,8 +1615,16 @@ impl SlideCanvas {
                     return;
                 }
                 view.saving = false;
-                if mask_reorder {
-                    view.editor.rows.mask_order = None;
+                let expected_mask = if previews_masks {
+                    view.editor
+                        .mask_operations
+                        .pop_front()
+                        .and_then(|(_, created)| created)
+                } else {
+                    None
+                };
+                if previews_masks && view.editor.mask_operations.is_empty() {
+                    view.editor.mask_preview = None;
                 }
                 match result {
                     Ok((snapshot, created, selected_slide)) => {
@@ -1539,13 +1635,29 @@ impl SlideCanvas {
                         if kind != DocumentKind::Slide {
                             crate::cues::refresh_live(&runtime, cx);
                         }
-                        if removed_current_mask {
-                            let choices = view.document_choices(cx);
-                            let target = removed_index
-                                .and_then(|index| choices.get(index).or_else(|| choices.last()));
-                            let (owner, slide) = target
-                                .map_or(("", ""), |(id, slide, _)| (id.as_str(), slide.as_str()));
-                            view.open_kind(kind, owner, slide, cx);
+                        if previews_masks {
+                            // Queued edits may target the ID assigned by the creation preview.
+                            if created != expected_mask {
+                                view.clear_mask_preview(cx);
+                                view.finish_document_save(cx);
+                                view.status = "The mask collection changed while saving.".into();
+                                view.report_background_save_error(cx);
+                                cx.notify();
+                                return;
+                            }
+                            if !view.editor.mask_operations.is_empty() {
+                                view.finish_document_save(cx);
+                                return;
+                            }
+                        }
+                        if previews_masks
+                            && kind == DocumentKind::Mask
+                            && !current.0.is_empty()
+                            && !view
+                                .mask_documents(cx)
+                                .iter()
+                                .any(|mask| mask["id"] == current.0)
+                        {
                             view.finish_document_save(cx);
                             cx.notify();
                             return;
@@ -1567,7 +1679,7 @@ impl SlideCanvas {
                                     return;
                                 }
                             }
-                        } else if let Some(id) = created {
+                        } else if let Some(id) = created.filter(|_| !previews_masks) {
                             let Some((owner, slide, _)) = view
                                 .document_choices(cx)
                                 .into_iter()
@@ -1601,7 +1713,7 @@ impl SlideCanvas {
                                 Ok(document) => {
                                     view.set_slide(document.slide());
                                     view.document = Some(document);
-                                    if !previewing {
+                                    if !previewing && !previews_masks {
                                         view.editor.scope.clear();
                                     }
                                     view.status.clear();
@@ -1617,6 +1729,10 @@ impl SlideCanvas {
                         }
                     }
                     Err(error) => {
+                        if previews_masks {
+                            view.clear_mask_preview(cx);
+                            view.finish_document_save(cx);
+                        }
                         if view.editor.document_preview.is_some() {
                             view.editor.document_operations.clear();
                             view.editor.document_history = false;
@@ -1639,6 +1755,20 @@ impl SlideCanvas {
         .detach();
         cx.notify();
     }
+    fn clear_mask_preview(&mut self, cx: &App) {
+        self.editor.mask_preview = None;
+        self.editor.mask_operations.clear();
+        if self.editor.navigate.as_ref().is_some_and(|(kind, id, _)| {
+            *kind == DocumentKind::Mask
+                && !self
+                    .mask_documents(cx)
+                    .iter()
+                    .any(|mask| mask["id"] == id.as_str())
+        }) {
+            self.editor.navigate = None;
+        }
+    }
+
     pub(super) fn finish_document_save(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self.refresh_document_preview(cx) {
             self.editor.document_operations.clear();
@@ -1647,6 +1777,10 @@ impl SlideCanvas {
             return;
         }
         if let Some(operation) = self.editor.document_operations.pop_front() {
+            self.save_document_operation(operation, cx);
+            return;
+        }
+        if let Some((operation, _)) = self.editor.mask_operations.front().cloned() {
             self.save_document_operation(operation, cx);
             return;
         }
@@ -1761,6 +1895,14 @@ fn preview_item_operation(root: &mut Value, operation: &Value) -> Result<(), Str
         .as_object_mut()
         .ok_or("Slide must be an object.")?;
     match kind {
+        "setSlideName" => {
+            let name = operation["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .ok_or("Slide name is required.")?;
+            slide.insert("name".into(), json!(name));
+        }
         "setSlideEnabled" => {
             let enabled = operation["enabled"]
                 .as_bool()

@@ -190,7 +190,7 @@ impl CanvasDocument for ContentDocument {
                 DocumentKind::Theme=>unreachable!(),
             };
             let saved=host.invoke(method,vec![json!(scope),mutation,json!(revision)])?;revisions.remember(&scope,&saved);
-            if kind == DocumentKind::Slide { Ok(saved) } else { host.invoke("readWorkspaceSnapshot",vec![json!(scope)]) }
+            if matches!(kind, DocumentKind::Slide | DocumentKind::Mask) { Ok(saved) } else { host.invoke("readWorkspaceSnapshot",vec![json!(scope)]) }
         });
         cx.spawn(async move |cx| {
             let result = answer

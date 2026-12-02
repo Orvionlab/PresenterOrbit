@@ -337,14 +337,21 @@ fn propresenter_import_preserves_masks_and_opens_imported_masks(cx: &mut TestApp
         .debug_bounds("media-transparency-mask-canvas")
         .is_some());
     super::click(&mut visual, "button-theme-shape-tool");
-    super::click(&mut visual, "canvas-shape-rectangle");
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(350));
+    super::click(&mut visual, "canvas-shape-star");
+    assert!(visual
+        .debug_bounds("canvas-object-shape-preview-0")
+        .is_some());
     app.wait(cx, |app, _| {
-        app.snapshot()["masks"][1]["slide"]["layers"]
-            .as_array()
-            .is_some_and(|layers| layers.len() == 1)
+        app.snapshot()["masks"][1]["slide"]["layers"][0]["shape"] == "star"
     });
+    super::click(&mut visual, "button-theme-text-tool");
+    app.wait(cx, |app, _| {
+        app.snapshot()["masks"][1]["slide"]["layers"][1]["type"] == "Text"
+    });
+    assert!(visual.debug_bounds("canvas-object-1").is_some());
+    assert!(visual
+        .debug_bounds("canvas-object-shape-preview-1")
+        .is_none());
 }
 
 #[gpui::test]

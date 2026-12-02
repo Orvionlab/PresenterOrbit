@@ -19,6 +19,7 @@ mod prop_inspector;
 mod raster;
 mod rich_panel;
 mod saves;
+mod scrollbars;
 mod sidebar;
 mod surface;
 mod toolbar;

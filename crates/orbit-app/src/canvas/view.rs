@@ -3,6 +3,7 @@ use super::{
     document::CanvasDocument,
     geometry::{self, Bounds, CanvasView, Gesture, Point},
     raster::Worker,
+    scrollbars::CanvasScrollbars,
     surface::Surface,
     toolbar::CanvasTools,
 };
@@ -27,6 +28,7 @@ pub struct SlideCanvas {
     pub(super) document: Option<Rc<dyn CanvasDocument>>,
     pub(super) slide: Arc<Value>,
     pub(super) view: CanvasView,
+    scrollbars: CanvasScrollbars,
     pub(super) gesture: Gesture,
     pub(super) selected: Option<usize>,
     pub(super) frames: Vec<Entity<FrameView>>,
@@ -145,6 +147,7 @@ impl SlideCanvas {
             document: None,
             slide: Arc::new(Value::Null),
             view: CanvasView::new(Point::new(1920., 1080.)),
+            scrollbars: CanvasScrollbars::default(),
             gesture: Gesture::Idle,
             selected: None,
             frames,
@@ -221,6 +224,7 @@ impl SlideCanvas {
         if self.saving
             || self.editor.document_preview.is_some()
             || self.editor.pending_operation.is_some()
+            || !self.editor.mask_operations.is_empty()
         {
             self.editor.navigate = Some((kind, theme.to_string(), slide.to_string()));
             return;
@@ -465,6 +469,8 @@ impl SlideCanvas {
             self.editor.close_after_save = false;
             self.editor.navigate = None;
             self.editor.pending_operation = None;
+            self.editor.mask_operations.clear();
+            self.editor.mask_preview = None;
             self.editor.after_slide_action = None;
             self.request += 1;
             self.save_id += 1;
@@ -1074,7 +1080,7 @@ impl SlideCanvas {
                     .into_iter()
                     .find(|action| mappings.shortcut(action) == Some(shortcut.as_str()))
                 {
-                    self.mask_action(&self.theme_id.clone(), action, window, cx);
+                    self.mask_action(&self.theme_id.clone(), action, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1162,7 +1168,7 @@ impl SlideCanvas {
         if self.mask_list_focused(window)
             && matches!(action, "copy" | "paste" | "duplicate" | "delete")
         {
-            self.mask_action(&self.theme_id.clone(), action, window, cx);
+            self.mask_action(&self.theme_id.clone(), action, cx);
             return;
         }
         if !self.can_edit(action) {
@@ -1236,7 +1242,7 @@ impl SlideCanvas {
         let mut slide = (*self.slide).clone();
         layer["id"] = serde_json::json!(super::editing::id("layer"));
         if self.append_layer(&mut slide, layer).is_some() {
-            self.draft(slide, cx);
+            self.save_object_edit(slide, cx);
         }
     }
     pub(super) fn shown_bounds(&self, index: usize) -> Bounds {
@@ -1342,6 +1348,7 @@ impl Focusable for SlideCanvas {
 }
 impl Render for SlideCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scrollbars.apply_pan(&mut self.view);
         if self.editor.object_text.as_ref().is_some_and(|editor| {
             !self
                 .selected
@@ -1462,38 +1469,53 @@ impl Render for SlideCanvas {
                     .justify_center()
                     .child(tools),
             )
-            .when(self.document.is_none(), |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .bg(theme.colors.canvas_bg)
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(theme.metrics.space_sm)
-                        .p(theme.metrics.panel_padding)
-                        .child(EmptyState::new(t.t("gpui.editor.empty")))
-                        .when(self.kind != DocumentKind::Slide, |empty| {
-                            empty.child(
-                                ActionButton::new("canvas-create-document", t.t("common.new"))
-                                    .variant(ButtonVariant::Primary)
-                                    .disabled(
-                                        self.saving
-                                            || self
-                                                .runtime
-                                                .content
-                                                .read(cx)
-                                                .workspace_path
-                                                .is_empty(),
-                                    )
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.new_document(window, cx)
-                                    })),
-                            )
-                        }),
-                )
-            });
+            .when(
+                self.document.is_some() && !self.selected_mask_removed(),
+                |surface| {
+                    surface.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .debug_selector(|| "canvas-scrollbar-overlay".into())
+                            .child(self.scrollbars.render(self.view, cx)),
+                    )
+                },
+            )
+            .when(
+                self.document.is_none() || self.selected_mask_removed(),
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .bg(theme.colors.canvas_bg)
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(theme.metrics.space_sm)
+                            .p(theme.metrics.panel_padding)
+                            .child(EmptyState::new(t.t("gpui.editor.empty")))
+                            .when(self.kind != DocumentKind::Slide, |empty| {
+                                empty.child(
+                                    ActionButton::new("canvas-create-document", t.t("common.new"))
+                                        .variant(ButtonVariant::Primary)
+                                        .disabled(
+                                            (self.saving && !self.accepts_mask_list_changes())
+                                                || self
+                                                    .runtime
+                                                    .content
+                                                    .read(cx)
+                                                    .workspace_path
+                                                    .is_empty(),
+                                        )
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.new_document(window, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                },
+            );
         div()
             .relative()
             .size_full()

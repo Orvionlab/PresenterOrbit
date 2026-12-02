@@ -194,6 +194,28 @@ fn theme_slide_structure_saves_leave_the_canvas_editable(cx: &mut TestAppContext
                 .iter()
                 .any(|layer| layer["name"] == "Pen Stroke")
     });
+    super::support::context(&mut visual, second_tile);
+    click(&mut visual, "menu-item-Rename");
+    assert!(visual.debug_bounds("canvas-slide-rename").is_some());
+    visual.simulate_input("Uncommitted name");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("canvas-slide-rename").is_none());
+    super::support::context(&mut visual, second_tile);
+    click(&mut visual, "menu-item-Rename");
+    visual.simulate_input("Renamed layout");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["id"] == theme
+                    && entry["slides"][0]["id"] == second
+                    && entry["slides"][0]["name"] == "Renamed layout"
+            })
+    });
 }
 
 #[gpui::test]

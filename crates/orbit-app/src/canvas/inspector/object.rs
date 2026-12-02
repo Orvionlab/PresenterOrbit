@@ -439,25 +439,26 @@ impl SlideCanvas {
             return div().into_any_element();
         };
         let t = *cx.global::<Translator>();
+        let disabled = self.document_controls_disabled()
+            || self
+                .selected
+                .is_some_and(|index| self.slide["layers"][index]["locked"] == true);
         let options = options
             .iter()
-            .map(|(value, label)| {
-                SegmentedOption::icon(
-                    value.clone(),
-                    match value.as_str() {
-                        "center" => "align-center",
-                        "right" => "align-right",
-                        "justify" => "align-justified",
-                        "top" => "layout-align-top",
-                        "middle" => "layout-align-middle",
-                        "bottom" => "layout-align-bottom",
-                        _ => "align-left",
-                    },
-                    label
-                        .strip_prefix("i18n:")
-                        .map(|key| t.t(key))
-                        .unwrap_or_else(|| label.clone()),
-                )
+            .filter_map(|(value, _)| {
+                let (icon, label) = match value.as_str() {
+                    "left" => ("align-left", "theme.text.alignLeft"),
+                    "center" => ("align-center", "theme.text.alignCenter"),
+                    "right" => ("align-right", "theme.text.alignRight"),
+                    "justify" => ("align-justified", "theme.text.justify"),
+                    "top" => ("text-align-top", "theme.gpui.align.top"),
+                    "middle" => ("text-align-middle", "theme.gpui.align.middle"),
+                    "bottom" => ("text-align-bottom", "theme.gpui.align.bottom"),
+                    _ => return None,
+                };
+                let mut option = SegmentedOption::icon(value.clone(), icon, t.t(label));
+                option.disabled = disabled;
+                Some(option)
             })
             .collect();
         let value = field.value.as_str().unwrap_or("").to_string();
@@ -468,6 +469,7 @@ impl SlideCanvas {
             options,
             value,
         )
+        .filled()
         .on_change(move |value, _, cx| {
             let _ = weak.update(cx, |view, cx| {
                 view.patch_inspector(&field, json!(value), cx)
@@ -592,6 +594,7 @@ impl SlideCanvas {
                     icon,
                     t.t(&format!("theme.gpui.align.{axis}")),
                 )
+                .variant(ButtonVariant::Secondary)
                 .disabled(
                     self.saving
                         || self
@@ -616,7 +619,7 @@ impl SlideCanvas {
                     slide["layers"][index] =
                         geometry::patch_bounds(&slide["layers"][index], view.view.slide, bounds);
                     view.editor.scope.clear();
-                    view.draft(slide, cx);
+                    view.save_object_edit(slide, cx);
                 })),
             );
         }
@@ -645,6 +648,7 @@ impl SlideCanvas {
                     icon,
                     t.t(label),
                 )
+                .variant(ButtonVariant::Secondary)
                 .selected(selected)
                 .disabled(disabled)
                 .on_click(cx.listener(move |view, _, _, cx| {

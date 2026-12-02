@@ -389,11 +389,16 @@ impl CanvasView {
         self.fit = false;
         self.clamp_pan();
     }
+    pub fn pan_limits(self) -> Point {
+        Point::new(
+            ((self.slide.x * self.zoom - self.viewport.x) / 2.).max(0.) + 1500.,
+            ((self.slide.y * self.zoom - self.viewport.y) / 2.).max(0.) + 1500.,
+        )
+    }
     pub fn clamp_pan(&mut self) {
-        let x = ((self.slide.x * self.zoom - self.viewport.x) / 2.).max(0.) + 1500.;
-        let y = ((self.slide.y * self.zoom - self.viewport.y) / 2.).max(0.) + 1500.;
-        self.pan.x = self.pan.x.clamp(-x, x);
-        self.pan.y = self.pan.y.clamp(-y, y);
+        let limits = self.pan_limits();
+        self.pan.x = self.pan.x.clamp(-limits.x, limits.x);
+        self.pan.y = self.pan.y.clamp(-limits.y, limits.y);
     }
     pub fn raster(self) -> (u32, u32) {
         let factor = (self.zoom * self.scale_factor).min(2.);
