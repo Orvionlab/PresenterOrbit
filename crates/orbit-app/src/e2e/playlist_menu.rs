@@ -58,23 +58,30 @@ fn theme_previews_assign_to_collections_and_undo_a_whole_presentation(cx: &mut T
     assert_eq!(slides(&app), before);
 
     let runtime = app.runtime(cx);
-    let (thumbnail, assignment) = cx.update(|cx| {
+    let (thumbnail, layout, assignment) = cx.update(|cx| {
         let content = runtime.content.read(cx);
         let recent =
             crate::theme_picker::known_recents(&content.recent_themes, &content.themes).len();
         content
             .themes
             .iter()
-            .flat_map(|theme| {
+            .filter(|theme| !theme.slides.is_empty())
+            .enumerate()
+            .find_map(|(index, theme)| {
                 theme
                     .slides
                     .iter()
-                    .map(move |(slide, _)| format!("{}::{slide}", theme.id))
-            })
-            .enumerate()
-            .find_map(|(index, assignment)| {
-                (before[0]["presentationThemeId"] != assignment)
-                    .then(|| (format!("theme-picker-all-{}", recent + index), assignment))
+                    .enumerate()
+                    .find_map(|(slide_index, (slide, _))| {
+                        let assignment = format!("{}::{slide}", theme.id);
+                        (before[0]["presentationThemeId"] != assignment).then(|| {
+                            (
+                                format!("theme-picker-all-{}", recent + index),
+                                format!("theme-picker-slide-{slide_index}"),
+                                assignment,
+                            )
+                        })
+                    })
             })
             .unwrap()
     });
@@ -99,6 +106,7 @@ fn theme_previews_assign_to_collections_and_undo_a_whole_presentation(cx: &mut T
     click(&mut visual, &format!("playlist-{playlist}"));
     open(&mut visual, "document-0");
     click(&mut visual, &thumbnail);
+    click(&mut visual, &layout);
     app.wait(cx, |app, _| {
         slides(app)
             .as_array()
@@ -134,12 +142,14 @@ fn theme_previews_assign_to_collections_and_undo_a_whole_presentation(cx: &mut T
 
     open(&mut visual, &format!("library-{library}"));
     click(&mut visual, "theme-picker-recent-0");
+    click(&mut visual, &layout);
     app.wait(cx, |app, _| {
         app.snapshot()["libraries"][0]["presentationThemeId"] == assignment
     });
 
     open(&mut visual, &format!("playlist-{playlist}"));
     click(&mut visual, "theme-picker-recent-0");
+    click(&mut visual, &layout);
     app.wait(cx, |app, _| {
         app.snapshot()["playlist"]
             .as_array()

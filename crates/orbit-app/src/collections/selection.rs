@@ -209,7 +209,66 @@ pub fn is_playlist_selected(content: &Content, ui: &Ui, id: &str) -> bool {
     ui.selected_playlist_id == id
 }
 
-fn next_tree_selection(
+#[derive(Default)]
+pub(crate) struct RowSelection {
+    ids: Vec<String>,
+    anchor: Option<String>,
+}
+
+impl RowSelection {
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|selected| selected == id)
+    }
+
+    pub fn select(&mut self, order: &[String], id: &str, keys: gpui::Modifiers) {
+        let Some(index) = order.iter().position(|row| row == id) else {
+            return;
+        };
+        let modifiers = Modifiers::from(keys);
+        self.ids.retain(|selected| order.contains(selected));
+        let ids: Vec<_> = order.iter().map(String::as_str).collect();
+        let anchor = self
+            .anchor
+            .as_ref()
+            .and_then(|id| order.iter().position(|row| row == id));
+        self.ids = next_id_selection(
+            &ids,
+            std::mem::take(&mut self.ids),
+            anchor,
+            id,
+            index,
+            modifiers,
+        );
+        if !modifiers.range || anchor.is_none() {
+            self.anchor = Some(id.to_owned());
+        }
+    }
+
+    pub fn context(&mut self, id: &str) {
+        if !self.contains(id) {
+            self.ids = vec![id.to_owned()];
+            self.anchor = Some(id.to_owned());
+        }
+    }
+
+    pub fn targets(&self, id: &str, order: &[String]) -> Vec<String> {
+        if self.contains(id) {
+            order
+                .iter()
+                .filter(|row| self.contains(row))
+                .cloned()
+                .collect()
+        } else {
+            vec![id.to_owned()]
+        }
+    }
+}
+
+pub(crate) fn next_id_selection(
     ids: &[&str],
     current: Vec<String>,
     anchor: Option<usize>,
@@ -265,7 +324,7 @@ pub fn select_library(
         .iter()
         .map(|library| library.id.as_str())
         .collect();
-    let selected = next_tree_selection(
+    let selected = next_id_selection(
         &ids,
         selected_library_ids(content, ui),
         ui.library_anchor,
@@ -312,7 +371,7 @@ pub fn select_playlist(
         .iter()
         .map(|playlist| playlist.id.as_str())
         .collect();
-    let selected = next_tree_selection(
+    let selected = next_id_selection(
         &ids,
         selected_playlist_ids(content, ui),
         ui.playlist_anchor,

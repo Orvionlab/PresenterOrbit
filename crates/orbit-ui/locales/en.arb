@@ -3346,6 +3346,30 @@
   "@cue.menu.playlistAction": {
     "description": "Slide action menu category for playlist actions."
   },
+  "automation.palette.title": "Action palette",
+  "@automation.palette.title": {
+    "description": "Title of the panel for choosing and dragging automation actions."
+  },
+  "automation.palette.clear": "Clear actions",
+  "@automation.palette.clear": {
+    "description": "Heading for actions that clear layers."
+  },
+  "automation.palette.media": "Media actions",
+  "@automation.palette.media": {
+    "description": "Heading for media, audio and input actions."
+  },
+  "automation.palette.interactive": "Interactive actions",
+  "@automation.palette.interactive": {
+    "description": "Heading for interactive presentation actions."
+  },
+  "automation.palette.advanced": "Advanced actions",
+  "@automation.palette.advanced": {
+    "description": "Heading for advanced automation actions."
+  },
+  "automation.palette.clearVideoInput": "Clear video input",
+  "@automation.palette.clearVideoInput": {
+    "description": "Action to clear the live video input."
+  },
   "cue.menu.actionPalette": "Action Palette…",
   "@cue.menu.actionPalette": {
     "description": "Slide menu command to open the action editor."
@@ -4487,6 +4511,8 @@
   "@stage.message": {
     "description": "Label for the message shown on Stage outputs."
   },
+  "stage.addScreen": "Add Stage Screen",
+  "@stage.addScreen": {"description": "Open the menu to add a stage screen."},
   "stage.show": "Show",
   "@stage.show": {
     "description": "Makes the Stage message visible."
@@ -4499,7 +4525,7 @@
   "@stage.clear": {
     "description": "Removes the Stage message text."
   },
-  "stage.configureScreen": "Configure screen",
+  "stage.configureScreen": "Edit screen",
   "@stage.configureScreen": {
     "description": "Opens a Stage screen's assigned layout in the Stage editor."
   },
@@ -5179,7 +5205,7 @@
   "automation.messages.afterTime": "After time",
   "automation.messages.seconds": "Seconds",
   "automation.messages.save": "Save",
-  "automation.messages.required": "A name and message text are required.",
+  "automation.messages.required": "A message title is required.",
   "automation.messages.durationInvalid": "Enter a finite duration greater than zero.",
   "automation.messages.tokensInvalid": "Token names and IDs must be unique; names cannot contain braces.",
   "automation.messages.timerInvalid": "Choose an existing timer for each timer token.",
@@ -5189,7 +5215,24 @@
   "automation.messages.workspaceRequired": "Open a workspace before saving messages.",
   "automation.messages.responseInvalid": "The workspace response did not contain messages.",
   "automation.messages.theme": "Theme",
-  "automation.messages.defaultTheme": "Default message style",
+  "automation.messages.clockDate": "Date",
+  "@automation.messages.clockDate": {"description": "Message system clock format control."},
+  "automation.messages.clockTime": "Time",
+  "@automation.messages.clockTime": {"description": "Message system clock format control."},
+  "automation.messages.clockDateDmy": "DD/MM/YYYY",
+  "@automation.messages.clockDateDmy": {"description": "Message system clock format control."},
+  "automation.messages.clockDateMdy": "MM/DD/YYYY",
+  "@automation.messages.clockDateMdy": {"description": "Message system clock format control."},
+  "automation.messages.clockDateIso": "YYYY-MM-DD",
+  "@automation.messages.clockDateIso": {"description": "Message system clock format control."},
+  "automation.messages.clockMinutes": "Hours and minutes",
+  "@automation.messages.clockMinutes": {"description": "Message system clock format control."},
+  "automation.messages.clockSeconds": "Hours, minutes and seconds",
+  "@automation.messages.clockSeconds": {"description": "Message system clock format control."},
+  "automation.messages.tokenPlaceholder": "Add Token…",
+  "automation.messages.themeRequired": "Choose a theme for this message.",
+  "@automation.messages.tokenPlaceholder": {"description": "Hint for typing and submitting a custom message token name."},
+  "@automation.messages.themeRequired": {"description": "Shown when a message has no selected theme."},
   "automation.messages.themeInvalid": "The selected message theme is unavailable.",
   "automation.messages.afterTimers": "After all message timers finish",
   "automation.messages.afterTimersRequired": "Choose at least one timer token to clear after timers.",
@@ -7155,9 +7198,6 @@
   },
   "@automation.messages.theme": {
     "description": "Theme selector label in the audience message editor."
-  },
-  "@automation.messages.defaultTheme": {
-    "description": "Choice for the default audience message appearance without a theme assignment."
   },
   "@automation.messages.themeInvalid": {
     "description": "Validation error when an audience message refers to an unavailable theme."
@@ -9147,6 +9187,50 @@
   "@automation.macros.removeAction": {
     "description": "Macro collections and macro action menu."
   },
+  "automation.macros.changeIcon": "Change icon",
+  "@automation.macros.changeIcon": {
+    "description": "Open the macro icon editor."
+  },
+  "automation.macros.slideDestination": "Slide destination",
+  "@automation.macros.slideDestination": {
+    "description": "Menu for choosing which screens show slides."
+  },
+  "automation.macros.stageAndAudience": "Stage + audience",
+  "@automation.macros.stageAndAudience": {
+    "description": "Show slides on both stage and audience screens."
+  },
+  "automation.macros.stale": "This macro changed. Reopen it to edit the latest version.",
+  "@automation.macros.stale": {
+    "description": "Error when the saved macro differs from the original draft."
+  },
+  "automation.macros.clearAudio": "Audio",
+  "@automation.macros.clearAudio": {
+    "description": "Menu choice that clears the audio layer."
+  },
+  "automation.macros.clearSlide": "Slide",
+  "@automation.macros.clearSlide": {
+    "description": "Menu choice that clears the slide layer."
+  },
+  "automation.macros.action": "Macro action",
+  "@automation.macros.action": {
+    "description": "Title of the editor for one macro action."
+  },
+  "automation.macros.openDevices": "Open devices…",
+  "@automation.macros.openDevices": {
+    "description": "Open the communication devices settings from the macro menu."
+  },
+  "automation.macros.midi": "MIDI",
+  "@automation.macros.midi": {
+    "description": "Macro submenu for MIDI actions."
+  },
+  "automation.macros.mediaPlaylist": "Media playlist",
+  "@automation.macros.mediaPlaylist": {
+    "description": "Macro action category for a workspace media playlist."
+  },
+  "automation.macros.audioPlaylist": "Audio playlist",
+  "@automation.macros.audioPlaylist": {
+    "description": "Macro action category for a workspace audio playlist."
+  },
   "automation.macros.addActionMenu": "Add Action",
   "@automation.macros.addActionMenu": {
     "description": "Macro collections and macro action menu."
@@ -10336,6 +10420,8 @@
   "@media.library.deleteConfirm": {
     "description": "Question in the delete dialog of a media playlist or folder (Presenter Orbit GPUI)."
   },
+  "media.library.deleteManyConfirm": "Delete {count} playlists or folders and remove their media from the bin?",
+  "@media.library.deleteManyConfirm": { "description": "Confirms removal of several selected media playlists or folders." },
   "media.library.deletePlaying": "Media from this playlist is playing now and will stop.",
   "@media.library.deletePlaying": {
     "description": "Added to the delete dialog of a media playlist or folder while its media is live or playing."
@@ -11195,6 +11281,24 @@
   "@theme.text.marginBottom": {
     "description": "Text object margin control label."
   },
+  "themePicker.all": "All themes",
+  "@themePicker.all": {"description": "Root of the theme picker showing every theme folder."},
+  "automation.messages.dismiss": "Dismiss",
+  "@automation.messages.dismiss": {"description": "Label for how a live message is dismissed."},
+  "automation.messages.dismissAfterSeconds": "After {seconds} seconds",
+  "@automation.messages.dismissAfterSeconds": {"description": "Selected message dismiss duration.", "placeholders": {"seconds": {}}},
+  "automation.messages.dismissSeconds": "{seconds} seconds",
+  "@automation.messages.dismissSeconds": {"description": "A timed message dismissal duration.", "placeholders": {"seconds": {}}},
+  "automation.messages.quickTokens": "Quick tokens",
+  "@automation.messages.quickTokens": {"description": "Opens a menu for inserting frequently used message tokens."},
+  "automation.messages.quickName": "Name",
+  "@automation.messages.quickName": {"description": "Message token preset for a person's name."},
+  "automation.messages.quickMessage": "Message",
+  "@automation.messages.quickMessage": {"description": "Message token preset for message text."},
+  "automation.messages.quickRoom": "Room",
+  "@automation.messages.quickRoom": {"description": "Message token preset for a room."},
+  "automation.messages.quickClock": "System clock",
+  "@automation.messages.quickClock": {"description": "Message token preset showing the system clock."},
   "themePicker.recents": "Recents",
   "@themePicker.recents": {
     "description": "Theme picker popover label."

@@ -185,7 +185,7 @@ pub fn select_audio(live: &mut Value, id: &str, library: &str) {
     live["selectedAudio"] =
         json!({"id":id,"selectionId":live["audioSelectionId"],"playlistId":library});
     live["transportPlaybackPaused"]["music"] = json!(false);
-    if let Some(screens) = live["screenConfig"].as_object_mut() {
+    if let Some(screens) = live.get_mut("screenConfig").and_then(Value::as_object_mut) {
         for screen in screens.values_mut() {
             if let Some(screen) = screen.as_object_mut() {
                 let layers = screen.entry("lookLayers").or_insert_with(|| json!({}));
@@ -321,6 +321,7 @@ pub fn reorder_media(
 #[derive(Default)]
 pub struct Playlist {
     active: Option<(String, String)>,
+    action_selection: Option<u64>,
     pending: Option<Value>,
     played: HashSet<String>,
 }
@@ -427,8 +428,22 @@ impl Playlist {
         live: &mut Value,
         countdown: &Value,
     ) {
+        let selected = &live["selectedAudio"];
+        let selection = selected["selectionId"].as_u64();
+        let current = selected["selectionId"] == live["audioSelectionId"]
+            && selected["id"] == live["audioId"];
+        if current && selected["playlistAction"] == true && selection != self.action_selection {
+            if let (Some(playlist), Some(track)) =
+                (selected["playlistId"].as_str(), selected["id"].as_str())
+            {
+                self.action_selection = selection;
+                self.follow(workspace, playlist, track);
+            }
+        }
         if self.active.as_ref().is_some_and(|(path, id)| {
             path != workspace
+                || !current
+                || selected["playlistId"] != *id
                 || live["audioId"].is_null()
                 || !libraries.iter().any(|library| {
                     library["id"] == *id

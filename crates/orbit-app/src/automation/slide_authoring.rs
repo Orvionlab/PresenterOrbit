@@ -216,7 +216,12 @@ pub fn actions_error(actions: &[Value], facts: &Facts) -> Option<String> {
 }
 
 /// The item with the slide's actions and completion replaced; every other field of every slide is kept.
-pub fn with_changes(item: &Value, slide_id: &str, actions: &[Value], completion: &Value) -> Value {
+fn with_changes(
+    item: &Value,
+    slide_id: &str,
+    actions: &[Value],
+    completion: Option<&Value>,
+) -> Value {
     let mut next = item.clone();
     for slide in next["slides"].as_array_mut().into_iter().flatten() {
         if slide["id"] != slide_id {
@@ -227,7 +232,9 @@ pub fn with_changes(item: &Value, slide_id: &str, actions: &[Value], completion:
         } else {
             slide["actions"] = json!(actions);
         }
-        set_completion(slide, completion);
+        if let Some(completion) = completion {
+            set_completion(slide, completion);
+        }
     }
     next
 }
@@ -243,6 +250,11 @@ fn set_completion(slide: &mut Value, completion: &Value) {
     }
 }
 
+pub enum Start {
+    Menu(Option<&'static str>),
+    Palette(super::action_palette::Choice),
+}
+
 pub struct SlideAuthoring {
     runtime: Runtime,
     item_id: String,
@@ -253,6 +265,7 @@ pub struct SlideAuthoring {
     selected_completions: Vec<(String, Value)>,
     status: String,
     completion_only: bool,
+    palette_choice: Option<super::action_palette::Choice>,
     busy: bool,
     on_close: std::rc::Rc<dyn Fn(&mut gpui::App)>,
 }
@@ -266,7 +279,7 @@ impl SlideAuthoring {
         runtime: Runtime,
         item_id: String,
         slide_id: String,
-        section: Option<&str>,
+        start: Start,
         selected: Vec<String>,
         on_close: impl Fn(&mut gpui::App) + 'static,
         cx: &mut Context<Self>,
@@ -290,12 +303,22 @@ impl SlideAuthoring {
             "seconds": slide["completionTimeSeconds"].as_f64().map(|s| s.to_string()).unwrap_or_default(),
             "target": target_value(&slide),
         }));
-        if let Some(kind) = section.filter(|kind| super::validate::ACTION_TYPES.contains(kind)) {
-            let mut action = action_list::new_action(uuid::Uuid::new_v4().to_string());
-            action["type"] = json!(kind);
-            if let Some(action) = action.as_object_mut().filter(|_| kind != "clear") {
-                action.remove("targetLayer");
-            }
+        let (section, palette_choice) = match start {
+            Start::Menu(section) => (section, None),
+            Start::Palette(choice) => (None, Some(choice)),
+        };
+        let addition = palette_choice
+            .map(super::action_palette::Choice::draft)
+            .or_else(|| {
+                let kind = section.filter(|kind| super::validate::ACTION_TYPES.contains(kind))?;
+                let mut action = action_list::new_action(uuid::Uuid::new_v4().to_string());
+                action["type"] = json!(kind);
+                if let Some(action) = action.as_object_mut().filter(|_| kind != "clear") {
+                    action.remove("targetLayer");
+                }
+                Some(action)
+            });
+        if let Some(action) = addition {
             let mut actions = form.draft["actions"]
                 .as_array()
                 .cloned()
@@ -305,6 +328,7 @@ impl SlideAuthoring {
         }
         Self {
             completion_only: section == Some("completion"),
+            palette_choice,
             selected_completions: selected
                 .into_iter()
                 .map(|id| {
@@ -400,18 +424,23 @@ impl SlideAuthoring {
                 .to_string();
             let requested = request(&mode, &seconds, &target);
             // An imported mode the editor has no fields for is kept unless the operator changes it.
-            let completion = if MODES.contains(&mode.as_str()) || mode != completion_mode(&slide) {
+            let completion = if self.palette_choice.is_some() {
+                None
+            } else if MODES.contains(&mode.as_str()) || mode != completion_mode(&slide) {
                 if let Some(error) = completion_error(&item, &requested) {
                     return Err(error.to_string());
                 }
-                completion_to_save(&requested)
+                Some(completion_to_save(&requested))
             } else {
-                read_completion(&slide)
+                Some(read_completion(&slide))
             };
             if self.completion_only {
                 if !MODES.contains(&mode.as_str()) && mode == completion_mode(&slide) {
                     return Ok(None);
                 }
+                let Some(completion) = completion else {
+                    return Ok(None);
+                };
                 let mut next = item["slides"].clone();
                 for slide in next.as_array_mut().into_iter().flatten() {
                     if self
@@ -428,13 +457,13 @@ impl SlideAuthoring {
                 return Ok(Some(json!({"type":"mutateItem","itemId":self.item_id,
                     "operation":{"type":"setSlideDocument","slides":next,"expectedSlides":item["slides"]}})));
             }
-            let next = with_changes(&item, &self.slide_id, &actions, &completion);
+            let next = with_changes(&item, &self.slide_id, &actions, completion.as_ref());
             if next == item {
                 return Ok(None);
             }
             Ok(Some(json!({"type": "mutateItem", "itemId": self.item_id,
                 "operation": {"type": "setSlideDocument", "title": item["title"].as_str().unwrap_or(""),
-                    "slides": next["slides"]}})))
+                    "slides": next["slides"], "expectedSlides": item["slides"]}})))
         })();
         match result {
             Ok(None) => (self.on_close.clone())(cx),
@@ -497,7 +526,17 @@ impl Render for SlideAuthoring {
             .gap(gap)
             .max_h(gpui::px(560.))
             .overflow_y_scroll();
-        if !self.completion_only {
+        if let Some(choice) = self.palette_choice {
+            if let Some((index, action)) = self.form.draft["actions"]
+                .as_array()
+                .and_then(|actions| actions.iter().enumerate().next_back())
+            {
+                let specs = choice.specs(&format!("actions.{index}"), action, &workspace, "", t);
+                for spec in &specs {
+                    body = body.child(self.form.field("slide-actions", spec, form_of, window, cx));
+                }
+            }
+        } else if !self.completion_only {
             body = body
                 .child(div().child(t.t("automation.slideActions.execution")))
                 .child(action_list::render(
@@ -511,57 +550,59 @@ impl Render for SlideAuthoring {
                     cx,
                 ));
         }
-        body = body
-            .child(div().child(t.t("completion.title")))
-            .child(div().child(t.t("completion.timing")))
-            .child(self.form.field(
-                "completion",
-                &Spec::new("mode", t.t("completion.mode"), Kind::Choice(modes)),
-                form_of,
-                window,
-                cx,
-            ));
-        if mode == "AFTER_TIME" || mode == "ON_MEDIA_END" {
-            if mode == "AFTER_TIME" {
-                body = body.child(self.form.field(
+        if self.palette_choice.is_none() {
+            body = body
+                .child(div().child(t.t("completion.title")))
+                .child(div().child(t.t("completion.timing")))
+                .child(self.form.field(
                     "completion",
-                    &Spec::new("seconds", t.t("completion.seconds"), Kind::Text),
+                    &Spec::new("mode", t.t("completion.mode"), Kind::Choice(modes)),
                     form_of,
                     window,
                     cx,
                 ));
-            } else {
-                body = body.child(div().child(t.t("completion.mediaEndHelp")));
+            if mode == "AFTER_TIME" || mode == "ON_MEDIA_END" {
+                if mode == "AFTER_TIME" {
+                    body = body.child(self.form.field(
+                        "completion",
+                        &Spec::new("seconds", t.t("completion.seconds"), Kind::Text),
+                        form_of,
+                        window,
+                        cx,
+                    ));
+                } else {
+                    body = body.child(div().child(t.t("completion.mediaEndHelp")));
+                }
+                let mut choices = vec![
+                    (String::new(), t.t("completion.next")),
+                    ("type:FIRST".to_string(), t.t("completion.first")),
+                    ("type:RANDOM".to_string(), t.t("completion.random")),
+                ];
+                choices.extend(targets(&item));
+                choices.extend(occurrences(&item).into_iter().map(|(id, text)| {
+                    (
+                        format!("instance:{id}"),
+                        format!("{} {text}", t.t("completion.instance")),
+                    )
+                }));
+                let chosen = get(&self.form.draft, "target")
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if !chosen.is_empty() && !choices.iter().any(|(value, _)| *value == chosen) {
+                    choices.push((chosen.clone(), chosen));
+                }
+                body = body
+                    .child(self.form.field(
+                        "completion",
+                        &Spec::new("target", t.t("completion.target"), Kind::Choice(choices)),
+                        form_of,
+                        window,
+                        cx,
+                    ))
+                    .child(div().child(t.t("completion.targetsHelp")))
+                    .child(div().child(t.t("completion.instanceHelp")));
             }
-            let mut choices = vec![
-                (String::new(), t.t("completion.next")),
-                ("type:FIRST".to_string(), t.t("completion.first")),
-                ("type:RANDOM".to_string(), t.t("completion.random")),
-            ];
-            choices.extend(targets(&item));
-            choices.extend(occurrences(&item).into_iter().map(|(id, text)| {
-                (
-                    format!("instance:{id}"),
-                    format!("{} {text}", t.t("completion.instance")),
-                )
-            }));
-            let chosen = get(&self.form.draft, "target")
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            if !chosen.is_empty() && !choices.iter().any(|(value, _)| *value == chosen) {
-                choices.push((chosen.clone(), chosen));
-            }
-            body = body
-                .child(self.form.field(
-                    "completion",
-                    &Spec::new("target", t.t("completion.target"), Kind::Choice(choices)),
-                    form_of,
-                    window,
-                    cx,
-                ))
-                .child(div().child(t.t("completion.targetsHelp")))
-                .child(div().child(t.t("completion.instanceHelp")));
         }
         if !self.status.is_empty() {
             body = body.child(

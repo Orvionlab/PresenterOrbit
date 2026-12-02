@@ -84,7 +84,19 @@ impl MediaBin {
         }
         let mut media = self.media.clone();
         match action {
-            "cut" | "delete" => media.retain(|item| item["id"] != self.selected),
+            "cut" | "delete" => {
+                let targets = if self.audio && action == "delete" {
+                    self.audio_item_selection
+                        .targets(&self.selected, &self.audio_item_order())
+                } else {
+                    vec![self.selected.clone()]
+                };
+                media.retain(|item| {
+                    !item["id"]
+                        .as_str()
+                        .is_some_and(|id| targets.iter().any(|target| target == id))
+                });
+            }
             "paste" | "duplicate" => {
                 let source = if action == "paste" {
                     self.clipboard.clone()
@@ -137,8 +149,10 @@ impl MediaBin {
                         .chain(this.rows.iter())
                         .find(|item| item["id"] == this.selected)
                     {
-                        this.rename =
-                            Some(input_state(text(item, "title").to_string(), window, cx));
+                        this.rename = Some((
+                            this.selected.clone(),
+                            input_state(text(item, "title").to_string(), window, cx),
+                        ));
                     }
                     this.menu_position = None;
                     cx.notify();

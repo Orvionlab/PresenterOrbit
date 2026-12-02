@@ -390,7 +390,35 @@ impl RenderOnce for Textarea {
             .py(metrics.space_xs)
             .when_some(self.text_size, |frame, size| frame.text_size(size))
             .when(!self.grow, |frame| frame.h(metrics.row_height * self.rows))
-            .child(gpui_base::input::Textarea::new(&self.state))
+            .child(
+                gpui_base::input::Textarea::new(&self.state).token(|token, _, cx| {
+                    let theme = cx.theme();
+                    let label = token.token().label().clone();
+                    gpui::div()
+                        .debug_selector({
+                            let label = label.clone();
+                            move || format!("inline-token-{label}")
+                        })
+                        .h(token.line_height())
+                        .max_w(token.available_width())
+                        .flex()
+                        .items_center()
+                        .px(theme.metrics.space_xs)
+                        .rounded(theme.metrics.radius_xs)
+                        .bg(if token.is_selected() {
+                            theme.colors.accent
+                        } else {
+                            theme.colors.accent_soft
+                        })
+                        .text_color(if token.is_selected() {
+                            theme.colors.accent_text
+                        } else {
+                            theme.colors.text_strong
+                        })
+                        .truncate()
+                        .child(label)
+                }),
+            )
     }
 }
 

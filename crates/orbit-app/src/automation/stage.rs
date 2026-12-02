@@ -8,11 +8,13 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, relative, Context, Entity, Role, SharedString, Subscription, Window,
+    div, prelude::*, px, relative, Context, Entity, Pixels, Point, Role, SharedString,
+    Subscription, Window,
 };
+use orbit_host::output_layout::DeviceTarget;
 use orbit_ui::controls::{
-    textarea_state, ActionButton, ButtonVariant, EmptyState, Field, IconButton, InputEvent,
-    PanelHeader, Popover, Textarea, TextareaState,
+    textarea_state, ActionButton, ButtonVariant, ContextMenu, EmptyState, Field, IconButton,
+    InputEvent, MenuEntry, MenuItem, PanelHeader, Popover, Textarea, TextareaState,
 };
 use orbit_ui::{icon, ActiveTheme, FrameSize, Translator};
 use serde_json::{json, Value};
@@ -20,6 +22,7 @@ use serde_json::{json, Value};
 use super::form::{get, Form, Kind, Spec};
 use super::props::Opener;
 use crate::canvas::DocumentKind;
+use crate::collections::selection::RowSelection;
 use crate::output::preview::{Frames, Preview, Source};
 use crate::state::runtime::Runtime;
 
@@ -79,20 +82,22 @@ fn assign_layout(runtime: &Runtime, screen_id: &str, layout_id: &str, cx: &mut g
 pub struct StagePanel {
     runtime: Runtime,
     open: Opener,
+    configure: std::rc::Rc<dyn Fn(&mut gpui::App)>,
     status: String,
     busy: bool,
     form: Form,
     /// The screen being renamed.
     renaming: Option<String>,
-    menu: Option<String>,
+    selection: RowSelection,
+    menu: Option<(Option<String>, Point<Pixels>)>,
     picker: Option<String>,
+    screen_scroll: gpui::ScrollHandle,
     /// Its own bitmap cache, so thumbnails never queue behind the cue grid's stills.
     frames: Frames,
     /// Row thumbnails by screen id and picker thumbnails by layout id; the picker's are dropped when it closes.
     previews: HashMap<String, Entity<Preview>>,
     creating: bool,
     message: Option<(Entity<TextareaState>, Subscription)>,
-    cleared: bool,
 }
 
 fn title_form(panel: &mut StagePanel) -> &mut Form {
@@ -140,35 +145,49 @@ fn small(
 }
 
 impl StagePanel {
-    pub fn new(runtime: Runtime, open: Opener, cx: &mut Context<Self>) -> Self {
-        cx.observe(&runtime.content, |_, _, cx| cx.notify())
-            .detach();
+    pub fn new(
+        runtime: Runtime,
+        open: Opener,
+        configure: impl Fn(&mut gpui::App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut generation = runtime.content.read(cx).load_generation;
+        cx.observe(&runtime.content, move |this, content, cx| {
+            let current = content.read(cx).load_generation;
+            if generation != current {
+                generation = current;
+                this.selection = RowSelection::default();
+                this.menu = None;
+                this.renaming = None;
+                this.set_picker(None, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&runtime.output, |_, _, cx| cx.notify()).detach();
         let mut form = Form::default();
         form.reset(json!({"title": ""}));
         Self {
             runtime,
             open,
+            configure: std::rc::Rc::new(configure),
             status: String::new(),
             busy: false,
             form,
             renaming: None,
+            selection: RowSelection::default(),
             menu: None,
             picker: None,
+            screen_scroll: gpui::ScrollHandle::new(),
             frames: Frames::default(),
             previews: HashMap::new(),
             creating: false,
             message: None,
-            cleared: false,
         }
     }
 
     fn screens(&self, cx: &Context<Self>) -> Value {
-        let local = self.runtime.content.read(cx).workspace["screenConfig"].clone();
-        match local.as_object() {
-            Some(local) if !local.is_empty() => Value::Object(local.clone()),
-            _ => self.runtime.output.read(cx).settings["screenConfig"].clone(),
-        }
+        crate::settings::persist::shown(&self.runtime, cx)["screenConfig"].clone()
     }
 
     /// One stage content mutation. The message of the answer also becomes the live stage message.
@@ -200,6 +219,210 @@ impl StagePanel {
         })
         .detach();
         cx.notify();
+    }
+
+    fn context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
+        let (screen, point) = self.menu.as_ref()?;
+        let t = Runtime::translator(cx);
+        let owner = cx.weak_entity();
+        let configure = self.configure.clone();
+        let configure_item = || {
+            let configure = configure.clone();
+            MenuItem::new(t.t("screens.configure"))
+                .on_click(move |_, _, cx| configure(cx))
+                .into()
+        };
+        let mut entries = Vec::new();
+        if let Some(id) = screen {
+            let screens = self.screens(cx);
+            let config = screens.get(id)?;
+            let label = config["label"]
+                .as_str()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id)
+                .to_owned();
+            let workspace = &self.runtime.content.read(cx).workspace;
+            let rename_position = stage_screens(&screens)
+                .iter()
+                .position(|(screen, _)| screen == id);
+            let rename = owner.clone();
+            let rename_id = id.clone();
+            let order: Vec<_> = stage_screens(&screens)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let targets = self.selection.targets(id, &order);
+            entries.push(
+                MenuItem::new(t.t("common.rename"))
+                    .on_click(move |_, _, cx| {
+                        let _ = rename.update(cx, |this, cx| {
+                            this.renaming = Some(rename_id.clone());
+                            this.form.reset(json!({"title": label}));
+                            this.form.request_focus("title");
+                            if let Some(position) = rename_position {
+                                this.screen_scroll.scroll_to_item(position + 1);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .into(),
+            );
+            let runtime = self.runtime.clone();
+            entries.push(
+                MenuItem::new(t.t("common.delete"))
+                    .on_click(move |_, _, cx| {
+                        for id in &targets {
+                            crate::output::windows::mutate_config(
+                                &runtime,
+                                json!({"type": "delete", "screenId": id}),
+                                cx,
+                            );
+                        }
+                    })
+                    .into(),
+            );
+            if let Some(layout) =
+                crate::settings::video_extra::effective_stage_layout(config, workspace, id)
+            {
+                if let Some((id, slide)) = layout["id"].as_str().zip(layout["slide"]["id"].as_str())
+                {
+                    let (id, slide, open) = (id.to_owned(), slide.to_owned(), self.open.clone());
+                    entries.push(
+                        MenuItem::new(t.t("stage.configureScreen"))
+                            .on_click(move |_, _, cx| open(DocumentKind::Stage, &id, &slide, cx))
+                            .into(),
+                    );
+                }
+            }
+        } else {
+            let add = |title: String, target: DeviceTarget| {
+                let owner = owner.clone();
+                let base = t.t("screenSettings.stage");
+                MenuItem::new(title).on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.renaming = None;
+                        this.screen_scroll.scroll_to_item(stage_screens(&this.screens(cx)).len());
+                        crate::output::windows::mutate_config(&this.runtime,
+                            json!({"type": "add", "screenType": "stage", "baseLabel": base, "outputTarget": target}),
+                            cx);
+                    });
+                })
+            };
+            let output = self.runtime.output.read(cx);
+            let displays = output
+                .displays
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut outputs = vec![MenuEntry::Header(t.t("screenTargets.system").into())];
+            for display in displays {
+                let Some(id) = display["id"].as_str() else {
+                    continue;
+                };
+                let (Some(width), Some(height)) = (
+                    display["size"]["width"].as_u64(),
+                    display["size"]["height"].as_u64(),
+                ) else {
+                    continue;
+                };
+                let label = display["label"].as_str().unwrap_or(id);
+                let mut target = DeviceTarget::placeholder(width as usize, height as usize);
+                target.kind = "display".into();
+                target.id = id.to_owned();
+                target.name = label.to_owned();
+                outputs.push(
+                    add(label.to_owned(), target)
+                        .content(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(cx.theme().metrics.space_sm)
+                                .child(crate::settings::video_targets::monitor_preview(
+                                    displays, id, cx,
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(label.to_owned())
+                                        .child(format!("{width} × {height}")),
+                                ),
+                        )
+                        .into(),
+                );
+            }
+            if outputs.len() == 1 {
+                outputs.push(
+                    MenuItem::new(t.t("screenSettings.noDisplays"))
+                        .disabled(true)
+                        .into(),
+                );
+            }
+            for (heading, label, kind) in [
+                ("NDI".to_string(), "screenTargets.newNdi", "ndi"),
+                (
+                    t.t("screenTargets.placeholder"),
+                    "screenTargets.newPlaceholder",
+                    "placeholder",
+                ),
+            ] {
+                outputs.push(MenuEntry::Header(heading.into()));
+                if kind == "placeholder" {
+                    outputs.push(
+                        add(
+                            t.t("screenTargets.placeholder"),
+                            DeviceTarget::placeholder(1920, 1080),
+                        )
+                        .into(),
+                    );
+                }
+                outputs.push(MenuEntry::Submenu {
+                    label: t.t(label).into(),
+                    disabled: false,
+                    entries: crate::settings::video_extra::NDI_PRESETS
+                        .iter()
+                        .map(|(name, width, height, rate)| {
+                            let mut target =
+                                DeviceTarget::placeholder(*width as usize, *height as usize);
+                            target.kind = kind.into();
+                            target.frame_rate = *rate;
+                            add((*name).into(), target).into()
+                        })
+                        .collect(),
+                });
+            }
+            entries.push(MenuEntry::Submenu {
+                label: t.t("stage.addScreen").into(),
+                disabled: false,
+                entries: outputs,
+            });
+            let create = owner.clone();
+            entries.push(
+                MenuItem::new(t.t("stage.newLayout"))
+                    .on_click(move |_, _, cx| {
+                        let _ = create.update(cx, |this, cx| {
+                            this.creating = true;
+                            this.renaming = None;
+                            this.form.reset(json!({"title": t.t("stage.newLayout")}));
+                            this.form.request_focus("title");
+                            cx.notify();
+                        });
+                    })
+                    .into(),
+            );
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(configure_item());
+        Some(
+            ContextMenu::new("stage-context", *point, entries, move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                });
+            })
+            .submenu_width(cx.theme().metrics.control_height * 12.),
+        )
     }
 
     fn set_picker(&mut self, picker: Option<String>, cx: &mut Context<Self>) {
@@ -267,11 +490,6 @@ impl StagePanel {
         if let Some((state, _)) = &self.message {
             return state.clone();
         }
-        let text = if std::mem::take(&mut self.cleared) {
-            ""
-        } else {
-            text
-        };
         let state = textarea_state(text.to_string(), window, cx);
         let subscription = cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -301,6 +519,7 @@ impl Render for StagePanel {
             .as_array()
             .map_or(&[][..], Vec::as_slice);
         let screens = stage_screens(&self.screens(cx));
+        let order: Arc<[String]> = screens.iter().map(|(id, _)| id.clone()).collect();
         let message = workspace["stageMessage"].clone();
         let visible = message["state"] == "visible";
         let workspace_open = !self.runtime.content.read(cx).workspace_path.is_empty();
@@ -319,14 +538,11 @@ impl Render for StagePanel {
             PanelHeader::new(t.t("utilityPanels.stage"))
                 .prominent()
                 .action(
-                    IconButton::new("stage-create", "plus", t.t("stage.newLayout"))
+                    IconButton::new("stage-create", "plus", t.t("stage.addScreen"))
                         .large_icon()
                         .disabled(!workspace_open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.creating = !this.creating;
-                            this.form.reset(
-                                json!({"title": Runtime::translator(cx).t("stage.newLayout")}),
-                            );
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.menu = Some((None, event.position()));
                             cx.notify();
                         })),
                 ),
@@ -364,11 +580,11 @@ impl Render for StagePanel {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.screen_scroll);
         if screens.is_empty() {
             screen_list = screen_list.child(EmptyState::new(t.t("stage.noScreens")));
         }
-        let deletable = screens.len() > 1;
         for (id, screen) in screens {
             let label = screen["label"]
                 .as_str()
@@ -377,6 +593,9 @@ impl Render for StagePanel {
                 .to_string();
             let weak = cx.weak_entity();
             let menu_id = id.clone();
+            let select_id = id.clone();
+            let order = order.clone();
+            let highlighted = self.selection.contains(&id);
             let chosen =
                 crate::settings::video_extra::effective_stage_layout(&screen, &workspace, &id);
             let selected = chosen.and_then(|layout| layout["id"].as_str());
@@ -400,6 +619,7 @@ impl Render for StagePanel {
                         .on_click(cx.listener({
                             let id = id.clone();
                             move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 let next = (this.picker.as_deref() != Some(id.as_str()))
                                     .then(|| id.clone());
                                 this.set_picker(next, cx);
@@ -481,12 +701,18 @@ impl Render for StagePanel {
                         .children(cells),
                 );
             }
-            let mut row = div()
+            let row = div()
                 .id(SharedString::from(format!("stage-row-{id}")))
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("stage-row-{id}")
+                })
                 .on_mouse_down(
                     gpui::MouseButton::Right,
-                    cx.listener(move |this, _, _, cx| {
-                        this.menu = Some(menu_id.clone());
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.selection.context(&menu_id);
+                        this.set_picker(None, cx);
+                        this.menu = Some((Some(menu_id.clone()), event.position));
                         cx.notify();
                     }),
                 )
@@ -494,6 +720,11 @@ impl Render for StagePanel {
                 .items_center()
                 .gap(gap)
                 .py(gap)
+                .when(highlighted, |row| row.bg(theme.colors.selected))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    this.selection.select(&order, &select_id, event.modifiers());
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -510,55 +741,6 @@ impl Render for StagePanel {
                         ),
                 )
                 .child(div().flex_none().w(px(THUMB_WIDTH)).child(popover));
-            if self.menu.as_deref() == Some(id.as_str()) {
-                row = row.child(small(
-                    format!("stage-rename-{id}"),
-                    t.t("common.rename"),
-                    secondary,
-                    cx,
-                    {
-                        let (id, label) = (id.clone(), label.clone());
-                        move |this, cx| {
-                            this.renaming = Some(id.clone());
-                            this.form.reset(json!({"title": label}));
-                            cx.notify();
-                        }
-                    },
-                ));
-                row = row.child(
-                    small(
-                        format!("stage-delete-{id}"),
-                        t.t("common.delete"),
-                        ButtonVariant::Danger,
-                        cx,
-                        {
-                            let id = id.clone();
-                            move |this, cx| {
-                                crate::output::windows::mutate_config(
-                                    &this.runtime,
-                                    json!({"type": "delete", "screenId": id}),
-                                    cx,
-                                )
-                            }
-                        },
-                    )
-                    .disabled(!deletable),
-                );
-                if let Some((layout, layout_id)) = chosen.zip(selected) {
-                    let (owner, slide, opener) = (
-                        layout_id.to_string(),
-                        layout["slide"]["id"].as_str().unwrap_or("").to_string(),
-                        self.open.clone(),
-                    );
-                    row = row.child(small(
-                        format!("stage-configure-{id}"),
-                        t.t("stage.configureScreen"),
-                        secondary,
-                        cx,
-                        move |_, cx| opener(DocumentKind::Stage, &owner, &slide, cx),
-                    ));
-                }
-            }
             screen_list = screen_list.child(row);
             if self.renaming.as_deref() == Some(id.as_str()) {
                 screen_list = screen_list.child(
@@ -616,22 +798,18 @@ impl Render for StagePanel {
                 .flex()
                 .flex_col()
                 .gap(gap)
-                .child(Field::new(t.t("stage.message"), Textarea::new("stage-message", &area).rows(2.)))
+                .child(Field::new(t.t("stage.message"), div()
+                    .debug_selector(|| "stage-message".into())
+                    .child(Textarea::new("stage-message", &area).rows(2.))))
                 .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(gap)
-                    .child(small("stage-message-clear", t.t("stage.clear"), ButtonVariant::Primary, cx, |this, cx| {
-                        // The field is rebuilt empty on the next frame.
-                        this.message = None;
-                        this.cleared = true;
-                        this.stage_unguarded(json!({"type": "clearMessage"}), cx);
-                    }))
                     .child(small(
                         "stage-message-toggle",
                         t.t(if visible { "stage.hide" } else { "stage.show" }),
-                        ButtonVariant::Primary,
+                        if visible { ButtonVariant::Danger } else { ButtonVariant::Primary },
                         cx,
                         move |this, cx| {
                             this.stage_unguarded(
@@ -650,6 +828,6 @@ impl Render for StagePanel {
                     .child(t.t(&self.status)),
             );
         }
-        column
+        column.children(self.context_menu(cx))
     }
 }

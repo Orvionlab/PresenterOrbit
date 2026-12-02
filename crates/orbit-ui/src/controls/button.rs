@@ -97,6 +97,7 @@ pub struct ActionButton {
     icon: Option<SharedString>,
     variant: ButtonVariant,
     compact: bool,
+    menu_trigger: bool,
     disabled: bool,
     selected: bool,
     on_click: Option<ClickHandler>,
@@ -110,6 +111,7 @@ impl ActionButton {
             icon: None,
             variant: ButtonVariant::Primary,
             compact: false,
+            menu_trigger: false,
             disabled: false,
             selected: false,
             on_click: None,
@@ -123,6 +125,12 @@ impl ActionButton {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Fill the available width with a leading label and a trailing menu indicator.
+    pub fn menu_trigger(mut self) -> Self {
+        self.menu_trigger = true;
         self
     }
 
@@ -188,7 +196,17 @@ impl RenderOnce for ActionButton {
             .when_some(self.icon, |this, name| {
                 this.child(icon(&name).text_color(colors.text))
             })
-            .child(self.label)
+            .when(self.menu_trigger, |button| {
+                button.w_full().justify_between()
+            })
+            .when_else(
+                self.menu_trigger,
+                |button| button.child(div().min_w_0().truncate().child(self.label.clone())),
+                |button| button.child(self.label.clone()),
+            )
+            .when(self.menu_trigger, |button| {
+                button.child(icon("chevron-down").flex_none().size(theme.metrics.font_sm))
+            })
     }
 }
 

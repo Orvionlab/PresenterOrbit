@@ -4,6 +4,9 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::collections::selection::RowSelection;
 
 use gpui::{div, prelude::*, Context, Entity, SharedString, Window};
 use orbit_ui::controls::{
@@ -97,6 +100,7 @@ pub struct PropsPanel {
     status: String,
     /// The prop whose name is being edited.
     renaming: Option<String>,
+    selection: RowSelection,
     form: Form,
     filter: Option<Entity<InputState>>,
     query: String,
@@ -133,8 +137,18 @@ impl PropsPanel {
                 cx,
             )
         });
-        cx.observe(&runtime.content, |_, _, cx| cx.notify())
-            .detach();
+        let mut generation = runtime.content.read(cx).load_generation;
+        cx.observe(&runtime.content, move |this, content, cx| {
+            let current = content.read(cx).load_generation;
+            if generation != current {
+                generation = current;
+                this.selection = RowSelection::default();
+                this.menu = None;
+                this.renaming = None;
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&runtime.output, |_, _, cx| cx.notify()).detach();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -169,6 +183,7 @@ impl PropsPanel {
             clipboard: None,
             status: String::new(),
             renaming: None,
+            selection: RowSelection::default(),
             form: Form::default(),
             filter: None,
             query: String::new(),
@@ -390,6 +405,7 @@ impl PropsPanel {
         match action {
             CollectionAction::Select(id) => {
                 self.collection = id;
+                self.selection = RowSelection::default();
                 cx.notify();
             }
             CollectionAction::Create => self.create_folder(cx),
@@ -478,6 +494,7 @@ impl PropsPanel {
         &self,
         prop: &Value,
         all: &[String],
+        order: &[String],
         position: gpui::Point<gpui::Pixels>,
         cx: &Context<Self>,
     ) -> ContextMenu {
@@ -613,7 +630,19 @@ impl PropsPanel {
             .into(),
             rename.into(),
             MenuEntry::Separator,
-            mutation(t.t("common.delete"), json!({"type":"delete","propId":id})).into(),
+            MenuItem::new(t.t("common.delete"))
+                .on_click({
+                    let targets = self.selection.targets(&id, order);
+                    let owner = owner.clone();
+                    move |_, _, cx| {
+                        let _ = owner.update(cx, |panel, cx| {
+                            for target in &targets {
+                                panel.send(json!({"type":"delete","propId":target}), cx);
+                            }
+                        });
+                    }
+                })
+                .into(),
         ];
         ContextMenu::new("prop-menu", position, entries, move |_, _, cx| {
             owner
@@ -720,11 +749,15 @@ impl Render for PropsPanel {
                     .contains(&query)
             })
             .collect();
+        let order: Arc<[String]> = shown
+            .iter()
+            .filter_map(|prop| prop["id"].as_str().map(str::to_owned))
+            .collect();
         let menu = self.menu.as_ref().and_then(|(id, position)| {
             shown
                 .iter()
                 .find(|prop| prop["id"] == *id)
-                .map(|prop| self.row_menu(prop, &all, *position, cx))
+                .map(|prop| self.row_menu(prop, &all, &order, *position, cx))
         });
         let transition_editor = self.transition_editor.clone().map(|editor| {
             let owner = cx.weak_entity();
@@ -880,6 +913,9 @@ impl Render for PropsPanel {
             let checker = background.is_none_or(|color| color.a < 1.);
             let toggled = prop.clone();
             let menu_id = id.clone();
+            let select_id = id.clone();
+            let order = order.clone();
+            let selected = self.selection.contains(&id);
             let mut timer = timer;
             let mut thumbnail = div()
                 .debug_selector({
@@ -914,7 +950,10 @@ impl Render for PropsPanel {
                         .accessibility_label(title.clone())
                         .absolute()
                         .inset_0()
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle(&toggled, cx);
+                        })),
                 )
                 .when(!prop["transition"].is_null(), |preview| {
                     preview.child(
@@ -950,8 +989,14 @@ impl Render for PropsPanel {
                 .when(grid, |row| row.flex_col().w_full().min_w_0())
                 .when(!grid, |row| row.flex_row().items_center().w_full().flex_wrap())
                 .gap(gap)
+                .when(selected, |row| row.bg(theme.colors.selected))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    this.selection.select(&order, &select_id, event.modifiers());
+                    cx.notify();
+                }))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    this.selection.context(&menu_id);
                     this.menu = Some((menu_id.clone(), event.position));
                     cx.notify();
                 }))
@@ -983,11 +1028,7 @@ impl Render for PropsPanel {
                     .id(SharedString::from(format!("prop-title-{id}")))
                     .when(grid, |title| title.text_center())
                     .when(!grid, |title| title.flex_1().min_w_0())
-                    .truncate().child(title)
-                    .on_click(cx.listener({
-                        let prop = prop.clone();
-                        move |this, _, _, cx| this.toggle(&prop, cx)
-                    })))
+                    .truncate().child(title))
                 .when(!grid, |row| row.child(div().flex_none().w(theme.metrics.space_lg * 5.)
                     .text_size(theme.metrics.font_sm)
                     .child(timer.unwrap_or_else(|| div().child(t.t("props.autoClear.never")).into_any_element()))))

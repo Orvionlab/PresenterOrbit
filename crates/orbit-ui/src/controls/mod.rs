@@ -34,7 +34,9 @@ pub use fields::{
     text_entry_focused, textarea_state, Field, FilterInput, OutputField, RangeInput, TextInput,
     Textarea,
 };
-pub use gpui_base::input::{Backspace, Delete, InputEvent, InputState, TextareaState};
+pub use gpui_base::input::{
+    Backspace, Delete, InlineToken, InputContent, InputEvent, InputState, TextareaState,
+};
 pub use gpui_base::slider::{SliderEvent, SliderState};
 pub use gpui_base::{Root, Scrollbar, ScrollbarHandle, ScrollbarMode};
 // Specialist preview controls own their rail geometry while retaining native button semantics.

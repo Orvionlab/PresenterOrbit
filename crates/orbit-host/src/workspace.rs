@@ -799,6 +799,26 @@ fn save_read_workspace(
     for (key, value) in patch {
         document.insert(key.clone(), value.clone());
     }
+    if let Some(recent) = patch
+        .get("recentPresentationThemeIds")
+        .filter(|recent| previous.get("recentPresentationThemeIds") != Some(*recent))
+    {
+        let entries = recent.as_array().ok_or("Recent themes must be an array.")?;
+        let mut themes = HashSet::new();
+        if entries.len() > content_themes::RECENT_LIMIT
+            || entries.iter().any(|entry| {
+                let Some(id) = entry.as_str() else {
+                    return true;
+                };
+                let Some((theme, _)) = id.split_once("::") else {
+                    return true;
+                };
+                !themes.insert(theme) || content_themes::layout(document, id).is_none()
+            })
+        {
+            return Err("Recent themes must reference distinct available theme folders.".into());
+        }
+    }
     if let Some(template) = patch.get("ccliTemplate") {
         crate::ccli_template::validate(template)?;
     }
@@ -7723,6 +7743,7 @@ pub fn mutate_media_library(
     let allowed = match operation {
         "create" => &["type", "baseTitle", "libraryType", "mediaType"][..],
         "duplicate" | "delete" => &["type", "libraryId"][..],
+        "deleteMany" => &["type", "libraryIds"][..],
         "rename" => &["type", "libraryId", "title"][..],
         "reorder" => &[
             "type",
@@ -7889,14 +7910,22 @@ pub fn mutate_media_library(
             add_media_asset_to_library(&mut media_libraries, &media, library_id, media_id)?;
             selected_library_id = Some(library_id.to_string());
         }
-        "delete" => {
-            let library_id = required_mutation_string(
-                mutation,
-                "libraryId",
-                "Media library mutation id is required.",
-            )?;
-            let (next_libraries, next_media, selected) =
-                delete_media_library(&workspace, library_id)?;
+        "delete" | "deleteMany" => {
+            let ids = if operation == "delete" {
+                vec![required_mutation_string(
+                    mutation,
+                    "libraryId",
+                    "Media library mutation id is required.",
+                )?
+                .to_owned()]
+            } else {
+                required_mutation_string_array(
+                    mutation,
+                    "libraryIds",
+                    "Media library ids are required.",
+                )?
+            };
+            let (next_libraries, next_media, selected) = delete_media_library(&workspace, &ids)?;
             media_libraries = next_libraries;
             media = next_media;
             selected_library_id = selected;
@@ -8002,19 +8031,19 @@ fn duplicate_media_library(
 
 fn delete_media_library(
     workspace: &Value,
-    library_id: &str,
+    library_ids: &[String],
 ) -> Result<(Vec<Value>, Vec<Value>, Option<String>), String> {
     let document = workspace
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
     let libraries = value_array(document, "mediaLibraries")?;
-    if !libraries
+    if library_ids
         .iter()
-        .any(|library| library.get("id").and_then(Value::as_str) == Some(library_id))
+        .any(|id| !libraries.iter().any(|library| library["id"] == *id))
     {
         return Err("Media library was not found.".to_string());
     }
-    let mut deleted_ids = HashSet::from([library_id.to_string()]);
+    let mut deleted_ids: HashSet<_> = library_ids.iter().cloned().collect();
     loop {
         let previous_len = deleted_ids.len();
         for library in &libraries {

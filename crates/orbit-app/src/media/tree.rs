@@ -245,11 +245,15 @@ impl MediaBin {
     }
     /// The user confirmed: the library and its media leave the bin; the asset files stay in the workspace.
     pub(super) fn delete_confirmed(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.confirm_delete.take() else {
+        let ids = std::mem::take(&mut self.confirm_delete);
+        if ids.is_empty() {
             return;
-        };
+        }
         // Output must not keep pointing at media this delete removes.
-        let family = model::library_family(&self.libraries, &id);
+        let family = ids
+            .iter()
+            .flat_map(|id| model::library_family(&self.libraries, id))
+            .collect();
         let mut media = self.media.clone();
         media.extend(self.backgrounds.clone());
         self.runtime.output.update(cx, |output, cx| {
@@ -268,7 +272,7 @@ impl MediaBin {
         }
         self.mutate(
             "mutateMediaLibrary",
-            vec![json!({"type":"delete","libraryId":id})],
+            vec![json!({"type":"deleteMany","libraryIds":ids})],
             cx,
         );
         cx.notify();
@@ -285,17 +289,21 @@ impl MediaBin {
     }
     /// Deleting a playlist or folder removes its media from the bin, so the user confirms first.
     pub(super) fn delete_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let title = self
+        let titles: Vec<_> = self
             .libraries
             .iter()
-            .find(|library| library["id"].as_str() == self.confirm_delete.as_deref())
-            .map(|library| text(library, "title").to_string())?;
+            .filter(|library| self.confirm_delete.iter().any(|id| library["id"] == *id))
+            .map(|library| text(library, "title"))
+            .collect();
+        if titles.is_empty() {
+            return None;
+        }
         let t = *cx.global::<Translator>();
-        let playing = self.plays_from(self.confirm_delete.as_deref()?, cx);
+        let playing = self.confirm_delete.iter().any(|id| self.plays_from(id, cx));
         let weak = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |this, cx| {
-                this.confirm_delete = None;
+                this.confirm_delete.clear();
                 cx.notify();
             });
         };
@@ -306,7 +314,14 @@ impl MediaBin {
                 t.t("common.cancel"),
                 move |_, window, cx| close(window, cx),
             )
-            .child(t.format("media.library.deleteConfirm", &[("title", &title)]))
+            .child(if titles.len() == 1 {
+                t.format("media.library.deleteConfirm", &[("title", titles[0])])
+            } else {
+                t.format(
+                    "media.library.deleteManyConfirm",
+                    &[("count", &titles.len().to_string())],
+                )
+            })
             .when(playing, |dialog| {
                 dialog.child(t.t("media.library.deletePlaying"))
             })
@@ -314,7 +329,7 @@ impl MediaBin {
                 ActionButton::new("media-delete-cancel", t.t("common.cancel"))
                     .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_delete = None;
+                        this.confirm_delete.clear();
                         cx.notify();
                     })),
             )
@@ -331,11 +346,14 @@ impl MediaBin {
         let (position, create) = self.library_menu?;
         let t = *cx.global::<Translator>();
         let options = if create {
-            vec![
+            let mut options = vec![
                 ("playlist", "media.create.playlist"),
                 ("folder", "media.create.folder"),
-                ("smart-playlist", "media.create.smartPlaylist"),
-            ]
+            ];
+            if !self.audio {
+                options.push(("smart-playlist", "media.create.smartPlaylist"));
+            }
+            options
         } else {
             vec![
                 ("duplicate", "common.duplicate"),
@@ -363,7 +381,12 @@ impl MediaBin {
                             } else if create {
                                 this.create_library(action, &t.t(key), window, cx);
                             } else if !create && action == "delete" {
-                                this.confirm_delete = Some(library.clone());
+                                this.confirm_delete = if this.audio {
+                                    let order = audio_library_order(&this.libraries);
+                                    this.audio_library_selection.targets(&library, &order)
+                                } else {
+                                    vec![library.clone()]
+                                };
                             } else {
                                 this.mutate(
                                     "mutateMediaLibrary",
@@ -378,15 +401,19 @@ impl MediaBin {
             })
             .collect();
         let weak = cx.weak_entity();
-        Some(
+        let mut menu =
             ContextMenu::new("media-library-menu", position, entries, move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.library_menu = None;
                     cx.notify();
                 });
-            })
-            .into_any_element(),
-        )
+            });
+        if create && self.audio {
+            if let Some(bounds) = self.audio_create_bounds {
+                menu = menu.attached_to(bounds);
+            }
+        }
+        Some(menu.into_any_element())
     }
     /// The rows of one library tree: the graphics sidebar and the audio utility tab draw the same rows.
     pub(super) fn library_rows(
@@ -401,7 +428,11 @@ impl MediaBin {
         for (library, depth) in rows {
             let id = text(&library, "id").to_string();
             let title = text(&library, "title").to_string();
-            let selected = self.library_for(audio) == &id;
+            let selected = if audio && !self.audio_library_selection.is_empty() {
+                self.audio_library_selection.contains(&id)
+            } else {
+                self.library_for(audio) == &id
+            };
             let drag = LibraryDrag {
                 id: id.clone(),
                 audio,
@@ -522,6 +553,17 @@ impl MediaBin {
                         } else {
                             this.audio = audio;
                             this.library_menu_id = None;
+                            if audio {
+                                let order = audio_library_order(&this.libraries);
+                                this.audio_library_selection.select(
+                                    &order,
+                                    &key_id,
+                                    Default::default(),
+                                );
+                                if this.audio_library != key_id {
+                                    this.audio_item_selection = Default::default();
+                                }
+                            }
                             *this.library_for_mut(audio) = key_id.clone();
                             this.rebuild();
                             cx.notify();
@@ -532,6 +574,9 @@ impl MediaBin {
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         this.audio = audio;
+                        if audio {
+                            this.audio_library_selection.context(&menu_id);
+                        }
                         this.library_menu_id = Some(menu_id.clone());
                         this.menu_position = None;
                         this.library_menu = Some((event.position, false));
@@ -558,13 +603,25 @@ impl MediaBin {
                         .min_w_0()
                         .child(label),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    if audio {
+                        let order = audio_library_order(&this.libraries);
+                        let modifiers = event.modifiers();
+                        this.audio_library_selection.select(&order, &id, modifiers);
+                        cx.notify();
+                        if modifiers.shift || modifiers.control || modifiers.platform {
+                            return;
+                        }
+                    }
                     if folder {
                         this.toggle_folder(&id, cx);
                         return;
                     }
                     this.audio = audio;
                     this.library_menu_id = None;
+                    if audio && this.audio_library != id {
+                        this.audio_item_selection = Default::default();
+                    }
                     *this.library_for_mut(audio) = id.clone();
                     this.selected.clear();
                     this.rebuild();
@@ -716,4 +773,11 @@ impl MediaBin {
         );
         self.library_surface(body, cx)
     }
+}
+
+fn audio_library_order(libraries: &[Value]) -> Vec<String> {
+    visible(libraries, true)
+        .into_iter()
+        .filter_map(|(library, _)| library["id"].as_str().map(str::to_owned))
+        .collect()
 }

@@ -17,6 +17,7 @@ use gpui::Entity;
 pub enum Kind {
     Text,
     Multiline,
+    MessageText,
     Number,
     /// Seconds shown and typed as `HH:MM:SS`; an empty field clears the value, a malformed one changes nothing.
     Time,
@@ -45,6 +46,8 @@ pub struct Spec {
     pub keep_null: bool,
     pub placeholder: Option<String>,
     pub stacked: bool,
+    pub bare: bool,
+    pub label_width: Option<gpui::Pixels>,
 }
 
 impl Spec {
@@ -57,6 +60,8 @@ impl Spec {
             keep_null: false,
             placeholder: None,
             stacked: false,
+            bare: false,
+            label_width: None,
         }
     }
 
@@ -78,15 +83,27 @@ fn step<'a>(value: &'a Value, part: &str) -> &'a Value {
     }
 }
 
+fn path_parts(path: &str) -> impl Iterator<Item = &str> {
+    // Message token values are keyed by the full name, including any periods.
+    path.splitn(
+        if path.starts_with("tokenValues.") {
+            2
+        } else {
+            usize::MAX
+        },
+        '.',
+    )
+}
+
 /// The value at a dotted path; a missing step is `Null`.
 pub fn get<'a>(root: &'a Value, path: &str) -> &'a Value {
-    path.split('.').fold(root, step)
+    path_parts(path).fold(root, step)
 }
 
 /// Writes `value` at a dotted path, creating objects on the way. `Null` removes the key. A step through an array
 /// that does not exist leaves the draft unchanged.
 pub fn set(root: &mut Value, path: &str, value: Value) {
-    let parts: Vec<&str> = path.split('.').collect();
+    let parts: Vec<&str> = path_parts(path).collect();
     let mut target = root;
     for (position, part) in parts.iter().enumerate() {
         let last = position + 1 == parts.len();
@@ -196,6 +213,14 @@ impl ClockPeriod {
         }
     }
 
+    pub fn label(self, t: orbit_ui::Translator) -> String {
+        t.t(match self {
+            Self::Am => "timer.period.am",
+            Self::Pm => "timer.period.pm",
+            Self::FullDay => "timer.period.fullDay",
+        })
+    }
+
     pub fn retarget(self, seconds: f64) -> f64 {
         match self {
             Self::Am => seconds % 43_200.,
@@ -204,7 +229,7 @@ impl ClockPeriod {
         }
     }
 
-    fn display_seconds(self, seconds: f64) -> f64 {
+    pub fn display_seconds(self, seconds: f64) -> f64 {
         if self == Self::FullDay {
             return seconds;
         }
@@ -255,6 +280,7 @@ fn shown(value: &Value) -> String {
 pub struct Form {
     pub draft: Value,
     focus: Option<String>,
+    pub message_text_changed: Option<std::time::Instant>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     areas: HashMap<String, (Entity<TextareaState>, Subscription)>,
 }
@@ -277,11 +303,20 @@ impl Form {
     pub fn reset(&mut self, draft: Value) {
         self.draft = draft;
         self.focus = None;
+        self.message_text_changed = None;
         self.refresh();
     }
 
     pub fn request_focus(&mut self, path: &str) {
         self.focus = Some(path.to_string());
+    }
+
+    pub fn focus_textarea(&mut self, path: &str, window: &mut Window, cx: &mut gpui::App) {
+        if let Some((area, _)) = self.areas.get(path) {
+            area.update(cx, |area, cx| area.focus(window, cx));
+        } else {
+            self.request_focus(path);
+        }
     }
 
     /// Rebuilds the text controls from the draft after a structural edit.
@@ -392,20 +427,40 @@ impl Form {
                     });
                 }
                 let selector = key.clone();
-                Field::new(
-                    spec.label.clone(),
-                    gpui::div()
-                        .debug_selector(move || format!("form-input-{selector}"))
-                        .child(TextInput::new(key, &input).compact()),
-                )
-                .when(!spec.stacked, Field::inline)
-                .into_any_element()
+                let control = gpui::div()
+                    .debug_selector(move || format!("form-input-{selector}"))
+                    .child(
+                        TextInput::new(key, &input)
+                            .label(spec.label.clone())
+                            .compact(),
+                    );
+                if spec.bare {
+                    return control.into_any_element();
+                }
+                Field::new(spec.label.clone(), control)
+                    .when(!spec.stacked, Field::inline)
+                    .when_some(spec.label_width, Field::label_width)
+                    .into_any_element()
             }
-            Kind::Multiline => {
+            Kind::Multiline | Kind::MessageText => {
                 let area = match self.areas.get(&spec.path) {
                     Some((area, _)) => area.clone(),
                     None => {
-                        let area = textarea_state(shown(&value), window, cx);
+                        let text = shown(&value);
+                        let message_text = matches!(spec.kind, Kind::MessageText);
+                        let area = if message_text {
+                            let area = textarea_state("", window, cx);
+                            area.update(cx, |area, cx| {
+                                area.set_value(
+                                    super::editors::message_text_content(&text),
+                                    window,
+                                    cx,
+                                );
+                            });
+                            area
+                        } else {
+                            textarea_state(text, window, cx)
+                        };
                         let path = spec.path.clone();
                         let subscription = cx.subscribe_in(
                             &area,
@@ -413,8 +468,21 @@ impl Form {
                             move |this, area, event: &InputEvent, _, cx| {
                                 if matches!(event, InputEvent::Change) {
                                     let text = area.read(cx).value().to_string();
-                                    owner(this).set(&path, json!(text));
-                                    cx.notify();
+                                    let form = owner(this);
+                                    let update_details = if message_text {
+                                        form.message_text_changed =
+                                            Some(cx.background_executor().now());
+                                        let old_text =
+                                            get(&form.draft, &path).as_str().unwrap_or("");
+                                        let placeholders = super::validate::placeholders;
+                                        placeholders(old_text) != placeholders(&text)
+                                    } else {
+                                        true
+                                    };
+                                    form.set(&path, Value::String(text));
+                                    if update_details {
+                                        cx.notify();
+                                    }
                                 }
                             },
                         );
@@ -423,6 +491,16 @@ impl Form {
                         area
                     }
                 };
+                if self.focus.as_deref() == Some(spec.path.as_str()) {
+                    self.focus = None;
+                    area.update(cx, |area, cx| area.focus(window, cx));
+                }
+                if matches!(spec.kind, Kind::MessageText) {
+                    return Textarea::new(key, &area)
+                        .rows(3.)
+                        .label(spec.label.clone())
+                        .into_any_element();
+                }
                 Field::new(spec.label.clone(), Textarea::new(key, &area).rows(3.))
                     .into_any_element()
             }
@@ -446,6 +524,8 @@ impl Form {
                 let member = value
                     .as_array()
                     .is_some_and(|ids| ids.iter().any(|x| x == id.as_str()));
+                let key =
+                    gpui::ElementId::NamedChild(std::sync::Arc::new(key.into()), id.clone().into());
                 let id = id.clone();
                 CheckboxField::new(key, spec.label.clone(), member)
                     .on_change(move |on, _, cx| {
@@ -491,28 +571,31 @@ impl Form {
             Kind::Hook(options, apply, current) => {
                 let apply = *apply;
                 let current = current.clone();
-                Field::new(
-                    spec.label.clone(),
-                    Select::new(
-                        key,
-                        options
-                            .iter()
-                            .map(|(value, label)| SelectOption::new(value.clone(), label.clone()))
-                            .collect(),
-                        current,
-                    )
-                    .compact()
-                    .on_change(move |chosen: String, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            let form = owner(this);
-                            apply(form, &path, &chosen);
-                            form.refresh();
-                            cx.notify();
-                        });
-                    }),
+                let control = Select::new(
+                    key,
+                    options
+                        .iter()
+                        .map(|(value, label)| SelectOption::new(value.clone(), label.clone()))
+                        .collect(),
+                    current,
                 )
-                .inline()
-                .into_any_element()
+                .compact()
+                .on_change(move |chosen: String, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        let form = owner(this);
+                        apply(form, &path, &chosen);
+                        form.refresh();
+                        cx.notify();
+                    });
+                });
+                if spec.bare {
+                    control.into_any_element()
+                } else {
+                    Field::new(spec.label.clone(), control)
+                        .inline()
+                        .when_some(spec.label_width, Field::label_width)
+                        .into_any_element()
+                }
             }
         }
     }

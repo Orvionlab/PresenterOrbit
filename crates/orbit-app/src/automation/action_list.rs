@@ -10,6 +10,38 @@ use serde_json::{json, Value};
 use super::form::{get, Form, Kind, Spec};
 use super::validate::{target_options, ACTION_TYPES, CLEAR_LAYERS};
 
+pub const MENU_CATEGORIES: [(&str, &str); 12] = [
+    ("clear", "automation.macros.addActionCategory.clear"),
+    (
+        "audience-look",
+        "automation.macros.addActionCategory.audience-look",
+    ),
+    ("stage", "automation.macros.addActionCategory.stage"),
+    ("timer", "automation.macros.addActionCategory.timer"),
+    ("prop", "automation.macros.addActionCategory.prop"),
+    ("message", "automation.macros.addActionCategory.message"),
+    ("playlist", "cue.menu.playlistAction"),
+    (
+        "communication",
+        "automation.macros.addActionCategory.communication",
+    ),
+    (
+        "audio-input",
+        "automation.macros.addActionCategory.audio-input",
+    ),
+    (
+        "video-input",
+        "automation.macros.addActionCategory.video-input",
+    ),
+    ("macro", "automation.macros.addActionCategory.macro"),
+    ("capture", "automation.macros.addActionCategory.capture"),
+];
+
+pub const SLIDE_DESTINATIONS: [(&str, &str); 2] = [
+    ("STAGE_ONLY", "automation.macros.addActionCategory.stage"),
+    ("STAGE_AND_AUDIENCE", "automation.macros.stageAndAudience"),
+];
+
 const TIMER_COMMANDS: [&str; 6] = [
     "start",
     "stop",
@@ -37,6 +69,7 @@ fn collection_target(kind: &str) -> bool {
         "clear-group"
             | "macro"
             | "media"
+            | "audio-playlist"
             | "video-input"
             | "audio-input"
             | "message"
@@ -130,6 +163,16 @@ pub fn specs(
             at("targetLayer"),
             label("automation.macros.target"),
             Kind::Choice(choices(&CLEAR_LAYERS)),
+        )),
+        "slide-destination" => specs.push(Spec::new(
+            at("value"),
+            label("automation.macros.slideDestination"),
+            Kind::Choice(
+                SLIDE_DESTINATIONS
+                    .into_iter()
+                    .map(|(value, key)| (value.to_owned(), label(key)))
+                    .collect(),
+            ),
         )),
         "timer" | "prop" => {
             let options: &[&str] = if kind == "timer" {

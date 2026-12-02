@@ -282,6 +282,8 @@ impl MediaBin {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let collapsed = self.audio_collapsed;
+        let plus_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let painted = plus_bounds.clone();
         let playlists = div()
             .flex()
             .flex_col()
@@ -292,14 +294,33 @@ impl MediaBin {
                 PanelHeader::new(t.t("media.audio"))
                     .prominent()
                     .action(
-                        IconButton::new("audio-create", "plus", t.t("media.action.createAudio"))
-                            .large_icon()
-                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                                this.audio = true;
-                                this.menu_position = None;
-                                this.library_menu = Some((event.position(), true));
-                                cx.notify();
-                            })),
+                        div()
+                            .relative()
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, _, _| painted.set(Some(bounds)),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "audio-create",
+                                    "plus",
+                                    t.t("media.action.createAudio"),
+                                )
+                                .large_icon()
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        this.audio = true;
+                                        this.menu_position = None;
+                                        this.audio_create_bounds = plus_bounds.get();
+                                        this.library_menu = Some((event.position(), true));
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     )
                     .action(
                         IconButton::new(

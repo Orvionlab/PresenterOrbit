@@ -53,7 +53,15 @@ impl ShowcaseView {
             filter: orbit_ui::controls::filter_state("", window, cx),
             disabled_filter: orbit_ui::controls::filter_state("", window, cx),
             rich_text: cx.new(|cx|orbit_ui::controls::RichText::new(orbit_ui::controls::RunDocument::new(serde_json::json!([{"text":"Orbit ","style":{"bold":true}},{"text":"rich text","style":{"italic":true,"underline":true,"textColor":"#ff0000"}}])).unwrap(),"Rich text".into(),false,window,cx)),
-            long_text: textarea_state("First line\nSecond line", window, cx),
+            long_text: {
+                use orbit_ui::controls::{InlineToken, InputContent};
+                let content = InputContent::new("{Room} on the first line\nSecond line")
+                    .with_token(0..6, InlineToken::new("room", "{Room}").with_label("Room"))
+                    .unwrap();
+                let area = textarea_state("", window, cx);
+                area.update(cx, |area, cx| area.set_value(content, window, cx));
+                area
+            },
             number: input_state("42", window, cx),
             angle: 45.,
             range: range_state(0., 100., 1., 40., cx),
@@ -280,6 +288,14 @@ impl ShowcaseView {
             .gap(theme.metrics.control_gap)
             .child(row(false, "enabled"))
             .child(row(true, "disabled"))
+            .child(
+                div().w(theme.metrics.control_height * 5.).child(
+                    ActionButton::new("example-menu-trigger", "Manual")
+                        .variant(ButtonVariant::Secondary)
+                        .compact()
+                        .menu_trigger(),
+                ),
+            )
             .child(
                 div()
                     .flex()

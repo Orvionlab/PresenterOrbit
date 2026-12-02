@@ -48,7 +48,7 @@ pub(crate) mod video;
 pub(crate) mod video_extra;
 mod video_layout;
 mod video_preview;
-mod video_targets;
+pub(crate) mod video_targets;
 mod view;
 
 pub(crate) use slide_labels::slide_labels;

@@ -167,14 +167,20 @@ pub fn save(library: &Library, entry: &Value, canonical_hotkey: impl Fn(&str) ->
     persist(library, macros, None)
 }
 
-pub fn delete(library: &Library, id: &str) -> Result<Change, String> {
-    library.macro_entry(id).ok_or("automation.macros.missing")?;
+pub fn delete(library: &Library, ids: &[String]) -> Result<Change, String> {
+    for id in ids {
+        library.macro_entry(id).ok_or("automation.macros.missing")?;
+    }
     Ok(persist(
         library,
         library
             .macros
             .iter()
-            .filter(|entry| entry["id"] != id)
+            .filter(|entry| {
+                !entry["id"]
+                    .as_str()
+                    .is_some_and(|id| ids.iter().any(|selected| selected == id))
+            })
             .cloned()
             .collect(),
         None,
@@ -331,60 +337,45 @@ pub fn reorder_collections(library: &Library, order: &[String]) -> Result<Change
     Ok(persist(library, library.macros.to_vec(), Some(collections)))
 }
 
-/// `reorderMacro`: one step in a collection's order, or in the macro list when no collection is given.
-/// `Ok(None)` at an end of the list.
 pub fn reorder(
     library: &Library,
-    id: &str,
-    direction: i32,
+    source: &str,
+    target: &str,
+    after: bool,
     collection: &str,
 ) -> Result<Option<Change>, String> {
-    if !collection.is_empty() {
-        let mut order: Vec<Value> = collection_macros(library, collection)?
-            .iter()
-            .map(|entry| entry["id"].clone())
-            .collect();
-        let index = order
-            .iter()
-            .position(|known| known == id)
-            .ok_or("automation.macros.missing")?;
-        let Some(destination) = index
-            .checked_add_signed(direction as isize)
-            .filter(|destination| *destination < order.len())
-        else {
-            return Ok(None);
-        };
-        order.swap(index, destination);
-        let collections = library
-            .collections
-            .iter()
-            .map(|entry| {
-                let mut entry = entry.clone();
-                if entry["id"] == collection {
-                    entry["macroOrder"] = json!(order);
-                }
-                entry
-            })
-            .collect();
-        return Ok(Some(persist(
-            library,
-            library.macros.to_vec(),
-            Some(collections),
-        )));
-    }
-    let mut macros = library.macros.to_vec();
-    let index = macros
-        .iter()
-        .position(|entry| entry["id"] == id)
-        .ok_or("automation.macros.missing")?;
-    let Some(destination) = index
-        .checked_add_signed(direction as isize)
-        .filter(|destination| *destination < macros.len())
-    else {
+    let mut order: Vec<Value> = collection_macros(library, collection)?
+        .into_iter()
+        .map(|entry| entry["id"].clone())
+        .collect();
+    if source == target {
         return Ok(None);
-    };
-    macros.swap(index, destination);
-    Ok(Some(persist(library, macros, None)))
+    }
+    let from = order
+        .iter()
+        .position(|id| id == source)
+        .ok_or("automation.macros.missing")?;
+    let moved = order.remove(from);
+    let to = order
+        .iter()
+        .position(|id| id == target)
+        .ok_or("automation.macros.missing")?
+        + usize::from(after);
+    if from == to {
+        return Ok(None);
+    }
+    order.insert(to, moved);
+    let mut collections = library.collections.to_vec();
+    let entry = collections
+        .iter_mut()
+        .find(|entry| entry["id"] == collection)
+        .ok_or("automation.macros.collections.targetInvalid")?;
+    entry["macroOrder"] = json!(order);
+    Ok(Some(persist(
+        library,
+        library.macros.to_vec(),
+        Some(collections),
+    )))
 }
 
 /// `duplicateMacro`: new ids, and no hotkey, because a shortcut belongs to one macro.
@@ -480,46 +471,4 @@ pub fn paste(
     entry["collectionIds"] = json!(memberships);
     let change = save(library, &entry, canonical_hotkey);
     Ok((entry, change))
-}
-
-/// `actionSummary` / `macroActionSummary`: the ordered actions with disabled state, delay, and named target.
-pub fn action_summary(workspace: &Value, entry: &Value) -> String {
-    entry["actions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|action| {
-            let kind = action["type"].as_str().unwrap_or("");
-            let target = match action["targetId"].as_str().filter(|id| !id.is_empty()) {
-                Some(id) => super::validate::target_options(workspace, kind, "")
-                    .iter()
-                    .find(|option| option["id"] == id)
-                    .and_then(|option| option["title"].as_str().or_else(|| option["name"].as_str()))
-                    .unwrap_or(id)
-                    .to_string(),
-                None => action["targetLayer"].as_str().unwrap_or("").to_string(),
-            };
-            let title = action["title"]
-                .as_str()
-                .filter(|title| !title.is_empty())
-                .unwrap_or(kind);
-            let delay = action["delaySeconds"].as_f64().filter(|delay| *delay != 0.);
-            format!(
-                "{}{}{}{}",
-                if action["enabled"] == false {
-                    "− "
-                } else {
-                    ""
-                },
-                title,
-                if target.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {target}")
-                },
-                delay.map_or(String::new(), |delay| format!(" (+{delay}s)"))
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
 }

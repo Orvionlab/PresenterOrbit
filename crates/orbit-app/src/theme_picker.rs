@@ -3,8 +3,7 @@
 //! the slide on show. Port of `src/renderer/react/ui/ThemePicker.tsx`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{hash_map::DefaultHasher, HashMap};
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -12,12 +11,15 @@ use gpui::{
     div, prelude::*, px, relative, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     MouseMoveEvent, Pixels, Render, Role, ScrollHandle, SharedString, Window,
 };
-use orbit_ui::controls::{ActionButton, ButtonVariant, Dialog, NativeButton, Popover};
+use orbit_ui::controls::{
+    ActionButton, ButtonVariant, Dialog, NativeButton, Popover, Scrollbar, ScrollbarMode,
+};
 use orbit_ui::{ActiveTheme, FrameSize, Translator};
 
 use crate::collections::model::Theme;
-use crate::output::preview::{Frames, Preview, Source};
 use crate::state::runtime::Runtime;
+use crate::state::slices::Content;
+use serde_json::{json, Value};
 
 pub const COLUMNS: usize = 3;
 const WIDTH: Pixels = px(396.);
@@ -34,11 +36,62 @@ pub fn scrub_index(offset: f32, width: f32, count: usize) -> usize {
 
 /// The theme layout assignments (`theme::slide`) that still exist, in the order given.
 pub fn known_recents(recents: &[String], themes: &[Theme]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     recents
         .iter()
-        .filter(|assignment| position(themes, assignment).is_some())
-        .cloned()
+        .filter_map(|assignment| Some((position(themes, assignment)?.0, assignment)))
+        .filter(|(theme, _)| seen.insert(*theme))
+        .take(COLUMNS)
+        .map(|(_, assignment)| assignment.clone())
         .collect()
+}
+
+fn recents(workspace: &serde_json::Value, themes: &[Theme]) -> Vec<String> {
+    let ids = workspace["recentPresentationThemeIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    known_recents(&ids, themes)
+}
+
+pub fn default_message_assignment(workspace: &Value, themes: &[Theme]) -> String {
+    let assignment_for = |theme: &Theme| {
+        theme
+            .slides
+            .first()
+            .map(|(slide, _)| format!("{}::{slide}", theme.id))
+    };
+    workspace["recentPresentationThemeIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str()?.split_once("::").map(|(theme, _)| theme))
+        .find_map(|id| {
+            themes
+                .iter()
+                .find(|theme| theme.id == id)
+                .and_then(assignment_for)
+        })
+        .or_else(|| themes.iter().find_map(assignment_for))
+        .unwrap_or_default()
+}
+
+/// Compose the picker assignment for records that persist theme and layout as separate fields.
+pub fn assignment(themes: &[Theme], theme: &str, slide: Option<&str>) -> String {
+    if theme.is_empty() {
+        return String::new();
+    }
+    let slide = slide.or_else(|| {
+        themes
+            .iter()
+            .find(|entry| entry.id == theme)?
+            .slides
+            .first()
+            .map(|(id, _)| id.as_str())
+    });
+    slide.map_or_else(String::new, |slide| format!("{theme}::{slide}"))
 }
 
 /// `(theme index, slide index)` of an assignment.
@@ -81,19 +134,142 @@ struct PickerDialog {
     options: Vec<(String, String)>,
 }
 
+type PreviewKey = (String, String);
+
+#[derive(Default)]
+pub struct ThemePreviews {
+    source: Option<(String, Arc<Value>)>,
+    images: HashMap<PreviewKey, Arc<gpui::RenderImage>>,
+    loading: Option<gpui::Task<()>>,
+}
+
+impl ThemePreviews {
+    pub fn new(content: &Entity<Content>, cx: &mut Context<Self>) -> Self {
+        cx.observe(content, |this, content, cx| {
+            let content = content.read(cx);
+            let path = content.workspace_path.clone();
+            let workspace = content.workspace.clone();
+            this.refresh(path, workspace, cx);
+        })
+        .detach();
+        cx.on_release(|this, cx| {
+            for (_, image) in this.images.drain() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
+        Self::default()
+    }
+
+    fn refresh(&mut self, path: String, workspace: Arc<Value>, cx: &mut Context<Self>) {
+        let themes = &workspace["themes"];
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|(known_path, known)| *known_path == path && &known["themes"] == themes)
+        {
+            return;
+        }
+        let previous = self.source.replace((path.clone(), workspace.clone()));
+        self.loading = None;
+        let mut old = std::mem::take(&mut self.images);
+        let mut pending = Vec::new();
+        let slide_document = |themes: &Value, theme: &str, slide: &str| {
+            themes
+                .as_array()?
+                .iter()
+                .find(|entry| entry["id"] == theme)?["slides"]
+                .as_array()?
+                .iter()
+                .find(|entry| entry["id"] == slide)
+                .cloned()
+        };
+        for theme in orbit_host::authoring::reusable_themes(themes) {
+            let Some(theme_id) = theme["id"].as_str() else {
+                continue;
+            };
+            for (index, document) in theme["slides"].as_array().into_iter().flatten().enumerate() {
+                let Some(id) = document["id"].as_str() else {
+                    continue;
+                };
+                let key = (theme_id.to_owned(), id.to_owned());
+                if let Some((_, known)) = previous
+                    .as_ref()
+                    .filter(|(known_path, _)| *known_path == path)
+                {
+                    if let Some(image) = old.remove(&key) {
+                        if slide_document(&known["themes"], theme_id, id).as_ref() == Some(document)
+                        {
+                            self.images.insert(key, image);
+                            continue;
+                        }
+                        cx.drop_image(image, None);
+                    }
+                }
+                pending.push((index, key, document.clone()));
+            }
+        }
+        for (_, image) in old {
+            cx.drop_image(image, None);
+        }
+        cx.notify();
+        // Warm the first card of every theme before the remaining layouts.
+        pending.sort_by_key(|(index, _, _)| *index);
+        self.loading = Some(cx.spawn(async move |owner, cx| {
+            for (_, key, slide) in pending {
+                let image = cx
+                    .background_spawn(async move { theme_still(&slide) })
+                    .await;
+                if let Some(image) = image {
+                    if owner
+                        .update(cx, |this, cx| {
+                            this.images.insert(key, image);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+}
+
+fn theme_still(slide: &Value) -> Option<Arc<gpui::RenderImage>> {
+    let width = slide["width"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 1.)?;
+    let height = slide["height"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 1.)?;
+    let scale = (256. / width).min(144. / height).min(1.);
+    let size = FrameSize {
+        width: (width * scale).ceil() as u32,
+        height: (height * scale).ceil() as u32,
+    };
+    let frame = orbit_host::native_compositor::render_slide_still_over(
+        slide,
+        &json!({"backgroundCss": "transparent"}),
+        size.width as usize,
+        size.height as usize,
+    )
+    .ok()?;
+    orbit_ui::bgra_image(size, frame.pixels).ok()
+}
+
 pub struct ThemePicker {
     runtime: Runtime,
-    /// Its own bitmap cache and render lane, so thumbnails never queue behind the cue grid's stills.
-    frames: Frames,
     id: SharedString,
     value: String,
     disabled: bool,
     open: bool,
     highlighted: usize,
+    folder: Option<String>,
+    empty_label: Option<String>,
+    compact: bool,
     /// `(thumbnail, slide)` while the pointer scrubs a thumbnail.
     scrub: Option<(usize, usize)>,
-    /// One preview per theme slide, created the first time it is shown and dropped when the popover closes.
-    previews: HashMap<String, Entity<Preview>>,
     bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -103,22 +279,45 @@ pub struct ThemePicker {
 
 impl ThemePicker {
     pub fn new(runtime: Runtime, id: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&runtime.theme_previews, |_, _, cx| cx.notify())
+            .detach();
         Self {
             runtime,
-            frames: Frames::default(),
             id: id.into(),
             value: String::new(),
             disabled: false,
             open: false,
             highlighted: 0,
+            folder: None,
+            empty_label: None,
+            compact: false,
             scrub: None,
-            previews: HashMap::new(),
             bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             on_pick: None,
             dialog: None,
         }
+    }
+
+    pub fn inline(
+        runtime: &Runtime,
+        id: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let id = id.into();
+        window.use_keyed_state(gpui::ElementId::Name(id.clone()), cx, |_, cx| {
+            Self::new(runtime.clone(), id, cx)
+        })
+    }
+
+    pub fn compact(&mut self) {
+        self.compact = true;
+    }
+
+    pub fn allow_empty(&mut self, label: String) {
+        self.empty_label = Some(label);
     }
 
     pub fn dialog(
@@ -144,6 +343,30 @@ impl ThemePicker {
     }
 
     fn choose(&mut self, assignment: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !assignment.is_empty()
+            && position(&self.runtime.content.read(cx).themes, &assignment).is_some()
+        {
+            let content = self.runtime.content.read(cx);
+            let previous = recents(&content.workspace, &content.themes);
+            let mut recent = vec![assignment.clone()];
+            recent.extend(previous.iter().cloned());
+            let recent = known_recents(&recent, &content.themes);
+            if recent != previous {
+                let runtime = self.runtime.clone();
+                if let Err(error) = crate::automation::save::optimistic_content(
+                    &runtime,
+                    serde_json::json!({"recentPresentationThemeIds": recent}),
+                    cx,
+                    |picker, result, cx| {
+                        if let Err(error) = result {
+                            crate::cues::actions::error(&picker.runtime, cx, error);
+                        }
+                    },
+                ) {
+                    crate::cues::actions::error(&runtime, cx, error);
+                }
+            }
+        }
         if let Some(dialog) = &self.dialog {
             (dialog.close)(window, cx);
         } else {
@@ -170,9 +393,8 @@ impl ThemePicker {
             return;
         }
         self.open = open;
+        self.folder = None;
         self.scrub = None;
-        // A closed picker keeps no bitmaps, and a reopened one renders current theme content.
-        self.previews.clear();
         self.bounds.borrow_mut().clear();
         if open {
             let cells = self.cells(cx);
@@ -188,23 +410,23 @@ impl ThemePicker {
     /// Recently picked layouts first, then every theme with slides.
     fn cells(&self, cx: &App) -> Vec<Thumb> {
         let content = self.runtime.content.read(cx);
-        let mut cells: Vec<Thumb> = known_recents(&content.recent_themes, &content.themes)
+        if let Some(folder) = &self.folder {
+            return content
+                .themes
+                .iter()
+                .enumerate()
+                .find(|(_, theme)| theme.id == *folder)
+                .map_or_else(Vec::new, |(theme, entry)| {
+                    (0..entry.slides.len())
+                        .map(|slide| Thumb { theme, slide })
+                        .collect()
+                });
+        }
+        let mut cells: Vec<Thumb> = recents(&content.workspace, &content.themes)
             .iter()
             .filter_map(|assignment| position(&content.themes, assignment))
             .map(|(theme, slide)| Thumb { theme, slide })
             .collect();
-        if self.dialog.is_some() {
-            cells.extend(
-                content
-                    .themes
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(theme, entry)| {
-                        (0..entry.slides.len()).map(move |slide| Thumb { theme, slide })
-                    }),
-            );
-            return cells;
-        }
         let current = position(&content.themes, &self.value);
         cells.extend(
             content
@@ -224,7 +446,11 @@ impl ThemePicker {
 
     fn recent_count(&self, cx: &App) -> usize {
         let content = self.runtime.content.read(cx);
-        known_recents(&content.recent_themes, &content.themes).len()
+        if self.folder.is_some() {
+            0
+        } else {
+            recents(&content.workspace, &content.themes).len()
+        }
     }
 
     /// The slide a thumbnail shows: the scrubbed one, otherwise its own.
@@ -254,66 +480,50 @@ impl ThemePicker {
         let Some(assignment) = self.assignment(&shown, cx) else {
             return;
         };
-        self.choose(assignment, window, cx);
+        if self.folder.is_none() {
+            let content = self.runtime.content.read(cx);
+            self.folder = Some(content.themes[cell.theme].id.clone());
+            self.highlighted = shown.slide;
+            self.scrub = None;
+            self.scroll.set_offset(gpui::Point::default());
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.choose(assignment, window, cx);
+        }
     }
 
-    fn preview(
-        &mut self,
-        theme: &Theme,
-        slide: usize,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Preview>> {
-        // The test dispatcher never parks while native stills render on their own threads.
-        if cfg!(test) {
-            return None;
-        }
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.folder = None;
+        self.highlighted = 0;
+        self.scrub = None;
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    fn preview(&self, theme: &Theme, slide: usize, cx: &App) -> Option<gpui::Img> {
         let (slide_id, _) = theme.slides.get(slide)?;
-        let key = format!("{}::{slide_id}", theme.id);
-        if let Some(preview) = self.previews.get(&key) {
-            return Some(preview.clone());
-        }
-        let workspace = self.runtime.content.read(cx).workspace.clone();
-        let document = workspace["themes"]
-            .as_array()?
-            .iter()
-            .find(|candidate| candidate["id"] == theme.id)?["slides"]
-            .as_array()?
-            .iter()
-            .find(|candidate| candidate["id"] == *slide_id)?
-            .clone();
-        let size = FrameSize {
-            width: document["width"].as_f64().filter(|w| *w >= 1.)?.ceil() as u32,
-            height: document["height"].as_f64().filter(|h| *h >= 1.)?.ceil() as u32,
-        };
-        // The key carries the slide's content, so an edited theme never shows a stale bitmap.
-        let mut hasher = DefaultHasher::new();
-        document.to_string().hash(&mut hasher);
-        let source = Source::Still {
-            key: format!(
-                "theme-picker:{}:{key}:{:x}",
-                self.runtime.content.read(cx).workspace_path,
-                hasher.finish()
-            ),
-            slide: Arc::new(document),
-            transparent: true,
-        };
-        let (host, frames) = (self.runtime.host.clone(), self.frames.clone());
-        let preview = cx.new(|cx| Preview::new(host, frames, cx));
-        preview.update(cx, |preview, cx| {
-            preview.show_checkerboard(cx);
-            preview.set_source(Some(source), Some(size), 0, cx)
-        });
-        self.previews.insert(key, preview.clone());
-        Some(preview)
+        let image = self
+            .runtime
+            .theme_previews
+            .read(cx)
+            .images
+            .get(&(theme.id.clone(), slide_id.clone()))?;
+        Some(
+            gpui::img(image.clone())
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain),
+        )
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let cells = self.cells(cx);
         let key = event.keystroke.key.as_str();
         match key {
+            "escape" if self.folder.is_some() => self.back(cx),
             "escape" if self.dialog.is_none() => self.set_open(false, window, cx),
             "enter" => self.pick(self.highlighted, window, cx),
-            "left" | "right" if self.dialog.is_none() && event.keystroke.modifiers.shift => {
+            "left" | "right" if self.folder.is_none() && event.keystroke.modifiers.shift => {
                 let Some(cell) = cells.get(self.highlighted) else {
                     return;
                 };
@@ -372,7 +582,7 @@ impl ThemePicker {
             return div().into_any_element();
         };
         let current = position(&content.themes, &self.value).is_some_and(|(theme, slide)| {
-            theme == cell.theme && (self.dialog.is_none() || slide == cell.slide)
+            theme == cell.theme && (self.folder.is_none() || slide == cell.slide)
         });
         let shown = self.shown(index, &cell);
         let count = entry.slides.len();
@@ -407,7 +617,7 @@ impl ThemePicker {
             .p(theme.metrics.space_xs)
             .cursor_pointer()
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                if this.dialog.is_some() {
+                if this.folder.is_some() {
                     return;
                 }
                 let area = scrubbed.get();
@@ -456,7 +666,17 @@ impl ThemePicker {
                         .absolute()
                         .size_full(),
                     )
-                    .children(preview.map(|preview| div().absolute().size_full().child(preview))),
+                    .children(preview.map(|preview| {
+                        div()
+                            .debug_selector(|| "theme-still-ready".into())
+                            .absolute()
+                            .size_full()
+                            .bg(gpui::checkerboard(
+                                orbit_ui::theme::PROGRAM_PREVIEW_BG,
+                                f32::from(theme.metrics.space_sm),
+                            ))
+                            .child(preview)
+                    })),
             )
             .child(
                 div()
@@ -475,8 +695,8 @@ impl ThemePicker {
                             .rounded_full()
                             .bg(theme.colors.selected)
                     }))
-                    .child(div().min_w_0().truncate().child(if self.dialog.is_some() {
-                        format!("{title} / {}", entry.slides[shown].1)
+                    .child(div().min_w_0().truncate().child(if self.folder.is_some() {
+                        entry.slides[shown].1.clone()
                     } else {
                         title
                     })),
@@ -484,7 +704,12 @@ impl ThemePicker {
             .into_any_element()
     }
 
-    fn grid(&mut self, t: Translator, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn grid(
+        &mut self,
+        t: Translator,
+        height: Option<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = *cx.theme();
         let cells = self.cells(cx);
         let recents = self.recent_count(cx);
@@ -492,7 +717,13 @@ impl ThemePicker {
             .iter()
             .enumerate()
             .map(|(index, cell)| {
-                let section = if index < recents { "recent" } else { "all" };
+                let section = if self.folder.is_some() {
+                    "slide"
+                } else if index < recents {
+                    "recent"
+                } else {
+                    "all"
+                };
                 (
                     index < recents,
                     self.thumbnail(section, index, *cell, t, cx),
@@ -508,47 +739,110 @@ impl ThemePicker {
                 .w_full()
                 .children(items.into_iter().map(|(_, element)| element))
         };
-        div()
-            .id(SharedString::from(format!("{}-scroll", self.id)))
-            .track_focus(&self.focus)
-            .key_context("ThemePicker")
-            .on_key_down(
-                cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        let folder_title = self.folder.as_ref().and_then(|id| {
+            self.runtime
+                .content
+                .read(cx)
+                .themes
+                .iter()
+                .find(|entry| entry.id == *id)
+                .map(|entry| entry.title.clone())
+        });
+        let scrolling =
+            div()
+                .id(SharedString::from(format!("{}-scroll", self.id)))
+                .track_focus(&self.focus)
+                .key_context("ThemePicker")
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.on_key(event, window, cx)
-                }),
-            )
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .when(self.dialog.is_some(), |grid| {
-                grid.max_h(theme.metrics.row_height * 21.)
-            })
-            .px(theme.metrics.space_xs)
-            .pb(theme.metrics.space_xs)
-            .when(!recent.is_empty(), |this| {
-                this.child(
+                }))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .pl(theme.metrics.space_xs)
+                .pr(theme.metrics.space_md)
+                .pb(theme.metrics.space_xs)
+                .when(!recent.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px(theme.metrics.space_xs)
+                            .text_size(theme.metrics.font_sm)
+                            .text_color(theme.colors.text_muted)
+                            .child(t.t("themePicker.recents")),
+                    )
+                    .child(grid(recent))
+                    .child(
+                        div()
+                            .h(px(1.))
+                            .my(theme.metrics.space_xs)
+                            .bg(theme.colors.menu_separator),
+                    )
+                })
+                .child(if let Some(title) = folder_title {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.metrics.space_xs)
+                        .child(
+                            orbit_ui::controls::IconButton::new(
+                                "theme-picker-back",
+                                "arrow-left",
+                                t.t("themePicker.all"),
+                            )
+                            .on_click(cx.listener(|picker, _, _, cx| picker.back(cx))),
+                        )
+                        .child(title)
+                } else {
                     div()
                         .px(theme.metrics.space_xs)
                         .text_size(theme.metrics.font_sm)
                         .text_color(theme.colors.text_muted)
-                        .child(t.t("themePicker.recents")),
-                )
-                .child(grid(recent))
-                .child(
-                    div()
-                        .h(px(1.))
-                        .my(theme.metrics.space_xs)
-                        .bg(theme.colors.menu_separator),
-                )
-            })
-            .child(grid(all))
+                        .child(t.t("themePicker.all"))
+                })
+                .child(grid(all));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .when_some(height, |grid, height| grid.h(height))
+            .child(scrolling)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .debug_selector(|| "theme-picker-scrollbar".into())
+                    .child(
+                        Scrollbar::vertical(&self.scroll)
+                            .viewport_from_layout()
+                            .mode(ScrollbarMode::Always)
+                            .styles(|styles| {
+                                styles
+                                    .track(|track| {
+                                        track
+                                            .width(theme.metrics.space_md)
+                                            .bg(theme.colors.panel_bg.into())
+                                    })
+                                    .thumb(|thumb| {
+                                        thumb
+                                            .bg(theme.colors.text_subtle)
+                                            .width(theme.metrics.space_sm)
+                                            .inset(theme.metrics.space_2xs)
+                                            .min_length(theme.metrics.control_height)
+                                    })
+                                    .thumb_hover(|thumb| thumb.bg(theme.colors.text_muted))
+                                    .thumb_active(|thumb| thumb.bg(theme.colors.text))
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 }
 
 impl Render for ThemePicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
         if let Some(dialog) = &self.dialog {
@@ -563,7 +857,11 @@ impl Render for ThemePicker {
             .width(theme.metrics.control_height * 18.)
             .initial_focus(self.focus.clone())
             .flush()
-            .child(self.grid(t, cx));
+            .child(self.grid(
+                t,
+                Some(MAX_HEIGHT.min(window.viewport_size().height * 0.66)),
+                cx,
+            ));
             for (label, assignment) in options {
                 let selected = self.value == assignment;
                 modal = modal.footer(
@@ -587,63 +885,105 @@ impl Render for ThemePicker {
         let selected = position(&content.themes, &self.value)
             .map(|(index, slide)| (content.themes[index].clone(), slide));
         let label = selected.as_ref().map_or_else(
-            || t.t("theme.assignment.choose"),
+            || {
+                self.empty_label
+                    .clone()
+                    .unwrap_or_else(|| t.t("theme.assignment.choose"))
+            },
             |(theme, slide)| format!("{} / {}", theme.title, theme.slides[*slide].1),
         );
+        let needs_theme = selected.is_none();
         let preview = selected.and_then(|(theme, slide)| self.preview(&theme, slide, cx));
         let owner = cx.weak_entity();
-        let trigger = NativeButton::new(SharedString::from(format!("{}-trigger", self.id)))
-            .debug_selector({
-                let id = format!("button-{}-trigger", self.id);
-                move || id.clone()
-            })
-            .accessibility_label(label.clone())
-            .disabled(self.disabled)
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap(theme.metrics.space_xs)
-            .border_1()
-            .border_color(theme.colors.control_border)
-            .rounded(theme.metrics.radius_sm)
-            .when(self.disabled, |button| button.opacity(0.55))
-            .when(!self.disabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.colors.control_bg_hover))
-                    .focus_visible(|style| style.border_color(theme.colors.focus_ring))
-            })
-            .child(
-                div()
-                    .debug_selector(|| "theme-picker-preview".into())
-                    .relative()
-                    .w(theme.metrics.control_height * 3.)
-                    .aspect_ratio(16. / 9.)
-                    .flex_none()
-                    .overflow_hidden()
-                    .bg(theme.colors.preview_matte_bg)
-                    .children(preview.map(|preview| div().absolute().size_full().child(preview))),
-            )
-            .child(orbit_ui::icon("chevron-down").size(theme.metrics.font_sm))
-            .child(
-                div()
-                    .min_w_0()
-                    .pr(theme.metrics.space_sm)
-                    .text_size(theme.metrics.font_sm)
-                    .truncate()
-                    .child(label),
-            )
-            .on_click({
-                let owner = owner.clone();
-                move |_, window, cx| {
-                    owner
-                        .update(cx, |this, cx| {
-                            let open = !this.open;
-                            this.set_open(open, window, cx)
+        let preview_width = theme.metrics.control_height_compact * 4.;
+        let trigger =
+            NativeButton::new(SharedString::from(format!("{}-trigger", self.id)))
+                .debug_selector({
+                    let id = format!("button-{}-trigger", self.id);
+                    move || id.clone()
+                })
+                .accessibility_label(label.clone())
+                .disabled(self.disabled)
+                .flex()
+                .items_center()
+                .min_w_0()
+                .when(self.compact, |button| {
+                    button
+                        .flex_none()
+                        .w(preview_width + theme.metrics.font_sm + theme.metrics.space_sm)
+                        .p_0()
+                        .tooltip(orbit_ui::controls::tooltip_text(label.clone()))
+                })
+                .gap(theme.metrics.space_xs)
+                .when(!self.compact, |button| {
+                    button.border_1().border_color(theme.colors.control_border)
+                })
+                .rounded(theme.metrics.radius_sm)
+                .when(self.disabled, |button| button.opacity(0.55))
+                .when(!self.disabled, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.colors.control_bg_hover))
+                        .focus_visible(|style| style.border_color(theme.colors.focus_ring))
+                })
+                .child(
+                    div()
+                        .debug_selector(|| "theme-picker-preview".into())
+                        .relative()
+                        .w(if self.compact {
+                            preview_width
+                        } else {
+                            theme.metrics.control_height * 3.
                         })
-                        .ok();
-                }
-            });
+                        .aspect_ratio(16. / 9.)
+                        .flex_none()
+                        .overflow_hidden()
+                        .bg(theme.colors.preview_matte_bg)
+                        .when(self.compact, |preview| {
+                            preview
+                                .border_1()
+                                .border_color(theme.colors.control_border)
+                                .rounded(theme.metrics.radius_sm)
+                        })
+                        .when(self.compact && needs_theme, |preview| {
+                            preview.flex().items_center().justify_center().child(
+                                orbit_ui::icon("polaroid").text_color(theme.colors.text_muted),
+                            )
+                        })
+                        .children(preview.map(|preview| {
+                            div()
+                                .debug_selector(|| "theme-still-ready".into())
+                                .absolute()
+                                .size_full()
+                                .bg(gpui::checkerboard(
+                                    orbit_ui::theme::PROGRAM_PREVIEW_BG,
+                                    f32::from(theme.metrics.space_sm),
+                                ))
+                                .child(preview)
+                        })),
+                )
+                .child(orbit_ui::icon("chevron-down").size(theme.metrics.font_sm))
+                .when(!self.compact, |button| {
+                    button.child(
+                        div()
+                            .min_w_0()
+                            .pr(theme.metrics.space_sm)
+                            .text_size(theme.metrics.font_sm)
+                            .truncate()
+                            .child(label),
+                    )
+                })
+                .on_click({
+                    let owner = owner.clone();
+                    move |_, window, cx| {
+                        owner
+                            .update(cx, |this, cx| {
+                                let open = !this.open;
+                                this.set_open(open, window, cx)
+                            })
+                            .ok();
+                    }
+                });
         let mut popover = Popover::new(SharedString::from(format!("{}-popover", self.id)), trigger)
             .on_dismiss(move |_, window, cx| {
                 owner
@@ -651,6 +991,15 @@ impl Render for ThemePicker {
                     .ok();
             });
         if self.open {
+            let empty = self.empty_label.clone().map(|label| {
+                ActionButton::new("theme-picker-empty", label)
+                    .variant(ButtonVariant::Ghost)
+                    .compact()
+                    .selected(self.value.is_empty())
+                    .on_click(cx.listener(|picker, _, window, cx| {
+                        picker.choose(String::new(), window, cx);
+                    }))
+            });
             popover = popover.content(
                 div()
                     .id(SharedString::from(format!("{}-panel", self.id)))
@@ -660,7 +1009,7 @@ impl Render for ThemePicker {
                     .flex()
                     .flex_col()
                     .w(WIDTH)
-                    .max_h(MAX_HEIGHT)
+                    .h(MAX_HEIGHT.min(window.viewport_size().height - theme.metrics.space_lg))
                     .border_1()
                     .border_color(theme.colors.border)
                     .rounded(theme.metrics.radius_md)
@@ -669,14 +1018,19 @@ impl Render for ThemePicker {
                     .text_color(theme.colors.text)
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(theme.metrics.space_xs)
                             .flex_none()
                             .px(theme.metrics.space_sm)
-                            .py(theme.metrics.space_xs)
+                            .py(theme.metrics.space_2xs)
                             .text_size(theme.metrics.font_md)
                             .text_color(theme.colors.text_strong)
-                            .child(t.t("cue.menu.themes")),
+                            .child(t.t("cue.menu.themes"))
+                            .children(empty),
                     )
-                    .child(self.grid(t, cx)),
+                    .child(self.grid(t, None, cx)),
             );
         }
         div().w_full().child(popover)

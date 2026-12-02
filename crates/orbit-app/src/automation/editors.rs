@@ -3,7 +3,7 @@
 use orbit_ui::Translator;
 use serde_json::{json, Value};
 
-use super::form::{get, Form, Kind, Spec};
+use super::form::{ClockPeriod, Form, Kind, Spec};
 
 const ICONS: &str = include_str!("../../../orbit-host/assets/macro-icons.json");
 
@@ -65,8 +65,8 @@ pub fn macro_specs(draft: &Value, collections: &[Value], t: Translator) -> Vec<S
     specs
 }
 
-fn choose_theme(form: &mut Form, _path: &str, chosen: &str) {
-    let (theme, slide) = chosen.split_once('\n').unwrap_or(("", ""));
+pub fn choose_message_theme(form: &mut Form, assignment: &str) {
+    let (theme, slide) = assignment.split_once("::").unwrap_or(("", ""));
     form.set(
         "themeId",
         if theme.is_empty() {
@@ -85,215 +85,190 @@ fn choose_theme(form: &mut Form, _path: &str, chosen: &str) {
     );
 }
 
-fn set_clear_type(form: &mut Form, _path: &str, chosen: &str) {
-    form.set("clearType", json!(chosen));
-    if chosen != "after-time" {
-        form.set("clearAfterSeconds", Value::Null);
-    }
+pub fn set_message_dismiss(form: &mut Form, mode: &str, seconds: Option<f64>) {
+    form.set("clearType", json!(mode));
+    form.set("clearAfterSeconds", json!(seconds));
 }
 
-pub fn message_specs(draft: &Value, workspace: &Value, t: Translator) -> Vec<Spec> {
-    let themes = workspace["themes"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let mut options = vec![(String::new(), t.t("automation.messages.defaultTheme"))];
-    for theme in themes {
-        for (index, slide) in theme["slides"].as_array().into_iter().flatten().enumerate() {
-            options.push((
-                format!(
-                    "{}\n{}",
-                    theme["id"].as_str().unwrap_or(""),
-                    slide["id"].as_str().unwrap_or("")
-                ),
-                format!(
-                    "{} / {}",
-                    theme["title"]
-                        .as_str()
-                        .or(theme["id"].as_str())
-                        .unwrap_or(""),
-                    slide["name"]
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| (index + 1).to_string())
-                ),
-            ));
+pub fn message_text_content(text: &str) -> orbit_ui::controls::InputContent {
+    use orbit_ui::controls::{InlineToken, InputContent};
+    let mut content = InputContent::new(text);
+    for range in super::validate::placeholder_ranges(text) {
+        let name = &text[range.start + 1..range.end - 1];
+        let token = InlineToken::new(name, &text[range.clone()]).with_label(name);
+        if let Ok(updated) = content.clone().with_token(range, token) {
+            content = updated;
         }
     }
-    let theme_id = draft["themeId"].as_str().unwrap_or("");
-    let theme_value = if theme_id.is_empty() {
-        String::new()
-    } else {
-        let slide = draft["themeSlideId"]
-            .as_str()
-            .map(str::to_string)
-            .or_else(|| {
-                themes
-                    .iter()
-                    .find(|theme| theme["id"] == theme_id)
-                    .and_then(|theme| theme["slides"][0]["id"].as_str().map(str::to_string))
-            });
-        format!("{theme_id}\n{}", slide.unwrap_or_default())
-    };
-    let clear_type = draft["clearType"]
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if draft["clearAfterSeconds"]
-                .as_f64()
-                .is_some_and(|seconds| seconds != 0.)
-            {
-                "after-time"
-            } else {
-                "manual"
+    content
+}
+
+pub fn message_text_spec(t: Translator) -> Spec {
+    Spec::new("text", t.t("automation.messages.text"), Kind::MessageText)
+}
+
+pub fn message_value_spec(name: &str, t: Translator) -> Spec {
+    Spec::new(
+        format!("tokenValues.{name}"),
+        t.t("automation.messages.tokenValue"),
+        Kind::Text,
+    )
+}
+
+pub fn message_token_specs(
+    index: usize,
+    tokens: &[Value],
+    workspace: &Value,
+    t: Translator,
+) -> Vec<Spec> {
+    let token = &tokens[index];
+    let at = |field: &str| format!("tokens.{index}.{field}");
+    let mut specs = Vec::new();
+    match token["type"].as_str() {
+        Some("text") => {
+            if let Some(name) = token["name"].as_str().filter(|name| {
+                !name.trim().is_empty()
+                    && tokens.iter().filter(|token| token["name"] == *name).count() == 1
+            }) {
+                specs.push(message_value_spec(name, t));
             }
-            .into()
-        });
-    let mut specs = vec![
-        Spec::new("title", t.t("automation.messages.name"), Kind::Text),
-        Spec::new("text", t.t("automation.messages.text"), Kind::Multiline),
-        Spec::new(
-            "themeId",
-            t.t("automation.messages.theme"),
-            Kind::Hook(options, choose_theme, theme_value),
-        ),
-    ];
-    let timers: Vec<(String, String)> =
-        std::iter::once((String::new(), t.t("automation.messages.chooseTimer")))
-            .chain(
-                workspace["countdownTimers"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|timer| {
-                        (
-                            timer["id"].as_str().unwrap_or("").to_string(),
-                            timer["name"].as_str().unwrap_or("").to_string(),
-                        )
-                    }),
-            )
-            .collect();
-    for (index, token) in draft["tokens"].as_array().into_iter().flatten().enumerate() {
-        let at = |field: &str| format!("tokens.{index}.{field}");
-        specs.push(Spec::new(
-            at("name"),
-            t.t("automation.messages.tokenName"),
-            Kind::Text,
-        ));
-        specs.push(Spec::new(
-            at("type"),
-            t.t("automation.messages.tokenType"),
-            Kind::Choice(
-                ["text", "clock", "timer"]
+        }
+        Some("clock") => {
+            let options = |formats: &[(&str, &str)]| {
+                formats
                     .iter()
-                    .map(|kind| {
-                        (
-                            kind.to_string(),
-                            t.t(&format!("automation.messages.{kind}Token")),
-                        )
-                    })
-                    .collect(),
-            ),
-        ));
-        match token["type"].as_str() {
-            Some("text") => specs.push(Spec::new(
-                format!("tokenValues.{}", token["name"].as_str().unwrap_or("")),
-                t.t("automation.messages.tokenValue"),
-                Kind::Text,
-            )),
-            Some("timer") => specs.push(Spec::new(
+                    .map(|(value, label)| (value.to_string(), t.t(label)))
+                    .collect()
+            };
+            for (field, label, default, formats) in [
+                (
+                    "dateFormat",
+                    "automation.messages.clockDate",
+                    "hidden",
+                    &[
+                        ("hidden", "theme.linkedText.timerFormat.none"),
+                        ("dmy", "automation.messages.clockDateDmy"),
+                        ("mdy", "automation.messages.clockDateMdy"),
+                        ("iso", "automation.messages.clockDateIso"),
+                    ][..],
+                ),
+                (
+                    "timeFormat",
+                    "automation.messages.clockTime",
+                    "seconds",
+                    &[
+                        ("hidden", "theme.linkedText.timerFormat.none"),
+                        ("minutes", "automation.messages.clockMinutes"),
+                        ("seconds", "automation.messages.clockSeconds"),
+                    ][..],
+                ),
+            ] {
+                specs.push(Spec::new(
+                    at(field),
+                    t.t(label),
+                    Kind::Hook(
+                        options(formats),
+                        set_clock_format,
+                        token[field].as_str().unwrap_or(default).to_owned(),
+                    ),
+                ));
+            }
+            if token["timeFormat"] != "hidden" {
+                specs.push(Spec::new(
+                    at("use24Hour"),
+                    t.t("theme.linkedText.timerFormat.use24Hour"),
+                    Kind::On,
+                ));
+            }
+        }
+        Some("timer") => {
+            let timers = std::iter::once((String::new(), t.t("automation.messages.chooseTimer")))
+                .chain(
+                    workspace["countdownTimers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|timer| {
+                            Some((
+                                timer["id"].as_str()?.to_owned(),
+                                timer["name"].as_str()?.to_owned(),
+                            ))
+                        }),
+                )
+                .collect();
+            specs.push(Spec::new(
                 at("timerId"),
                 t.t("automation.messages.timer"),
-                Kind::Choice(timers.clone()),
-            )),
-            _ => {}
+                Kind::Choice(timers),
+            ));
         }
-    }
-    specs.push(Spec::new(
-        "clearType",
-        t.t("automation.messages.clearPolicy"),
-        Kind::Hook(
-            [
-                ("manual", "manual"),
-                ("after-time", "afterTime"),
-                ("after-timers", "afterTimers"),
-            ]
-            .iter()
-            .map(|(value, key)| {
-                (
-                    value.to_string(),
-                    t.t(&format!("automation.messages.{key}")),
-                )
-            })
-            .collect(),
-            set_clear_type,
-            clear_type.clone(),
-        ),
-    ));
-    if clear_type == "after-time" {
-        specs.push(Spec::new(
-            "clearAfterSeconds",
-            t.t("automation.messages.seconds"),
-            Kind::Number,
-        ));
+        _ => {}
     }
     specs
 }
 
-pub fn add_token(form: &mut Form, id: String) {
-    let mut tokens = get(&form.draft, "tokens")
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    tokens.push(json!({"id": id, "name": "", "type": "text"}));
-    form.set("tokens", Value::Array(tokens));
-    form.refresh();
+fn set_clock_format(form: &mut Form, path: &str, value: &str) {
+    form.set(path, json!(value));
 }
 
-pub fn remove_token(form: &mut Form, index: usize) {
-    let mut tokens = get(&form.draft, "tokens")
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if index < tokens.len() {
-        tokens.remove(index);
-        form.set("tokens", Value::Array(tokens));
-        form.refresh();
-    }
-}
-
-/// A renamed token keeps its text value, and a removed token drops it (`MessageEditorFields`). `opened` holds the
-/// `(id, name)` pairs the editor started with.
-pub fn sync_token_names(draft: &mut Value, opened: &[(String, String)]) {
-    let tokens = draft["tokens"].as_array().cloned().unwrap_or_default();
-    let Some(values) = draft["tokenValues"].as_object_mut() else {
+pub fn add_quick_token(form: &mut Form, name: &str, kind: &str, timer_id: Option<&str>) {
+    if name.trim().is_empty() || name.contains(['{', '}']) {
         return;
-    };
-    for (id, old) in opened {
-        match tokens.iter().find(|token| token["id"] == id.as_str()) {
-            Some(token) => {
-                let name = token["name"].as_str().unwrap_or("");
-                if name != old && !values.contains_key(name) {
-                    if let Some(value) = values.remove(old) {
-                        values.insert(name.to_string(), value);
-                    }
-                }
+    }
+    prune_message_tokens(&mut form.draft);
+    let mut tokens = form.draft["tokens"].as_array().cloned().unwrap_or_default();
+    if !tokens.iter().any(|token| token["name"] == name) {
+        let mut token = json!({"id":uuid::Uuid::new_v4().to_string(), "name":name, "type":kind});
+        if let Some(id) = timer_id {
+            token["timerId"] = json!(id);
+        }
+        tokens.push(token);
+        form.set("tokens", json!(tokens));
+        if kind == "text" {
+            if form.draft["tokenValues"].is_null() {
+                form.set("tokenValues", json!({}));
             }
-            None => {
-                values.remove(old);
+            if let Some(values) = form.draft["tokenValues"].as_object_mut() {
+                values.entry(name).or_insert(json!(""));
             }
         }
     }
-    if values.is_empty() && opened.is_empty() {
-        draft
-            .as_object_mut()
-            .map(|draft| draft.remove("tokenValues"));
+    let text = form.draft["text"].as_str().unwrap_or("");
+    let separator = if text.is_empty() || text.ends_with(char::is_whitespace) {
+        ""
+    } else {
+        " "
+    };
+    form.set("text", json!(format!("{text}{separator}{{{name}}}")));
+    form.refresh();
+}
+
+pub(super) fn prune_message_tokens(draft: &mut Value) {
+    let Some(fields) = draft.as_object_mut() else {
+        return;
+    };
+    let text = fields
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let names = super::validate::placeholders(&text);
+    if let Some(tokens) = fields.get_mut("tokens").and_then(Value::as_array_mut) {
+        tokens.retain(|token| {
+            token["name"]
+                .as_str()
+                .is_some_and(|name| names.contains(&name))
+        });
+    }
+    if let Some(values) = fields.get_mut("tokenValues").and_then(Value::as_object_mut) {
+        values.retain(|name, _| names.contains(&name.as_str()));
     }
 }
 
 /// `saveMessage`: manual and after-timers messages carry no duration; the title is trimmed.
 pub fn message_to_save(draft: &Value) -> Value {
     let mut saved = draft.clone();
+    prune_message_tokens(&mut saved);
     saved["title"] = json!(draft["title"].as_str().unwrap_or("").trim());
     if matches!(draft["clearType"].as_str(), Some("manual" | "after-timers")) {
         if let Some(object) = saved.as_object_mut() {
@@ -331,10 +306,15 @@ fn set_timer_type(form: &mut Form, _path: &str, kind: &str) {
     }
 }
 
-pub fn timer_specs(draft: &Value, t: Translator) -> Vec<Spec> {
-    let mut specs = vec![Spec::new("name", t.t("timer.name"), Kind::Text)];
-    specs.extend(timer_configuration_specs(draft, t));
-    specs
+fn set_timer_period(form: &mut Form, path: &str, value: &str) {
+    form.set(path, json!(value));
+    if let Some(seconds) = form.draft["targetTimeSeconds"].as_f64() {
+        let period = ClockPeriod::from_timer(&form.draft);
+        let adjusted = period.retarget(seconds);
+        if adjusted != seconds {
+            form.set("targetTimeSeconds", json!(adjusted));
+        }
+    }
 }
 
 pub fn timer_configuration_specs(draft: &Value, t: Translator) -> Vec<Spec> {
@@ -356,11 +336,27 @@ pub fn timer_configuration_specs(draft: &Value, t: Translator) -> Vec<Spec> {
         ),
     )];
     match kind {
-        "countdown-to-time" => specs.push(Spec::new(
-            "targetTimeSeconds",
-            t.t("timer.targetTime"),
-            Kind::Time,
-        )),
+        "countdown-to-time" => {
+            let period = ClockPeriod::from_timer(draft);
+            specs.push(Spec::new(
+                "targetTimeSeconds",
+                t.t("timer.targetTime"),
+                Kind::ClockTime(period),
+            ));
+            let mut format = Spec::new(
+                "format.targetTimePeriod",
+                t.t("timer.period.fullDay"),
+                Kind::Hook(
+                    [ClockPeriod::Am, ClockPeriod::Pm, ClockPeriod::FullDay]
+                        .map(|option| (option.key().to_owned(), option.label(t)))
+                        .into(),
+                    set_timer_period,
+                    period.key().to_owned(),
+                ),
+            );
+            format.bare = true;
+            specs.push(format);
+        }
         "elapsed" => specs.extend([
             Spec::new("elapsedStartSeconds", t.t("timer.startAt"), Kind::Time),
             Spec::new("elapsedEndSeconds", t.t("timer.endAt"), Kind::Time),

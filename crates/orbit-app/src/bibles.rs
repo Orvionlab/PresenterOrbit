@@ -391,17 +391,6 @@ impl Render for Bibles {
             }
         }
         let themes = entries(&ws["themes"]);
-        let theme_choices = themes
-            .iter()
-            .flat_map(|theme| {
-                entries(&theme["slides"]).into_iter().map(|slide| {
-                    (
-                        format!("{}::{}", text(theme, "id"), text(&slide, "id")),
-                        format!("{} / {}", text(theme, "title"), text(&slide, "name")),
-                    )
-                })
-            })
-            .collect();
         for spec in [
             Spec::new(
                 "libraryId",
@@ -417,14 +406,26 @@ impl Render for Bibles {
                         .collect(),
                 ),
             ),
-            Spec::new(
-                "presentationThemeId",
-                t.t("bible.presentationTheme"),
-                Kind::Choice(theme_choices),
-            ),
         ] {
             body = body.child(self.form.field("targets", &spec, form, window, cx));
         }
+        let picker =
+            crate::theme_picker::ThemePicker::inline(&self.runtime, "bible-theme", window, cx);
+        let owner = cx.weak_entity();
+        picker.update(cx, |picker, _| {
+            picker.sync(
+                &text(&self.form.draft, "presentationThemeId"),
+                self.busy,
+                move |assignment, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.form.set("presentationThemeId", json!(assignment));
+                        cx.notify();
+                    });
+                },
+            );
+        });
+        body = body
+            .child(orbit_ui::controls::Field::new(t.t("bible.presentationTheme"), picker).inline());
         let assignment = text(&self.form.draft, "presentationThemeId");
         let layers = themes
             .iter()

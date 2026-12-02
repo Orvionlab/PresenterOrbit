@@ -55,7 +55,7 @@ pub(super) struct TargetFormat {
 }
 
 /// The preview uses physical desktop coordinates, including monitors left or above the primary display.
-fn monitor_preview(displays: &[Value], highlighted: &str, cx: &gpui::App) -> AnyElement {
+pub(crate) fn monitor_preview(displays: &[Value], highlighted: &str, cx: &gpui::App) -> AnyElement {
     let theme = *cx.theme();
     let bounds: Vec<_> = displays
         .iter()

@@ -32,7 +32,7 @@ pub(crate) fn begin_mutation(
     mutation: &Value,
 ) -> Result<Option<u64>, String> {
     let (section, desired) = match (method, mutation["type"].as_str()) {
-        ("mutateScreenConfig", Some("update" | "toggleGroup" | "setGroupEnabled")) => (
+        ("mutateScreenConfig", Some("update" | "toggleGroup" | "setGroupEnabled" | "delete")) => (
             "screenConfig",
             orbit_host::mutate_screen_config_value(&shown(runtime, cx)["screenConfig"], mutation)?
                 .screen_config,

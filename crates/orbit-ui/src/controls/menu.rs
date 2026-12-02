@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    anchored, deferred, div, prelude::*, px, Anchor, AnyElement, App, ElementId, Entity,
-    FocusHandle, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window,
+    anchored, deferred, div, prelude::*, px, relative, Anchor, AnyElement, App, Bounds, ElementId,
+    Entity, FocusHandle, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window,
 };
 
-use gpui_base::{Button, Positioner};
+use gpui_base::{Align, Button, Placement, Positioner};
 
 use super::{child_id, Handler};
 use crate::{icon, ActiveTheme};
@@ -129,6 +129,7 @@ struct MenuFocus {
 pub struct ContextMenu {
     id: ElementId,
     position: Point<Pixels>,
+    trigger: Option<Bounds<Pixels>>,
     entries: Vec<MenuEntry>,
     width: Pixels,
     submenu_width: Option<Pixels>,
@@ -145,6 +146,7 @@ impl ContextMenu {
         Self {
             id: id.into(),
             position,
+            trigger: None,
             entries,
             width: MENU_WIDTH,
             submenu_width: None,
@@ -155,6 +157,13 @@ impl ContextMenu {
     /// A wider menu, such as the application menus that show a shortcut column.
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Keep a trigger visible by opening on the other side when there is too little space below it.
+    pub fn attached_to(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.position = bounds.bottom_left();
+        self.trigger = Some(bounds);
         self
     }
 
@@ -175,6 +184,7 @@ fn row_base(id: ElementId, disabled: bool, cx: &App) -> Button {
         .min_h(theme.metrics.control_height_compact)
         .pr(theme.metrics.space_sm)
         .text_size(theme.metrics.font_sm)
+        .line_height(relative(1.25))
         .text_color(if disabled {
             theme.colors.disabled_text
         } else {
@@ -197,6 +207,19 @@ fn icon_column() -> gpui::Div {
         .justify_center()
         .w(ICON_COLUMN)
         .pr(ICON_COLUMN - SEPARATOR_OFFSET)
+}
+
+fn row_label(label: SharedString) -> gpui::Div {
+    div()
+        .debug_selector({
+            let label = label.clone();
+            move || format!("menu-label-{label}")
+        })
+        .flex_1()
+        .min_w_0()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label)
 }
 
 fn panel(
@@ -344,7 +367,7 @@ fn render_entries(
                             .w_full()
                             .items_center()
                             .child(icon_column().children(marker))
-                            .child(div().flex_1().min_w_0().truncate().child(item.label))
+                            .child(row_label(item.label))
                             .when_some(item.meta, |row, meta| {
                                 row.child(div().flex_none().text_xs().child(meta))
                             })
@@ -469,7 +492,7 @@ fn render_entries(
                             })
                         })
                         .child(icon_column().children(checked.then(|| icon("check"))))
-                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(row_label(label))
                         .child(icon("chevron-right").text_color(if disabled {
                             theme.colors.disabled_text
                         } else {
@@ -529,6 +552,15 @@ impl RenderOnce for ContextMenu {
             self.on_close.clone(),
             self.on_close.clone(),
         );
+        let positioner = self.trigger.map_or_else(
+            || Positioner::corner(Anchor::TopLeft, gpui::point(x, self.position.y)),
+            |bounds| {
+                Positioner::side(bounds)
+                    .placement(Placement::Bottom)
+                    .align(Align::Start)
+                    .offset(cx.theme().metrics.space_2xs)
+            },
+        );
         deferred(
             div()
                 .absolute()
@@ -551,18 +583,16 @@ impl RenderOnce for ContextMenu {
                     ),
                 )
                 .child(
-                    Positioner::corner(Anchor::TopLeft, gpui::point(x, self.position.y))
-                        .margin(WINDOW_MARGIN)
-                        .child(
-                            panel(self.id, width, context.max_height, entries, cx)
-                                .track_focus(&focus)
-                                .on_key_down(move |event, window, cx| {
-                                    if event.keystroke.key == "escape" {
-                                        cx.stop_propagation();
-                                        key_close((), window, cx);
-                                    }
-                                }),
-                        ),
+                    positioner.margin(WINDOW_MARGIN).child(
+                        panel(self.id, width, context.max_height, entries, cx)
+                            .track_focus(&focus)
+                            .on_key_down(move |event, window, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    key_close((), window, cx);
+                                }
+                            }),
+                    ),
                 ),
         )
         .priority(gpui_base::POPUP_PRIORITY)

@@ -95,11 +95,22 @@ impl MessageRuntime {
             *timers = next_timers;
             self.instance = Some(instance.into());
             self.deadline = deadline;
-            if !started.is_empty() {
+            if !started.is_empty() || deadline.is_some() {
                 let (mut next, mut patch) =
                     refresh(snapshot, timers)?.unwrap_or_else(|| (snapshot.clone(), json!({})));
-                next["countdownTimerRuns"] = json!(runs);
-                patch["countdownTimerRuns"] = next["countdownTimerRuns"].clone();
+                if !started.is_empty() {
+                    next["countdownTimerRuns"] = json!(runs);
+                    patch["countdownTimerRuns"] = next["countdownTimerRuns"].clone();
+                }
+                if let Some(deadline) = deadline {
+                    let wall_now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    let hide_at =
+                        wall_now.as_secs_f64() + deadline.duration_since(now).as_secs_f64();
+                    next["activeMessageDefinition"]["autoHideAtMs"] = json!(hide_at * 1000.);
+                    patch["activeMessageDefinition"] = next["activeMessageDefinition"].clone();
+                }
                 return Ok(Some((next, patch)));
             }
         }
@@ -144,7 +155,7 @@ pub fn refresh(snapshot: &Value, timers: &TimerRegistry) -> Result<Option<(Value
                 .and_then(Value::as_str)
                 .ok_or("Message token name is required.")?;
             let value = match token.get("type").and_then(Value::as_str) {
-                Some("clock") => chrono::Local::now().format("%H:%M:%S").to_string(),
+                Some("clock") => clock_text(token)?,
                 Some("text") => message
                     .get("tokenValues")
                     .and_then(|v| v.get(name))
@@ -208,6 +219,42 @@ pub fn refresh(snapshot: &Value, timers: &TimerRegistry) -> Result<Option<(Value
         next[key] = value.clone();
     }
     Ok(Some((next, patch)))
+}
+
+fn clock_text(token: &Value) -> Result<String, String> {
+    let date = match token.get("dateFormat") {
+        None => "",
+        Some(value) => match value.as_str() {
+            Some("hidden") => "",
+            Some("dmy") => "%d/%m/%Y",
+            Some("mdy") => "%m/%d/%Y",
+            Some("iso") => "%Y-%m-%d",
+            _ => return Err("Unsupported message clock date format.".into()),
+        },
+    };
+    let use_24_hour = token
+        .get("use24Hour")
+        .map(Value::as_bool)
+        .unwrap_or(Some(true))
+        .ok_or("Message clock time preference must be a boolean.")?;
+    let time = token
+        .get("timeFormat")
+        .map(Value::as_str)
+        .unwrap_or(Some("seconds"));
+    let time = match (time, use_24_hour) {
+        (Some("hidden"), _) => "",
+        (Some("minutes"), true) => "%H:%M",
+        (Some("seconds"), true) => "%H:%M:%S",
+        (Some("minutes"), false) => "%I:%M %p",
+        (Some("seconds"), false) => "%I:%M:%S %p",
+        _ => return Err("Unsupported message clock time format.".into()),
+    };
+    let format = [date, time]
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(chrono::Local::now().format(&format).to_string())
 }
 
 fn format_timer(milliseconds: i64) -> String {

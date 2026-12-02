@@ -130,15 +130,13 @@ pub fn normalize_screen_config_value(value: &Value) -> Value {
     let defaults = default_screen_config();
     let mut normalized = Map::new();
     let mut has_audience = false;
-    let mut has_stage = false;
+    let needs_default_stage = configured.is_empty();
 
     for (screen_id, value) in configured {
         let config = value.as_object().cloned().unwrap_or_default();
         let stage = config.get("type").and_then(Value::as_str) == Some("stage")
             || screen_id.starts_with("stage-");
-        if stage {
-            has_stage = true;
-        } else {
+        if !stage {
             has_audience = true;
         }
         let default_id = if stage { "stage-1" } else { "audience-1" };
@@ -205,7 +203,7 @@ pub fn normalize_screen_config_value(value: &Value) -> Value {
                 .expect("default audience screen must exist"),
         );
     }
-    if !has_stage {
+    if needs_default_stage {
         normalized.insert(
             "stage-1".to_string(),
             defaults
@@ -475,7 +473,10 @@ pub fn mutate_screen_config_value(
             }
         }
         "add" => {
-            validate_screen_mutation_keys(mutation, &["type", "screenType", "baseLabel"])?;
+            validate_screen_mutation_keys(
+                mutation,
+                &["type", "screenType", "baseLabel", "outputTarget"],
+            )?;
             let screen_type = mutation
                 .get("screenType")
                 .and_then(Value::as_str)
@@ -497,10 +498,27 @@ pub fn mutate_screen_config_value(
                 id_index += 1;
             };
             let label = format!("{} {label_index}", base_label.trim());
-            screens.insert(
-                screen_id.clone(),
-                default_screen(screen_type, &label, &format!("Presenter Orbit {label}")),
-            );
+            let mut screen =
+                default_screen(screen_type, &label, &format!("Presenter Orbit {label}"));
+            if let Some(target) = mutation.get("outputTarget") {
+                let mut target: crate::output_layout::DeviceTarget =
+                    serde_json::from_value(target.clone())
+                        .map_err(|error| format!("Invalid new screen output target: {error}"))?;
+                if target.kind == "ndi" {
+                    target.name = format!("Presenter Orbit {label}");
+                }
+                let mut layout =
+                    crate::output_layout::OutputLayout::from_screen(&screen_id, &screen)?;
+                layout.tile_width = target.width;
+                layout.tile_height = target.height;
+                layout.outputs[0].target = target;
+                layout.validate()?;
+                screen["canvasSize"] =
+                    serde_json::to_value(layout.canvas()?).map_err(|error| error.to_string())?;
+                screen["outputLayout"] =
+                    serde_json::to_value(layout).map_err(|error| error.to_string())?;
+            }
+            screens.insert(screen_id.clone(), screen);
             created_screen_id = Some(screen_id);
         }
         "setStageAssignment" | "clearStageAssignment" => {
@@ -526,7 +544,7 @@ pub fn mutate_screen_config_value(
                 .iter()
                 .filter(|(id, value)| screen_entry_type(id, value) == screen_type)
                 .count();
-            if group_count <= 1 {
+            if screen_type == "audience" && group_count <= 1 {
                 return Err(format!("The last {screen_type} screen cannot be removed."));
             }
             screens.remove(screen_id);

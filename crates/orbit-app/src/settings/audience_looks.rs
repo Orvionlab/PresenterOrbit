@@ -615,7 +615,7 @@ impl SettingsView {
     }
 
     /// The grid of one preset: a column per audience screen, a row per layer or selector.
-    fn looks_grid(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn looks_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let draft = self.looks.draft.clone()?;
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
@@ -623,7 +623,6 @@ impl SettingsView {
         let workspace = self.runtime.content.read(cx).workspace.clone();
         let id = draft["id"].as_str().unwrap_or("").to_string();
         let screens = group_entries(&configs, "audience");
-        let slides = theme_slide_options(&workspace["themes"]);
         let entries = draft["screenLooks"].as_array().cloned().unwrap_or_default();
         let none = || SelectOption::new(String::new(), t.t("audienceLooks.none"));
         let label_width = theme.metrics.space_lg * 8.;
@@ -693,24 +692,59 @@ impl SettingsView {
                 let weak = cx.weak_entity();
                 let key = SharedString::from(format!("look-{id}-{screen}-{row}"));
                 let selector = key.to_string();
-                let cell: AnyElement = if row == "maskId" || row == "presentationThemeId" {
+                let cell: AnyElement = if row == "presentationThemeId" {
+                    let picker =
+                        crate::theme_picker::ThemePicker::inline(&self.runtime, key, window, cx);
+                    let (look, screen) = (id.to_string(), screen.clone());
+                    picker.update(cx, |picker, _| {
+                        picker.allow_empty(t.t("common.none"));
+                        picker.sync(
+                            entry[row].as_str().unwrap_or(""),
+                            false,
+                            move |value, _, cx| {
+                                let _ = weak.update(cx, |view, cx| {
+                                    if view
+                                        .looks
+                                        .draft
+                                        .as_ref()
+                                        .is_none_or(|draft| draft["id"] != look)
+                                    {
+                                        return;
+                                    }
+                                    view.look_edit(
+                                        |draft| {
+                                            if let Some(entry) = draft["screenLooks"]
+                                                .as_array_mut()
+                                                .and_then(|entries| {
+                                                    entries
+                                                        .iter_mut()
+                                                        .find(|entry| entry["screenId"] == screen)
+                                                })
+                                            {
+                                                entry["presentationThemeId"] = json!(value);
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                });
+                            },
+                        );
+                    });
+                    picker.into_any_element()
+                } else if row == "maskId" {
                     let mut options = vec![none()];
-                    if row == "maskId" {
-                        options.extend(workspace["masks"].as_array().into_iter().flatten().map(
-                            |m| {
+                    options.extend(
+                        workspace["masks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|m| {
                                 SelectOption::new(
                                     m["id"].as_str().unwrap_or("").to_string(),
                                     m["title"].as_str().unwrap_or("").to_string(),
                                 )
-                            },
-                        ));
-                    } else {
-                        options.extend(
-                            slides
-                                .iter()
-                                .map(|(v, l)| SelectOption::new(v.clone(), l.clone())),
-                        );
-                    }
+                            }),
+                    );
                     Select::new(key, options, entry[row].as_str().unwrap_or("").to_string())
                         .compact()
                         .on_change(move |value, _, cx| {
@@ -921,7 +955,7 @@ impl SettingsView {
 
     pub(super) fn looks_panel(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *cx.global::<Translator>();
@@ -930,7 +964,7 @@ impl SettingsView {
         let menu = self.looks_menu(cx);
         let save_menu = self.look_save_menu(cx);
         let presets = self.presets_column(cx);
-        let grid = self.looks_grid(cx);
+        let grid = self.looks_grid(window, cx);
         let no_audience = group_entries(&self.screen_configs(cx), "audience").is_empty();
         div()
             .id("settings-audience-looks")

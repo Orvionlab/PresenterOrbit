@@ -1198,6 +1198,27 @@ fn props_views_size_and_default_transition_reach_output_and_persist(cx: &mut Tes
         "prop-drop-indicator",
     );
     app.wait(cx, |app, _| app.snapshot()["props"][0]["id"] == second);
+    for (prop, control) in [(&id, false), (&second, true)] {
+        let bounds = visual
+            .debug_bounds(Box::leak(format!("prop-preview-{prop}").into_boxed_str()))
+            .unwrap();
+        visual.simulate_click(
+            gpui::point(bounds.right() + gpui::px(10.), bounds.center().y),
+            gpui::Modifiers {
+                control,
+                ..Default::default()
+            },
+        );
+        visual.run_until_parked();
+    }
+    assert!(cx.update(|cx| runtime.output.read(cx).live["livePropIds"]
+        .as_array()
+        .is_none_or(|ids| ids.iter().all(|id| id != &second))));
+    context(&mut visual, &format!("prop-row-{second}"));
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| {
+        app.snapshot()["props"].as_array().unwrap().is_empty()
+    });
     let transition = visual.debug_bounds("props-transition-control").unwrap();
     visual.simulate_click(
         gpui::point(transition.left() + gpui::px(12.), transition.center().y),
@@ -1238,12 +1259,87 @@ fn audience_messages_appear_autosave_and_survive_reopening(cx: &mut TestAppConte
         assert!(commands.run("view-messages", false, window, cx));
     });
     visual.run_until_parked();
+    let detail_click = |visual: &mut gpui::VisualTestContext, selector| {
+        let viewport = visual.debug_bounds("message-detail-scroll").unwrap();
+        let target = visual.debug_bounds(selector).unwrap().center();
+        if !viewport.contains(&target) {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(viewport.right() - gpui::px(2.), viewport.center().y),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                    gpui::px(0.),
+                    viewport.center().y - target.y,
+                )),
+                modifiers: Default::default(),
+                touch_phase: Default::default(),
+                source: Default::default(),
+            });
+        }
+        click(visual, selector);
+    };
+    let choose_theme = |visual: &mut gpui::VisualTestContext, app: &Scenario| {
+        detail_click(visual, "button-message-theme-trigger");
+        assert!(visual.debug_bounds("button-theme-picker-empty").is_none());
+        let recent = app.snapshot()["recentPresentationThemeIds"]
+            .as_array()
+            .map_or(0, Vec::len)
+            .min(3);
+        let picker = visual.debug_bounds("theme-picker-panel").unwrap();
+        click(visual, &format!("theme-picker-all-{}", recent + 2));
+        assert_eq!(
+            visual
+                .debug_bounds("theme-picker-panel")
+                .unwrap()
+                .size
+                .height,
+            picker.size.height
+        );
+        click(visual, "theme-picker-slide-1");
+    };
+    let runtime = app.runtime(cx);
+    let initial_theme = cx.update(|cx| {
+        let themes = &runtime.content.read(cx).themes;
+        let theme = themes
+            .iter()
+            .find(|theme| !theme.slides.is_empty())
+            .unwrap();
+        (theme.id.clone(), theme.slides[0].0.clone())
+    });
     click(&mut visual, "button-message-create");
-    assert!(visual.debug_bounds("message-draft").is_some());
-    assert!(visual.debug_bounds("message-field-title").is_some());
+    assert!(visual.debug_bounds("message-inline-title").is_some());
+    assert!(visual.debug_bounds("message-field-title").is_none());
+    app.wait(cx, |app, _| app.snapshot()["messages"][0]["text"] == "");
     visual.simulate_input("Welcome");
-    visual.simulate_keystrokes("tab");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.content.read(cx).workspace["messages"][0]["title"] == "Welcome")
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
     visual.simulate_input("Please silence your phone");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    visual.run_until_parked();
+    let metrics = visual.update(|_, cx| orbit_ui::ActiveTheme::theme(cx).metrics);
+    assert!(
+        visual
+            .debug_bounds("button-message-theme-trigger")
+            .unwrap()
+            .size
+            .width
+            <= metrics.control_height * 4.
+    );
+    assert!(
+        visual
+            .debug_bounds("button-message-dismiss")
+            .unwrap()
+            .size
+            .width
+            <= metrics.control_height * 7.
+    );
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("theme-still-ready").is_some()
+    });
     app.wait(cx, |app, cx| {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(100));
@@ -1256,18 +1352,18 @@ fn audience_messages_appear_autosave_and_survive_reopening(cx: &mut TestAppConte
             })
             && app.visual(cx).debug_bounds("message-draft").is_none()
     });
-    let id = app.snapshot()["messages"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let initial = app.snapshot();
+    assert_eq!(initial["messages"][0]["themeId"], initial_theme.0);
+    assert_eq!(initial["messages"][0]["themeSlideId"], initial_theme.1);
+    let id = initial["messages"][0]["id"].as_str().unwrap().to_string();
     let row: &'static str = Box::leak(format!("message-{id}").into_boxed_str());
     assert!(app.visual(cx).debug_bounds(row).is_some());
     let runtime = app.runtime(cx);
     assert!(cx.update(|cx| runtime.output.read(cx).live["activeMessageId"].is_null()));
-    click(&mut visual, "message-field-title");
-    support::primary_shortcut(&mut visual, "a");
+    context(&mut visual, row);
+    click(&mut visual, "menu-item-Rename");
     visual.simulate_input("Renamed welcome");
-    visual.simulate_keystrokes("tab");
+    detail_click(&mut visual, "message-field-text");
     support::primary_shortcut(&mut visual, "a");
     visual.simulate_input("The service begins shortly");
     visual.update(|window, cx| {
@@ -1287,26 +1383,36 @@ fn audience_messages_appear_autosave_and_survive_reopening(cx: &mut TestAppConte
     click(&mut visual, "button-message-create");
     visual.simulate_input("Second message");
     visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
     visual.simulate_input("Second message text");
+    choose_theme(&mut visual, &app);
     app.wait(cx, |app, cx| {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(100));
         app.snapshot()["messages"]
             .as_array()
-            .is_some_and(|messages| messages.len() == 2)
+            .is_some_and(|messages| {
+                messages.len() == 2
+                    && messages[1]["themeId"] != initial_theme.0
+                    && messages[1]["text"] == "Second message text"
+            })
             && app.visual(cx).debug_bounds("message-draft").is_none()
     });
-    let second = app.snapshot()["messages"][1]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let chosen = app.snapshot();
+    assert_ne!(chosen["messages"][1]["themeId"], initial_theme.0);
+    let second = chosen["messages"][1]["id"].as_str().unwrap().to_string();
     let second_row: &'static str = Box::leak(format!("message-{second}").into_boxed_str());
+    let release_order = support::hold_workspace_writes(&app, cx);
     for (source, target, after, first) in [
         (row, second_row, true, &second),
         (row, second_row, false, &id),
         (second_row, row, false, &second),
     ] {
-        let from = visual.debug_bounds(source).unwrap().center();
+        let title = format!("message-title-{}", source.trim_start_matches("message-"));
+        let from = visual
+            .debug_bounds(Box::leak(title.into_boxed_str()))
+            .unwrap()
+            .center();
         let target = visual.debug_bounds(target).unwrap();
         let to = gpui::point(
             target.center().x,
@@ -1328,7 +1434,7 @@ fn audience_messages_appear_autosave_and_survive_reopening(cx: &mut TestAppConte
         visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
         visual.run_until_parked();
         app.wait(cx, |app, cx| {
-            app.snapshot()["messages"][0]["id"] == *first
+            cx.update(|cx| runtime.content.read(cx).workspace["messages"][0]["id"] == *first)
                 && app
                     .visual(cx)
                     .debug_bounds(if first == &id { row } else { second_row })
@@ -1341,8 +1447,14 @@ fn audience_messages_appear_autosave_and_survive_reopening(cx: &mut TestAppConte
                         .top()
         });
     }
+    release_order.send(()).unwrap();
+    app.wait(cx, |app, _| app.snapshot()["messages"][0]["id"] == second);
     app.restart(cx);
     assert_eq!(app.snapshot()["messages"][0]["id"], second);
+    assert_eq!(
+        app.snapshot()["messages"][0]["themeId"],
+        chosen["messages"][1]["themeId"]
+    );
     assert_eq!(app.snapshot()["messages"][1]["id"], id);
     assert_eq!(app.snapshot()["messages"][1]["title"], "Renamed welcome");
     assert_eq!(
@@ -1356,27 +1468,541 @@ fn audience_messages_appear_autosave_and_survive_reopening(cx: &mut TestAppConte
     });
     visual.run_until_parked();
     click(&mut visual, row);
-    click(&mut visual, "button-message-show");
     let runtime = app.runtime(cx);
+    let release = support::hold_workspace_writes(&app, cx);
+    detail_click(&mut visual, "message-field-text");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("Live while saving");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    click(&mut visual, "button-message-show");
     app.wait(cx, |_, cx| {
-        cx.update(|cx| runtime.output.read(cx).live["activeMessageId"] == id)
+        cx.update(|cx| runtime.output.read(cx).live["activeMessageText"] == "Live while saving")
     });
-    click(&mut visual, "button-message-clear");
+    assert_eq!(
+        app.snapshot()["messages"][1]["text"],
+        "The service begins shortly"
+    );
+    detail_click(&mut visual, "message-field-text");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("The service begins shortly");
+    release.send(()).unwrap();
+    assert!(visual.debug_bounds("message-live-frame").is_some());
+    click(&mut visual, "button-message-hide");
     app.wait(cx, |_, cx| {
         cx.update(|cx| runtime.output.read(cx).live["activeMessageId"].is_null())
     });
+    assert!(visual.debug_bounds("button-message-show").is_some());
+    detail_click(&mut visual, "button-message-token-quick");
+    click(&mut visual, "menu-item-Room");
+    for name in ["Room", "Stage.Name"] {
+        detail_click(&mut visual, "message-token-input");
+        assert!(visual.debug_bounds("menu-item-Room").is_none());
+        visual.simulate_input(name);
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+    }
+    detail_click(&mut visual, "button-message-dismiss");
+    let dismiss = visual.debug_bounds("button-message-dismiss").unwrap();
+    let manual = visual.debug_bounds("menu-item-Manual").unwrap();
+    assert!(manual.top() >= dismiss.bottom() || manual.bottom() <= dismiss.top());
+    click(&mut visual, "menu-item-After time");
+    click(&mut visual, "message-dismiss-seconds");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("17");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    detail_click(&mut visual, "form-input-message-detail-tokenValues.Room");
+    visual.simulate_input("Main hall");
+    detail_click(
+        &mut visual,
+        "form-input-message-detail-tokenValues.Stage.Name",
+    );
+    visual.simulate_input("Front stage");
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        let snapshot = app.snapshot();
+        let message = &snapshot["messages"][1];
+        message["clearAfterSeconds"].as_f64() == Some(17.)
+            && message["themeId"].is_string()
+            && message["text"] == "The service begins shortly {Room} {Room} {Stage.Name}"
+            && message["tokenValues"]["Room"] == "Main hall"
+            && message["tokenValues"]["Stage.Name"] == "Front stage"
+            && message["tokens"].as_array().unwrap().len() == 2
+    });
+    assert!(visual.debug_bounds("inline-token-Stage.Name").is_some());
+    detail_click(&mut visual, "message-field-text");
+    support::primary_shortcut(&mut visual, "end");
+    visual.simulate_keystrokes("backspace");
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        app.snapshot()["messages"][1]["text"] == "The service begins shortly {Room} {Room} "
+    });
+    detail_click(&mut visual, "message-field-text");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("The service begins shortly {Room}");
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        let snapshot = app.snapshot();
+        let message = &snapshot["messages"][1];
+        message["tokens"].as_array().unwrap().len() == 1
+            && message["tokenValues"]["Stage.Name"].is_null()
+            && message["tokenValues"]["Room"] == "Main hall"
+            && app
+                .visual(cx)
+                .debug_bounds("form-input-message-detail-tokenValues.Stage.Name")
+                .is_none()
+    });
+    detail_click(&mut visual, "button-message-token-quick");
+    click(&mut visual, "menu-item-System clock");
+    detail_click(
+        &mut visual,
+        "select-message-detail-tokens.1.dateFormat-trigger",
+    );
+    click(&mut visual, "select-option-1");
+    detail_click(
+        &mut visual,
+        "select-message-detail-tokens.1.timeFormat-trigger",
+    );
+    click(&mut visual, "select-option-1");
+    app.wait(cx, |_, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|cx| {
+            let clock = &runtime.content.read(cx).workspace["messages"][1]["tokens"][1];
+            clock["dateFormat"] == "dmy" && clock["timeFormat"] == "minutes"
+        })
+    });
+    orbit_host::start_tickers(&app.host).unwrap();
+    click(&mut visual, "button-message-show");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["activeMessageId"] == id)
+    });
+    app.wait(cx, |_, cx| {
+        let expected = chrono::Local::now().format("%d/%m/%Y %H:%M").to_string();
+        cx.update(|cx| {
+            runtime.output.read(cx).live["activeMessageText"]
+                == format!("The service begins shortly Main hall {expected}")
+        })
+    });
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("message-live-timer").is_some()
+            && cx.update(|cx| {
+                runtime.output.read(cx).live["activeMessageDefinition"]["autoHideAtMs"].is_number()
+            })
+    });
+    click(&mut visual, "button-message-hide");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["activeMessageId"].is_null())
+    });
+    orbit_host::stop_output_host(&app.host);
+    click(&mut visual, "button-message-transition");
+    let catalog = app.host.invoke("getTransitionCatalog", vec![]).unwrap();
+    let fade = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|effect| effect["id"] == orbit_host::native_transitions::DISSOLVE_ID)
+        .unwrap();
+    click(&mut visual, &format!("transition-effect-{fade}"));
+    app.wait(cx, |app, _| {
+        app.snapshot()["layerTransitions"]["messages"]["effectId"]
+            == orbit_host::native_transitions::DISSOLVE_ID
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
     context(&mut visual, row);
-    click(&mut visual, "button-message-delete");
+    click(&mut visual, "menu-item-Delete");
     app.wait(cx, |app, cx| {
         app.snapshot()["messages"]
             .as_array()
             .is_some_and(|messages| messages.len() == 1 && messages[0]["id"] == second)
             && app.visual(cx).debug_bounds(row).is_none()
     });
+    for action in ["Duplicate", "Paste"] {
+        if action == "Paste" {
+            context(&mut visual, second_row);
+            click(&mut visual, "menu-item-Copy");
+        }
+        context(&mut visual, second_row);
+        click(&mut visual, &format!("menu-item-{action}"));
+        app.wait(cx, |app, cx| {
+            app.snapshot()["messages"].as_array().unwrap().len() == 2
+                && cx.update(|cx| {
+                    runtime.content.read(cx).workspace["messages"]
+                        .as_array()
+                        .unwrap()
+                        .len()
+                        == 2
+                })
+        });
+        let saved = app.snapshot();
+        assert_eq!(saved["messages"][1]["title"], "Second message");
+        assert_ne!(saved["messages"][1]["id"], second);
+        let copied_row = format!("message-{}", saved["messages"][1]["id"].as_str().unwrap());
+        context(&mut visual, Box::leak(copied_row.into_boxed_str()));
+        click(&mut visual, "menu-item-Cut");
+        app.wait(cx, |app, cx| {
+            app.snapshot()["messages"].as_array().unwrap().len() == 1
+                && cx.update(|cx| {
+                    runtime.content.read(cx).workspace["messages"]
+                        .as_array()
+                        .unwrap()
+                        .len()
+                        == 1
+                })
+        });
+    }
     click(&mut visual, "button-message-create");
-    context(&mut visual, "message-draft");
-    click(&mut visual, "button-message-delete");
-    assert!(app.visual(cx).debug_bounds("message-draft").is_none());
+    let blank = cx.update(|cx| {
+        let messages = &runtime.content.read(cx).workspace["messages"];
+        assert_eq!(messages[1]["text"], "");
+        format!("message-{}", messages[1]["id"].as_str().unwrap())
+    });
+    context(&mut visual, Box::leak(blank.into_boxed_str()));
+    click(&mut visual, "menu-item-Delete");
+    assert!(app
+        .visual(cx)
+        .debug_bounds("message-inline-title")
+        .is_none());
+    let latest = cx.update(|cx| {
+        let content = runtime.content.read(cx);
+        let id = chosen["messages"][1]["themeId"].as_str().unwrap();
+        let theme = content.themes.iter().find(|theme| theme.id == id).unwrap();
+        assert_ne!(chosen["messages"][1]["themeSlideId"], theme.slides[0].0);
+        theme.slides[0].0.clone()
+    });
+    click(&mut visual, "button-message-create");
+    visual.simulate_input("Defaults from the recent theme");
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    visual.simulate_input("New message text");
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        let snapshot = app.snapshot();
+        let message = &snapshot["messages"][1];
+        message["themeId"] == chosen["messages"][1]["themeId"]
+            && message["themeSlideId"] == latest
+            && message["title"] == "Defaults from the recent theme"
+            && message["text"] == "New message text"
+    });
+}
+
+#[gpui::test]
+fn audience_messages_scroll_select_and_delete_a_group(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let messages: Vec<_> = (0..30)
+            .map(|index| {
+                json!({
+                    "id": format!("entry-{index}"),
+                    "title": format!("Message {index}"),
+                    "text": "",
+                    "clearType": "manual",
+                    "themeId": "basic-black",
+                    "themeSlideId": "general-text-slide",
+                })
+            })
+            .collect();
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path,
+                json!({"messages": messages}),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("view-messages", false, window, cx)));
+    visual.run_until_parked();
+    let viewport = visual.debug_bounds("message-list-viewport").unwrap();
+    let detail = visual.debug_bounds("message-detail-scroll").unwrap();
+    assert_eq!(
+        visual.debug_bounds("message-detail-scrollbar").unwrap(),
+        detail
+    );
+    assert!(detail.size.height > gpui::px(60.));
+    assert!(detail.top() >= viewport.bottom());
+
+    let select = |visual: &mut gpui::VisualTestContext, selector, mods| {
+        let point = visual.debug_bounds(selector).unwrap().center();
+        visual.simulate_click(point, mods);
+        visual.run_until_parked();
+    };
+    select(&mut visual, "message-entry-0", Default::default());
+    select(
+        &mut visual,
+        "message-entry-2",
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    select(
+        &mut visual,
+        "message-entry-1",
+        gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    context(&mut visual, "message-entry-0");
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let messages = snapshot["messages"].as_array().unwrap();
+        messages.len() == 28 && messages[0]["id"] == "entry-1" && messages[1]["id"] == "entry-3"
+    });
+
+    click(&mut visual, "message-entry-1");
+    click(&mut visual, "message-field-text");
+    for word in ["Rapid", " edits", " stay", " in", " this", " field"] {
+        visual.simulate_input(word);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(75));
+        visual.run_until_parked();
+        assert_eq!(app.snapshot()["messages"][0]["text"], "");
+    }
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        app.snapshot()["messages"][0]["text"] == "Rapid edits stay in this field"
+    });
+
+    visual.simulate_event(gpui::ScrollEvent {
+        position: viewport.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-1200.))),
+        modifiers: Default::default(),
+        touch_phase: Default::default(),
+        source: Default::default(),
+    });
+    visual.run_until_parked();
+    let last = visual.debug_bounds("message-entry-29").unwrap().center();
+    assert!(viewport.contains(&last));
+    assert_eq!(
+        visual.debug_bounds("message-detail-scroll").unwrap(),
+        detail
+    );
+    click(&mut visual, "message-entry-29");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_keystrokes("delete");
+    app.wait(cx, |app, _| {
+        app.snapshot()["messages"].as_array().unwrap().is_empty()
+    });
+}
+
+#[gpui::test]
+fn macro_plus_creates_and_focuses_an_inline_name_with_several_collections(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        seed(host);
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path,
+                json!({"macroCollections": [
+                    {"id": "first", "title": "First Collection", "macroOrder": []},
+                    {"id": "second", "title": "Second Collection", "macroOrder": []},
+                ]}),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("view-macros", false, window, cx)));
+    visual.run_until_parked();
+    click(&mut visual, "button-macro-create");
+    assert!(visual.debug_bounds("macro-inline-name").is_some());
+    assert!(visual.debug_bounds("button-editor-save").is_none());
+    visual.simulate_input("Lighting preset");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("macro-inline-name").is_none());
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        snapshot["macros"][0]["title"] == "Lighting preset"
+            && snapshot["macros"][0]["collectionIds"] == json!(["first"])
+            && snapshot["macroCollections"][0]["macroOrder"][0] == snapshot["macros"][0]["id"]
+    });
+    let entry = format!(
+        "macro-entry-{}",
+        app.snapshot()["macros"][0]["id"].as_str().unwrap()
+    );
+    app.restart(cx);
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("view-macros", false, window, cx)));
+    visual.run_until_parked();
+    context(&mut visual, &entry);
+    click(&mut visual, "menu-item-Rename");
+    assert!(visual.debug_bounds("macro-inline-name").is_some());
+    visual.simulate_input("Renamed lighting");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][0]["title"] == "Renamed lighting"
+    });
+
+    click(&mut visual, "button-macro-create");
+    visual.simulate_input("Second lighting cue");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"].as_array().unwrap().len() == 2
+    });
+    let second = format!(
+        "macro-entry-{}",
+        app.snapshot()["macros"][1]["id"].as_str().unwrap()
+    );
+    context(&mut visual, &entry);
+    visual.simulate_keystrokes("escape");
+    let bounds = visual
+        .debug_bounds(Box::leak(second.clone().into_boxed_str()))
+        .unwrap();
+    visual.simulate_click(
+        bounds.center(),
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    context(&mut visual, &second);
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"].as_array().unwrap().is_empty()
+    });
+}
+
+#[gpui::test]
+fn timer_rows_rename_autosave_reorder_and_delete(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, seed);
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("view-timers", false, window, cx)));
+    visual.run_until_parked();
+    let before = app.snapshot();
+    let timers = before["countdownTimers"].as_array().unwrap();
+    let first = timers[0]["id"].as_str().unwrap();
+    let second = timers[1]["id"].as_str().unwrap();
+    let selector = |prefix: &str, id: &str| -> &'static str {
+        Box::leak(format!("{prefix}-{id}").into_boxed_str())
+    };
+    let first_row = selector("timer-row", first);
+    let second_row = selector("timer-row", second);
+    assert!(visual
+        .debug_bounds(selector("timer-summary", first))
+        .is_some());
+    click(&mut visual, selector("button-timer-expand", first));
+    assert!(visual.debug_bounds("button-editor-save").is_none());
+    assert!(visual.debug_bounds("button-editor-cancel").is_none());
+
+    let name = selector("form-input-timer", format!("{first}-name").as_str());
+    let release = support::hold_workspace_writes(&app, cx);
+    click(&mut visual, name);
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("Service countdown");
+    let duration = selector(
+        "form-input-timer",
+        format!("{first}-durationSeconds").as_str(),
+    );
+    assert!(
+        visual.debug_bounds(duration).unwrap().size.width
+            < visual.debug_bounds(name).unwrap().size.width
+    );
+    click(&mut visual, duration);
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("00:02:30");
+    click(&mut visual, selector("button-timer-expand", first));
+    let from = visual.debug_bounds(first_row).unwrap().center();
+    let target = visual.debug_bounds(second_row).unwrap();
+    let to = gpui::point(target.center().x, target.bottom() - gpui::px(3.));
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        from + gpui::point(gpui::px(12.), gpui::px(0.)),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    visual.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("timer-drop-line").is_some());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds(second_row).unwrap().top()
+            < visual.debug_bounds(first_row).unwrap().top()
+    );
+    click(&mut visual, "button-automation-new");
+    release.send(()).unwrap();
+    let count = timers.len();
+    app.wait(cx, |app, _| {
+        let saved = app.snapshot();
+        let added = saved["countdownTimers"].as_array().unwrap();
+        added.len() == count + 1
+            && added[0]["id"] == second
+            && added[1]["name"] == "Service countdown"
+            && added[1]["durationSeconds"].as_f64() == Some(150.)
+    });
+
+    app.restart(cx);
+    assert_eq!(
+        app.snapshot()["countdownTimers"][1]["name"],
+        "Service countdown"
+    );
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("view-timers", false, window, cx)));
+    visual.run_until_parked();
+    click(&mut visual, selector("button-timer-expand", second));
+    click(&mut visual, &format!("select-timer-{second}-type-trigger"));
+    click(&mut visual, "select-option-1");
+    let period = format!("select-timer-{second}-format.targetTimePeriod-trigger");
+    click(&mut visual, &period);
+    click(&mut visual, "select-option-1");
+    let time = format!("form-input-timer-{second}-targetTimeSeconds");
+    click(&mut visual, &time);
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("02:30:00");
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        let timer = &app.snapshot()["countdownTimers"][0];
+        timer["targetTimeSeconds"].as_f64() == Some(52_200.)
+            && timer["format"]["targetTimePeriod"] == "pm"
+    });
+    click(&mut visual, &period);
+    click(&mut visual, "select-option-2");
+    app.wait(cx, |app, cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        let timer = &app.snapshot()["countdownTimers"][0];
+        timer["targetTimeSeconds"].as_f64() == Some(52_200.)
+            && timer["format"]["targetTimePeriod"] == "24h"
+    });
+    context(&mut visual, first_row);
+    assert!(visual.debug_bounds("menu-item-Edit").is_none());
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| {
+        app.snapshot()["countdownTimers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|timer| timer["id"] != first)
+    });
 }
 
 fn audio_fixture(path: &std::path::Path, frequency: f32) {
@@ -1421,6 +2047,18 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
         let snapshot = host
             .invoke("readWorkspaceSnapshot", vec![path.clone()])
             .unwrap();
+        for ids in [json!([]), json!([false]), json!(["missing-library"])] {
+            assert!(host
+                .invoke(
+                    "mutateMediaLibrary",
+                    vec![
+                        path.clone(),
+                        json!({"type":"deleteMany","libraryIds": ids}),
+                        snapshot["revision"].clone()
+                    ],
+                )
+                .is_err());
+        }
         let mut library = snapshot["workspace"]["mediaLibraries"]
             .as_array()
             .unwrap()
@@ -1470,11 +2108,16 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             .iter()
             .map(|item| item["assetFile"].clone())
             .collect::<Vec<_>>());
-        host.invoke(
-            "saveMediaLibrary",
-            vec![path, playlist, saved["revision"].clone()],
-        )
-        .unwrap();
+        let saved = host
+            .invoke(
+                "saveMediaLibrary",
+                vec![path.clone(), playlist, saved["revision"].clone()],
+            )
+            .unwrap();
+        host.invoke("saveWorkspaceContent", vec![path, json!({
+            "macros": [{"id":"playlist-macro","title":"Play shared tracks","actions":[],"collectionIds":["playlist-macros"]}],
+            "macroCollections": [{"id":"playlist-macros","title":"Playlist macros"}]
+        }), saved["revision"].clone()]).unwrap();
     });
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let mut visual = app.visual(cx);
@@ -1573,7 +2216,16 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             })
     });
     assert!(visual.debug_bounds("button-audio-playlist-play").is_none());
-    click(&mut visual, "media-item-audio-0");
+    visual.update(|window, cx| assert!(commands.run("view-macros", false, window, cx)));
+    visual.run_until_parked();
+    context(&mut visual, "macro-entry-playlist-macro");
+    click(&mut visual, "menu-item-Add Action");
+    click(&mut visual, "menu-item-Audio playlist");
+    click(&mut visual, "menu-item-Shared tracks");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][0]["actions"][0]["targetId"] == "audio-playlist"
+    });
+    click(&mut visual, "macro-entry-playlist-macro");
     let runtime = app.runtime(cx);
     app.wait(cx, |app, cx| {
         app.host
@@ -1638,6 +2290,8 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
     assert!(content["musicCrossfadeSeconds"]
         .as_f64()
         .is_some_and(|seconds| seconds > 2.));
+    visual.update(|window, cx| assert!(commands.run("view-audio", false, window, cx)));
+    visual.run_until_parked();
     context(&mut visual, "media-item-audio-1");
     click(&mut visual, "menu-item-Playback Behavior");
     click(&mut visual, "menu-item-Stop");
@@ -1725,6 +2379,60 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
         tracks.iter().find(|item| item["id"] == "audio-1").unwrap()["audioPlayback"],
         "stop"
     );
+
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    visual.update(|window, cx| assert!(commands.run("view-audio", false, window, cx)));
+    visual.run_until_parked();
+    click(&mut visual, "button-audio-create");
+    let plus = visual.debug_bounds("button-audio-create").unwrap();
+    let first_option = visual.debug_bounds("menu-item-New playlist").unwrap();
+    assert!(first_option.top() >= plus.bottom());
+    assert!(visual
+        .debug_bounds("menu-item-New smart playlist")
+        .is_none());
+    visual.simulate_keystrokes("escape");
+
+    click(&mut visual, "media-library-row-audio-playlist");
+    context(&mut visual, "media-item-audio-0");
+    visual.simulate_keystrokes("escape");
+    let last = visual.debug_bounds("media-item-audio-1").unwrap();
+    visual.simulate_click(
+        last.center(),
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    context(&mut visual, "media-item-audio-1");
+    click(&mut visual, "menu-item-Delete");
+    app.wait(cx, |app, _| {
+        let saved = app.snapshot();
+        let items = saved["media"].as_array().unwrap();
+        items.len() == 1 && items[0]["id"] == "audio-2"
+    });
+
+    click(&mut visual, "media-library-row-default-audio");
+    let other = visual
+        .debug_bounds("media-library-row-audio-playlist")
+        .unwrap();
+    visual.simulate_click(
+        other.center(),
+        gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    context(&mut visual, "media-library-row-audio-playlist");
+    click(&mut visual, "menu-item-Delete");
+    click(&mut visual, "button-media-delete-ok");
+    app.wait(cx, |app, _| {
+        app.snapshot()["mediaLibraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|library| library["mediaType"] != "audio")
+    });
 }
 
 fn seed(host: &orbit_host::Host) {
@@ -1778,6 +2486,7 @@ fn new_presentation_saves_the_chosen_theme_and_size(cx: &mut TestAppContext) {
     visual.run_until_parked();
     click(&mut visual, "button-new-presentation-theme-trigger");
     click(&mut visual, &thumbnail);
+    click(&mut visual, "theme-picker-slide-0");
     assert!(visual.debug_bounds("theme-picker-panel").is_none());
     let assignment = cx.update(|cx| {
         runtime
@@ -3481,7 +4190,9 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
 
 #[gpui::test]
 fn media_panel_and_filters_survive_operator_navigation(cx: &mut TestAppContext) {
-    use orbit_ui::{set_appearance_settings, AppearanceSettings, ThemeSetting, UiDensity};
+    use orbit_ui::{
+        set_appearance_settings, ActiveTheme, AppearanceSettings, ThemeSetting, UiDensity,
+    };
     let mut app = Scenario::new(cx, false, |host| {
         seed(host);
         let path =
@@ -3654,17 +4365,81 @@ fn media_panel_and_filters_survive_operator_navigation(cx: &mut TestAppContext) 
         assert_eq!(visual.debug_bounds("macro-entry-row-macro-0"), Some(first));
         click(&mut visual, "button-macro-table");
     }
+    support::drag_row(
+        &mut visual,
+        "macro-entry-row-macro-0",
+        "macro-entry-row-macro-2",
+        true,
+        "macro-drop-line",
+    );
+    app.wait(cx, |app, _| {
+        app.snapshot()["macroCollections"][0]["macroOrder"]
+            == json!(["row-macro-1", "row-macro-2", "row-macro-0", "row-macro-3"])
+    });
+    let font_size = visual.update(|_, cx| {
+        cx.set_global(orbit_ui::Translator::new("nl"));
+        cx.theme().metrics.font_sm
+    });
     context(&mut visual, "macro-entry-row-macro-0");
-    click(&mut visual, "button-clip-copy-row-macro-0");
-    click(&mut visual, "button-clip-paste-row-macro-0");
+    for selector in [
+        "menu-label-Uitvoeren bij openen",
+        "menu-label-Toevoegen aan",
+    ] {
+        assert!(visual.debug_bounds(selector).unwrap().size.height > font_size);
+    }
+    click(&mut visual, "menu-item-Uitvoeren bij openen");
+    visual.update(|_, cx| cx.set_global(orbit_ui::Translator::new("en")));
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][0]["triggerOnStartup"] == true
+    });
+    context(&mut visual, "macro-entry-row-macro-0");
+    click(&mut visual, "menu-item-Add Action");
+    click(&mut visual, "menu-item-Action Palette…");
+    click(&mut visual, "button-action-palette-clear-announcements");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][0]["actions"][0]["targetLayer"] == "announcements"
+    });
+    click(&mut visual, "button-close-action-palette");
+    context(&mut visual, "macro-entry-row-macro-0");
+    click(
+        &mut visual,
+        "menu-item-Remove Action: Clear / Announcements",
+    );
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][0]["actions"] == json!([])
+    });
+    context(&mut visual, "macro-entry-row-macro-0");
+    click(&mut visual, "menu-item-Rename");
+    visual.simulate_input("Renamed macro");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, cx| {
+        app.snapshot()["macros"][0]["title"] == "Renamed macro"
+            && app
+                .visual(cx)
+                .debug_bounds("macro-entry-row-macro-0")
+                .is_some()
+    });
+    context(&mut visual, "macro-entry-row-macro-0");
+    click(&mut visual, "macro-menu-color-picker");
+    let swatch = orbit_ui::controls::STANDARD_COLORS[3];
+    click(&mut visual, &format!("color-swatch-{swatch}"));
+    app.wait(cx, |app, _| app.snapshot()["macros"][0]["color"] == swatch);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    context(&mut visual, "macro-entry-row-macro-0");
+    support::primary_shortcut(&mut visual, "c");
+    visual.run_until_parked();
+    context(&mut visual, "macro-entry-row-macro-0");
+    click(&mut visual, "menu-item-Paste");
     app.wait(cx, |app, _| {
         app.snapshot()["macros"]
             .as_array()
             .is_some_and(|macros| macros.len() == 5)
     });
     click(&mut visual, "button-macro-create");
+    assert!(visual.debug_bounds("macro-inline-name").is_some());
     visual.simulate_input("Immediate macro");
-    click(&mut visual, "button-editor-save");
+    visual.simulate_keystrokes("enter");
     app.wait(cx, |app, _| {
         app.snapshot()["macros"]
             .as_array()
@@ -4826,6 +5601,36 @@ fn dropping_media_copies_assets_filters_the_bin_and_survives_restart(cx: &mut Te
     );
     app.wait(cx, |app, _| {
         app.snapshot()["library"][0]["slides"][0]["mediaBackgroundId"].is_null()
+    });
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Add Action");
+    click(&mut visual, "menu-item-Action Palette…");
+    let from = visual
+        .debug_bounds("button-action-palette-clear-slide")
+        .unwrap()
+        .center();
+    let to = visual.debug_bounds("cue-thumbnail-1").unwrap().center();
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        from + gpui::point(gpui::px(10.), gpui::px(0.)),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    visual.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][1]["actions"][0]["targetLayer"] == "slide"
+    });
+    assert_eq!(
+        app.snapshot()["library"][0]["slides"][0]["actions"],
+        json!([])
+    );
+    click(&mut visual, "button-action-palette-slide-destination");
+    click(&mut visual, "select-slide-actions-actions.0.value-trigger");
+    click(&mut visual, "select-option-0");
+    click(&mut visual, "button-slide-authoring-save");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][0]["actions"][0]["value"] == "STAGE_ONLY"
     });
 }
 

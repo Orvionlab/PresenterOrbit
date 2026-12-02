@@ -100,6 +100,7 @@ pub struct MediaBin {
     transitions: Entity<crate::transitions::TransitionDefaults>,
     library_rename: Option<tree::LibraryRename>,
     library_menu: Option<(gpui::Point<gpui::Pixels>, bool)>,
+    audio_create_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     library_menu_id: Option<String>,
     library_drop: Option<(String, String)>,
     transport_rate_slider: Option<(Entity<orbit_ui::controls::SliderState>, Subscription)>,
@@ -128,8 +129,9 @@ pub struct MediaBin {
     pub audio_collapsed: bool,
     library: String,
     audio_library: String,
-    /// The library whose delete the user has to confirm.
-    confirm_delete: Option<String>,
+    confirm_delete: Vec<String>,
+    audio_library_selection: crate::collections::selection::RowSelection,
+    audio_item_selection: crate::collections::selection::RowSelection,
     audio_rows: Vec<Value>,
     audio_visible: Vec<usize>,
     audio_filter_input: Option<Entity<InputState>>,
@@ -147,7 +149,7 @@ pub struct MediaBin {
     graphics_selected: HashSet<String>,
     graphics_anchor: Option<String>,
     graphics_selection_library: String,
-    rename: Option<Entity<InputState>>,
+    rename: Option<(String, Entity<InputState>)>,
     mutation_request: u64,
     busy: bool,
     video_inputs: Entity<super::VideoInputs>,
@@ -322,6 +324,7 @@ impl MediaBin {
             sidebar_collapsed: false,
             library_rename: None,
             library_menu: None,
+            audio_create_bounds: None,
             library_drop: None,
             library_menu_id: None,
             transport_rate_slider: None,
@@ -349,7 +352,9 @@ impl MediaBin {
             audio_collapsed: false,
             library: String::new(),
             audio_library: String::new(),
-            confirm_delete: None,
+            confirm_delete: Vec::new(),
+            audio_library_selection: Default::default(),
+            audio_item_selection: Default::default(),
             audio_rows: vec![],
             audio_visible: vec![],
             audio_filter_input: None,
@@ -410,7 +415,10 @@ impl MediaBin {
             self.marker_clipboard = None;
             self.library_rename = None;
             self.library_menu = None;
-            self.confirm_delete = None;
+            self.confirm_delete.clear();
+            self.audio_library_selection = Default::default();
+            self.audio_item_selection = Default::default();
+            self.rename = None;
             self.preview_position = 0.;
             self.preview_trim_drag = None;
             self.effect_preview_key = Value::Null;
@@ -433,7 +441,7 @@ impl MediaBin {
             self.selected.clear();
             self.graphics_selected.clear();
             self.graphics_anchor = None;
-            self.playlist.stop();
+            self.playlist = model::Playlist::default();
             self.audition(false, cx);
         }
         if Arc::ptr_eq(&self.source, &source) {
@@ -1375,6 +1383,13 @@ impl MediaBin {
             })
             .collect()
     }
+    fn audio_item_order(&self) -> Vec<String> {
+        self.audio_visible
+            .iter()
+            .filter_map(|index| self.audio_rows[*index]["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     fn audio_item_rows(
         &mut self,
         range: std::ops::Range<usize>,
@@ -1412,7 +1427,8 @@ impl MediaBin {
         let grid = self.grid && !audio;
         let id = text(&item, "id").to_string();
         let selected = if audio {
-            self.selected == id
+            self.audio_item_selection.contains(&id)
+                || self.audio_item_selection.is_empty() && self.selected == id
         } else {
             self.graphics_selected.contains(&id)
         };
@@ -1703,7 +1719,12 @@ impl MediaBin {
             .tab_index(0)
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    if !audio {
+                    this.audio = audio;
+                    if audio {
+                        let order = this.audio_item_order();
+                        this.audio_item_selection
+                            .select(&order, &key_id, Default::default());
+                    } else {
                         this.select_graphics(&key_id, Default::default());
                     }
                     this.select_asset(&key_id, cx);
@@ -1774,6 +1795,10 @@ impl MediaBin {
                     this.audition(false, cx);
                     this.preview_position = 0.;
                     this.effect_preview_key = Value::Null;
+                    this.audio = audio;
+                    if audio {
+                        this.audio_item_selection.context(&menu_id);
+                    }
                     this.select_asset(&menu_id, cx);
                     this.inputs.clear();
                     this.transport_rate_slider = None;
@@ -1807,12 +1832,16 @@ impl MediaBin {
                     return;
                 }
                 let modifiers = event.modifiers();
-                if !audio {
+                this.audio = audio;
+                if audio {
+                    let order = this.audio_item_order();
+                    this.audio_item_selection.select(&order, &id, modifiers);
+                } else {
                     this.select_graphics(&id, modifiers);
-                    if modifiers.shift || modifiers.control || modifiers.platform {
-                        cx.notify();
-                        return;
-                    }
+                }
+                if modifiers.shift || modifiers.control || modifiers.platform {
+                    cx.notify();
+                    return;
                 }
                 this.inputs.clear();
                 this.transport_rate_slider = None;
@@ -1913,7 +1942,7 @@ impl Render for MediaBin {
                     cx.stop_propagation();
                 }
             }));
-        let rename_dialog = self.rename.clone().map(|input| {
+        let rename_dialog = self.rename.clone().map(|(target, input)| {
             let weak = cx.weak_entity();
             Dialog::new(
                 "media-rename-dialog",
@@ -1935,14 +1964,10 @@ impl Render for MediaBin {
                         if title.trim().is_empty() {
                             return;
                         }
-                        if this
-                            .backgrounds
-                            .iter()
-                            .any(|item| item["id"] == this.selected)
-                        {
+                        if this.backgrounds.iter().any(|item| item["id"] == target) {
                             let mut backgrounds = this.backgrounds.clone();
                             for item in &mut backgrounds {
-                                if item["id"] == this.selected {
+                                if item["id"] == target {
                                     item["name"] = json!(title.trim());
                                 }
                             }
@@ -1954,9 +1979,7 @@ impl Render for MediaBin {
                             return;
                         }
                         let mut media = this.media.clone();
-                        if let Some(item) =
-                            media.iter_mut().find(|item| item["id"] == this.selected)
-                        {
+                        if let Some(item) = media.iter_mut().find(|item| item["id"] == target) {
                             item["title"] = json!(title.trim());
                         }
                         this.rename = None;

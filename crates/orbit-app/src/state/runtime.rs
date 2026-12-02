@@ -87,6 +87,7 @@ pub struct Runtime {
     pub search: Entity<Search>,
     pub output: Entity<crate::output::scene::Output>,
     pub frames: crate::output::preview::Frames,
+    pub theme_previews: Entity<crate::theme_picker::ThemePreviews>,
     pub text_files: Entity<super::text_files::TextFiles>,
     /// Every mutation sent to the host, in order, for the tests that replay them.
     #[cfg(test)]
@@ -250,12 +251,15 @@ impl Runtime {
     }
 
     pub fn new(host: Host, lanes: Lanes, cx: &mut App) -> Self {
+        let content = cx.new(|_| Content::default());
+        let theme_previews = cx.new(|cx| crate::theme_picker::ThemePreviews::new(&content, cx));
         let runtime = Self {
             host,
             lanes,
             preview_writes: Default::default(),
             selection: Default::default(),
-            content: cx.new(|_| Content::default()),
+            content,
+            theme_previews,
             ui: cx.new(|_| Ui::default()),
             status: cx.new(|_| Status::default()),
             search: cx.new(|_| Search::new()),

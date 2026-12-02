@@ -8,6 +8,7 @@ use super::{
     actions,
     model::{self, Document},
 };
+use crate::automation::action_palette;
 use crate::{
     collections::{
         arrangements::{self, SectionEdit},
@@ -230,6 +231,7 @@ pub struct CueView {
     selection_item: String,
     selection_entry: String,
     anchor: Option<usize>,
+    theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
     menu: Option<Menu>,
     form: Option<Form>,
     notes: Option<Notes>,
@@ -352,6 +354,7 @@ impl CueView {
             selection_entry: String::new(),
             anchor: None,
             menu: None,
+            theme_picker: None,
             form: None,
             notes: None,
             header_editor: None,
@@ -1667,6 +1670,22 @@ impl CueView {
         let tile = div()
             .relative()
             .id(SharedString::from(format!("cue-{document}-{index}")))
+            .when_some(cue["id"].as_str(), |tile, id| {
+                let target = action_palette::Target::Slide(item.item.id.clone(), id.to_owned());
+                let token = token.clone();
+                tile.drag_over::<action_palette::Drag>(move |style, _, _, _| {
+                    style.border_color(theme.colors.accent)
+                })
+                .on_drop::<action_palette::Drag>(cx.listener(
+                    move |this, drag: &action_palette::Drag, _, cx| {
+                        if !this.loading && token.0 == this.key && token.1 == this.loaded_generation
+                        {
+                            cx.stop_propagation();
+                            cx.emit(action_palette::Request::Apply(target.clone(), drag.clone()));
+                        }
+                    },
+                ))
+            })
             .debug_selector(move || format!("cue-thumbnail-{index}"))
             .role(gpui::Role::Button)
             .aria_label(t.format("cue.selectSlide", &[("number", &(index + 1).to_string())]))
@@ -4142,29 +4161,32 @@ impl CueView {
             group_entries.push(MenuItem::new(label).checked(model::group_id(cue)==group).on_click(move|_,_,cx|actions::mutate(&runtime,&item,json!({"type":"setSlidesGroup","slideIds":ids,"groupId":if group.is_empty(){Value::Null}else{json!(group)}}),cx)).into());
         }
 
-        let themes = self.runtime.content.read(cx).themes.clone();
-        let mut theme_entries = Vec::new();
-        for theme in themes {
-            let mut layouts = Vec::new();
-            for (slide_id, name) in theme.slides {
-                let runtime = self.runtime.clone();
-                let item = item.id.clone();
-                let selected = selected.clone();
-                let assignment = format!("{}::{slide_id}", theme.id);
-                layouts.push(MenuItem::new(name).checked(cue["presentationThemeId"] == assignment)
-                    .on_click(move |_, _, cx| actions::mutate(&runtime, &item, json!({"type":"setSlidesTheme","slideIds":selected,"assignment":assignment}), cx)).into());
-            }
-            theme_entries.push(MenuEntry::Submenu {
-                label: theme.title.into(),
-                disabled: layouts.is_empty(),
-                entries: layouts,
-            });
-        }
-        entries.push(MenuEntry::Submenu {
-            label: t.t("cue.menu.themes").into(),
-            disabled: theme_entries.is_empty(),
-            entries: theme_entries,
-        });
+        let owner = cx.weak_entity();
+        let theme_item = item.id.clone();
+        let theme_slides = selected.clone();
+        let value = cue["presentationThemeId"].as_str().unwrap_or("").to_owned();
+        entries.push(MenuItem::new(t.t("cue.menu.themes"))
+            .disabled(self.runtime.content.read(cx).themes.is_empty())
+            .on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    let close = cx.weak_entity();
+                    let runtime = view.runtime.clone();
+                    let (item, slides) = (theme_item.clone(), theme_slides.clone());
+                    view.theme_picker = Some(crate::theme_picker::ThemePicker::dialog(
+                        runtime.clone(), &value, Vec::new(),
+                        move |_, cx| {
+                            let _ = close.update(cx, |view, cx| {
+                                view.theme_picker = None;
+                                cx.notify();
+                            });
+                        },
+                        move |assignment, _, cx| actions::mutate(&runtime, &item,
+                            json!({"type":"setSlidesTheme","slideIds":slides,"assignment":assignment}), cx),
+                        cx,
+                    ));
+                    cx.notify();
+                });
+            }).into());
         entries.push(action("cue.menu.transitions", "transitions"));
         entries.push(action("cue.menu.shortcut", "shortcut"));
         entries.push(action("cue.menu.completion", "completion"));
@@ -4808,6 +4830,7 @@ impl Render for CueView {
                 )
                 .child(self.reflow_footer(form, cx))
                 .children(self.menu_element(cx))
+                .children(self.theme_picker.clone())
                 .into_any_element();
         }
         let theme = *cx.theme();
@@ -5144,6 +5167,7 @@ impl Render for CueView {
             .child(body)
             .child(footer)
             .children(menu)
+            .children(self.theme_picker.clone())
             .children(arrangement_menu)
             .into_any_element()
     }

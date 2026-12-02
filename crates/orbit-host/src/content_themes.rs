@@ -15,10 +15,12 @@ pub fn layout(document: &Map<String, Value>, assignment: &str) -> Option<Value> 
 }
 
 /// How many recently picked theme layouts the theme picker keeps.
-pub const RECENT_LIMIT: usize = 8;
+pub const RECENT_LIMIT: usize = 3;
 
 /// `picked` moved to the front of the recents, once, capped at [`RECENT_LIMIT`].
 pub fn remember_recent(workspace: &mut Value, picked: &str) {
+    let folder = |id: &str| id.split_once("::").map(|(theme, _)| theme.to_owned());
+    let mut seen = std::collections::HashSet::from([folder(picked)]);
     let mut recents = vec![picked.to_string()];
     recents.extend(
         workspace
@@ -27,7 +29,7 @@ pub fn remember_recent(workspace: &mut Value, picked: &str) {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|id| *id != picked)
+            .filter(|id| seen.insert(folder(id)))
             .map(str::to_string),
     );
     recents.truncate(RECENT_LIMIT);

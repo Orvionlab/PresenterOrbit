@@ -4,6 +4,7 @@
 //! what falls due. Timed automation does not run while the UI is down; see the decision log.
 
 pub mod action_list;
+pub mod action_palette;
 pub mod announcements;
 pub mod artnet;
 mod build_clock;
@@ -79,6 +80,9 @@ pub(crate) fn facts(runtime: &Runtime, cx: &App) -> runner::Facts {
 /// asks the operator are shown by `confirm`.
 pub fn start(runtime: &Runtime, confirm: gpui::Entity<confirm::Confirm>, cx: &mut App) {
     use futures::StreamExt;
+    if !cx.has_global::<Automation>() {
+        panels::Panels::bind_message_title_keys(cx);
+    }
     inputs::start(runtime, cx);
     let session = uuid::Uuid::new_v4().to_string();
     let (confirmer, mut questions) = confirm::channel_pair();
@@ -274,6 +278,38 @@ pub fn run_operator(runtime: &Runtime, actions: Vec<Value>, cx: &mut App) {
     run_reporting(runtime, actions, 0, cx, |_, cx| {
         timeline::suppress_operator(false, cx)
     });
+}
+
+/// A manual message take or clear runs on the operator lane, independent of workspace writes.
+fn run_message_operator(runtime: &Runtime, action: Value, draft: Option<Value>, cx: &mut App) {
+    timeline::record_operator(runtime, std::slice::from_ref(&action), cx);
+    timeline::suppress_operator(true, cx);
+    let path = runtime.content.read(cx).workspace_path.clone();
+    let host = runtime.host.clone();
+    let answer = runtime.lanes.operator(move || {
+        host.edit_operator_output_before_save(&path, |live| {
+            if let Some(draft) = draft {
+                runner::take_message(live, &draft, &Value::Null, uuid::Uuid::new_v4().to_string());
+            } else {
+                runner::clear(live, &action);
+            }
+            Ok(())
+        })
+    });
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| {
+        let result = answer
+            .await
+            .map_err(|_| "The operator command worker stopped.".to_string())
+            .and_then(|result| result);
+        cx.update(|cx| {
+            timeline::suppress_operator(false, cx);
+            if let Err(error) = result {
+                crate::cues::actions::error(&runtime, cx, error);
+            }
+        });
+    })
+    .detach();
 }
 
 pub fn run(runtime: &Runtime, actions: Vec<Value>, depth: u32, cx: &mut App) {

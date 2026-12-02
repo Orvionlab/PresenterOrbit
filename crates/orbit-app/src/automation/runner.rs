@@ -258,6 +258,29 @@ fn handle(
         }
         "audience-look" => audience_look(live, facts, target)?,
         "media" => media(live, facts, action, run)?,
+        "audio-playlist" => {
+            use crate::media::model::selection;
+            let media = facts.workspace["media"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let libraries = facts.workspace["mediaLibraries"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if libraries.iter().any(|entry| {
+                entry["id"] == target
+                    && entry["type"] == "playlist"
+                    && entry["mediaType"] == "audio"
+            }) {
+                if let Some(id) = selection(media, libraries, true, target)
+                    .first()
+                    .and_then(|track| track["id"].as_str())
+                {
+                    select_music(live, id, Some(target))?;
+                }
+            }
+        }
         "prop" => prop(live, action, run),
         "stage" => stage(live, action),
         "message" => message(live, facts, action),
@@ -294,6 +317,30 @@ pub fn show_look_layer(live: &mut Value, layer: &str) {
     for_each_screen(live, |screen| screen["lookLayers"][layer] = json!(true));
 }
 
+fn select_music(live: &mut Value, id: &str, playlist: Option<&str>) -> Result<(), String> {
+    let mut asset = live["media"]
+        .as_array()
+        .and_then(|assets| {
+            assets
+                .iter()
+                .find(|asset| asset["id"] == id && asset["type"] == "audio")
+        })
+        .cloned()
+        .ok_or("The audio asset is unavailable in the output scene.")?;
+    let selection = live["audioSelectionId"].as_u64().unwrap_or(0) + 1;
+    asset["selectionId"] = json!(selection);
+    if let Some(playlist) = playlist {
+        asset["playlistId"] = json!(playlist);
+        asset["playlistAction"] = json!(true);
+    }
+    live["audioId"] = json!(id);
+    live["audioSelectionId"] = json!(selection);
+    live["selectedAudio"] = asset;
+    live["transportPlaybackPaused"]["music"] = json!(false);
+    show_look_layer(live, "music");
+    Ok(())
+}
+
 fn clear_slide(live: &mut Value) {
     crate::cues::actions::clear_patch(live, "slide");
     live["activeActionSlide"] = Value::Null;
@@ -309,7 +356,7 @@ fn clear_message(live: &mut Value) {
     live["activeMessageText"] = json!("");
 }
 
-fn clear(live: &mut Value, action: &Value) {
+pub(super) fn clear(live: &mut Value, action: &Value) {
     let layer = action["targetLayer"]
         .as_str()
         .filter(|layer| !layer.is_empty())
@@ -323,11 +370,15 @@ fn clear(live: &mut Value, action: &Value) {
             live["liveVideoInputId"] = Value::Null;
             live["livePropIds"] = json!([]);
             live["audioId"] = Value::Null;
+            live["selectedAudio"] = Value::Null;
             clear_message(live);
         }
         "prop" => live["livePropIds"] = json!([]),
         "video-input" => live["liveVideoInputId"] = Value::Null,
-        "audio" => live["audioId"] = Value::Null,
+        "audio" => {
+            live["audioId"] = Value::Null;
+            live["selectedAudio"] = Value::Null;
+        }
         "background" => live["backgroundId"] = Value::Null,
         "announcements" => live["announcements"] = Value::Null,
         "messages" => {
@@ -656,10 +707,8 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
         );
     }
     if asset["type"] == "audio" {
-        live["audioId"] = asset["id"].clone();
-        live["audioSelectionId"] = json!(live["audioSelectionId"].as_u64().unwrap_or(0) + 1);
-        live["musicPlaybackState"] = Value::Null;
-        live["transportPlaybackPaused"]["music"] = json!(false);
+        let id = asset["id"].as_str().ok_or("The audio asset has no ID.")?;
+        select_music(live, id, None)?;
         if asset.get("markers").is_none_or(Value::is_null) {
             run.steps.push(Step::Markers {
                 layer: "music",
@@ -878,11 +927,20 @@ fn message(live: &mut Value, facts: &Facts, action: &Value) {
     }) else {
         return;
     };
+    take_message(
+        live,
+        message,
+        &action["details"]["tokenValues"],
+        (facts.new_id)(),
+    );
+}
+
+pub(super) fn take_message(live: &mut Value, message: &Value, overrides: &Value, instance: String) {
     let mut values = message["tokenValues"]
         .as_object()
         .cloned()
         .unwrap_or_default();
-    if let Some(overrides) = action["details"]["tokenValues"].as_object() {
+    if let Some(overrides) = overrides.as_object() {
         values.extend(overrides.clone());
     }
     let mut text = message["text"].as_str().unwrap_or("").to_string();
@@ -892,7 +950,7 @@ fn message(live: &mut Value, facts: &Facts, action: &Value) {
     let mut definition = message.clone();
     definition["tokenValues"] = Value::Object(values);
     live["activeMessageId"] = message["id"].clone();
-    live["activeMessageInstanceId"] = json!((facts.new_id)());
+    live["activeMessageInstanceId"] = json!(instance);
     live["activeMessageText"] = json!(text);
     live["activeMessageDefinition"] = definition;
     show_look_layer(live, "messages");

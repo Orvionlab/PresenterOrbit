@@ -1,4 +1,5 @@
 use super::*;
+use crate::automation::action_palette;
 
 pub enum SlideMenuRequest {
     Actions {
@@ -11,6 +12,7 @@ pub enum SlideMenuRequest {
 }
 
 impl gpui::EventEmitter<SlideMenuRequest> for CueView {}
+impl gpui::EventEmitter<action_palette::Request> for CueView {}
 
 const BEHAVIORS: [(&str, &str); 2] = [
     ("background", "media.behavior.background"),
@@ -569,6 +571,23 @@ impl CueView {
         });
     }
 
+    pub fn add_palette_action(
+        &self,
+        item: &str,
+        slide: &str,
+        choice: action_palette::Choice,
+        cx: &mut App,
+    ) {
+        edit_slide(&self.runtime, item, slide, cx, |slide| {
+            if slide["actions"].is_null() {
+                slide["actions"] = json!([]);
+            }
+            if let Some(actions) = slide["actions"].as_array_mut() {
+                actions.push(choice.draft());
+            }
+        });
+    }
+
     pub(super) fn slide_action_entries(
         &self,
         item: &Item,
@@ -602,38 +621,22 @@ impl CueView {
                 })
                 .into()
         };
-        let categories = [
-            ("clear", "automation.macros.addActionCategory.clear"),
-            (
-                "audience-look",
-                "automation.macros.addActionCategory.audience-look",
-            ),
-            ("stage", "automation.macros.addActionCategory.stage"),
-            ("timer", "automation.macros.addActionCategory.timer"),
-            ("prop", "automation.macros.addActionCategory.prop"),
-            ("message", "automation.macros.addActionCategory.message"),
-            ("playlist", "cue.menu.playlistAction"),
-            (
-                "communication",
-                "automation.macros.addActionCategory.communication",
-            ),
-            (
-                "audio-input",
-                "automation.macros.addActionCategory.audio-input",
-            ),
-            (
-                "video-input",
-                "automation.macros.addActionCategory.video-input",
-            ),
-            ("macro", "automation.macros.addActionCategory.macro"),
-            ("capture", "automation.macros.addActionCategory.capture"),
-        ];
-        let mut categories: Vec<_> = categories
+        let mut categories: Vec<_> = crate::automation::action_list::MENU_CATEGORIES
             .into_iter()
             .map(|(kind, label)| action_entry(t.t(label), Some(kind)))
             .collect();
         categories.push(MenuEntry::Separator);
-        categories.push(action_entry(t.t("cue.menu.actionPalette"), None));
+        let owner = cx.weak_entity();
+        let target = action_palette::Target::Slide(item.id.clone(), slide_id.clone());
+        categories.push(
+            MenuItem::new(t.t("cue.menu.actionPalette"))
+                .on_click(move |_, _, cx| {
+                    let _ = owner.update(cx, |_, cx| {
+                        cx.emit(action_palette::Request::Open(target.clone()));
+                    });
+                })
+                .into(),
+        );
         let media_choices: Vec<_> = media_assets(workspace)
             .filter_map(|asset| {
                 let id = asset["id"].as_str()?.to_owned();

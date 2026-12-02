@@ -80,7 +80,11 @@ impl RenderOnce for PanelHeader {
             .justify_between()
             .gap(theme.metrics.space_xs)
             .min_w_0()
-            .h(theme.metrics.header_height)
+            .h(if self.control {
+                theme.metrics.control_height + theme.metrics.space_2xs * 2.
+            } else {
+                theme.metrics.header_height
+            })
             .px(theme.metrics.space_sm)
             .border_b_1()
             .border_color(if self.contrast {

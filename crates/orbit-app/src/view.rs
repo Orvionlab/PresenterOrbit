@@ -18,6 +18,7 @@ use orbit_ui::controls::{
 use orbit_ui::{follow_theme, set_appearance_settings, ActiveTheme, Translator};
 use serde_json::{json, Value};
 
+use crate::automation::{action_palette, slide_authoring::Start as SlideActionStart};
 use crate::collections::documents::{self, DocumentsView};
 use crate::collections::search::{self, SearchView};
 use crate::collections::tree_actions;
@@ -188,6 +189,7 @@ pub struct AppView {
     external: Entity<crate::external::Session>,
     timeline: Option<Entity<crate::automation::timeline::Timeline>>,
     announcements: Option<Entity<crate::automation::announcements::Announcements>>,
+    action_palette: Option<(String, action_palette::Target)>,
     slide_authoring: Option<Entity<crate::automation::slide_authoring::SlideAuthoring>>,
     confirm: Entity<crate::automation::confirm::Confirm>,
     startup_update: Entity<crate::updates::StartupUpdate>,
@@ -218,7 +220,7 @@ impl AppView {
         &mut self,
         item: String,
         slide: String,
-        section: Option<&str>,
+        start: SlideActionStart,
         selected: Vec<String>,
         cx: &mut Context<Self>,
     ) {
@@ -229,7 +231,7 @@ impl AppView {
                 runtime,
                 item,
                 slide,
-                section,
+                start,
                 selected,
                 move |cx| {
                     let _ = owner.update(cx, |view, cx| {
@@ -242,6 +244,62 @@ impl AppView {
         }));
         cx.notify();
     }
+    fn palette_request(&mut self, request: &action_palette::Request, cx: &mut Context<Self>) {
+        use action_palette::{Choice, Request, Target};
+        let workspace = &self.runtime.content.read(cx).workspace_path;
+        match request {
+            Request::Open(target) if !workspace.is_empty() => {
+                self.action_palette = Some((workspace.clone(), target.clone()));
+                cx.notify();
+            }
+            Request::Apply(target, drag)
+                if self
+                    .action_palette
+                    .as_ref()
+                    .is_some_and(|(path, _)| path == workspace)
+                    && drag.workspace == *workspace =>
+            {
+                let direct = matches!(drag.choice, Choice::Clear(_));
+                if !direct {
+                    self.close_palette(cx);
+                }
+                match target {
+                    Target::Macro(id) => {
+                        self.automation.update(cx, |panel, cx| {
+                            panel.apply_palette_action(id, drag.choice, cx)
+                        });
+                    }
+                    Target::Slide(item, slide) if direct => {
+                        self.cue_thumbnails.update(cx, |cues, cx| {
+                            cues.add_palette_action(item, slide, drag.choice, cx)
+                        });
+                    }
+                    Target::Slide(item, slide) => {
+                        self.open_slide_authoring(
+                            item.clone(),
+                            slide.clone(),
+                            SlideActionStart::Palette(drag.choice),
+                            Vec::new(),
+                            cx,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pick_palette_action(&mut self, drag: action_palette::Drag, cx: &mut Context<Self>) {
+        if let Some((_, target)) = &self.action_palette {
+            self.palette_request(&action_palette::Request::Apply(target.clone(), drag), cx);
+        }
+    }
+
+    fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.action_palette = None;
+        cx.notify();
+    }
+
     pub fn new(
         host: Host,
         workspace: Option<PathBuf>,
@@ -319,8 +377,25 @@ impl AppView {
                 cx.notify();
             },
         ));
-        let stage =
-            cx.new(|cx| crate::automation::stage::StagePanel::new(runtime.clone(), opener, cx));
+        let stage = {
+            let owner = cx.weak_entity();
+            let host = host.clone();
+            cx.new(|cx| {
+                crate::automation::stage::StagePanel::new(
+                    runtime.clone(),
+                    opener,
+                    move |cx| {
+                        request_auxiliary(
+                            host.clone(),
+                            json!({"kind":"settings","panel":"video"}),
+                            owner.clone(),
+                            cx,
+                        )
+                    },
+                    cx,
+                )
+            })
+        };
         let transport =
             cx.new(|cx| crate::automation::transport::Transport::new(runtime.clone(), cx));
         let trees = cx.new(|cx| TreesView::new(runtime.clone(), cx));
@@ -351,7 +426,13 @@ impl AppView {
                     return;
                 }
                 if let crate::canvas::CanvasEvent::SlideActions { item, slide } = event {
-                    view.open_slide_authoring(item.clone(), slide.clone(), None, Vec::new(), cx);
+                    view.open_slide_authoring(
+                        item.clone(),
+                        slide.clone(),
+                        SlideActionStart::Menu(None),
+                        Vec::new(),
+                        cx,
+                    );
                     return;
                 }
                 if let crate::canvas::CanvasEvent::Reflow { item, slide } = event {
@@ -375,6 +456,18 @@ impl AppView {
             }
         }));
         subscriptions.push(cx.subscribe(
+            &automation,
+            |view, _, request: &action_palette::Request, cx| {
+                view.palette_request(request, cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &cue_thumbnails,
+            |view, _, request: &action_palette::Request, cx| {
+                view.palette_request(request, cx);
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &cue_thumbnails,
             |view, _, event: &crate::cues::SlideMenuRequest, cx| match event {
                 crate::cues::SlideMenuRequest::Actions {
@@ -386,7 +479,7 @@ impl AppView {
                     view.open_slide_authoring(
                         item.clone(),
                         slide.clone(),
-                        *section,
+                        SlideActionStart::Menu(*section),
                         selected.clone(),
                         cx,
                     );
@@ -470,6 +563,7 @@ impl AppView {
             timeline: None,
             announcements: None,
             slide_authoring: None,
+            action_palette: None,
             confirm,
             startup_update,
             import_report: crate::settings::ImportReport::install(window.window_handle(), cx),
@@ -882,7 +976,13 @@ impl AppView {
                     else {
                         return;
                     };
-                    view.open_slide_authoring(item, slide, None, Vec::new(), cx);
+                    view.open_slide_authoring(
+                        item,
+                        slide,
+                        SlideActionStart::Menu(None),
+                        Vec::new(),
+                        cx,
+                    );
                 })
                 .ok();
             });
@@ -1031,7 +1131,7 @@ impl AppView {
         open(
             &self.commands,
             "open-screens",
-            json!({ "kind": "screens" }),
+            json!({ "kind": "settings", "panel": "video" }),
             view.clone(),
         );
         open(
@@ -2665,9 +2765,28 @@ impl Render for AppView {
                     .width(px(420.))
                     .child(div().child(error))
                 });
+                let palette = self
+                    .action_palette
+                    .as_ref()
+                    .filter(|(path, _)| path == &self.runtime.content.read(cx).workspace_path)
+                    .map(|(path, _)| {
+                        action_palette::render(
+                            path,
+                            window,
+                            cx,
+                            Self::pick_palette_action,
+                            Self::close_palette,
+                        )
+                    });
                 let key_view = view.clone();
                 let runtime = self.runtime.clone();
                 root.on_key_down(move |event, window, cx| {
+                    if event.keystroke.key == "escape" && key_view.read(cx).action_palette.is_some()
+                    {
+                        key_view.update(cx, Self::close_palette);
+                        cx.stop_propagation();
+                        return;
+                    }
                     let (commands, mappings, cues) = {
                         let view = key_view.read(cx);
                         if view.first_page_pending {
@@ -2702,6 +2821,7 @@ impl Render for AppView {
                     cx.listener(|view, _, _, cx| view.end_drag(cx)),
                 )
                 .child(self.shell(width, cx))
+                .children(palette)
                 .children(canvas_media_inspector)
                 .children(menu)
                 .child(self.search.clone())

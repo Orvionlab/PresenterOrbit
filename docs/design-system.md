@@ -112,6 +112,10 @@ Layouts must work at compact, comfortable, and spacious density; every text scal
 4. Run `npm run check` and `npm run test:e2e`.
 5. Run the app and verify the affected workflow manually when it depends on layout, media, output, audio, or hardware.
 
+Use `ActionButton::menu_trigger()` with a value label and a trailing chevron for a compact context-menu trigger. Attach the menu to the trigger bounds so it can flip above the button when space is limited.
+
+`Textarea` renders inline tokens with the accent colors. Token labels are displayed in the editor and their source text is preserved for clipboard and persistence.
+
 Use `TabList::equal_width()` when tabs divide the full panel width into equal sections, such as the three slide-document inspector tabs.
 Use `Field::label_width()` with a metrics value to align a group of inline inspector labels.
 Selected canvas objects have equal-width Shape and Text inspector tabs, plus Build in editors that support object builds. Position and size use paired compact fields; effect checkboxes reveal their settings. Keep source-specific media and linked-text controls in the owning fill or text section.

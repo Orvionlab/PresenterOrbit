@@ -525,6 +525,44 @@ fn stage_picker_defaults_and_switches_the_output_layout(cx: &mut TestAppContext)
             && output(app, stage)
                 .is_ok_and(|scene| scene["stageSlide"]["id"] == layouts[1]["slide"]["id"])
     });
+    click(&mut main_visual, "button-stage-create");
+    click(&mut main_visual, "menu-item-Add Stage Screen");
+    click(&mut main_visual, "menu-item-Placeholder");
+    app.wait(cx, |app, cx| {
+        app.snapshot()["screenConfig"]["stage-2"]["outputLayout"]["outputs"][0]["target"]["kind"]
+            == "placeholder"
+            && app.visual(cx).debug_bounds("stage-row-stage-2").is_some()
+    });
+    super::support::context(&mut main_visual, "stage-row-stage-2");
+    assert!(main_visual
+        .debug_bounds("menu-item-Configure Screens...")
+        .is_some());
+    click(&mut main_visual, "menu-item-Rename");
+    main_visual.simulate_input("Backstage");
+    click(&mut main_visual, "button-stage-rename-save-stage-2");
+    app.wait(cx, |app, _| {
+        app.snapshot()["screenConfig"]["stage-2"]["label"] == "Backstage"
+    });
+    super::support::context(&mut main_visual, "stage-row-stage-2");
+    assert!(main_visual.debug_bounds("menu-item-Edit screen").is_some());
+    main_visual.simulate_keystrokes("escape");
+
+    click(&mut main_visual, "stage-message");
+    main_visual.simulate_input("Places, please");
+    let runtime = app.runtime(cx);
+    click(&mut main_visual, "button-stage-message-toggle");
+    app.wait(cx, |app, cx| {
+        app.snapshot()["stageMessage"]["state"] == "visible"
+            && cx.update(|cx| runtime.output.read(cx).live["stageMessage"]["state"] == "visible")
+    });
+    assert!(main_visual
+        .debug_bounds("button-stage-message-clear")
+        .is_none());
+    click(&mut main_visual, "button-stage-message-toggle");
+    app.wait(cx, |app, _| {
+        let message = &app.snapshot()["stageMessage"];
+        message["state"] == "hidden" && message["text"] == "Places, please"
+    });
     let mut thumbnail = layouts[0]["slide"].clone();
     thumbnail["layers"].as_array_mut().unwrap().extend([
         json!({
@@ -539,6 +577,31 @@ fn stage_picker_defaults_and_switches_the_output_layout(cx: &mut TestAppContext)
         }),
     ]);
     orbit_host::native_compositor::render_stage_layout_still(&thumbnail, 128, 72).unwrap();
+
+    click(&mut main_visual, "stage-row-stage-1");
+    let second = main_visual.debug_bounds("stage-row-stage-2").unwrap();
+    main_visual.simulate_click(
+        gpui::point(second.left() + gpui::px(10.), second.center().y),
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    super::support::context(&mut main_visual, "stage-row-stage-2");
+    click(&mut main_visual, "menu-item-Delete");
+    app.wait(cx, |app, cx| {
+        let snapshot = app.snapshot();
+        let no_screens = ["stage-1", "stage-2"]
+            .iter()
+            .all(|id| snapshot["screenConfig"][*id].is_null());
+        no_screens
+            && cx.update(|cx| {
+                let config = crate::settings::persist::shown(&runtime, cx);
+                ["stage-1", "stage-2"]
+                    .iter()
+                    .all(|id| config["screenConfig"][*id].is_null())
+            })
+    });
 
     let directory =
         crate::output_process::protocol::data_directory(&app.host.path().app_data_dir().unwrap());

@@ -15,7 +15,7 @@ const TIMER_COMMANDS: [&str; 6] = [
     "stop-and-reset",
     "increment",
 ];
-pub const CLEAR_LAYERS: [&str; 7] = [
+pub const CLEAR_LAYERS: [&str; 8] = [
     "all",
     "slide",
     "background",
@@ -23,12 +23,15 @@ pub const CLEAR_LAYERS: [&str; 7] = [
     "audio",
     "messages",
     "video-input",
+    "announcements",
 ];
-pub const ACTION_TYPES: [&str; 17] = [
+pub const ACTION_TYPES: [&str; 19] = [
     "clear",
     "clear-group",
+    "slide-destination",
     "macro",
     "media",
+    "audio-playlist",
     "video-input",
     "audio-input",
     "message",
@@ -57,6 +60,21 @@ pub fn target_options(workspace: &Value, kind: &str, excluded_macro: &str) -> Ve
     match kind {
         "clear-group" => list("clearGroups"),
         "media" => list("media"),
+        "audio-playlist" => {
+            let libraries = list("mediaLibraries");
+            let media = list("media");
+            libraries
+                .iter()
+                .filter(|library| {
+                    library["type"] == "playlist"
+                        && library["mediaType"] == "audio"
+                        && library["id"].as_str().is_some_and(|id| {
+                            !crate::media::model::selection(&media, &libraries, true, id).is_empty()
+                        })
+                })
+                .cloned()
+                .collect()
+        }
         "message" => list("messages"),
         "presentation" => list("library"),
         "prop" => list("props"),
@@ -93,6 +111,12 @@ pub fn target_options(workspace: &Value, kind: &str, excluded_macro: &str) -> Ve
 /// `isAuthoredAction`: imported actions the editor has no fields for are kept as they are, never validated.
 fn authored(action: &Value) -> bool {
     let kind = text(action, "type");
+    if kind == "slide-destination"
+        && action.get("value").is_none()
+        && action["details"]["slideTarget"].is_number()
+    {
+        return false;
+    }
     if kind == "audio-input"
         && text(action, "targetId").is_empty()
         && !action["details"]["index"].is_null()
@@ -168,7 +192,7 @@ pub fn action_error(action: &Value, facts: &Facts, excluded_macro: &str) -> Opti
     if kind == "capture" {
         return capture_error(action, facts).map(str::to_string);
     }
-    if !matches!(kind, "clear" | "transport") {
+    if !matches!(kind, "clear" | "transport" | "slide-destination") {
         let target = text(action, "targetId");
         let found = target_options(&facts.workspace, kind, excluded_macro)
             .iter()
@@ -227,6 +251,10 @@ pub fn action_error(action: &Value, facts: &Facts, excluded_macro: &str) -> Opti
             .then(|| "automation.macros.targetInvalid".to_string()),
         "clear" => (!CLEAR_LAYERS.contains(&action["targetLayer"].as_str().unwrap_or("all")))
             .then(|| "automation.macros.targetInvalid".to_string()),
+        "slide-destination" => (!super::action_list::SLIDE_DESTINATIONS
+            .iter()
+            .any(|(value, _)| action["value"] == *value))
+        .then(|| "automation.macros.targetInvalid".to_string()),
         "communication" => {
             let encoding = details["payloadEncoding"].as_str().unwrap_or("utf8");
             let payload = action["value"].as_str().unwrap_or("");
@@ -405,25 +433,26 @@ pub fn macro_error(facts: &Facts, settings: &Value, entry: &Value) -> Option<Str
 
 /// `messageValidationError`.
 pub fn message_error(workspace: &Value, message: &Value) -> Option<String> {
-    if text(message, "title").trim().is_empty() || text(message, "text").trim().is_empty() {
+    if text(message, "title").trim().is_empty() {
         return Some("automation.messages.required".into());
     }
     let theme = text(message, "themeId");
-    if !theme.is_empty() {
-        let slide = text(message, "themeSlideId");
-        let found = workspace["themes"].as_array().is_some_and(|themes| {
-            themes.iter().any(|candidate| {
-                candidate["id"] == theme
-                    && candidate["slides"].as_array().is_some_and(|slides| {
-                        slides
-                            .iter()
-                            .any(|entry| slide.is_empty() || entry["id"] == slide)
-                    })
-            })
-        });
-        if !found {
-            return Some("automation.messages.themeInvalid".into());
-        }
+    if theme.is_empty() {
+        return Some("automation.messages.themeRequired".into());
+    }
+    let slide = text(message, "themeSlideId");
+    let found = workspace["themes"].as_array().is_some_and(|themes| {
+        themes.iter().any(|candidate| {
+            candidate["id"] == theme
+                && candidate["slides"].as_array().is_some_and(|slides| {
+                    slides
+                        .iter()
+                        .any(|entry| slide.is_empty() || entry["id"] == slide)
+                })
+        })
+    });
+    if !found {
+        return Some("automation.messages.themeInvalid".into());
     }
     let tokens = message["tokens"]
         .as_array()
@@ -486,23 +515,24 @@ fn token_error(workspace: &Value, message: &Value, tokens: &[Value]) -> Option<S
 }
 
 /// The `{name}` placeholders of a message text: a name is one or more characters that are not braces.
-fn placeholders(text: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(['{', '}']) else {
-            break;
-        };
-        if after[close..].starts_with('}') && close > 0 {
-            found.push(&after[..close]);
+pub(super) fn placeholders(text: &str) -> Vec<&str> {
+    placeholder_ranges(text)
+        .map(|range| &text[range.start + 1..range.end - 1])
+        .collect()
+}
+
+pub(super) fn placeholder_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut offset = 0;
+    std::iter::from_fn(move || loop {
+        let open = offset + text[offset..].find('{')?;
+        let start = open + 1;
+        let close = start + text[start..].find(['{', '}'])?;
+        let closed = text[close..].starts_with('}');
+        offset = close + usize::from(closed);
+        if closed && close > start {
+            return Some(open..offset);
         }
-        rest = &after[close..];
-        if rest.starts_with('}') {
-            rest = &rest[1..];
-        }
-    }
-    found
+    })
 }
 
 pub fn timer_type_patch(kind: &str, seconds_of_day: u32) -> Value {

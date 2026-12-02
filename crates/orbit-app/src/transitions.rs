@@ -29,6 +29,7 @@ pub enum Kind {
     Slide,
     Media,
     Props,
+    Messages,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +45,7 @@ pub fn current(workspace: &Value, kind: Kind) -> Value {
         Kind::Slide => workspace["slideTransition"].clone(),
         Kind::Media => workspace["layerTransitions"]["background"].clone(),
         Kind::Props => workspace["layerTransitions"]["props"].clone(),
+        Kind::Messages => workspace["layerTransitions"]["messages"].clone(),
     }
 }
 
@@ -76,6 +78,7 @@ pub fn patch(workspace: &Value, kind: Kind, transition: Value) -> Value {
         Kind::Slide => json!({"slideTransition": transition}),
         Kind::Media => layer_patch(workspace, &["background"], transition),
         Kind::Props => layer_patch(workspace, &["props"], transition),
+        Kind::Messages => layer_patch(workspace, &["messages"], transition),
     }
 }
 
@@ -402,7 +405,7 @@ impl TransitionDefaults {
     fn save_patch(&mut self, patch: Value, cx: &mut Context<Self>) {
         let pending = match self.kind {
             Kind::Slide => patch.get("slideTransition"),
-            Kind::Media | Kind::Props => patch.get("layerTransitions"),
+            Kind::Media | Kind::Props | Kind::Messages => patch.get("layerTransitions"),
         }
         .map(|_| self.begin_preview(current(&patch, self.kind), cx));
         let runtime = self.runtime.clone();
@@ -591,6 +594,7 @@ impl Render for TransitionDefaults {
             (None, Kind::Slide) => "slide",
             (None, Kind::Media) => "media",
             (None, Kind::Props) => "props",
+            (None, Kind::Messages) => "messages",
         };
         let owner = cx.weak_entity();
         let seconds = seconds_of(&self.duration, cx);
@@ -740,6 +744,14 @@ impl Render for TransitionDefaults {
             } else {
                 button.into_any_element()
             }
+        } else if self.kind == Kind::Messages {
+            ActionButton::new("message-transition", t.t("transition.picker.title"))
+                .variant(ButtonVariant::Ghost)
+                .compact()
+                .icon("transition-right")
+                .selected(active != Mode::Cut)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)))
+                .into_any_element()
         } else {
             segmented.into_any_element()
         };
