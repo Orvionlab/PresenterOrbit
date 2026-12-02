@@ -3735,14 +3735,20 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     app.wait(cx, |_, cx| mask_state(cx).as_array().unwrap().len() == 3);
     assert_eq!(app.snapshot()["masks"][1]["id"], pasted["id"]);
 
+    let before_text = app.snapshot();
+    let original_layers = before_text["masks"][2]["slide"]["layers"]
+        .as_array()
+        .unwrap();
     click(&mut visual, default_tile);
     click(&mut visual, "button-theme-text-tool");
-    app.wait(cx, |_, cx| {
-        mask_state(cx)[2]["slide"]["layers"]
+    app.wait(cx, |app, _| {
+        app.snapshot()["masks"][2]["slide"]["layers"]
             .as_array()
-            .unwrap()
-            .len()
-            == 2
+            .is_some_and(|layers| {
+                layers.len() == original_layers.len() + 1
+                    && layers.starts_with(original_layers)
+                    && layers.last().is_some_and(|layer| layer["type"] == "Text")
+            })
     });
     let tabs = visual.debug_bounds("canvas-inspector-tabs").unwrap();
     visual.simulate_click(

@@ -1,4 +1,4 @@
-name: GPUI CI
+name: Presenter Orbit CI
 
 # Windows runs `npm run verify`. macOS and Linux build and run the end-to-end suite.
 on:
