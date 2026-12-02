@@ -565,6 +565,39 @@ pub fn delete_entries_at(
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
+pub(super) fn resize_documents(
+    runtime: &Runtime,
+    documents: &[(String, usize)],
+    (width, height): (u32, u32),
+    cx: &mut App,
+) {
+    let size = json!({"width":width,"height":height});
+    for (id, _) in documents {
+        let Some(mut item) = runtime
+            .content
+            .read(cx)
+            .items
+            .get(id)
+            .map(|item| (*item.value).clone())
+        else {
+            continue;
+        };
+        if let Err(error) =
+            orbit_host::authoring::patch_presentation_setting(&mut item, "size", &size)
+        {
+            crate::cues::actions::error(runtime, cx, error);
+            return;
+        }
+        crate::cues::actions::mutate_optimistic(
+            runtime,
+            id,
+            json!({"type":"setPresentationSetting","field":"size","value":size}),
+            move |current| *current = item,
+            cx,
+        );
+    }
+}
+
 /// `handleDocumentMenuAction` for a library or playlist presentation row.
 pub fn handle_document_menu_action(runtime: &Runtime, cx: &mut App, action: &str, item_id: &str) {
     let (documents, source, playlist_id, exists) = {
@@ -630,31 +663,7 @@ pub fn handle_document_menu_action(runtime: &Runtime, cx: &mut App, action: &str
         let Some((width, height)) = size else {
             return close_document_menu(runtime, cx);
         };
-        let size = json!({"width":width,"height":height});
-        for (id, _) in &documents {
-            let Some(mut item) = runtime
-                .content
-                .read(cx)
-                .items
-                .get(id)
-                .map(|item| (*item.value).clone())
-            else {
-                continue;
-            };
-            if let Err(error) =
-                orbit_host::authoring::patch_presentation_setting(&mut item, "size", &size)
-            {
-                crate::cues::actions::error(runtime, cx, error);
-                return close_document_menu(runtime, cx);
-            }
-            crate::cues::actions::mutate_optimistic(
-                runtime,
-                id,
-                json!({"type":"setPresentationSetting","field":"size","value":size}),
-                move |current| *current = item,
-                cx,
-            );
-        }
+        resize_documents(runtime, &documents, (width, height), cx);
         return close_document_menu(runtime, cx);
     }
     match action {

@@ -29,6 +29,7 @@ mod native_window;
 mod output;
 mod output_process;
 mod panic_hook;
+mod resolution;
 mod services;
 mod settings;
 mod shell;

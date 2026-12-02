@@ -18,6 +18,7 @@ pub struct Imports {
     runtime: Runtime,
     form: Form,
     clipboard: Option<clipboard::ClipboardImport>,
+    custom_size: Option<gpui::Entity<crate::resolution::SizeDialog>>,
     file: Option<files::FileImport>,
     busy: bool,
     status: String,
@@ -158,6 +159,7 @@ impl Imports {
             runtime,
             form,
             clipboard: None,
+            custom_size: None,
             file: None,
             busy: false,
             status: String::new(),
@@ -362,7 +364,11 @@ impl Imports {
 impl Render for Imports {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.clipboard.is_some() {
-            return self.clipboard_dialog(window, cx).into_any_element();
+            return div()
+                .size_full()
+                .child(self.clipboard_dialog(window, cx))
+                .children(self.custom_size.clone())
+                .into_any_element();
         }
         if self.file.is_some() {
             return self.file_dialog(window, cx);

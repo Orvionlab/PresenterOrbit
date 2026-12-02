@@ -281,7 +281,7 @@ pub fn fields(
             Field::new(
                 "size",
                 Target::Slide,
-                choices(&["1920x1080", "1280x720", "3840x2160"]),
+                Kind::Choice(Vec::new()),
                 json!(format!(
                     "{}x{}",
                     slide["width"].as_u64().unwrap_or(1920),

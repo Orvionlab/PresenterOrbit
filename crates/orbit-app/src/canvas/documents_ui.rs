@@ -24,21 +24,6 @@ pub(super) fn presentation_size(root: &Value, slide: &Value) -> String {
     };
     format!("{}x{}", dimension("width"), dimension("height"))
 }
-pub(super) fn presentation_sizes(root: &Value, slide: &Value) -> Vec<(String, String)> {
-    let current = presentation_size(root, slide);
-    let mut sizes: Vec<String> = ["1920x1080", "1280x720", "3840x2160"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    if !sizes.contains(&current) {
-        sizes.push(current);
-    }
-    sizes
-        .into_iter()
-        .map(|size| (size.clone(), size.replace('x', " × ")))
-        .collect()
-}
-
 #[derive(Clone)]
 pub struct DocumentOperation {
     pub(super) method: &'static str,
@@ -714,7 +699,7 @@ impl SlideCanvas {
                 (
                     "presentation:size",
                     "theme.size",
-                    Kind::Choice(presentation_sizes(&root, &self.slide)),
+                    Kind::Choice(Vec::new()),
                     json!(presentation_size(&root, &self.slide)),
                 ),
                 (

@@ -19,8 +19,9 @@ use serde_json::{json, Value};
 use super::{form, Imports};
 use crate::{
     automation::form::{Kind, Spec},
-    collections::{documents::PRESENTATION_SIZES, song_metadata},
+    collections::song_metadata,
     output::preview::{Frames, Preview, Source},
+    resolution::{self, SizeDialog},
     services::{choices, entries, text},
     state::runtime::Runtime,
     theme_picker::ThemePicker,
@@ -49,8 +50,7 @@ struct Slide {
 fn size(draft: &Value) -> Result<(u32, u32), String> {
     draft["size"]
         .as_str()
-        .and_then(|index| index.parse::<usize>().ok())
-        .and_then(|index| PRESENTATION_SIZES.get(index).copied())
+        .and_then(resolution::parse)
         .ok_or_else(|| "clipboardImport.invalidSize".into())
 }
 
@@ -134,7 +134,7 @@ impl Imports {
             .unwrap_or_default();
         self.form.draft["libraryId"] = json!(library);
         self.form.draft["playlistId"] = json!("");
-        self.form.draft["size"] = json!("0");
+        self.form.draft["size"] = json!(resolution::key(resolution::COMMON[0]));
         self.form.draft["themeId"] = json!(content.last_used_theme);
         self.form.draft["content"] = json!(clipboard.replace("\r\n", "\n").replace('\r', "\n"));
         self.form.draft["title"] =
@@ -348,11 +348,36 @@ impl Imports {
             let playlists = std::iter::once((String::new(), t.t("newPresentation.noPlaylist")))
                 .chain(playlists)
                 .collect();
-            let sizes = PRESENTATION_SIZES
-                .iter()
-                .enumerate()
-                .map(|(i, (w, h))| (i.to_string(), format!("{w} × {h}")))
-                .collect();
+            let current = size(&self.form.draft).ok();
+            let owner = cx.weak_entity();
+            let size_picker = resolution::select("clipboard-size", current, &self.runtime, cx)
+                .disabled(busy)
+                .on_change(move |size, window, cx| {
+                    owner
+                        .update(cx, |view, cx| {
+                            if size == resolution::CUSTOM {
+                                let Some(current) = current else { return };
+                                let owner = cx.weak_entity();
+                                view.custom_size =
+                                    Some(SizeDialog::new(current, window, cx, move |size, cx| {
+                                        owner
+                                            .update(cx, |view, cx| {
+                                                view.custom_size = None;
+                                                if let Some(size) = size {
+                                                    view.form.draft["size"] =
+                                                        json!(resolution::key(size));
+                                                }
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }));
+                            } else {
+                                view.form.draft["size"] = json!(resolution::key(size));
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                });
             let parsing = [
                 Spec::new(
                     "splitMode",
@@ -371,12 +396,10 @@ impl Imports {
                 .gap(m.space_sm)
                 .max_h(window.viewport_size().height - m.row_height * 7.)
                 .overflow_y_scroll();
+            let mut size_picker = Some(size_picker);
             for (title, specs) in [
                 ("clipboardImport.parsing", Vec::from(parsing)),
-                (
-                    "songMetadata.presentation",
-                    vec![Spec::new("size", t.t("theme.size"), Kind::Choice(sizes))],
-                ),
+                ("songMetadata.presentation", Vec::new()),
                 (
                     "clipboardImport.destination",
                     vec![
@@ -404,7 +427,11 @@ impl Imports {
                         controls.child(self.form.field("clipboard", &spec, form, window, cx));
                 }
                 if title == "songMetadata.presentation" {
-                    controls = controls.child(theme_field());
+                    controls = controls.child(theme_field()).children(
+                        size_picker
+                            .take()
+                            .map(|picker| Field::new(t.t("theme.size"), picker).inline()),
+                    );
                 }
                 parts = parts.child(
                     div()

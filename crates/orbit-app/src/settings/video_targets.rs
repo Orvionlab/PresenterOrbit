@@ -385,31 +385,62 @@ impl SettingsView {
         kind: TargetKind,
         cx: &Context<Self>,
     ) -> Vec<MenuEntry> {
-        let mut entries: Vec<_> = NDI_PRESETS
-            .iter()
-            .map(|&(label, w, h, rate)| {
-                let selection = selection.clone();
-                let weak = cx.weak_entity();
-                MenuItem::new(label)
-                    .on_click(move |_, _, cx| {
-                        weak.update(cx, |view, cx| {
-                            let name = view.default_target_name(&selection, kind, cx);
-                            if let Err(error) = view.apply_target_format(
-                                &selection,
-                                kind,
-                                name,
-                                (w as usize, h as usize, rate),
-                                cx,
-                            ) {
-                                view.video.layout_error = Some(error);
-                            }
-                            cx.notify();
-                        })
-                        .ok();
+        use crate::resolution;
+        let t = cx.global::<Translator>();
+        let configured = resolution::configured(&self.runtime, cx);
+        let mut entries = Vec::new();
+        let size_item = |(label, w, h, rate): (String, u32, u32, f64)| {
+            let selection = selection.clone();
+            let weak = cx.weak_entity();
+            MenuItem::new(label)
+                .on_click(move |_, _, cx| {
+                    weak.update(cx, |view, cx| {
+                        let name = view.default_target_name(&selection, kind, cx);
+                        if let Err(error) = view.apply_target_format(
+                            &selection,
+                            kind,
+                            name,
+                            (w as usize, h as usize, rate),
+                            cx,
+                        ) {
+                            view.video.layout_error = Some(error);
+                        }
+                        cx.notify();
                     })
-                    .into()
+                    .ok();
+                })
+                .into()
+        };
+        let rate = self
+            .target_layout(selection, cx)
+            .ok()
+            .and_then(|layout| {
+                let device = layout.outputs.get(selection.index)?;
+                Some(if selection.key {
+                    device.alpha.as_ref()?.target.frame_rate
+                } else {
+                    device.target.frame_rate
+                })
             })
-            .collect();
+            .unwrap_or(60.);
+        if !configured.is_empty() {
+            entries.push(MenuEntry::Header(t.t("resolution.screens").into()));
+            entries.extend(
+                configured
+                    .into_iter()
+                    .map(|((w, h), label)| size_item((label, w, h, rate))),
+            );
+        }
+        entries.push(MenuEntry::Header(t.t("resolution.common").into()));
+        entries.extend(
+            resolution::COMMON.map(|(w, h)| size_item((resolution::label((w, h)), w, h, rate))),
+        );
+        entries.push(MenuEntry::Header(t.t("screenTargets.preset").into()));
+        entries.extend(
+            NDI_PRESETS
+                .iter()
+                .map(|&(label, w, h, rate)| size_item((label.into(), w, h, rate))),
+        );
         entries.push(MenuEntry::Separator);
         let (weak, selection) = (cx.weak_entity(), selection.clone());
         entries.push(

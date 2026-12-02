@@ -1,4 +1,16 @@
 {
+  "resolution.screens": "Screen Sizes",
+  "@resolution.screens": {
+    "description": "Group of resolutions from configured screens."
+  },
+  "resolution.common": "Common Sizes",
+  "@resolution.common": {
+    "description": "Group of frequently used resolutions."
+  },
+  "resolution.invalid": "Enter whole dimensions between 1 and 16384 pixels.",
+  "@resolution.invalid": {
+    "description": "Validation message for custom resolution dimensions."
+  },
   "screenLayout.name": "Name",
   "@screenLayout.name": {
     "description": "Name of the selected physical output device."

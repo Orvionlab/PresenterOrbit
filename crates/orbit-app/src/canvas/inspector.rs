@@ -74,6 +74,7 @@ pub struct Editor {
     textareas: HashMap<String, Entity<orbit_ui::controls::TextareaState>>,
     subscriptions: Vec<Subscription>,
     pub(super) dialog: Option<(String, Entity<InputState>)>,
+    custom_size: Option<Entity<crate::resolution::SizeDialog>>,
     pub(super) favorites: HashMap<String, String>,
     paragraph: Option<(usize, usize)>,
     pub(super) note_paragraph: usize,
@@ -123,6 +124,7 @@ impl Editor {
         self.document_history = false;
         self.document_before_slide = None;
         self.document_operations.clear();
+        self.custom_size = None;
         self.action_picker.clear();
         self.artwork_data.clear();
         self.artwork_image = None;
@@ -1724,43 +1726,82 @@ impl SlideCanvas {
             }
             Kind::Choice(options) => {
                 let weak = cx.weak_entity();
-                let mut options: Vec<SelectOption<String>> = options
-                    .into_iter()
-                    .map(|(value, label)| {
-                        let icon = if spec.key == "strokeStyle" {
-                            match value.as_str() {
-                                "solid" => Some("stroke-solid"),
-                                "square" => Some("stroke-square"),
-                                "short" => Some("stroke-short"),
-                                "long" => Some("stroke-long"),
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
-                        let option = SelectOption::new(
-                            value,
-                            if let Some(key) = label.strip_prefix("i18n:") {
-                                t.t(key)
+                let control = if matches!(spec.key.as_str(), "size" | "presentation:size") {
+                    use crate::resolution;
+                    let current = spec.value.as_str().and_then(resolution::parse);
+                    resolution::select(id, current, &self.runtime, cx)
+                        .disabled(disabled)
+                        .on_change(move |size, window, cx| {
+                            weak.update(cx, |view, cx| {
+                                if size == resolution::CUSTOM {
+                                    let Some(current) = current else { return };
+                                    let weak = cx.weak_entity();
+                                    let spec = spec.clone();
+                                    view.editor.custom_size = Some(resolution::SizeDialog::new(
+                                        current,
+                                        window,
+                                        cx,
+                                        move |size, cx| {
+                                            weak.update(cx, |view, cx| {
+                                                view.editor.custom_size = None;
+                                                if let Some(size) = size {
+                                                    view.patch_inspector(
+                                                        &spec,
+                                                        json!(resolution::key(size)),
+                                                        cx,
+                                                    );
+                                                }
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        },
+                                    ));
+                                    cx.notify();
+                                } else {
+                                    view.patch_inspector(&spec, json!(resolution::key(size)), cx);
+                                }
+                            })
+                            .ok();
+                        })
+                        .into_any_element()
+                } else {
+                    let mut options: Vec<SelectOption<String>> = options
+                        .into_iter()
+                        .map(|(value, label)| {
+                            let icon = if spec.key == "strokeStyle" {
+                                match value.as_str() {
+                                    "solid" => Some("stroke-solid"),
+                                    "square" => Some("stroke-square"),
+                                    "short" => Some("stroke-short"),
+                                    "long" => Some("stroke-long"),
+                                    _ => None,
+                                }
                             } else {
-                                label
-                            },
-                        );
-                        if let Some(icon) = icon {
-                            option.preview_icon(icon)
-                        } else {
-                            option
+                                None
+                            };
+                            let option = SelectOption::new(
+                                value,
+                                if let Some(key) = label.strip_prefix("i18n:") {
+                                    t.t(key)
+                                } else {
+                                    label
+                                },
+                            );
+                            if let Some(icon) = icon {
+                                option.preview_icon(icon)
+                            } else {
+                                option
+                            }
+                        })
+                        .collect();
+                    if let Some(value) = spec.value.as_str().filter(|value| !value.is_empty()) {
+                        if !options.iter().any(|option| option.value == value) {
+                            options.push(
+                                SelectOption::new(value.to_string(), value.to_string())
+                                    .disabled(true),
+                            );
                         }
-                    })
-                    .collect();
-                if let Some(value) = spec.value.as_str().filter(|value| !value.is_empty()) {
-                    if !options.iter().any(|option| option.value == value) {
-                        options.push(
-                            SelectOption::new(value.to_string(), value.to_string()).disabled(true),
-                        );
                     }
-                }
-                let control =
                     Select::new(id, options, spec.value.as_str().unwrap_or("").to_string())
                         .label(label.clone())
                         .compact()
@@ -1770,7 +1811,9 @@ impl SlideCanvas {
                                 view.patch_inspector(&spec, json!(value), cx)
                             })
                             .ok();
-                        });
+                        })
+                        .into_any_element()
+                };
                 if compact_control {
                     return control.into_any_element();
                 }
@@ -2088,9 +2131,8 @@ impl SlideCanvas {
         }
         .named("common.name");
         let size = super::documents_ui::presentation_size(&self.slide, &self.slide);
-        let sizes = super::documents_ui::presentation_sizes(&self.slide, &self.slide);
-        let size =
-            Spec::new("size", Target::Slide, Kind::Choice(sizes), json!(size)).named("theme.size");
+        let size = Spec::new("size", Target::Slide, Kind::Choice(Vec::new()), json!(size))
+            .named("theme.size");
         let separator = || {
             div()
                 .h(theme.metrics.space_2xs / 2.)
@@ -2873,6 +2915,9 @@ impl SlideCanvas {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(dialog) = &self.editor.custom_size {
+            return Some(dialog.clone().into_any_element());
+        }
         let (action, input) = self.editor.dialog.as_ref()?;
         let action = action.clone();
         let input = input.clone();
@@ -3568,7 +3613,10 @@ impl SlideCanvas {
             cx.stop_propagation();
             return true;
         }
-        if self.editor.dialog.is_some() || self.tools.editing_zoom() {
+        if self.editor.dialog.is_some()
+            || self.editor.custom_size.is_some()
+            || self.tools.editing_zoom()
+        {
             return false;
         }
         let mappings =

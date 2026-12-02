@@ -1,4 +1,7 @@
 {
+  "resolution.screens": "Schermformaten",
+  "resolution.common": "Veelgebruikte formaten",
+  "resolution.invalid": "Vul hele getallen tussen 1 en 16384 pixels in.",
   "screenLayout.name": "Naam",
   "screenLayout.size": "Resolutie",
   "screenLayout.format": "Formaat",

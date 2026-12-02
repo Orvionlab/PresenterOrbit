@@ -1738,6 +1738,10 @@ fn seed(host: &orbit_host::Host) {
 fn new_presentation_saves_the_chosen_theme_and_size(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, false, seed);
     let runtime = app.runtime(cx);
+    let common_size = cx.update(|cx| {
+        let screens = crate::resolution::configured(&runtime, cx).len();
+        3 + if screens == 0 { 0 } else { screens + 1 }
+    });
     let mut visual = app.visual(cx);
     support::primary_shortcut(&mut visual, "n");
     visual.run_until_parked();
@@ -1788,7 +1792,10 @@ fn new_presentation_saves_the_chosen_theme_and_size(cx: &mut TestAppContext) {
     });
     assert_eq!(assignment.split_once("::").unwrap().0, theme_id);
     click(&mut visual, "new-presentation-size");
-    click(&mut visual, "select-option-3");
+    click(&mut visual, &format!("select-option-{common_size}"));
+    click(&mut visual, "select-new-presentation-size-trigger");
+    click(&mut visual, &format!("select-option-{}", common_size + 2));
+    click(&mut visual, "button-custom-resolution-cancel");
     click(&mut visual, "button-new-presentation-create");
     app.wait(cx, |app, _| {
         app.snapshot()["library"]
@@ -1842,6 +1849,11 @@ fn clipboard_import_edits_slide_breaks_and_saves_to_the_chosen_playlist(cx: &mut
         .unwrap()
         + 1;
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let runtime = app.runtime(cx);
+    let common_size = cx.update(|cx| {
+        let screens = crate::resolution::configured(&runtime, cx).len();
+        3 + if screens == 0 { 0 } else { screens + 1 }
+    });
     let mut visual = app.visual(cx);
     visual.update(|window, cx| {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -1853,7 +1865,7 @@ fn clipboard_import_edits_slide_breaks_and_saves_to_the_chosen_playlist(cx: &mut
     click(&mut visual, "select-clipboard-splitMode-trigger");
     click(&mut visual, "select-option-1");
     click(&mut visual, "select-clipboard-size-trigger");
-    click(&mut visual, "select-option-3");
+    click(&mut visual, &format!("select-option-{common_size}"));
     click(&mut visual, "select-clipboard-playlistId-trigger");
     click(&mut visual, &format!("select-option-{playlist_option}"));
     click(&mut visual, "button-clipboard-edit");

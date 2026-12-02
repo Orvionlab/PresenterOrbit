@@ -75,6 +75,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     options: Vec<SelectOption<T>>,
     value: Option<T>,
     label: Option<SharedString>,
+    value_label: Option<SharedString>,
     disabled: bool,
     compact: bool,
     on_change: Option<Handler<T>>,
@@ -91,6 +92,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             options,
             value: value.into(),
             label: None,
+            value_label: None,
             disabled: false,
             compact: false,
             on_change: None,
@@ -104,6 +106,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn value_label(mut self, label: Option<String>) -> Self {
+        self.value_label = label.map(Into::into);
         self
     }
 
@@ -133,7 +140,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .options
             .iter()
             .position(|option| Some(&option.value) == self.value.as_ref());
-        let current = selected.map(|index| self.options[index].label.clone());
+        let current = self
+            .value_label
+            .or_else(|| selected.map(|index| self.options[index].label.clone()));
         let current_icon = selected.and_then(|index| self.options[index].preview_icon.clone());
         let open = state.read(cx).open;
         let highlighted = state.read(cx).highlighted;

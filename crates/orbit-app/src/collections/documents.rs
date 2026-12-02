@@ -30,8 +30,7 @@ use crate::state::slices::{
 };
 use crate::theme_picker::ThemePicker;
 
-pub(crate) const PRESENTATION_SIZES: [(u32, u32); 4] =
-    [(1920, 1080), (1280, 720), (3840, 2160), (1024, 768)];
+use crate::resolution::{self, SizeDialog};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowKind {
@@ -206,6 +205,7 @@ pub struct DocumentsView {
     query: String,
     rename: Option<Rename>,
     form: Option<NewPresentationForm>,
+    custom_size: Option<Entity<SizeDialog>>,
     theme_picker: Option<Entity<ThemePicker>>,
     assign_theme_picker: Option<Entity<ThemePicker>>,
     theme_undo: Vec<ThemeUndo>,
@@ -257,7 +257,7 @@ fn open_presentation_form(
                 playlist_id,
                 placeholder_id,
                 theme_id: content.last_used_theme.clone().unwrap_or_default(),
-                size: PRESENTATION_SIZES[0],
+                size: resolution::COMMON[0],
             },
             saving: false,
             error: String::new(),
@@ -285,6 +285,7 @@ impl DocumentsView {
             query: String::new(),
             rename: None,
             form: None,
+            custom_size: None,
             theme_picker: None,
             assign_theme_picker: None,
             theme_undo: Vec::new(),
@@ -1356,33 +1357,91 @@ impl DocumentsView {
             });
             entries.push(MenuEntry::Separator);
             entries.push(doc_action(t.t("common.edit"), None, "edit", multi));
+            let screens = resolution::configured(&runtime, cx);
+            let mut sizes = Vec::new();
+            if !screens.is_empty() {
+                sizes.push(MenuEntry::Header(t.t("resolution.screens").into()));
+            }
+            let size_item = |((width, height), label)| {
+                let runtime = runtime.clone();
+                let item_id = item_id.clone();
+                MenuItem::new(label)
+                    .checked(
+                        !multi
+                            && document.is_some_and(|item| {
+                                item.value["size"]["width"] == width
+                                    && item.value["size"]["height"] == height
+                            }),
+                    )
+                    .on_click(move |_, _, cx| {
+                        actions::handle_document_menu_action(
+                            &runtime,
+                            cx,
+                            &format!("size:{width}x{height}"),
+                            &item_id,
+                        )
+                    })
+                    .into()
+            };
+            sizes.extend(screens.into_iter().map(size_item));
+            sizes.push(MenuEntry::Header(t.t("resolution.common").into()));
+            sizes.extend(
+                resolution::COMMON
+                    .into_iter()
+                    .map(|size| size_item((size, resolution::label(size)))),
+            );
+            sizes.push(MenuEntry::Separator);
+            let documents = actions::menu_documents(content, ui);
+            let current = document
+                .and_then(|item| {
+                    let size = &item.value["size"];
+                    Some((
+                        size["width"].as_u64()?.try_into().ok()?,
+                        size["height"].as_u64()?.try_into().ok()?,
+                    ))
+                })
+                .unwrap_or(resolution::COMMON[0]);
+            let workspace = content.workspace_path.clone();
+            let owner = cx.weak_entity();
+            sizes.push(
+                MenuItem::new(t.t("screenTargets.customSize"))
+                    .on_click(move |_, window, cx| {
+                        owner
+                            .update(cx, |view, cx| {
+                                let owner = cx.weak_entity();
+                                let documents = documents.clone();
+                                let workspace = workspace.clone();
+                                view.custom_size =
+                                    Some(SizeDialog::new(current, window, cx, move |size, cx| {
+                                        owner
+                                            .update(cx, |view, cx| {
+                                                view.custom_size = None;
+                                                if view.runtime.content.read(cx).workspace_path
+                                                    == workspace
+                                                {
+                                                    if let Some(size) = size {
+                                                        actions::resize_documents(
+                                                            &view.runtime,
+                                                            &documents,
+                                                            size,
+                                                            cx,
+                                                        );
+                                                    }
+                                                }
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }));
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .into(),
+            );
             entries.push(MenuEntry::Submenu {
                 label: t.t("collections.menu.resize").into(),
                 disabled: false,
-                entries: PRESENTATION_SIZES
-                    .into_iter()
-                    .map(|(width, height)| {
-                        let runtime = runtime.clone();
-                        let item_id = item_id.clone();
-                        MenuItem::new(format!("{width} × {height}"))
-                            .checked(
-                                !multi
-                                    && document.is_some_and(|item| {
-                                        item.value["size"]["width"] == width
-                                            && item.value["size"]["height"] == height
-                                    }),
-                            )
-                            .on_click(move |_, _, cx| {
-                                actions::handle_document_menu_action(
-                                    &runtime,
-                                    cx,
-                                    &format!("size:{width}x{height}"),
-                                    &item_id,
-                                )
-                            })
-                            .into()
-                    })
-                    .collect(),
+                entries: sizes,
             });
             let theme_view = cx.weak_entity();
             entries.push(
@@ -1553,6 +1612,15 @@ impl DocumentsView {
         .into_any_element()
     }
 
+    fn set_draft_size(&self, size: resolution::Size, cx: &mut App) {
+        self.runtime.ui.update(cx, |ui, cx| {
+            if let Some(state) = ui.new_presentation.as_mut().filter(|state| !state.saving) {
+                state.draft.size = size;
+                cx.notify();
+            }
+        });
+    }
+
     fn new_presentation_dialog(&self, t: Translator, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.form.as_ref()?;
         let content = self.runtime.content.read(cx);
@@ -1598,26 +1666,39 @@ impl DocumentsView {
                 });
             })
         });
-        let sizes = PRESENTATION_SIZES
-            .into_iter()
-            .map(|(width, height)| {
-                SelectOption::new((width, height), format!("{width} × {height}"))
-            })
-            .collect::<Vec<_>>();
         let label_width = cx.theme().metrics.control_height * 3.;
-        let runtime = self.runtime.clone();
-        let size_picker = Select::new("new-presentation-size", sizes, draft.size)
-            .label(t.t("theme.size"))
-            .compact()
-            .disabled(state.saving)
-            .on_change(move |size, _, cx| {
-                runtime.ui.update(cx, |ui, cx| {
-                    if let Some(state) = ui.new_presentation.as_mut() {
-                        state.draft.size = size;
-                    }
-                    cx.notify();
+        let owner = cx.weak_entity();
+        let size_picker =
+            resolution::select("new-presentation-size", Some(draft.size), &self.runtime, cx)
+                .disabled(state.saving)
+                .on_change(move |size, window, cx| {
+                    owner
+                        .update(cx, |view, cx| {
+                            if size == resolution::CUSTOM {
+                                let owner = cx.weak_entity();
+                                view.custom_size = Some(SizeDialog::new(
+                                    draft.size,
+                                    window,
+                                    cx,
+                                    move |size, cx| {
+                                        owner
+                                            .update(cx, |view, cx| {
+                                                view.custom_size = None;
+                                                if let Some(size) = size {
+                                                    view.set_draft_size(size, cx);
+                                                }
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    },
+                                ));
+                                cx.notify();
+                            } else {
+                                view.set_draft_size(size, cx);
+                            }
+                        })
+                        .ok();
                 });
-            });
         let body = div()
             .flex()
             .flex_col()
@@ -1909,6 +1990,7 @@ impl Render for DocumentsView {
             .children(document_menu)
             .children(create_menu)
             .children(dialog)
+            .children(self.custom_size.clone())
             .children(self.assign_theme_picker.clone())
     }
 }
