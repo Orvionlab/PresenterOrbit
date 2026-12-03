@@ -1,9 +1,132 @@
 use super::{
     seed,
-    support::{self, click, context, Scenario},
+    support::{self, click, click_animated, context, Scenario},
 };
 use gpui::{AppContext, TestAppContext};
 use serde_json::{json, Value};
+
+#[gpui::test]
+fn transport_seeks_announcement_video_and_disables_scrubbing_for_still_content(
+    cx: &mut TestAppContext,
+) {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/propresenter");
+    let mut app = Scenario::new(cx, true, |host| {
+        seed(host);
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let saved = host.invoke("saveMediaSettings", vec![
+            path.clone(),
+            json!([
+                {"id":"transport-video","title":"Video","type":"video","libraryId":"default-graphics",
+                    "sourcePath":fixtures.join("orbit-int12-video.mp4")},
+                {"id":"transport-image","title":"Photo","type":"image","libraryId":"default-graphics",
+                    "sourcePath":fixtures.join("orbit-int12-image.png")}
+            ]),
+            snapshot["revision"].clone(),
+        ]).unwrap();
+        let item = snapshot["workspace"]["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["title"] == "Sunday service")
+            .unwrap();
+        let mut slides = item["slides"].clone();
+        slides[0]["mediaBackgroundId"] = json!("transport-video");
+        slides[1]["mediaBackgroundId"] = json!("transport-image");
+        let saved = host
+            .invoke(
+                "mutatePresentationLibrary",
+                vec![
+                    path.clone(),
+                    json!({"type":"mutateItem","itemId":item["id"],"operation":{
+                        "type":"setSlideDocument","title":item["title"],"slides":slides
+                    }}),
+                    saved["revision"].clone(),
+                ],
+            )
+            .unwrap();
+        host.invoke(
+            "mutatePresentationLibrary",
+            vec![
+                path,
+                json!({"type":"mutateItem","itemId":item["id"],"operation":{
+                    "type":"setDestination","destination":"announcements"
+                }}),
+                saved["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+    });
+    let screen = cx.update(|cx| {
+        crate::output::view::screens(runtime.output.read(cx).snapshot.as_deref().unwrap())
+            .into_iter()
+            .find(|(_, config)| config["type"] == "audience")
+            .unwrap()
+            .0
+    });
+    let mut visual = app.visual(cx);
+    for tab in ["transport-tabs-0", "transport-tabs-1", "transport-tabs-2"] {
+        click(&mut visual, tab);
+        assert!(visual.debug_bounds("transport-seek").is_some());
+        assert!(visual.debug_bounds("scrub-thumb").is_none());
+    }
+
+    let snapshot = app.snapshot();
+    let library = snapshot["libraries"][0]["id"].as_str().unwrap();
+    click(&mut visual, &format!("library-{library}"));
+    click(&mut visual, "document-0");
+    let malformed = crate::state::runtime::output_call(
+        &app.host,
+        "controlPlayback",
+        vec![json!({"layer":"media","action":"seek","announcementSelectionId":7,"position":0.5})],
+    );
+    assert!(malformed.unwrap_err().contains("Announcement playback"));
+    click_animated(&mut visual, "transport-tabs-1");
+    click_animated(&mut visual, "cue-thumbnail-1");
+    app.wait_animated(cx, |app, cx| {
+        cx.update(|cx| {
+            runtime.output.read(cx).live["announcements"]["slide"]["mediaBackgroundId"]
+                == "transport-image"
+        }) && app.visual(cx).debug_bounds("scrub-thumb").is_none()
+    });
+    click_animated(&mut visual, "transport-tabs-2");
+    click_animated(&mut visual, "cue-thumbnail-0");
+    let playback = |app: &Scenario| {
+        crate::state::runtime::output_call(
+            &app.host,
+            "getNativeMediaPlayback",
+            vec![json!(screen), json!(true)],
+        )
+    };
+    app.wait_animated(cx, |app, _| {
+        playback(app).is_ok_and(|value| value["playback"]["duration"] == 4.0)
+    });
+    click_animated(&mut visual, "transport-tabs-1");
+    app.wait_animated(cx, |app, cx| {
+        app.visual(cx).debug_bounds("scrub-thumb").is_some()
+    });
+    click_animated(&mut visual, "button-transport-announcements-toggle");
+    app.wait_animated(cx, |app, _| {
+        playback(app).is_ok_and(|value| value["playback"]["status"] == "paused")
+    });
+    click_animated(&mut visual, "transport-seek");
+    app.wait_animated(cx, |app, _| {
+        playback(app).is_ok_and(|value| {
+            value["playback"]["currentTime"]
+                .as_f64()
+                .is_some_and(|time| (time - 2.).abs() < 0.1)
+        })
+    });
+    visual.update(|window, _| window.remove_window());
+}
 
 #[gpui::test]
 fn theme_previews_assign_to_collections_and_undo_a_whole_presentation(cx: &mut TestAppContext) {

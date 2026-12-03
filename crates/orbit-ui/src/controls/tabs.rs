@@ -228,11 +228,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                         theme.colors.text_muted
                     }))
                     .into_any_element(),
-                None => button
-                    .h(theme.metrics.tabbar_height)
-                    .px(theme.metrics.space_sm)
-                    .child(tab.label)
-                    .into_any_element(),
+                None => {
+                    let selector = format!("{}-{index}", self.id);
+                    button
+                        .h(theme.metrics.tabbar_height)
+                        .px(theme.metrics.space_sm)
+                        .child(
+                            div()
+                                .debug_selector(move || selector.clone())
+                                .child(tab.label),
+                        )
+                        .into_any_element()
+                }
             });
         }
         div()

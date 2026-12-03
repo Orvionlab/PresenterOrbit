@@ -311,8 +311,21 @@ fn bridge_invoke_inner(
         "getOutputContent" => get_output_content(&state, argument(&args, 0)?),
         "prepareMedia" => native_render::media_preload::prepare(argument(&args, 0)?),
         "getMediaPreparationStatus" => native_render::media_preload::status(),
-        "getNativeMediaPlayback" => get_native_media_playback(&state, argument(&args, 0)?, false),
-        "getNativeMusicPlayback" => get_native_media_playback(&state, argument(&args, 0)?, true),
+        "getNativeMediaPlayback" => {
+            let announcements = args
+                .get(1)
+                .map(|value| {
+                    value
+                        .as_bool()
+                        .ok_or("Announcement playback selector must be a boolean.")
+                })
+                .transpose()?
+                .unwrap_or(false);
+            get_native_media_playback(&state, argument(&args, 0)?, false, announcements)
+        }
+        "getNativeMusicPlayback" => {
+            get_native_media_playback(&state, argument(&args, 0)?, true, false)
+        }
         "getProgramAudioLevels" => Ok(json!(native_audio::program_audio_levels())),
         "getMarkerPositions" => Ok(native_render::marker_positions()),
         "acceptMarkerPositions" => native_render::accept_marker_positions(&argument(&args, 0)?),
@@ -2185,10 +2198,28 @@ fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value,
     if let Some(path) = value.get("workspacePath") {
         active_workspace(state, path.clone())?;
     }
-    if value["action"] == "marker" {
+    if value["action"] == "marker" && value.get("announcementSelectionId").is_none() {
         return remote_playback_commands::execute(app, state, &value);
     }
     let command = output_playback::PlaybackCommand::from_value(&value)?;
+    if let Some(selection) = value.get("announcementSelectionId") {
+        if selection.as_str().is_none_or(str::is_empty)
+            || value["layer"] != "media"
+            || !matches!(
+                value["action"].as_str(),
+                Some("seek" | "forward" | "backward")
+            )
+            || (value["action"] == "seek"
+                && value["position"]
+                    .as_f64()
+                    .is_none_or(|position| !(0. ..=1.).contains(&position)))
+        {
+            return Err(
+                "Announcement playback requires a selection id and a media seek command.".into(),
+            );
+        }
+        return control_coordinated_playback_clock(state, command, Some(selection));
+    }
     if matches!(
         command.action,
         output_playback::PlaybackAction::Toggle
@@ -2197,7 +2228,7 @@ fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value,
     ) {
         return control_coordinated_transport(app, state, command);
     }
-    control_coordinated_playback_clock(state, command)
+    control_coordinated_playback_clock(state, command, None)
 }
 
 struct PlaybackSourceMutation {
@@ -2222,13 +2253,14 @@ fn apply_playback_command_to_sources(
             .filter(|(_, content)| is_main_transport_content(content))
             .map(|(id, _)| id.clone()),
     );
-    apply_playback_command_to_target_sources(state, command, &targets)
+    apply_playback_command_to_target_sources(state, command, &targets, None)
 }
 
 fn apply_playback_command_to_target_sources(
     state: &AppState,
     command: output_playback::PlaybackCommand,
     targets: &[String],
+    announcement_selection: Option<&Value>,
 ) -> Result<PlaybackSourceMutation, String> {
     let mut unique_sources = std::collections::HashSet::new();
     let mut payloads = HashMap::new();
@@ -2243,7 +2275,13 @@ fn apply_playback_command_to_target_sources(
             if !unique_sources.insert(source_screen_id.clone()) {
                 continue;
             }
-            if let Some(outcome) = playback.apply_command(source_screen_id, command, now) {
+            let outcome = match announcement_selection {
+                Some(selection) => {
+                    playback.apply_announcement_command(source_screen_id, selection, command, now)
+                }
+                None => playback.apply_command(source_screen_id, command, now),
+            };
+            if let Some(outcome) = outcome {
                 changed |= outcome.changed;
                 payloads.insert(source_screen_id.clone(), outcome.payload);
             }
@@ -2268,12 +2306,27 @@ fn propagate_playback_source_mutation(
             .read()
             .map_err(|_| "Output freeze state is unavailable.")?;
         if !*frozen && playback_clock_requires_audio_reset(command, changed) {
+            let content = state
+                .output_content
+                .lock()
+                .map_err(|_| "Output state is unavailable.")?;
+            let audio_sources = payloads
+                .iter()
+                .filter(|(source_id, payload)| {
+                    command.layer != output_playback::PlaybackLayer::Media
+                        || content.get(*source_id).is_none_or(|scene| {
+                            scene["backgroundSelectionId"] == payload["selectionId"]
+                        })
+                })
+                .map(|(source_id, _)| source_id)
+                .collect::<Vec<_>>();
+            drop(content);
             {
                 let mut native_audio = state
                     .native_audio
                     .lock()
                     .map_err(|_| "Native audio state is unavailable.".to_string())?;
-                for source_id in payloads.keys() {
+                for source_id in &audio_sources {
                     native_audio.reset_ndi_audio(source_id);
                 }
             }
@@ -2281,7 +2334,7 @@ fn propagate_playback_source_mutation(
                 .ndi
                 .lock()
                 .map_err(|_| "NDI state is unavailable.".to_string())?;
-            for source_id in payloads.keys() {
+            for source_id in audio_sources {
                 ndi.reset_audio_source(source_id);
             }
         }
@@ -2317,9 +2370,32 @@ fn playback_clock_requires_audio_reset(
 fn control_coordinated_playback_clock(
     state: &AppState,
     command: output_playback::PlaybackCommand,
+    announcement_selection: Option<&Value>,
 ) -> Result<Value, String> {
     let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
-    let mut mutation = apply_playback_command_to_sources(state, command)?;
+    let mut mutation = if announcement_selection.is_some() {
+        if snapshot_state
+            .cache
+            .as_ref()
+            .map(|cached| &cached.snapshot["announcements"]["selectionId"])
+            != announcement_selection
+        {
+            return Ok(json!({"ok": true}));
+        }
+        let targets = state
+            .output_content
+            .lock()
+            .map_err(|_| "Output state is unavailable.")?
+            .iter()
+            .filter(|(_, content)| {
+                !is_main_transport_content(content) || content["announcementOverlay"].is_object()
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        apply_playback_command_to_target_sources(state, command, &targets, announcement_selection)?
+    } else {
+        apply_playback_command_to_sources(state, command)?
+    };
     let revision =
         anchor_native_playback_revision(&mut snapshot_state, mutation.targeted, mutation.changed);
     propagate_playback_source_mutation(state, command, mutation.changed, &mut mutation.payloads)?;
@@ -6425,12 +6501,18 @@ fn get_native_media_playback(
     state: &AppState,
     source_screen_id: Value,
     music: bool,
+    announcements: bool,
 ) -> Result<Value, String> {
     let content = get_output_content(state, source_screen_id.clone())?;
     let source = source_screen_id
         .as_str()
         .ok_or("Output source screen id must be a string.")?;
     let content = canonical_output_content(state, source, content)?;
+    let content = if announcements && is_main_transport_content(&content) {
+        &content["announcementOverlay"]
+    } else {
+        &content
+    };
     Ok(
         json!({"playback":content.get(if music { "musicPlaybackState" } else { "backgroundPlaybackState" }),"transport":content.get(if music { "audioTransport" } else { "backgroundTransport" })}),
     )
@@ -7099,10 +7181,11 @@ fn synchronize_native_audio_outputs(
         .map_err(|_| "Native audio state is unavailable.".to_string())?;
     let mut durations = Vec::new();
     for (source_id, content) in outputs.iter_mut() {
+        let (announcement, _) = native_audio::idle_layer_durations(&content["announcementOverlay"]);
         if !active_source_ids.contains(source_id) {
             native_audio.clear_source(source_id);
             let (media, music) = native_audio::idle_layer_durations(content);
-            durations.push((source_id.clone(), media, music));
+            durations.push((source_id.clone(), media, music, announcement));
             continue;
         }
         let status = native_audio.sync_content(source_id, content, now);
@@ -7110,6 +7193,7 @@ fn synchronize_native_audio_outputs(
             source_id.clone(),
             status.media_duration,
             status.music_duration,
+            announcement,
         ));
         let mut canonical = content.as_object().cloned().unwrap_or_default();
         canonical.insert("nativeAudioLayers".to_string(), status.to_value());
@@ -7134,7 +7218,10 @@ fn synchronize_native_audio_outputs(
             .output_playback
             .lock()
             .map_err(|_| "Output playback state is unavailable.".to_string())?;
-        for (source_id, media_duration, music_duration) in durations {
+        for (source_id, media_duration, music_duration, announcement_duration) in durations {
+            if let Some(duration) = announcement_duration {
+                playback.set_announcement_duration(&source_id, duration, now);
+            }
             if let Some(duration) = media_duration {
                 playback.set_duration(
                     &source_id,

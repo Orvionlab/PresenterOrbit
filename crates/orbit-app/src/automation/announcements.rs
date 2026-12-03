@@ -286,6 +286,23 @@ pub fn tick(runtime: &Runtime, cx: &mut gpui::App) {
     .detach();
 }
 
+pub fn edit_player(
+    runtime: &Runtime,
+    change: impl FnOnce(&Value, f64) -> Value,
+    cx: &mut gpui::App,
+) {
+    let now = now_ms();
+    runtime.output.update(cx, |output, cx| {
+        let player = &output.live["announcements"];
+        if player.is_object() {
+            let next = change(player, now);
+            output.edit_live(|live| live["announcements"] = next);
+            cx.notify();
+        }
+    });
+    tick(runtime, cx);
+}
+
 pub struct Announcements {
     runtime: Runtime,
     form: Form,
@@ -319,17 +336,7 @@ impl Announcements {
     }
 
     fn edit(&mut self, change: impl FnOnce(&Value, f64) -> Value, cx: &mut Context<Self>) {
-        let now = now_ms();
-        self.runtime.output.update(cx, |output, cx| {
-            let player = output.live["announcements"].clone();
-            if player.is_null() {
-                return;
-            }
-            let next = change(&player, now);
-            output.edit_live(|live| live["announcements"] = next);
-            cx.notify();
-        });
-        tick(&self.runtime, cx);
+        edit_player(&self.runtime, change, cx);
     }
 
     /// `startAnnouncements`.

@@ -481,7 +481,7 @@ impl RenderOnce for RangeInput {
         Slider::new(&self.state)
             .when_some(self.label, |this, label| this.accessibility_label(label))
             .disabled(self.disabled)
-            .when(self.disabled && !self.scrub, |this| this.opacity(0.55))
+            .when(self.disabled, |this| this.opacity(0.55))
             .h(theme.metrics.row_height)
             .w_full()
             .child(
@@ -501,33 +501,44 @@ impl RenderOnce for RangeInput {
                             } else {
                                 theme.colors.control_border
                             })
-                            .child(
-                                div()
-                                    .debug_selector(|| "range-fill".into())
-                                    .absolute()
-                                    .left_0()
-                                    .h_full()
-                                    .w(relative(percent))
-                                    .rounded(theme.metrics.radius_pill)
-                                    .bg(theme.colors.accent),
-                            )
-                            .child(
-                                SliderThumb::new(&self.state)
-                                    .disabled(self.disabled)
-                                    .absolute()
-                                    .top((bar - thumb) / 2.)
-                                    .debug_selector(|| "range-thumb".into())
-                                    .left(relative(percent))
-                                    .ml(thumb_width / -2.)
-                                    .w(thumb_width)
-                                    .h(thumb)
-                                    .when(!self.scrub, |thumb| {
-                                        thumb.rounded(theme.metrics.radius_pill)
-                                    })
-                                    .when(!self.scrub, |thumb| thumb.border_1())
-                                    .border_color(theme.colors.control_border)
-                                    .bg(theme.colors.accent_text),
-                            ),
+                            .when(!self.disabled || !self.scrub, |track| {
+                                track.child(
+                                    div()
+                                        .debug_selector(|| "range-fill".into())
+                                        .absolute()
+                                        .left_0()
+                                        .h_full()
+                                        .w(relative(percent))
+                                        .rounded(theme.metrics.radius_pill)
+                                        .bg(theme.colors.accent),
+                                )
+                            })
+                            .when(!self.disabled || !self.scrub, |track| {
+                                track.child(
+                                    SliderThumb::new(&self.state)
+                                        .disabled(self.disabled)
+                                        .absolute()
+                                        .top((bar - thumb) / 2.)
+                                        .debug_selector(move || {
+                                            if self.scrub {
+                                                "scrub-thumb"
+                                            } else {
+                                                "range-thumb"
+                                            }
+                                            .into()
+                                        })
+                                        .left(relative(percent))
+                                        .ml(thumb_width / -2.)
+                                        .w(thumb_width)
+                                        .h(thumb)
+                                        .when(!self.scrub, |thumb| {
+                                            thumb.rounded(theme.metrics.radius_pill)
+                                        })
+                                        .when(!self.scrub, |thumb| thumb.border_1())
+                                        .border_color(theme.colors.control_border)
+                                        .bg(theme.colors.accent_text),
+                                )
+                            }),
                     ),
             )
     }

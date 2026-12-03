@@ -138,9 +138,10 @@ const UTILITY_PANELS: [(&str, &str); 6] = [
     ("props", "utilityPanels.props"),
     ("macros", "automation.macros.title"),
 ];
-const TRANSPORT_TABS: [(&str, &str); 2] = [
-    ("media", "output.layer.media"),
-    ("music", "output.layer.music"),
+const TRANSPORT_TABS: [(&str, &str); 3] = [
+    ("media", "cue.destination.presentation"),
+    ("announcements", "output.layer.announcement"),
+    ("music", "media.audio"),
 ];
 
 /// The width of a divider's hit area, and how far it reaches past the edge it sits on.
@@ -2432,15 +2433,18 @@ impl AppView {
                     .flex_none()
                     .h(px(self.layout.get(LayoutKey::RightTransportHeight)))
                     .min_h_0()
-                    .child(tab_list(
-                        &view,
-                        "transport-tabs",
-                        t.t("output.layers"),
-                        &TRANSPORT_TABS,
-                        self.transport_tab,
-                        |view, tab| view.transport_tab = tab,
-                        t,
-                    ))
+                    .child(
+                        tab_list(
+                            &view,
+                            "transport-tabs",
+                            t.t("output.layers"),
+                            &TRANSPORT_TABS,
+                            self.transport_tab,
+                            |view, tab| view.transport_tab = tab,
+                            t,
+                        )
+                        .equal_width(),
+                    )
                     .child({
                         let layer = self.transport_tab;
                         self.transport.update(cx, |transport, cx| {
@@ -2890,7 +2894,6 @@ fn tab_list(
                 ("utility-tabs", "stage") => tab.icon("microphone"),
                 ("utility-tabs", "macros") => tab.icon("square-letter-m"),
                 ("utility-tabs", "messages") => tab.icon("send"),
-                ("transport-tabs", _) => tab.leading_icon("music"),
                 _ => tab,
             }
         })

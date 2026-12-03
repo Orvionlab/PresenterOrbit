@@ -1,5 +1,6 @@
 //! The transport controls of the right column (`TransportControls.tsx`, `handleTransportAction`): play and pause,
-//! ten seconds back and forward, and a jump to a marker, for the media layer and the music layer. The playback
+//! ten seconds back and forward, and a jump to a marker for live presentation media and music. The announcement
+//! player supplies its own pause state. The playback
 //! clock lives in the output process, so a command is the host's `controlPlayback` sent there (non-marker
 //! commands only; see the allow-list). The answer's state patch is applied to the operator's live state so the
 //! next scene does not undo a pause. The media position is read back from the output process while media plays.
@@ -15,6 +16,8 @@ use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::{json, Value};
 
 use crate::state::runtime::{output_call, Runtime};
+
+use super::announcements;
 
 /// `PlaybackCommand` for a transport button: `toggle`, `play`, `pause`, `forward`, or `backward`.
 pub fn command(layer: &str, action: &str) -> Value {
@@ -39,13 +42,25 @@ pub fn clock(seconds: f64) -> String {
 }
 
 /// The asset on air for a layer, and its title.
-pub fn on_air<'a>(live: &Value, media: &'a [Value], layer: &str) -> Option<&'a Value> {
-    let id = if layer == "music" {
-        &live["audioId"]
-    } else {
-        &live["backgroundId"]
+fn on_air<'a>(live: &Value, media: &'a Value, layer: &str) -> Option<&'a Value> {
+    let id = match layer {
+        "music" => live["audioId"].as_str(),
+        "announcements" => live["announcements"]["slide"]["mediaBackgroundId"].as_str(),
+        _ => live["liveSlide"]["mediaBackgroundId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| live["backgroundId"].as_str()),
     };
-    media.iter().find(|asset| asset["id"] == *id)
+    let id = id.filter(|id| !id.is_empty())?;
+    media.as_array()?.iter().find(|asset| asset["id"] == id)
+}
+
+fn playback_selection<'a>(live: &'a Value, layer: &str) -> &'a Value {
+    match layer {
+        "music" => &live["audioSelectionId"],
+        "announcements" => &live["announcements"]["selectionId"],
+        _ => &live["backgroundSelectionId"],
+    }
 }
 
 /// The slide timer counting down on the live slide, as the host reports it.
@@ -87,9 +102,9 @@ fn counts_down(scene: &Value) -> bool {
 pub struct Transport {
     runtime: Runtime,
     pub layer: &'static str,
-    /// The last playback state read from the output process for the media layer.
+    /// The last playback state read from the output process for the selected source.
     playback: Value,
-    playback_layer: String,
+    playback_key: Value,
     progress: gpui::Entity<SliderState>,
     polling: bool,
     counting: bool,
@@ -107,12 +122,7 @@ impl Transport {
             let SliderEvent::Change(value) = event else {
                 return;
             };
-            if this.playback["duration"].as_f64().is_some_and(|v| v > 0.) {
-                this.control(
-                    json!({"layer":this.layer,"action":"seek","position":value.end()}),
-                    cx,
-                );
-            }
+            this.seek("seek", Some(value.end()), cx);
         })
         .detach();
         Self {
@@ -120,12 +130,65 @@ impl Transport {
             progress,
             layer: "media",
             playback: Value::Null,
-            playback_layer: String::new(),
+            playback_key: Value::Null,
             polling: false,
             counting: false,
             countdown: None,
             status: String::new(),
         }
+    }
+
+    fn playback_key(&self, cx: &gpui::App) -> Option<Value> {
+        let live = &self.runtime.output.read(cx).live;
+        let content = self.runtime.content.read(cx);
+        let asset = on_air(live, &content.workspace["media"], self.layer)?;
+        let kind = if self.layer == "music" {
+            "audio"
+        } else {
+            "video"
+        };
+        (asset["type"] == kind).then(|| {
+            json!([
+                self.layer,
+                content.workspace_path,
+                asset["id"],
+                asset["sourcePath"],
+                playback_selection(live, self.layer)
+            ])
+        })
+    }
+
+    fn duration(&self, cx: &gpui::App) -> Option<f64> {
+        if self.playback_key(cx).as_ref() != Some(&self.playback_key)
+            || !self.playback["error"].is_null()
+        {
+            return None;
+        }
+        self.playback["duration"]
+            .as_f64()
+            .filter(|duration| duration.is_finite() && *duration > 0.)
+    }
+
+    fn seek(&mut self, action: &str, position: Option<f32>, cx: &mut Context<Self>) {
+        if self.duration(cx).is_none() {
+            return;
+        }
+        let mut request = command(
+            if self.layer == "music" {
+                "music"
+            } else {
+                "media"
+            },
+            action,
+        );
+        if let Some(position) = position {
+            request["position"] = json!(position);
+        }
+        if self.layer == "announcements" {
+            request["announcementSelectionId"] =
+                playback_selection(&self.runtime.output.read(cx).live, self.layer).clone();
+        }
+        self.control(request, cx);
     }
 
     /// Sends one command to the output process and keeps the live state in step with the answer.
@@ -239,68 +302,71 @@ impl Transport {
             return;
         }
         cx.spawn(async move |this, cx| loop {
-            let Ok(Some((host, screen))) = this.update(cx, |this, cx| {
+            let Ok(Some((host, layer, key, selection, screens))) = this.update(cx, |this, cx| {
+                let key = this.playback_key(cx)?;
                 let output = this.runtime.output.read(cx);
-                let source = output.snapshot.as_ref().and_then(|snapshot| {
-                    crate::output::view::screens(snapshot)
-                        .into_iter()
-                        .find(|(_, config)| config["type"] == "audience")
-                        .map(|(id, _)| id)
-                });
-                let wanted = !output.live[if this.layer == "music" {
-                    "audioId"
-                } else {
-                    "backgroundId"
-                }]
-                .is_null();
-                source
-                    .filter(|_| wanted)
-                    .map(|screen| (this.runtime.host.clone(), (screen, this.layer)))
+                let layer = this.layer;
+                let screens = crate::output::view::screens(output.snapshot.as_deref()?)
+                    .into_iter()
+                    .filter(|(_, config)| {
+                        config["type"] == "audience"
+                            && (layer == "announcements"
+                                || config["contentDestination"] != "announcements")
+                    })
+                    .map(|(id, _)| id)
+                    .collect::<Vec<_>>();
+                (!screens.is_empty()).then(|| {
+                    (
+                        this.runtime.host.clone(),
+                        layer,
+                        key,
+                        playback_selection(&output.live, layer).clone(),
+                        screens,
+                    )
+                })
             }) else {
-                let _ = this.update(cx, |this, _| {
+                let _ = this.update(cx, |this, cx| {
                     this.polling = false;
-                    this.playback = Value::Null;
+                    this.playback_key = Value::Null;
+                    if !this.playback.take().is_null() {
+                        cx.notify();
+                    }
                 });
                 break;
             };
-            let request_layer = screen.1;
-            let expected = this
-                .update(cx, |this, cx| {
-                    super::markers::layer_key(
-                        &this.runtime.output.read(cx).live,
-                        &this.runtime.content.read(cx).workspace_path,
-                        request_layer,
-                    )
-                })
-                .ok();
             let read = cx
                 .background_spawn(async move {
-                    output_call(
-                        &host,
-                        if screen.1 == "music" {
-                            "getNativeMusicPlayback"
+                    for screen in screens {
+                        let (method, args) = if layer == "music" {
+                            ("getNativeMusicPlayback", vec![json!(screen)])
                         } else {
-                            "getNativeMediaPlayback"
-                        },
-                        vec![json!(screen.0)],
-                    )
+                            (
+                                "getNativeMediaPlayback",
+                                vec![json!(screen), json!(layer == "announcements")],
+                            )
+                        };
+                        let answer = output_call(&host, method, args)?;
+                        let playback = &answer["playback"];
+                        if playback.is_object() && playback["selectionId"] == selection {
+                            return Ok(playback.clone());
+                        }
+                    }
+                    Ok(Value::Null)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let current = super::markers::layer_key(
-                    &this.runtime.output.read(cx).live,
-                    &this.runtime.content.read(cx).workspace_path,
-                    request_layer,
-                );
-                if this.layer != request_layer || expected.as_deref() != Some(current.as_str()) {
+                if this.playback_key(cx).as_ref() != Some(&key) {
                     return;
                 }
                 match read {
-                    Ok(answer) => {
-                        this.playback = answer["playback"].clone();
-                        this.playback_layer = request_layer.to_string();
+                    Ok(playback) => {
+                        this.playback = playback;
+                        this.playback_key = key;
                     }
-                    Err(error) => this.status = error,
+                    Err(error) => {
+                        this.playback = Value::Null;
+                        this.status = error;
+                    }
                 }
                 cx.notify();
             });
@@ -318,31 +384,37 @@ impl Render for Transport {
         let layer = self.layer;
         let live = self.runtime.output.read(cx).live.clone();
         let workspace = self.runtime.content.read(cx).workspace.clone();
-        let media = workspace["media"].as_array().cloned().unwrap_or_default();
-        let asset = on_air(&live, &media, layer).cloned();
-        if asset.is_some() {
+        let asset = on_air(&live, &workspace["media"], layer);
+        let has_playback = self.playback_key(cx).is_some();
+        if has_playback && self.runtime.output.read(cx).snapshot.is_some() {
             self.follow(cx);
         }
-        let counting = self
-            .runtime
-            .output
-            .read(cx)
-            .snapshot
-            .as_deref()
-            .is_some_and(counts_down);
+        let counting = layer == "media"
+            && self
+                .runtime
+                .output
+                .read(cx)
+                .snapshot
+                .as_deref()
+                .is_some_and(counts_down);
         if counting {
             self.count(cx);
         }
-        let has_content = asset.is_some();
-        let paused = live["transportPlaybackPaused"][layer] == true;
-        if !has_content || self.playback_layer != layer {
-            self.playback = Value::Null;
-        }
-        let current = self.playback["currentTime"].as_f64().unwrap_or(0.);
-        let duration = self.playback["duration"]
-            .as_f64()
-            .filter(|value| *value > 0.);
-        let fraction = duration.map_or(0., |duration| (current / duration).clamp(0., 1.));
+        let announcement = &live["announcements"];
+        let paused = if layer == "announcements" {
+            announcement["paused"] == true
+        } else {
+            live["transportPlaybackPaused"][layer] == true
+        };
+        let duration = self.duration(cx);
+        let start = self.playback["inSeconds"].as_f64().unwrap_or(0.);
+        let end = duration.map(|duration| self.playback["outSeconds"].as_f64().unwrap_or(duration));
+        let current = end
+            .and_then(|_| self.playback["currentTime"].as_f64())
+            .unwrap_or(0.);
+        let fraction = end
+            .filter(|end| *end > start)
+            .map_or(0., |end| ((current - start) / (end - start)).clamp(0., 1.));
         self.progress.update(cx, |progress, cx| {
             progress.set_value(fraction as f32, window, cx)
         });
@@ -353,7 +425,7 @@ impl Render for Transport {
             .items_center()
             .gap(theme.metrics.space_lg);
         let markers = asset
-            .as_ref()
+            .filter(|_| layer != "announcements")
             .and_then(|asset| asset["markers"].as_array())
             .cloned()
             .unwrap_or_default();
@@ -388,8 +460,9 @@ impl Render for Transport {
                             .find(|marker| marker["id"] == chosen.as_str())
                             .and_then(|marker| marker["timeSeconds"].as_f64());
                         let _ = weak.update(cx, |this, cx| {
-                            let command =
-                                seconds.and_then(|seconds| seek_command(layer, seconds, duration));
+                            let command = seconds.and_then(|seconds| {
+                                seek_command(layer, seconds, this.duration(cx))
+                            });
                             match command {
                                 Some(command) => this.control(command, cx),
                                 None => {
@@ -427,10 +500,24 @@ impl Render for Transport {
                     },
                     label,
                 )
-                .disabled(!has_content)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.control(command(layer, action), cx)),
-                )
+                .disabled(if layer == "announcements" {
+                    !announcement.is_object()
+                } else {
+                    !has_playback
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if layer == "announcements" {
+                        announcements::edit_player(
+                            &this.runtime,
+                            |player, now| {
+                                announcements::toggle(player, now, announcements::next_revision())
+                            },
+                            cx,
+                        );
+                    } else {
+                        this.control(command(layer, action), cx);
+                    }
+                }))
                 .into_any_element()
             } else {
                 ActionButton::new(
@@ -443,10 +530,8 @@ impl Render for Transport {
                 )
                 .compact()
                 .variant(ButtonVariant::Ghost)
-                .disabled(!has_content)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.control(command(layer, action), cx)),
-                )
+                .disabled(duration.is_none())
+                .on_click(cx.listener(move |this, _, _, cx| this.seek(action, None, cx)))
                 .into_any_element()
             });
         }
@@ -463,19 +548,37 @@ impl Render for Transport {
                     .truncate()
                     .child(
                         asset
-                            .as_ref()
                             .and_then(|asset| asset["title"].as_str())
+                            .or_else(|| {
+                                (layer == "announcements")
+                                    .then(|| announcement["item"]["title"].as_str())
+                                    .flatten()
+                            })
                             .unwrap_or("")
                             .to_string(),
                     ),
             )
             .child(
-                div().w_full().max_w(theme.metrics.space_lg * 27.5).child(
-                    RangeInput::new(&self.progress)
-                        .scrub()
-                        .label(t.format("transport.progress", &[("layer", layer)]))
-                        .disabled(!has_content || duration.is_none()),
-                ),
+                div()
+                    .debug_selector(|| "transport-seek".into())
+                    .w_full()
+                    .max_w(theme.metrics.space_lg * 27.5)
+                    .child(
+                        RangeInput::new(&self.progress)
+                            .scrub()
+                            .label(t.format(
+                                "transport.progress",
+                                &[(
+                                    "layer",
+                                    &t.t(match layer {
+                                        "announcements" => "output.layer.announcement",
+                                        "music" => "media.audio",
+                                        _ => "cue.destination.presentation",
+                                    }),
+                                )],
+                            ))
+                            .disabled(duration.is_none()),
+                    ),
             );
         {
             column = column.child(
@@ -485,12 +588,9 @@ impl Render for Transport {
                     .max_w(theme.metrics.space_lg * 27.5)
                     .flex()
                     .justify_between()
-                    .when(!has_content, |row| row.invisible())
+                    .when(duration.is_none(), |row| row.invisible())
                     .child(clock(current))
-                    .child(format!(
-                        "-{}",
-                        clock(duration.map_or(0., |duration| duration - current))
-                    )),
+                    .child(format!("-{}", clock(end.map_or(0., |end| end - current)))),
             );
         }
         column = column.child(controls);

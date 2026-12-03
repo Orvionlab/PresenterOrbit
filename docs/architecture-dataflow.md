@@ -55,6 +55,9 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   leaves saved looks intact. Announcement-only screens use the same player
   as their base scene. Direct takes during a destination-only save resolve
   against the committed workspace cache and the active output snapshot.
+  The announcement video transport reads the output process clock and scopes
+  seeks to the active announcement selection across both forms of audience
+  output. Slide rotation remains on the announcement player clock.
 - RSS fetch completion rebuilds effective scenes from the latest accepted raw
   snapshot. It does not advance the UI session, client sequence,
   canonical snapshot hash, or native snapshot revision.

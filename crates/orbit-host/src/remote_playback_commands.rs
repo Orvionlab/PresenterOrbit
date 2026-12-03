@@ -159,7 +159,8 @@ fn apply(
     }
     let targets = sources.keys().cloned().collect::<Vec<_>>();
     *mutation_started = true;
-    let mut mutation = crate::apply_playback_command_to_target_sources(state, command, &targets)?;
+    let mut mutation =
+        crate::apply_playback_command_to_target_sources(state, command, &targets, None)?;
     let changed = mutation.changed;
     let revision =
         crate::anchor_native_playback_revision(&mut coordinator, mutation.targeted, changed);

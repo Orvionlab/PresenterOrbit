@@ -494,6 +494,7 @@ pub struct PlaybackCommandOutcome {
 struct SourcePlayback {
     media: Option<PlaybackTrack>,
     music: Option<PlaybackTrack>,
+    announcement: Option<PlaybackTrack>,
     scroll_visual_key: Option<String>,
     scroll_sequence: u64,
     scroll_content_key: String,
@@ -528,8 +529,13 @@ impl PlaybackRegistry {
     pub fn sync_content(&mut self, source_id: &str, content: &Value, now: Instant) -> Value {
         {
             let source = self.sources.entry(source_id.to_string()).or_default();
-            sync_media_track(source, content, now);
+            sync_media_track(&mut source.media, content, now);
             sync_music_track(source, content, now);
+            sync_media_track(
+                &mut source.announcement,
+                &content["announcementOverlay"],
+                now,
+            );
         }
         self.canonical_content(source_id, content, now)
     }
@@ -558,6 +564,17 @@ impl PlaybackRegistry {
         let captured_at = unix_time_millis();
         let media_snapshot = source.media.as_mut().map(|track| track.snapshot_at(now));
         let music_snapshot = source.music.as_mut().map(|track| track.snapshot_at(now));
+        if let Some(overlay) = value
+            .get_mut("announcementOverlay")
+            .and_then(Value::as_object_mut)
+        {
+            overlay.insert(
+                "backgroundPlaybackState".into(),
+                source.announcement.as_mut().map_or(Value::Null, |track| {
+                    track.snapshot_at(now).to_value(captured_at)
+                }),
+            );
+        }
         value.insert(
             "backgroundPlaybackState".to_string(),
             media_snapshot
@@ -606,7 +623,8 @@ impl PlaybackRegistry {
                 if let Some(track) =
                     self.sources
                         .values_mut()
-                        .filter_map(|source| source.media.as_mut())
+                        .flat_map(|source| [&mut source.media, &mut source.announcement])
+                        .filter_map(Option::as_mut)
                         .find(|track| {
                             track.selection_id.as_ref().is_some_and(|id| {
                                 !id.is_null() && Some(id) == video.get("selectionId")
@@ -663,6 +681,42 @@ impl PlaybackRegistry {
             payload: snapshot.to_control_payload(command, unix_time_millis()),
             changed,
         })
+    }
+
+    pub(crate) fn apply_announcement_command(
+        &mut self,
+        source_id: &str,
+        selection_id: &Value,
+        command: PlaybackCommand,
+        now: Instant,
+    ) -> Option<PlaybackCommandOutcome> {
+        let source = self.sources.get_mut(source_id)?;
+        let track = [&mut source.announcement, &mut source.media]
+            .into_iter()
+            .filter_map(Option::as_mut)
+            .find(|track| track.selection_id.as_ref() == Some(selection_id))?;
+        let changed = track.apply(command, now);
+        Some(PlaybackCommandOutcome {
+            payload: track
+                .snapshot_at(now)
+                .to_control_payload(command, unix_time_millis()),
+            changed,
+        })
+    }
+
+    pub(crate) fn set_announcement_duration(
+        &mut self,
+        source_id: &str,
+        duration: f64,
+        now: Instant,
+    ) {
+        if let Some(track) = self
+            .sources
+            .get_mut(source_id)
+            .and_then(|source| source.announcement.as_mut())
+        {
+            set_track_duration(track, duration, now);
+        }
     }
 
     pub fn is_paused(
@@ -753,31 +807,35 @@ impl PlaybackRegistry {
         else {
             return;
         };
-        let Some(duration) = normalize_duration(Some(duration)) else {
-            return;
-        };
-        if track.duration == Some(duration) {
-            return;
-        }
-        if track.video {
-            track.advance_to(now);
-        }
-        let previous = (track.position, track.status, track.out_seconds);
-        track.duration = Some(duration);
-        if let Err(error) = track.validate_and_clamp_trim(duration) {
-            track.error = Some(error);
-            track.status = PlaybackStatus::Ended;
-            track.clock_revision = track.clock_revision.saturating_add(1);
-            return;
-        }
-        track.position = clamp_position(track.position, Some(duration));
-        if track.position >= duration && !track.looping {
-            track.status = PlaybackStatus::Ended;
-        }
-        track.anchor = now;
-        if !track.video || previous != (track.position, track.status, track.out_seconds) {
-            track.restart_decoder(track.position == 0.0);
-        }
+        set_track_duration(track, duration, now);
+    }
+}
+
+fn set_track_duration(track: &mut PlaybackTrack, duration: f64, now: Instant) {
+    let Some(duration) = normalize_duration(Some(duration)) else {
+        return;
+    };
+    if track.duration == Some(duration) {
+        return;
+    }
+    if track.video {
+        track.advance_to(now);
+    }
+    let previous = (track.position, track.status, track.out_seconds);
+    track.duration = Some(duration);
+    if let Err(error) = track.validate_and_clamp_trim(duration) {
+        track.error = Some(error);
+        track.status = PlaybackStatus::Ended;
+        track.clock_revision = track.clock_revision.saturating_add(1);
+        return;
+    }
+    track.position = clamp_position(track.position, Some(duration));
+    if track.position >= duration && !track.looping {
+        track.status = PlaybackStatus::Ended;
+    }
+    track.anchor = now;
+    if !track.video || previous != (track.position, track.status, track.out_seconds) {
+        track.restart_decoder(track.position == 0.0);
     }
 }
 
@@ -821,7 +879,12 @@ fn canonical_scroll_value(value: &Value, top_level: bool) -> Value {
                 .filter(|(key, _)| {
                     !top_level || !SCROLL_CONTENT_EPHEMERAL_FIELDS.contains(&key.as_str())
                 })
-                .map(|(key, value)| (key.clone(), canonical_scroll_value(value, false)))
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        canonical_scroll_value(value, top_level && key == "announcementOverlay"),
+                    )
+                })
                 .collect::<Vec<_>>();
             entries.sort_by(|left, right| left.0.cmp(&right.0));
             let mut canonical = Map::new();
@@ -1027,7 +1090,7 @@ fn normalize_audio_delay(value: Option<&Value>) -> i64 {
         .round() as i64
 }
 
-fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) {
+fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Instant) {
     let media_type = content
         .get("backgroundMediaType")
         .and_then(Value::as_str)
@@ -1038,7 +1101,7 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !media_type.eq_ignore_ascii_case("video") || url.trim().is_empty() {
-        source.media = None;
+        *media = None;
         return;
     }
     let selection_id = content.get("backgroundSelectionId").cloned();
@@ -1047,13 +1110,8 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
         .get("backgroundPlayback")
         .and_then(Value::as_str)
         .is_some_and(|value| value.eq_ignore_ascii_case("loop"));
-    if source
-        .media
-        .as_ref()
-        .is_some_and(|track| track.identity == identity)
-    {
+    if let Some(track) = media.as_mut().filter(|track| track.identity == identity) {
         let paused = transport_paused(content, PlaybackLayer::Media);
-        let track = source.media.as_mut().expect("track identity was checked");
         if let Some(duration) = duration_from_content(content) {
             track.duration = Some(duration);
             if let Err(error) = track.validate_and_clamp_trim(duration) {
@@ -1103,8 +1161,7 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
         .and_then(|value| value.get("currentTime"))
         .and_then(json_number)
         .unwrap_or(0.0);
-    let previous_position = source
-        .media
+    let previous_position = media
         .as_mut()
         .filter(|track| track.identity == track_identity(url, track.selection_id.as_ref()))
         .map(|track| {
@@ -1174,7 +1231,7 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
         }
     }
     track.loop_from_start = track.position == 0.0;
-    source.media = Some(track);
+    *media = Some(track);
 }
 
 fn sync_music_track(source: &mut SourcePlayback, content: &Value, now: Instant) {
