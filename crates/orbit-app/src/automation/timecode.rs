@@ -12,6 +12,24 @@ pub struct Chase {
     pub status: Value,
 }
 impl Global for Chase {}
+
+pub fn status_text(status: &Value, t: orbit_ui::Translator) -> String {
+    let label = if status["locked"] == true {
+        if status["running"] == true {
+            "automation.timecode.status.playing"
+        } else {
+            "automation.timecode.status.stopped"
+        }
+    } else if matches!(status["source"].as_str(), Some("ltc" | "mtc")) {
+        "automation.timecode.status.noSignal"
+    } else {
+        "automation.timecode.status.notEngaged"
+    };
+    let label = t.t(label);
+    status["label"]
+        .as_str()
+        .map_or_else(|| label.clone(), |code| format!("{label} · {code}"))
+}
 fn rounded(n: f64) -> f64 {
     (n * 1000.).round() / 1000.
 }
@@ -184,11 +202,7 @@ pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
     if !cx.has_global::<Chase>() {
         cx.set_global(Chase::default());
     }
-    if name == "timecode-status" {
-        cx.global_mut::<Chase>().status = payload.clone();
-        runtime.output.update(cx, |_, cx| cx.notify());
-    }
-    if name != "timecode-reading" && !(name == "timecode-status" && payload["locked"] == false) {
+    if !matches!(name, "timecode-status" | "timecode-reading") {
         return;
     }
     let path = runtime.content.read(cx).workspace_path.clone();
@@ -199,9 +213,18 @@ pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
             ..Default::default()
         };
     }
+    if name == "timecode-status" {
+        state.status = payload.clone();
+    }
     let previous = state.target.clone();
     let owned = state.generation.clone();
     let last = state.last;
+    if name == "timecode-status" {
+        runtime.output.update(cx, |_, cx| cx.notify());
+        if payload["locked"] != false {
+            return;
+        }
+    }
     let live = runtime.output.read(cx).live.clone();
     let transport = &live["timelineTransport"];
     if path.is_empty() || transport["mode"] == "recording" {

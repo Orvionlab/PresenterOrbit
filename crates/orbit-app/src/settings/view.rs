@@ -317,6 +317,7 @@ impl SettingsView {
                 }
             }
             "devices" => self.devices_panel(window, cx),
+            "timecode" => self.timecode_panel(window, cx).into_any_element(),
             other => match self.service_panel(other, window, cx) {
                 Some(panel) => panel,
                 None => EmptyState::new(t.t("shell.region.unavailable")).into_any_element(),

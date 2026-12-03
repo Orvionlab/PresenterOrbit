@@ -2364,6 +2364,10 @@
   "handout.submitted": "PDF opgeslagen en afdrukverzoek ingediend: {path}",
   "handout.help": "Playlistonderdelen gebruiken opgeslagen volgordes. Geselecteerde presentaties worden in selectievolgorde met hun mastervolgorde afgedrukt. Miniaturen vereisen statische lokale scènes. Windows opent de printerdialoog voor printer, pagina’s en kopieën; andere platformen gebruiken de systeemservice lp. Indiening bevestigt geen papieruitvoer.",
   "automation.timeline.title": "Tijdlijn",
+  "automation.timeline.dropSoundtrack": "Sleep muziek hierheen",
+  "automation.timeline.fitSoundtrack": "Verleng tot het einde van de soundtrack",
+  "automation.timeline.add.slides": "Diacue toevoegen",
+  "automation.timeline.add.actions": "Actiecue toevoegen",
   "automation.timeline.help": "Kies een positie, zet de opname klaar met Opnemen en druk op Afspelen om cueklikken, media, audio en ondersteunde bedieningsacties op te nemen. Pauzeren telt niet mee; Stop bewaart de opname om te bewerken en op te slaan. Sla op vóór opnieuw afspelen. Audioselecties worden als getimede startacties opgenomen.",
   "automation.timeline.duration": "Duur (seconden)",
   "automation.timeline.repeat": "Herhalen",
@@ -2388,6 +2392,7 @@
     "description": "Current timeline transport position shown while recording or playing."
   },
   "automation.timeline.record": "Opnemen",
+  "automation.timeline.rewind": "Naar begin",
   "automation.timeline.resume": "Hervatten",
   "automation.timeline.pause": "Pauzeren",
   "automation.timeline.stop": "Stoppen",

@@ -187,7 +187,6 @@ pub struct AppView {
     imports: Option<Entity<crate::imports::Imports>>,
     charts: Option<Entity<crate::charts::Charts>>,
     external: Entity<crate::external::Session>,
-    timeline: Option<Entity<crate::automation::timeline::Timeline>>,
     announcements: Option<Entity<crate::automation::announcements::Announcements>>,
     action_palette: Option<(String, action_palette::Target)>,
     slide_authoring: Option<Entity<crate::automation::slide_authoring::SlideAuthoring>>,
@@ -560,7 +559,6 @@ impl AppView {
             imports: None,
             charts: None,
             external,
-            timeline: None,
             announcements: None,
             slide_authoring: None,
             action_palette: None,
@@ -1013,26 +1011,6 @@ impl AppView {
             });
         let weak = cx.weak_entity();
         self.commands
-            .register("open-timeline", false, move |_, cx| {
-                let owner = weak.clone();
-                let _ = weak.update(cx, |view, cx| {
-                    view.timeline = Some(cx.new(|cx| {
-                        crate::automation::timeline::Timeline::new(
-                            view.runtime.clone(),
-                            move |cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.timeline = None;
-                                    cx.notify();
-                                });
-                            },
-                            cx,
-                        )
-                    }));
-                    cx.notify();
-                });
-            });
-        let weak = cx.weak_entity();
-        self.commands
             .register("open-screen-canvas", false, move |_, cx| {
                 weak.update(cx, |view, cx| {
                     view.screen_canvas_open = true;
@@ -1119,7 +1097,7 @@ impl AppView {
         open(
             &self.commands,
             "open-timecode",
-            json!({"kind":"settings","panel":"devices"}),
+            json!({"kind":"settings","panel":"timecode"}),
             view.clone(),
         );
         open(
@@ -2834,7 +2812,6 @@ impl Render for AppView {
                 .children(self.charts.clone())
                 .child(self.cue_forms.clone())
                 .children(self.announcements.clone())
-                .children(self.timeline.clone())
                 .children(self.slide_authoring.clone())
                 .child(self.confirm.clone())
                 .child(self.startup_update.clone())

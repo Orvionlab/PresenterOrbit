@@ -2031,6 +2031,185 @@ fn audio_fixture(path: &std::path::Path, frequency: f32) {
 }
 
 #[gpui::test]
+fn timeline_records_cues_with_a_dropped_soundtrack_and_replays_them(cx: &mut TestAppContext) {
+    let files = support::Folder::new();
+    let audio = files.0.join("Soundtrack.wav");
+    audio_fixture(&audio, 330.);
+    let mut app = Scenario::new(cx, true, |host| {
+        seed(host);
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke(
+            "saveMediaSettings",
+            vec![
+                path,
+                json!([{
+                    "id": "timeline-song", "title": "Soundtrack", "type": "audio",
+                    "libraryId": "default-audio", "sourcePath": audio
+                }]),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+    });
+    orbit_host::start_tickers(&app.host).unwrap();
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    click(&mut visual, "document-0");
+    visual.update(|window, cx| {
+        assert!(commands.run("view-audio", false, window, cx));
+    });
+    let timeline_icon = visual.debug_bounds("button-cue-timeline").unwrap();
+    let arrangement_icon = visual.debug_bounds("button-cue-toolbar-2").unwrap();
+    let destination_separator = visual.debug_bounds("cue-destination-separator").unwrap();
+    assert!(arrangement_icon.right() <= timeline_icon.left());
+    assert!(timeline_icon.right() <= destination_separator.left());
+    click(&mut visual, "button-cue-timeline");
+    let panel = visual.debug_bounds("timeline-body").unwrap();
+    assert!(panel.top() >= timeline_icon.bottom());
+    assert!(panel.bottom() <= visual.debug_bounds("cue-thumbnail-0").unwrap().top());
+    app.wait(cx, |app, cx| {
+        let mut visual = app.visual(cx);
+        visual.debug_bounds("timeline-soundtrack-lane").is_some()
+            && visual.debug_bounds("media-item-timeline-song").is_some()
+            && visual.debug_bounds("cue-thumbnail-1").is_some()
+    });
+    let surface = visual.debug_bounds("timeline-surface").unwrap();
+    let toolbar = visual.debug_bounds("timeline-transport").unwrap();
+    let rewind = visual.debug_bounds("button-timeline-rewind").unwrap();
+    let play = visual.debug_bounds("button-timeline-play").unwrap();
+    let record = visual.debug_bounds("button-timeline-record").unwrap();
+    let zoom = visual.debug_bounds("timeline-zoom").unwrap();
+    assert!(surface.bottom() <= toolbar.top());
+    assert!(rewind.right() <= play.left() && play.right() <= record.left());
+    assert!(record.right() < zoom.left());
+
+    let ruler = visual.debug_bounds("timeline-ruler").unwrap();
+    let marker_start = visual
+        .debug_bounds("timeline-playhead-marker")
+        .unwrap()
+        .left();
+    visual.simulate_click(
+        gpui::point(ruler.left() + gpui::px(48.), ruler.center().y),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("timeline-playhead-marker")
+            .unwrap()
+            .left()
+            > marker_start
+    );
+    click(&mut visual, "button-timeline-rewind");
+    assert_eq!(
+        visual
+            .debug_bounds("timeline-playhead-marker")
+            .unwrap()
+            .left(),
+        marker_start
+    );
+    click(&mut visual, "button-timeline-repeat");
+
+    let from = visual
+        .debug_bounds("media-item-timeline-song")
+        .unwrap()
+        .center();
+    let lane = visual.debug_bounds("timeline-soundtrack-lane").unwrap();
+    let to = gpui::point(lane.left() + gpui::px(80.), lane.center().y);
+    let left = gpui::MouseButton::Left;
+    visual.simulate_mouse_down(from, left, Default::default());
+    visual.simulate_mouse_move(
+        from + gpui::point(gpui::px(-10.), gpui::px(0.)),
+        Some(left),
+        Default::default(),
+    );
+    visual.simulate_mouse_move(to, Some(left), Default::default());
+    visual.simulate_mouse_up(to, left, Default::default());
+    visual.run_until_parked();
+
+    click(&mut visual, "button-timeline-record");
+    app.wait(cx, |app, cx| {
+        let snapshot = app.snapshot();
+        let timeline = &snapshot["library"][0]["timeline"];
+        timeline["soundtrackMediaId"] == "timeline-song"
+            && timeline["loop"] == true
+            && cx.update(|cx| {
+                runtime.output.read(cx).live["timelineTransport"]["mode"] == "recording"
+            })
+    });
+    click(&mut visual, "button-timeline-play");
+    click(&mut visual, "cue-thumbnail-1");
+    app.wait(cx, |app, cx| {
+        app.visual(cx)
+            .debug_bounds("button-timeline-marker-0")
+            .is_some()
+    });
+    click(&mut visual, "button-timeline-stop");
+    click(&mut visual, "button-timeline-play");
+    let screen = cx.update(|cx| {
+        crate::output::view::screens(runtime.output.read(cx).snapshot.as_ref().unwrap())[0]
+            .0
+            .clone()
+    });
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let item = &snapshot["library"][0];
+        item["timeline"]["cues"][0]["cueId"] == item["slides"][1]["id"]
+    });
+    let target = app.snapshot()["library"][0]["slides"][1]["id"].clone();
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let live = &runtime.output.read(cx).live;
+            live["timelineTransport"]["mode"] == "playback" && live["liveSlideId"] == target
+        })
+    });
+    app.wait_animated(cx, |app, _| {
+        crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+            .is_ok_and(|content| content["text"] == "Closing line")
+    });
+    click(&mut visual, "button-timeline-stop");
+    assert!(visual
+        .debug_bounds("button-timeline-timecode-input")
+        .is_some());
+
+    let prefs = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = crate::settings::SettingsView::new(runtime, cx);
+            view.select("timecode", cx);
+            view
+        });
+        orbit_ui::controls::Root::new(view, window, cx)
+    });
+    let mut settings = gpui::VisualTestContext::from_window(prefs.into(), cx);
+    let source = "select-timecode-settings-source-trigger";
+    let audio = "select-timecode-settings-audioDevice-trigger";
+    let midi = "select-timecode-settings-midiPort-trigger";
+    app.wait(cx, |_, cx| {
+        let mut settings = gpui::VisualTestContext::from_window(prefs.into(), cx);
+        settings.debug_bounds("settings-timecode").is_some()
+            && settings.debug_bounds(source).is_some()
+    });
+    assert!(settings.debug_bounds(audio).is_none());
+    assert!(settings.debug_bounds(midi).is_none());
+    click(&mut settings, source);
+    click(&mut settings, "select-option-1");
+    assert!(settings.debug_bounds(audio).is_some());
+    assert!(settings.debug_bounds(midi).is_none());
+    click(&mut settings, source);
+    click(&mut settings, "select-option-2");
+    assert!(settings.debug_bounds(audio).is_none());
+    assert!(settings.debug_bounds(midi).is_some());
+}
+
+#[gpui::test]
 fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut TestAppContext) {
     let files = support::Folder::new();
     let paths: Vec<_> = (0..3)

@@ -931,6 +931,15 @@ fn continuous_playlist_focus_and_forward_header_steps(cx: &mut TestAppContext) {
         app.visual(cx).debug_bounds(last).is_some()
             && cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
     });
+    for index in [2, 0] {
+        click(&mut visual, &format!("button-cue-timeline-{}", ids[index]));
+        let panel = visual.debug_bounds("timeline-body").unwrap();
+        let header = visual.debug_bounds(heading(index)).unwrap();
+        assert!(panel.top() > header.top() && panel.bottom() <= header.bottom());
+        assert_eq!(selected(cx), Some(0));
+    }
+    click(&mut visual, &format!("button-cue-timeline-{}", ids[0]));
+    assert!(visual.debug_bounds("timeline-body").is_none());
     let top = visual.debug_bounds(first).unwrap().top();
     click(&mut visual, marker);
     assert_eq!(selected(cx), Some(1));

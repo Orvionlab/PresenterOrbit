@@ -6535,6 +6535,22 @@
     "description": "Handout and system print workflow."
   },
   "automation.timeline.title": "Timeline",
+  "automation.timeline.dropSoundtrack": "Drop music here",
+  "@automation.timeline.dropSoundtrack": {
+    "description": "Empty soundtrack lane for dropping an audio asset from the music bin."
+  },
+  "automation.timeline.fitSoundtrack": "Extend to soundtrack duration",
+  "@automation.timeline.fitSoundtrack": {
+    "description": "Extends the timeline to include the full soundtrack."
+  },
+  "automation.timeline.add.slides": "Add slide cue",
+  "@automation.timeline.add.slides": {
+    "description": "Adds a timed slide trigger to the timeline."
+  },
+  "automation.timeline.add.actions": "Add action cue",
+  "@automation.timeline.add.actions": {
+    "description": "Adds a timed action to the timeline."
+  },
   "@automation.timeline.title": {
     "description": "Timeline recording and native transport interface."
   },
@@ -6571,6 +6587,10 @@
     "description": "Current timeline transport position shown while recording or playing."
   },
   "automation.timeline.record": "Record",
+  "automation.timeline.rewind": "Go to beginning",
+  "@automation.timeline.rewind": {
+    "description": "Timeline transport button that moves the playhead to the beginning."
+  },
   "@automation.timeline.record": {
     "description": "Timeline recording and native transport interface."
   },

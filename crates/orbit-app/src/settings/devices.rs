@@ -808,7 +808,6 @@ impl SettingsView {
             );
         }
         panel
-            .child(self.timecode_panel(window, cx))
             .children(self.devices.feedback.clone().map(|f| {
                 div()
                     .id("devices-feedback")

@@ -1,8 +1,8 @@
 //! Timecode input configuration is owned by the controller host.
 use super::view::SettingsView;
 use crate::automation::form::{Form, Kind, Spec};
-use gpui::{div, prelude::*, Context, Window};
-use orbit_ui::{controls::ActionButton, ActiveTheme};
+use gpui::{prelude::*, Context, Window};
+use orbit_ui::controls::{ActionButton, ButtonVariant};
 use serde_json::Value;
 #[derive(Default)]
 pub struct Timecode {
@@ -56,17 +56,13 @@ impl SettingsView {
             self.timecode.status = status;
         }
         let t = crate::state::runtime::Runtime::translator(cx);
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(cx.theme().metrics.space_xs)
-            .child(
-                div()
-                    .text_size(cx.theme().metrics.font_md)
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(cx.theme().colors.text_strong)
-                    .child(t.t("automation.timecode.title")),
-            );
+        let mut panel = super::ui::stack(cx)
+            .debug_selector(|| "settings-timecode".into())
+            .child(super::ui::title(t.t("automation.timecode.title"), cx))
+            .child(super::ui::muted(
+                crate::automation::timecode::status_text(&self.timecode.status, t),
+                cx,
+            ));
         let sources = ["none", "ltc", "mtc"]
             .iter()
             .map(|s| {
@@ -94,6 +90,10 @@ impl SettingsView {
             &self.runtime.content.read(cx).workspace["playlist"],
             "name",
         ));
+        let source = self.timecode.form.draft["source"]
+            .as_str()
+            .unwrap_or("none")
+            .to_owned();
         for spec in [
             Spec::new(
                 "source",
@@ -126,7 +126,16 @@ impl SettingsView {
                 Kind::Choice(
                     ["auto", "24", "25", "29.97df", "29.97ndf", "30"]
                         .iter()
-                        .map(|s| (s.to_string(), s.to_string()))
+                        .map(|s| {
+                            (
+                                s.to_string(),
+                                if *s == "auto" {
+                                    t.t("automation.timecode.format.auto")
+                                } else {
+                                    s.to_string()
+                                },
+                            )
+                        })
                         .collect(),
                 ),
             ),
@@ -136,6 +145,15 @@ impl SettingsView {
                 Kind::Number,
             ),
         ] {
+            let show = match spec.path.as_str() {
+                "source" => true,
+                "audioDevice" | "audioChannel" => source == "ltc",
+                "midiPort" => source == "mtc",
+                _ => source != "none",
+            };
+            if !show || !self.timecode.form.draft.is_object() {
+                continue;
+            }
             panel =
                 panel.child(
                     self.timecode
@@ -148,10 +166,13 @@ impl SettingsView {
                 super::ui::action_row(cx)
                     .child(
                         ActionButton::new("timecode-refresh", t.t("automation.timecode.refresh"))
+                            .variant(ButtonVariant::Secondary)
                             .on_click(cx.listener(|view, _, _, cx| view.refresh_timecode(cx))),
                     )
                     .child(
                         ActionButton::new("timecode-apply", t.t("automation.timecode.apply"))
+                            .variant(ButtonVariant::Primary)
+                            .disabled(!self.timecode.form.draft.is_object())
                             .on_click(cx.listener(|view, _, _, cx| {
                                 let config = view.timecode.form.draft.clone();
                                 view.host_call(
@@ -174,12 +195,6 @@ impl SettingsView {
             )
             .child(
                 self.timecode.status["error"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string(),
-            )
-            .child(
-                self.timecode.status["label"]
                     .as_str()
                     .unwrap_or("")
                     .to_string(),

@@ -9,6 +9,7 @@ use super::{
     model::{self, Document},
 };
 use crate::automation::action_palette;
+use crate::automation::timeline::{Target as TimelineTarget, Timeline};
 use crate::{
     collections::{
         arrangements::{self, SectionEdit},
@@ -225,6 +226,7 @@ pub struct CueView {
     slide_shortcut: Option<gpui::AnyWindowHandle>,
     text_style_clipboard: Option<Value>,
     presentation_tools: HashMap<(String, String, String), PresentationTools>,
+    timeline: Option<Entity<Timeline>>,
     continuous: bool,
     selected: Vec<String>,
     show_selection: bool,
@@ -276,6 +278,57 @@ pub struct CueView {
     _subscriptions: Vec<Subscription>,
 }
 impl CueView {
+    fn open_timeline(&mut self, target: TimelineTarget, cx: &mut Context<Self>) {
+        if !self.runtime.content.read(cx).items.contains(&target.item) {
+            return;
+        }
+        if let Some(timeline) = self.timeline.clone() {
+            let next = (timeline.read(cx).target != target).then_some(target);
+            cx.defer(move |cx| timeline.update(cx, |timeline, cx| timeline.close(next, cx)));
+            return;
+        }
+        let owner = cx.weak_entity();
+        self.timeline = Some(cx.new(|cx| {
+            let id = cx.entity_id();
+            Timeline::new(
+                self.runtime.clone(),
+                target,
+                move |next, cx| {
+                    let _ = owner.update(cx, |view, cx| {
+                        if view
+                            .timeline
+                            .as_ref()
+                            .is_none_or(|timeline| timeline.entity_id() != id)
+                        {
+                            return;
+                        }
+                        view.timeline = None;
+                        if let Some(next) = next {
+                            view.open_timeline(next, cx);
+                        }
+                        view.playlist_scroll.remeasure();
+                        cx.notify();
+                    });
+                },
+                cx,
+            )
+        }));
+        self.playlist_scroll.remeasure();
+        cx.notify();
+    }
+
+    fn timeline_for(&self, document: &Document, cx: &App) -> Option<Entity<Timeline>> {
+        self.timeline
+            .as_ref()
+            .filter(|timeline| {
+                let target = &timeline.read(cx).target;
+                target.item == document.item.id
+                    && target.playlist == document.playlist
+                    && target.entry == document.entry
+            })
+            .cloned()
+    }
+
     pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
         let scroll = ListState::new(0, ListAlignment::Top, px(300.));
         scroll.set_scroll_handler(cx.listener(|view, event: &gpui::ListScrollEvent, _, _| {
@@ -347,6 +400,7 @@ impl CueView {
             slide_shortcut: None,
             text_style_clipboard: None,
             presentation_tools: HashMap::new(),
+            timeline: None,
             continuous: false,
             selected: Vec::new(),
             show_selection: false,
@@ -2267,6 +2321,7 @@ impl CueView {
         let item = document.item.id.clone();
         let entry = document.entry.clone();
         let playlist = document.playlist.clone();
+        let timeline_open = self.timeline_for(document, cx).is_some();
         let runtime = self.runtime.clone();
         let tools = self
             .presentation_tools
@@ -2308,6 +2363,17 @@ impl CueView {
             || "cue-toolbar-2".into(),
             |_| format!("cue-arrangement-{entry}"),
         );
+        let timeline_id = index.map_or_else(
+            || "cue-timeline".into(),
+            |_| format!("cue-timeline-{entry}"),
+        );
+        let timeline_target = TimelineTarget::from(document);
+        let timeline = IconButton::new(timeline_id, "timeline", t.t("automation.timeline.title"))
+            .selected(timeline_open)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.open_timeline(timeline_target.clone(), cx);
+            }));
         let notes = {
             let (item, entry) = (item.clone(), entry.clone());
             IconButton::new(notes_id, "notes", t.t("cue.operatorNotes"))
@@ -2359,6 +2425,7 @@ impl CueView {
             .action(separator("cue-advance-separator"))
             .action(notes)
             .action(arrangement)
+            .action(timeline)
             .action(separator("cue-destination-separator"))
             .action(tools.destination.clone())
             .action(tools.transition.clone())
@@ -2398,11 +2465,13 @@ impl CueView {
         let selected = ui.selected_documents.first().and_then(|row| row.index) == Some(index);
         let mut notes = None;
         let mut arrangement = None;
+        let mut timeline = None;
         if entry.kind == EntryKind::Placeholder {
             header = self.placeholder_actions(header, &playlist, &entry, cx);
         }
         if let Some(doc) = &document {
             header = self.presentation_header_actions(header, doc, Some(index), window, cx);
+            timeline = self.timeline_for(doc, cx);
             if selected {
                 arrangement = self.arrangement_panel(doc, cx);
             }
@@ -2504,6 +2573,7 @@ impl CueView {
                     .child(header),
             )
             .children(arrangement)
+            .children(timeline)
             .children(notes)
             .into_any_element()
     }
@@ -5061,6 +5131,10 @@ impl Render for CueView {
             .as_ref()
             .filter(|_| !show_marker)
             .and_then(|document| self.arrangement_panel(document, cx));
+        let timeline = active
+            .as_ref()
+            .filter(|_| !show_marker)
+            .and_then(|document| self.timeline_for(document, cx));
         div()
             .relative()
             .size_full()
@@ -5181,6 +5255,7 @@ impl Render for CueView {
             )
             .child(header)
             .children(arrangement)
+            .children(timeline)
             .children(notes)
             .child(body)
             .child(footer)
