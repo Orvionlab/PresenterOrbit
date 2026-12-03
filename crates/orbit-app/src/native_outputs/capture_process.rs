@@ -73,12 +73,17 @@ struct Session {
     error: Mutex<Option<String>>,
 }
 impl WebCapture for Capture {
-    fn frame(&self, url: &url::Url, size: (u32, u32)) -> Result<Option<Arc<DynamicImage>>, String> {
+    fn frame(
+        &self,
+        url: &url::Url,
+        size: (u32, u32),
+        capture: bool,
+    ) -> Result<Option<Arc<DynamicImage>>, String> {
         if self.stopped.load(Ordering::Acquire) {
             return Err("The web capture helper has stopped.".into());
         }
         self.directory.as_ref().map_err(Clone::clone)?;
-        let key = format!("{}x{} {url}", size.0, size.1);
+        let key = format!("{}x{} {capture} {url}", size.0, size.1);
         let session = self
             .sessions
             .locked()
@@ -90,6 +95,7 @@ impl WebCapture for Capture {
                         url: url.to_string(),
                         width: size.0,
                         height: size.1,
+                        capture,
                     },
                     used: Mutex::new(Instant::now()),
                     latest: Mutex::default(),
@@ -312,10 +318,12 @@ pub fn run_helper() -> Result<(), String> {
                         }
                     }
                 }
-                pages
-                    .get_mut(&request.key)
-                    .unwrap()
-                    .capture(&request, &pending);
+                if request.capture {
+                    pages
+                        .get_mut(&request.key)
+                        .unwrap()
+                        .capture(&request, &pending);
+                }
             }
             if pages.len() != reported_pages {
                 reported_pages = pages.len();

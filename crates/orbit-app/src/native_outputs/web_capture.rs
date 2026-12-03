@@ -57,6 +57,7 @@ struct Capture {
 struct Session {
     url: String,
     size: (u32, u32),
+    capture: bool,
     used: Mutex<Instant>,
     frame: Mutex<Option<Arc<DynamicImage>>>,
     error: Mutex<Option<String>>,
@@ -66,12 +67,17 @@ struct Session {
 }
 
 impl orbit_host::web_capture::WebCapture for Capture {
-    fn frame(&self, url: &url::Url, size: (u32, u32)) -> Result<Option<Arc<DynamicImage>>, String> {
+    fn frame(
+        &self,
+        url: &url::Url,
+        size: (u32, u32),
+        capture: bool,
+    ) -> Result<Option<Arc<DynamicImage>>, String> {
         if self.stopped.load(Ordering::Acquire) {
             return Err("Web capture has stopped.".into());
         }
         self.directory.as_ref().map_err(Clone::clone)?;
-        let key = format!("{}x{} {url}", size.0, size.1);
+        let key = format!("{}x{} {capture} {url}", size.0, size.1);
         let session = {
             let mut sessions = self
                 .sessions
@@ -83,6 +89,7 @@ impl orbit_host::web_capture::WebCapture for Capture {
                     Arc::new(Session {
                         url: url.to_string(),
                         size,
+                        capture,
                         used: Mutex::new(Instant::now()),
                         frame: Mutex::default(),
                         error: Mutex::default(),
@@ -153,6 +160,7 @@ impl Drop for Parent {
 struct Page {
     // Drop the browser before its native parent.
     webview: WebView,
+    ready: std::rc::Rc<std::cell::Cell<bool>>,
     _parent: Parent,
 }
 
@@ -176,19 +184,28 @@ fn page(context: &mut WebContext, session: &Session) -> Result<Page, String> {
         }
         .map_err(|error| error.to_string())?,
     );
-    let webview = WebViewBuilder::new_with_web_context(context)
+    let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+    let page_ready = ready.clone();
+    let builder = WebViewBuilder::new_with_web_context(context)
         .with_url(&session.url)
+        .with_on_page_load_handler(move |_, _| page_ready.set(true))
         .with_transparent(true)
         .with_background_color((0, 0, 0, 0))
         .with_additional_browser_args("--autoplay-policy=no-user-gesture-required")
         .with_bounds(wry::Rect {
             position: wry::dpi::PhysicalPosition::new(0, 0).into(),
             size: wry::dpi::PhysicalSize::new(session.size.0, session.size.1).into(),
-        })
+        });
+    #[cfg(feature = "web-fill-acceptance")]
+    let builder = builder
+        .with_initialization_script("window.addEventListener('error', event => window.ipc.postMessage(event.message || 'Resource load error')); window.addEventListener('unhandledrejection', event => window.ipc.postMessage(String(event.reason)));")
+        .with_ipc_handler(|message| eprintln!("[test-webview] {}", message.body()));
+    let webview = builder
         .build_as_child(&parent)
         .map_err(|error| format!("Web fill page could not open: {error}"))?;
     Ok(Page {
         webview,
+        ready,
         _parent: parent,
     })
 }
@@ -263,8 +280,13 @@ fn run_pages(service: &Capture) -> Result<(), String> {
                     }
                 }
             }
-            if !session.capturing.swap(true, Ordering::AcqRel) {
-                if let Err(error) = capture(&pages[&key].webview, session.clone()) {
+            let page = &pages[&key];
+            // WebView2 rejects CapturePreview before the first ContentLoading event.
+            if session.capture
+                && page.ready.get()
+                && !session.capturing.swap(true, Ordering::AcqRel)
+            {
+                if let Err(error) = capture(&page.webview, session.clone()) {
                     session.capturing.store(false, Ordering::Release);
                     *session.error.locked() = Some(error);
                 }

@@ -1,6 +1,8 @@
 //! Process-local, shared decoded media cache. Preparation never holds an output renderer lock.
-use super::{decode_native_image_asset, image_file_stamp, ImageFileStamp, NativeImageAsset};
-use image::DynamicImage;
+use super::{
+    decode_native_image_asset, image_file_stamp, prepare_video_frames, DecodedVideoFrame,
+    ImageFileStamp, NativeImageAsset, VIDEO_BUFFER_FRAMES,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -23,14 +25,17 @@ struct Request {
 
 enum Asset {
     Image(NativeImageAsset),
-    Video(Arc<DynamicImage>),
+    Video(Vec<DecodedVideoFrame>),
 }
 
 impl Asset {
     fn bytes(&self) -> usize {
         match self {
             Self::Image(image) => image.decoded_bytes,
-            Self::Video(image) => image.as_bytes().len(),
+            Self::Video(frames) => frames
+                .iter()
+                .map(|frame| frame.image.as_bytes().len())
+                .sum(),
         }
     }
 }
@@ -190,14 +195,19 @@ fn run(service: Arc<Service>) {
                 if width * height * 4. > ASSET_BYTES as f64 {
                     return Err("Video exceeds the media preparation budget.".into());
                 }
-                let bytes = crate::media_thumbnail::extract_frame(
+                if metadata["durationSeconds"]
+                    .as_f64()
+                    .is_some_and(|duration| request.start_seconds >= duration)
+                {
+                    return Err("Video preparation must start before the end of the video.".into());
+                }
+                let count =
+                    VIDEO_BUFFER_FRAMES.min((ASSET_BYTES as f64 / (width * height * 3.)) as usize);
+                Asset::Video(prepare_video_frames(
                     &request.path,
                     request.start_seconds,
-                    None,
-                )?;
-                Asset::Video(Arc::new(
-                    image::load_from_memory(&bytes).map_err(|error| error.to_string())?,
-                ))
+                    count,
+                )?)
             };
             if image_file_stamp(&request.path)? != stamp {
                 return Err("Media changed during preparation.".into());
@@ -285,7 +295,10 @@ pub(super) fn image(
     })
 }
 
-pub(super) fn video(path: &Path, start_seconds: f64) -> Result<Option<Arc<DynamicImage>>, String> {
+pub(super) fn video(
+    path: &Path,
+    start_seconds: f64,
+) -> Result<Option<Vec<DecodedVideoFrame>>, String> {
     let Some(service) = SERVICE.get() else {
         return Ok(None);
     };

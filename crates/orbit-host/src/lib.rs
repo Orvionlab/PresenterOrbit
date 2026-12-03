@@ -87,6 +87,8 @@ mod media_metadata;
 mod media_relink;
 mod media_thumbnail;
 pub mod midi_input;
+pub mod motion_background;
+pub mod motion_designer;
 mod native_audio;
 mod native_automation;
 pub mod native_compositor;
@@ -411,6 +413,7 @@ fn bridge_invoke_inner(
         "saveMediaLibrary" => save_media_library(&state, &args),
         "saveMediaLibraries" => save_media_libraries(&state, &args),
         "saveMediaSettings" => save_media_settings(&state, &args),
+        "saveMotionBackground" => save_motion_background(state, &args),
         "selectMacroImage" => {
             let path = active_workspace(&state, argument(&args, 0)?)?;
             macro_image::choose(&path).map(|image| json!(image))
@@ -3714,6 +3717,39 @@ fn list_missing_media(state: &AppState, args: &[Value]) -> Result<Value, String>
     let path = active_workspace(state, argument(args, 0)?)?;
     let _workspace_io = lock_workspace_io(state)?;
     media_relink::missing(&path, &argument(args, 1)?)
+}
+
+fn save_motion_background(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let request: motion_background::SaveRequest = serde_json::from_value(argument(args, 1)?)
+        .map_err(|error| format!("Invalid moving background request: {error}"))?;
+    let title = request.title.trim();
+    if title.is_empty() || title.chars().count() > 100 {
+        return Err("Background names must contain 1 to 100 characters.".into());
+    }
+    let expected = expected_workspace_revision(args, 2)?;
+    let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let video = temporary.path().join("background.mp4");
+    let (patch, id) = {
+        let mut workspace_io = lock_workspace_io(state)?;
+        workspace_io.require_revision(&path, expected)?;
+        let workspace = workspace::read_workspace(&path)?;
+        motion_background::media_patch(
+            &workspace,
+            request.id.as_deref(),
+            title,
+            &json!(request.design),
+            &video,
+        )?
+    };
+    motion_background::encode(&request.design, &video)?;
+    let mut workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_revision(&path, expected)?;
+    let workspace = workspace::save_workspace(&path, &patch)?;
+    let revision = workspace_io.advance_revision(&path);
+    let mut response = saved_patch_response(&path, workspace, &patch, revision)?;
+    response["motionBackgroundId"] = json!(id);
+    Ok(response)
 }
 
 fn review_media_cleanup(state: &AppState, args: &[Value]) -> Result<Value, String> {

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
@@ -1617,6 +1617,9 @@ impl NativeCompositor {
     }
 
     fn background_media_pending(&self, content: &Value) -> bool {
+        if let Some(code) = live_background_code(content, &self.renderer) {
+            return matches!(crate::motion_designer::live_frame(code), Ok(None));
+        }
         content["backgroundMediaType"].as_str().is_some_and(|kind| {
             matches!(kind, "image" | "video")
                 && content
@@ -3439,6 +3442,7 @@ fn push_background_media_layer(
         content,
         &[
             "backgroundMediaType",
+            "backgroundMotionCode",
             "backgroundSelectionId",
             "backgroundMediaPath",
             "backgroundMediaUrl",
@@ -3922,6 +3926,9 @@ fn content_has_capture_fill(value: &Value) -> bool {
     match value {
         Value::Object(object) => {
             object.get("fillType").and_then(Value::as_str) == Some("capture-status-color")
+                || object
+                    .get("backgroundMotionCode")
+                    .is_some_and(Value::is_string)
                 || object.values().any(content_has_capture_fill)
         }
         Value::Array(values) => values.iter().any(content_has_capture_fill),
@@ -3957,6 +3964,12 @@ pub(crate) fn is_video_media_path(value: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
+fn live_background_code<'a>(content: &'a Value, renderer: &NativeRenderRuntime) -> Option<&'a str> {
+    content["backgroundMotionCode"]
+        .as_str()
+        .filter(|_| !renderer.static_images)
+}
+
 fn paint_background_media(
     output: &mut RenderTarget,
     content: &Value,
@@ -3973,50 +3986,21 @@ fn paint_background_media(
     let source = content
         .get("backgroundMediaPath")
         .or_else(|| content.get("backgroundMediaUrl"));
-    let Some(path) = source.and_then(local_media_path) else {
+    let path = source.and_then(local_media_path);
+    let live_code = live_background_code(content, renderer);
+    let (image, cacheable) = if let Some(code) = live_code {
+        output.dynamic_media = true;
+        (
+            crate::motion_designer::live_frame(code).ok().flatten(),
+            false,
+        )
+    } else if let Some(path) = path {
+        background_media_image(output, content, renderer, media_type, &path)
+    } else {
         output.dynamic_media |= source
             .and_then(Value::as_str)
             .is_some_and(|source| !source.trim().is_empty());
         return;
-    };
-    let unadjusted_fit = content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
-        && content
-            .get("backgroundEffects")
-            .is_none_or(|effects| effects.as_array().is_some_and(Vec::is_empty))
-        && content["backgroundDesaturate"] != true
-        && content["backgroundBrightness"].as_f64().unwrap_or(0.) == 0.
-        && content["backgroundContrast"].as_f64().unwrap_or(1.) == 1.
-        && content["backgroundHue"].as_f64().unwrap_or(0.) == 0.
-        && content["backgroundSaturation"].as_f64().unwrap_or(1.) == 1.;
-    let (image, cacheable) = if media_type.eq_ignore_ascii_case("video") {
-        (
-            renderer
-                .video_frame_with_clock(
-                    &path,
-                    content
-                        .get("backgroundPlaybackState")
-                        .and_then(Value::as_object),
-                    content["backgroundMediaHardwareDecoding"] == "disabled",
-                )
-                .ok()
-                .flatten()
-                .cloned()
-                .map(Arc::new),
-            false,
-        )
-    } else {
-        let frame = if unadjusted_fit {
-            renderer.image_frame_for_size(&path, output.width, output.height)
-        } else {
-            renderer.image_frame(&path)
-        };
-        match frame.ok() {
-            Some(frame) => {
-                output.dynamic_media |= frame.dynamic;
-                (Some(frame.image), !frame.dynamic)
-            }
-            None => (None, false),
-        }
     };
     let Some(image) = image else {
         // The renderer is intentionally tolerant of media that is still
@@ -4069,6 +4053,51 @@ fn paint_background_media(
             .and_then(Value::as_f64)
             .unwrap_or(1.0),
     );
+}
+
+fn background_media_image(
+    output: &mut RenderTarget,
+    content: &Value,
+    renderer: &mut NativeRenderRuntime,
+    media_type: &str,
+    path: &Path,
+) -> (Option<Arc<DynamicImage>>, bool) {
+    if media_type.eq_ignore_ascii_case("video") {
+        return (
+            renderer
+                .video_frame_with_clock(
+                    path,
+                    content
+                        .get("backgroundPlaybackState")
+                        .and_then(Value::as_object),
+                    content["backgroundMediaHardwareDecoding"] == "disabled",
+                )
+                .ok()
+                .flatten(),
+            false,
+        );
+    }
+    let unadjusted_fit = content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
+        && content
+            .get("backgroundEffects")
+            .is_none_or(|effects| effects.as_array().is_some_and(Vec::is_empty))
+        && content["backgroundDesaturate"] != true
+        && content["backgroundBrightness"].as_f64().unwrap_or(0.) == 0.
+        && content["backgroundContrast"].as_f64().unwrap_or(1.) == 1.
+        && content["backgroundHue"].as_f64().unwrap_or(0.) == 0.
+        && content["backgroundSaturation"].as_f64().unwrap_or(1.) == 1.;
+    let frame = if unadjusted_fit {
+        renderer.image_frame_for_size(path, output.width, output.height)
+    } else {
+        renderer.image_frame(path)
+    };
+    match frame.ok() {
+        Some(frame) => {
+            output.dynamic_media |= frame.dynamic;
+            (Some(frame.image), !frame.dynamic)
+        }
+        None => (None, false),
+    }
 }
 
 fn local_media_path(value: &Value) -> Option<PathBuf> {
@@ -5089,9 +5118,7 @@ fn draw_slide_media_in_bounds(
                     layer.get("mediaHardwareDecoding").and_then(Value::as_str) == Some("disabled"),
                 )
                 .ok()
-                .flatten()
-                .cloned()
-                .map(Arc::new);
+                .flatten();
             playback_opacity = native_fill_playback::opacity(renderer, &path, layer, "media");
             frame
         } else {
@@ -6949,9 +6976,8 @@ fn text_media_fill_image(
             )
             .ok()
             .flatten()
-            .cloned()
             .map(|image| NativeImageFrame {
-                image: Arc::new(image),
+                image,
                 dynamic: !renderer.static_images,
             });
         playback_opacity = native_fill_playback::opacity(renderer, &path, style, "mediaFill");

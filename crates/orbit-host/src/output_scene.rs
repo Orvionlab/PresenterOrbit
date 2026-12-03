@@ -150,6 +150,8 @@ pub struct OutputScene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_media_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_motion_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_media_hardware_decoding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_desaturate: Option<bool>,
@@ -1691,6 +1693,7 @@ fn build_screen_scene_base(
         },
         background: stage_background,
         background_media_type: Some(background.media_type),
+        background_motion_code: background.motion_code,
         background_media_hardware_decoding: background.hardware_decoding,
         background_desaturate: background.desaturate,
         background_brightness: background.brightness,
@@ -1806,6 +1809,7 @@ struct BackgroundOutput {
     transport: Option<Value>,
     css: String,
     media_type: String,
+    motion_code: Option<String>,
     hardware_decoding: Option<String>,
     media_path: String,
     media_url: String,
@@ -1908,6 +1912,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             transport: None,
             css: "#000".to_string(),
             media_type: String::new(),
+            motion_code: None,
             hardware_decoding: None,
             media_path: String::new(),
             media_url: String::new(),
@@ -1955,6 +1960,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     let mut saturation = None;
     let mut audio_routing = None;
     let mut media_type = String::new();
+    let mut motion_code = None;
     let mut media_path = String::new();
     let mut media_url = String::new();
     let mut behavior = "foreground".to_string();
@@ -1984,6 +1990,10 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             "foreground".to_string()
         };
         media_type = string_field(media, "type").unwrap_or_default();
+        let design = &media["motionBackground"];
+        if design["engine"] == "peek-mbg" && design["playback"] == "live" {
+            motion_code = string_field(design, "code");
+        }
         if background_id == input.background_id && slide_media_id(input).is_none() {
             if let Some(value) = &input.background_behavior {
                 behavior = value.clone();
@@ -2080,6 +2090,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         transport,
         css,
         media_type,
+        motion_code,
         hardware_decoding: background_id
             .as_deref()
             .and_then(|id| input.media.iter().find(|media| media["id"] == id))

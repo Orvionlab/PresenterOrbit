@@ -749,6 +749,31 @@ impl MediaBin {
         for row in self.library_rows(false, cx) {
             body = body.child(row);
         }
+        let content_id = orbit_host::motion_background::LIBRARY_ID;
+        if !self
+            .libraries
+            .iter()
+            .any(|library| library["id"] == content_id)
+        {
+            body = body.child(
+                list_row(
+                    "media-library-orbit-content",
+                    self.library == content_id,
+                    cx,
+                )
+                .debug_selector(|| "media-library-orbit-content".to_string())
+                .pl(theme.metrics.space_xs * 2. + theme.metrics.space_lg)
+                .cursor_pointer()
+                .child(orbit_ui::icon("polaroid").text_color(theme.colors.text_muted))
+                .child(t.t("media.orbitContent.title"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.audio = false;
+                    this.library = content_id.to_owned();
+                    this.rebuild();
+                    cx.notify();
+                })),
+            );
+        }
         // Deliberately below the graphics libraries, unlike React: the maintainer asked for it here.
         let video_inputs_selected = self.library == crate::media::video_inputs::VIDEO_INPUT_LIBRARY;
         body = body.child(

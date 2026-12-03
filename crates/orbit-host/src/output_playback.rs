@@ -176,6 +176,7 @@ pub struct PlaybackSnapshot {
     pub duration: Option<f64>,
     pub clock_revision: u64,
     pub loop_iteration: u64,
+    pub loop_video_input: bool,
     pub rate: f64,
     pub shuttle: bool,
     pub deck_stopped: bool,
@@ -202,6 +203,9 @@ impl PlaybackSnapshot {
         value.insert("capturedAt".to_string(), json!(captured_at_ms));
         value.insert("clockRevision".to_string(), json!(self.clock_revision));
         value.insert("loopIteration".to_string(), json!(self.loop_iteration));
+        if self.loop_video_input {
+            value.insert("loop".to_string(), json!(true));
+        }
         value.insert("rate".to_string(), json!(self.rate));
         value.insert("shuttle".to_string(), json!(self.shuttle));
         value.insert("deckStopped".to_string(), json!(self.deck_stopped));
@@ -234,6 +238,8 @@ struct PlaybackTrack {
     position: f64,
     status: PlaybackStatus,
     looping: bool,
+    video: bool,
+    loop_from_start: bool,
     anchor: Instant,
     clock_revision: u64,
     loop_iteration: u64,
@@ -283,6 +289,8 @@ impl PlaybackTrack {
             },
             status,
             looping,
+            video: false,
+            loop_from_start: false,
             anchor: now,
             clock_revision: 1,
             loop_iteration: 0,
@@ -306,6 +314,7 @@ impl PlaybackTrack {
             duration: self.duration,
             clock_revision: self.clock_revision,
             loop_iteration: self.loop_iteration,
+            loop_video_input: self.loops_in_video_decoder(),
             rate: self.rate,
             shuttle: self.shuttle,
             deck_stopped: self.deck_stopped,
@@ -321,6 +330,21 @@ impl PlaybackTrack {
         validate_media_transport_duration(self.in_seconds, self.out_seconds, duration)?;
         self.out_seconds = self.out_seconds.map(|end| end.min(duration));
         Ok(())
+    }
+
+    fn loops_in_video_decoder(&self) -> bool {
+        self.video
+            && self.looping
+            && self.loop_from_start
+            && !self.shuttle
+            && self.rate > 0.0
+            && self.in_seconds == 0.0
+            && self.out_seconds.is_none()
+    }
+
+    fn restart_decoder(&mut self, from_start: bool) {
+        self.clock_revision = self.clock_revision.saturating_add(1);
+        self.loop_from_start = from_start;
     }
 
     fn advance_to(&mut self, now: Instant) {
@@ -350,7 +374,9 @@ impl PlaybackTrack {
                     self.loop_iteration = self
                         .loop_iteration
                         .saturating_add(((next - self.in_seconds) / length).floor() as u64);
-                    self.clock_revision = self.clock_revision.saturating_add(1);
+                    if !self.loops_in_video_decoder() {
+                        self.restart_decoder(true);
+                    }
                 }
                 self.anchor = now;
             }
@@ -452,7 +478,7 @@ impl PlaybackTrack {
                 self.deck_stopped,
             );
         if changed {
-            self.clock_revision = self.clock_revision.saturating_add(1);
+            self.restart_decoder(self.position == 0.0);
         }
         changed
     }
@@ -691,7 +717,7 @@ impl PlaybackRegistry {
         track.anchor = now;
         let changed = previous != (track.rate, track.status, track.shuttle, track.deck_stopped);
         if changed {
-            track.clock_revision = track.clock_revision.saturating_add(1);
+            track.restart_decoder(track.position == 0.0);
         }
         let command = PlaybackCommand {
             layer,
@@ -733,6 +759,10 @@ impl PlaybackRegistry {
         if track.duration == Some(duration) {
             return;
         }
+        if track.video {
+            track.advance_to(now);
+        }
+        let previous = (track.position, track.status, track.out_seconds);
         track.duration = Some(duration);
         if let Err(error) = track.validate_and_clamp_trim(duration) {
             track.error = Some(error);
@@ -745,7 +775,9 @@ impl PlaybackRegistry {
             track.status = PlaybackStatus::Ended;
         }
         track.anchor = now;
-        track.clock_revision = track.clock_revision.saturating_add(1);
+        if !track.video || previous != (track.position, track.status, track.out_seconds) {
+            track.restart_decoder(track.position == 0.0);
+        }
     }
 }
 
@@ -1011,6 +1043,10 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
     }
     let selection_id = content.get("backgroundSelectionId").cloned();
     let identity = track_identity(url, selection_id.as_ref());
+    let looping = content
+        .get("backgroundPlayback")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.eq_ignore_ascii_case("loop"));
     if source
         .media
         .as_ref()
@@ -1026,6 +1062,10 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
             }
         }
         track.advance_to(now);
+        if looping != track.looping {
+            track.looping = looping;
+            track.restart_decoder(track.position == 0.0);
+        }
         let next_status = if paused {
             PlaybackStatus::Paused
         } else if track.status == PlaybackStatus::Paused {
@@ -1036,7 +1076,7 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
         if next_status != track.status {
             track.status = next_status;
             track.anchor = now;
-            track.clock_revision = track.clock_revision.saturating_add(1);
+            track.restart_decoder(track.position == 0.0);
         }
         return;
     }
@@ -1082,12 +1122,10 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
         duration,
         position,
         status,
-        content
-            .get("backgroundPlayback")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.eq_ignore_ascii_case("loop")),
+        looping,
         now,
     );
+    track.video = true;
     if let Some(transport) = content
         .get("backgroundTransport")
         .and_then(Value::as_object)
@@ -1135,6 +1173,7 @@ fn sync_media_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
             }
         }
     }
+    track.loop_from_start = track.position == 0.0;
     source.media = Some(track);
 }
 

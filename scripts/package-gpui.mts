@@ -168,6 +168,18 @@ async function stageApplication(
   await mkdir(layout.resources, { recursive: true });
   await cp(join(projectRoot, "LICENSE"), join(layout.resources, "LICENSE"));
   await cp(notices, join(layout.resources, "THIRD-PARTY-NOTICES.txt"));
+  const designerNotices = join(layout.resources, "peek-mbg-notices");
+  await mkdir(designerNotices, { recursive: true });
+  for (const file of [
+    "LICENSE",
+    "LICENSING.md",
+    "ORBIT.md",
+    "THIRD_PARTY_NOTICES.md",
+    "lib/vendor/LICENSE-mp4-muxer",
+    "lib/vendor/LICENSE-webm-muxer",
+  ]) {
+    await cp(join(projectRoot, "vendor", "peek-mbg", file), join(designerNotices, basename(file)));
+  }
   await cp(join(projectRoot, "resources"), join(layout.resources, "resources"), { recursive: true });
   if (layout.ffmpegDirectory) {
     const ffmpeg = await preparePackageFfmpeg(projectRoot, platform as "windows" | "macos", architecture, rustTarget!);

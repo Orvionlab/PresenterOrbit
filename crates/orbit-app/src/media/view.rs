@@ -21,6 +21,8 @@ mod markers;
 #[path = "menu.rs"]
 mod menu;
 pub(crate) use menu::reveal_asset;
+#[path = "motion_background.rs"]
+mod motion_background;
 #[path = "preview.rs"]
 mod preview;
 #[path = "preview_timeline.rs"]
@@ -105,6 +107,7 @@ pub struct MediaBin {
     library_drop: Option<(String, String)>,
     transport_rate_slider: Option<(Entity<orbit_ui::controls::SliderState>, Subscription)>,
     menu_position: Option<gpui::Point<gpui::Pixels>>,
+    motion_menu_anchor: Option<gpui::Bounds<gpui::Pixels>>,
     clipboard: Option<Value>,
     graphics_drop: Option<(String, bool, String)>,
     effect_preview: Entity<orbit_ui::FrameView>,
@@ -116,6 +119,8 @@ pub struct MediaBin {
     maintenance_request: u64,
     effect_menu: Option<(effects::EffectMenu, gpui::Point<gpui::Pixels>)>,
     effect_preset_dialog: Option<effects::PresetDialog>,
+    motion_editor: Option<motion_background::MotionEditor>,
+    preset_editor: Option<gpui::Task<()>>,
     effect_catalog: Vec<Value>,
     inputs: inspector::Inputs,
     preview: Arc<Mutex<orbit_host::PreviewAudio>>,
@@ -166,6 +171,9 @@ impl MediaBin {
     }
     pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
         let output_subscription = cx.observe(&runtime.output, |this, _, cx| {
+            if this.preset_editor.is_some() && !this.preset_designer_enabled(cx) {
+                this.preset_editor = None;
+            }
             let backgrounds = this.runtime.output.read(cx).live["backgrounds"]
                 .as_array()
                 .cloned()
@@ -227,6 +235,7 @@ impl MediaBin {
                 .update(cx, |this, cx| {
                     this.graphics_tick(cx);
                     this.preview_tick(cx);
+                    this.motion_preview_tick(cx);
                 })
                 .is_err()
             {
@@ -329,6 +338,7 @@ impl MediaBin {
             library_menu_id: None,
             transport_rate_slider: None,
             menu_position: None,
+            motion_menu_anchor: None,
             clipboard: None,
             graphics_drop: None,
             video_inputs: cx.new(|cx| super::VideoInputs::new(runtime.clone(), cx)),
@@ -341,6 +351,8 @@ impl MediaBin {
             maintenance_request: 0,
             effect_menu: None,
             effect_preset_dialog: None,
+            motion_editor: None,
+            preset_editor: None,
             effect_catalog: vec![],
             inputs: Default::default(),
             preview,
@@ -428,6 +440,9 @@ impl MediaBin {
             self.maintenance_request += 1;
             self.effect_menu = None;
             self.effect_preset_dialog = None;
+            self.motion_editor = None;
+            self.motion_menu_anchor = None;
+            self.preset_editor = None;
             self.transport_rate_slider = None;
             for (_, details) in self.details.drain() {
                 if let Some(image) = details.image {
@@ -525,6 +540,7 @@ impl MediaBin {
         self.audio_card_bounds.borrow_mut().clear();
         self.library = model::resolve_graphics_library(&self.libraries, &self.library);
         if self.graphics_selection_library != self.library {
+            self.motion_menu_anchor = None;
             self.graphics_selected.clear();
             self.graphics_anchor = None;
             self.graphics_selection_library.clone_from(&self.library);
@@ -975,6 +991,12 @@ impl MediaBin {
                             cx.notify();
                         });
                         this.refresh(cx);
+                        if method == motion_background::SAVE {
+                            this.motion_editor = None;
+                            if let Some(id) = response["motionBackgroundId"].as_str() {
+                                this.select_asset(id, cx);
+                            }
+                        }
                         this.flush_reorder(cx);
                         if method == "relinkMissingMediaFromSearchPaths" {
                             let count = response["relinked"].as_u64().unwrap_or(0);
@@ -996,6 +1018,11 @@ impl MediaBin {
                         }
                     }
                     Err(error) => {
+                        if method == motion_background::SAVE {
+                            if let Some(editor) = this.motion_editor.as_mut() {
+                                editor.error.clone_from(&error);
+                            }
+                        }
                         if thumbnail {
                             this.flush_reorder(cx);
                         } else if this.reorder.take().is_some() {
@@ -1512,6 +1539,15 @@ impl MediaBin {
         let table = (!grid && !audio).then(|| self.table_row(&item, index, cx));
         let foreground = grid && !audio && item["backgroundBehavior"] != "background";
         let preview = grid.then(|| {
+            let label = if item["motionBackground"]["playback"] == "live" {
+                Some(
+                    cx.global::<Translator>()
+                        .t("media.orbitContent.liveBadge")
+                        .to_string(),
+                )
+            } else {
+                duration.clone()
+            };
             div()
                 .debug_selector({
                     let id = id.clone();
@@ -1569,7 +1605,7 @@ impl MediaBin {
                         .text_color(theme.colors.text_subtle),
                     )
                 })
-                .when_some(duration.clone(), |frame, duration| {
+                .when_some(label, |frame, label| {
                     frame.child(
                         div()
                             .absolute()
@@ -1579,7 +1615,7 @@ impl MediaBin {
                             .text_size(theme.metrics.font_xs)
                             .text_color(theme.colors.text_strong)
                             .bg(theme.colors.preview_matte_bg.opacity(0.75))
-                            .child(duration),
+                            .child(label),
                     )
                 })
                 .when(on_air, |frame| {
@@ -2002,8 +2038,9 @@ impl Render for MediaBin {
             .libraries
             .iter()
             .any(|library| library["id"] == self.library && library["type"] == "smart");
+        let orbit_content = self.library == orbit_host::motion_background::LIBRARY_ID;
         footer = footer
-            .when(!smart_playlist, |footer| {
+            .when(!smart_playlist && !orbit_content, |footer| {
                 footer.child(
                     IconButton::new(
                         "media-add-files",
@@ -2017,6 +2054,9 @@ impl Render for MediaBin {
                     .disabled(self.busy || !self.can_add_media())
                     .on_click(cx.listener(|this, _, _, cx| this.choose_media(cx))),
                 )
+            })
+            .when(orbit_content, |footer| {
+                footer.child(self.motion_menu_button(cx))
             })
             .child(self.transitions.clone())
             .child(
@@ -2045,6 +2085,9 @@ impl Render for MediaBin {
         let video_inputs = self.library == super::video_inputs::VIDEO_INPUT_LIBRARY;
         let crumb = if video_inputs {
             t.t("videoInputs.title")
+        } else if self.library == orbit_host::motion_background::LIBRARY_ID && !self.can_add_media()
+        {
+            t.t("media.orbitContent.title")
         } else {
             self.libraries
                 .iter()
@@ -2093,6 +2136,15 @@ impl Render for MediaBin {
                 self.video_inputs.update(cx, |panel, cx| panel.show(cx));
                 self.video_inputs.clone().into_any_element()
             } else if self.rows.is_empty()
+                && self.library == orbit_host::motion_background::LIBRARY_ID
+            {
+                div()
+                    .flex_1()
+                    .child(orbit_ui::controls::EmptyState::new(
+                        t.t("media.orbitContent.empty"),
+                    ))
+                    .into_any_element()
+            } else if self.rows.is_empty()
                 && !model::has_playlist(&self.libraries, false)
                 && !self.can_add_media()
             {
@@ -2139,10 +2191,14 @@ impl Render for MediaBin {
             .text_size(theme.metrics.font_sm)
             .when_some(maintenance, |element, dialog| element.child(dialog))
             .when_some(rename_dialog, |element, dialog| element.child(dialog))
+            .when_some(self.motion_dialog(cx), |element, dialog| {
+                element.child(dialog)
+            })
             .when_some(self.delete_dialog(cx), |element, dialog| {
                 element.child(dialog)
             })
             .when_some(menu, |element, menu| element.child(menu))
+            .when_some(self.motion_menu(cx), |element, menu| element.child(menu))
             .child(content)
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drop_files(paths, cx);

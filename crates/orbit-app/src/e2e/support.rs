@@ -219,7 +219,7 @@ impl Scenario {
     pub fn wait_animated(
         &mut self,
         cx: &mut TestAppContext,
-        done: impl Fn(&Self, &mut TestAppContext) -> bool,
+        done: impl FnMut(&Self, &mut TestAppContext) -> bool,
     ) {
         self.wait_with(cx, done, true);
     }
@@ -227,7 +227,7 @@ impl Scenario {
     fn wait_with(
         &mut self,
         cx: &mut TestAppContext,
-        done: impl Fn(&Self, &mut TestAppContext) -> bool,
+        mut done: impl FnMut(&Self, &mut TestAppContext) -> bool,
         animated: bool,
     ) {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -320,6 +320,31 @@ pub fn click(visual: &mut VisualTestContext, selector: &str) {
         .center();
     visual.simulate_click(point, Modifiers::default());
     visual.run_until_parked();
+}
+
+pub fn click_animated(visual: &mut VisualTestContext, selector: &'static str) {
+    let position = visual.debug_bounds(selector).unwrap().center();
+    visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                modifiers: gpui::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
 }
 
 pub fn hold_workspace_writes(

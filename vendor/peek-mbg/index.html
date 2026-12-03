@@ -1,0 +1,172 @@
+<!doctype html>
+<!-- Peek MBG Designer. Copyright (c) 2026 Daan Suijkerbuijk / Audiopeek.
+     SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Peek-MBG-Commercial
+     Dual-licensed, with additional GPL terms (attribution, names). See LICENSING.md.
+     Presenter Orbit adapted this page for Orbit Content on 2026-12-03. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbit Content</title>
+  <meta name="description" content="Design seamless looping motion backgrounds in the browser and export them as video.">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="ui-appbar">
+    <div class="ui-appbar__lead">
+      <span class="ui-appbar__title">Orbit Content</span>
+      <span class="ui-appbar__sub">Motion backgrounds</span>
+    </div>
+    <div class="ui-appbar__trail">
+      <button class="ui-key ui-key--sm" id="btn-share" title="Copy a link to this design">Copy link</button>
+      <button class="ui-key ui-key--sm" id="btn-live" title="Copy a full-screen, real-time link for presentation software">Live link</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage ui-grid">
+      <div class="ui-panel preview-panel" id="preview-wrap">
+        <div class="ui-panel__bar">
+          <span class="ui-panel__index">01</span>
+          <span class="ui-panel__label">Preview</span>
+          <span class="ui-panel__rule"></span>
+          <span class="ui-status ui-status--accent" id="play-status"><span class="ui-led"></span><span>Playing</span></span>
+        </div>
+        <div class="preview-screen" id="preview-screen"><canvas id="preview"></canvas></div>
+        <div class="preview-bar">
+          <button id="btn-play" class="ui-key ui-key--sm ui-key--icon-only" title="Play / pause (Space)" aria-label="Play or pause">❚❚</button>
+          <input id="scrub" class="fader" type="range" min="0" max="1" step="0.001" value="0" aria-label="Loop position">
+          <span id="time" class="readout-sm">0.0s</span>
+          <div class="history">
+            <button id="btn-undo" class="ui-key ui-key--sm" title="Undo (Ctrl/Cmd+Z)" disabled>↶ Undo</button>
+            <button id="btn-redo" class="ui-key ui-key--sm" title="Redo (Shift+Ctrl/Cmd+Z)" disabled>Redo ↷</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ui-panel gallery-panel">
+        <div class="ui-panel__bar">
+          <span class="ui-panel__index">02</span>
+          <span class="ui-panel__label">Library</span>
+          <span class="ui-panel__rule"></span>
+          <div class="ui-keyrow" id="gallery-tabs">
+            <button class="ui-keyrow__key is-on" data-tab="presets"><span class="ui-led"></span>Presets</button>
+            <button class="ui-keyrow__key" data-tab="mine"><span class="ui-led"></span>My designs</button>
+          </div>
+          <button class="ui-key ui-key--sm ui-key--tape" id="btn-save" title="Save to My designs">Save</button>
+        </div>
+        <div class="ui-panel__inner"><div class="gallery" id="gallery"></div></div>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel">
+      <details open class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">03</span><span class="ui-panel__label">Look</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner">
+          <div class="chips" id="looks"></div>
+          <button class="ui-key ui-key--sm ui-key--block" id="btn-random" title="Randomize (R)">Randomize</button>
+        </div>
+      </details>
+
+      <details open class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">04</span><span class="ui-panel__label">Colour</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner">
+          <div class="palettes" id="palettes"></div>
+          <div class="swatches" id="swatches"></div>
+        </div>
+      </details>
+
+      <details open class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">05</span><span class="ui-panel__label">Shape</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner" id="ctl-shape"></div>
+      </details>
+
+      <details open class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">06</span><span class="ui-panel__label">Motion</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner" id="ctl-motion"></div>
+      </details>
+
+      <details open class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">07</span><span class="ui-panel__label">Finish</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner">
+          <div class="chips" id="finishes"></div>
+          <div id="ctl-finish"></div>
+        </div>
+      </details>
+
+      <details open class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">08</span><span class="ui-panel__label">Lens</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner" id="ctl-lens"></div>
+      </details>
+
+      <details class="ui-panel"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">09</span><span class="ui-panel__label">Post</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner" id="ctl-post"></div>
+      </details>
+
+      <details open class="ui-panel export"><summary class="ui-panel__bar">
+          <span class="ui-panel__index">10</span><span class="ui-panel__label">Export</span><span class="ui-panel__rule"></span>
+        </summary>
+        <div class="ui-panel__inner">
+          <label class="row"><span class="row__label">Size</span>
+            <select id="ex-size" class="select">
+              <option value="1280x720">720p · 1280×720</option>
+              <option value="1920x1080" selected>1080p · 1920×1080</option>
+              <option value="2560x1440">1440p · 2560×1440</option>
+              <option value="3840x2160">4K · 3840×2160</option>
+              <option value="1080x1920">Vertical · 1080×1920</option>
+              <option value="3840x1080">Ultrawide LED · 3840×1080</option>
+              <option value="custom">Custom…</option>
+            </select>
+          </label>
+          <div class="row hidden" id="ex-custom"><span class="row__label">W × H</span>
+            <div class="pair">
+              <input id="ex-w" class="select" type="number" value="1920" min="64" max="7680" step="2" aria-label="Width">
+              <input id="ex-h" class="select" type="number" value="1080" min="64" max="4320" step="2" aria-label="Height">
+            </div>
+          </div>
+          <label class="row"><span class="row__label">FPS</span>
+            <select id="ex-fps" class="select"><option>24</option><option selected>30</option><option>60</option></select>
+          </label>
+          <label class="row"><span class="row__label">Loops</span>
+            <select id="ex-loops" class="select"><option value="1" selected>1×</option><option value="2">2×</option><option value="3">3×</option><option value="6">6×</option></select>
+          </label>
+          <label class="row"><span class="row__label">Format</span>
+            <select id="ex-format" class="select"><option value="mp4">MP4 (H.264)</option><option value="webm">WebM (VP9)</option></select>
+          </label>
+          <label class="row"><span class="row__label">Quality</span>
+            <select id="ex-mbps" class="select"><option value="12">Standard</option><option value="25" selected>High</option><option value="50">Master</option></select>
+          </label>
+          <div class="buttons">
+            <button id="btn-export" class="ui-key ui-key--md ui-key--primary">Render video</button>
+            <button id="btn-still" class="ui-key ui-key--md">PNG still</button>
+          </div>
+          <div class="progress hidden" id="ex-progress">
+            <div class="seg-track"><span id="ex-bar"></span></div>
+            <div class="progress__row">
+              <span class="readout-sm" id="ex-status"></span>
+              <button id="btn-cancel" class="ui-key ui-key--sm ui-key--danger">Stop</button>
+            </div>
+          </div>
+          <p class="hint" id="ex-hint"></p>
+        </div>
+      </details>
+      <p class="legal">© 2026 Daan Suijkerbuijk / Audiopeek. Adapted for Presenter Orbit. Free software under the <a href="LICENSE">GNU GPL v3 or later</a>, with no warranty.</p>
+    </aside>
+  </main>
+
+  <div class="ui-toast toast" id="toast" role="status" aria-live="polite">
+    <span class="ui-toast__code" id="toast-code">OK</span>
+    <div class="ui-toast__text"><div class="ui-toast__title" id="toast-title"></div></div>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

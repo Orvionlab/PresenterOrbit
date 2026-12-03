@@ -20,6 +20,7 @@ pub(super) struct Wanted {
     pub url: String,
     pub width: u32,
     pub height: u32,
+    pub capture: bool,
 }
 
 #[derive(Serialize, Deserialize)]

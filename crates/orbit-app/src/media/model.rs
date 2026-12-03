@@ -107,7 +107,10 @@ pub fn has_playlist(libraries: &[Value], audio: bool) -> bool {
 
 /// The selected graphics playlist, otherwise the first available playlist.
 pub fn resolve_graphics_library(libraries: &[Value], selected: &str) -> String {
-    if selected == super::video_inputs::VIDEO_INPUT_LIBRARY {
+    if matches!(
+        selected,
+        super::video_inputs::VIDEO_INPUT_LIBRARY | orbit_host::motion_background::LIBRARY_ID
+    ) {
         return selected.to_string();
     }
     let graphics = |library: &&Value| {

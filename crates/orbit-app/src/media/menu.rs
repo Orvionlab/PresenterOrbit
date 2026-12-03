@@ -311,6 +311,19 @@ impl MediaBin {
             ]
         } else {
             let mut entries = vec![inspector];
+            if self.can_edit_background(item, cx) {
+                let weak = cx.weak_entity();
+                entries.push(
+                    MenuItem::new(t.t("media.orbitContent.edit"))
+                        .disabled(self.busy)
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.open_motion_editor(true, window, cx);
+                            });
+                        })
+                        .into(),
+                );
+            }
             entries.extend(visual_options);
             entries.extend([
                 MenuEntry::Separator,

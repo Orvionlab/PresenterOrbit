@@ -804,6 +804,7 @@ fn web_fill_tracks_the_drag_in_canvas_and_thumbnail(cx: &mut TestAppContext) {
             &self,
             url: &url::Url,
             size: (u32, u32),
+            _capture: bool,
         ) -> Result<Option<std::sync::Arc<image::DynamicImage>>, String> {
             if url.host_str() != Some("canvas-web.test") {
                 return Ok(None);
