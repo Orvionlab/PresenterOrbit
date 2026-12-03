@@ -1516,6 +1516,23 @@ impl CueView {
         } else {
             [false; 2]
         };
+        let completion = match cue["completionTargetType"].as_str() {
+            Some("NEXT") => Some(("arrow-right", "completion.next")),
+            Some("FIRST") => Some(("arrow-first", "completion.first")),
+            Some("RANDOM") => Some(("arrows-shuffle", "completion.random")),
+            _ => None,
+        };
+        let badge = |name, label: &str, content: AnyElement| {
+            let id = format!("{name}-{index}");
+            let label = t.t(label);
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .flex_none()
+                .aria_label(label.clone())
+                .tooltip(orbit_ui::controls::tooltip_text(label))
+                .child(content)
+        };
         let label = if first_in_group { label } else { String::new() };
         // `.cue-card-label`: the slide's own label, in its own color.
         let label_chip = cue["label"]
@@ -1536,20 +1553,19 @@ impl CueView {
                 })
                 .flex()
                 .items_center()
-                .when(table, |el| el.ml(theme.metrics.space_md).self_start())
+                .when(table, |el| el.ml(theme.metrics.space_md))
                 .gap(theme.metrics.space_snug)
                 .px(theme.metrics.space_snug)
                 .bg(color)
                 .text_size(theme.metrics.font_sm)
                 .when(!table, |el| el.child((index + 1).to_string()))
-                .child(div().min_w_0().truncate().child(label))
+                .child(div().min_w_0().flex_1().truncate().child(label))
                 .when_some(label_chip, |el, (name, color)| {
                     el.child(
                         div()
                             .debug_selector(move || format!("cue-label-{index}"))
                             .flex_none()
                             .max_w(gpui::relative(0.5))
-                            .ml_auto()
                             .px(theme.metrics.space_xs)
                             .truncate()
                             .rounded(theme.metrics.radius_sm)
@@ -1558,6 +1574,29 @@ impl CueView {
                             .text_size(theme.metrics.font_xs)
                             .child(name),
                     )
+                })
+                .when(!cue["transition"].is_null(), |el| {
+                    el.child(badge(
+                        "cue-transition",
+                        "media.transitions",
+                        orbit_ui::icon("square-half")
+                            .text_color(theme.colors.accent)
+                            .into_any_element(),
+                    ))
+                })
+                .when(media_layers[1], |el| {
+                    el.child(badge(
+                        "cue-media-foreground",
+                        "media.behavior.foreground",
+                        orbit_ui::icons::media_layer_icon(true, &theme).into_any_element(),
+                    ))
+                })
+                .when_some(completion, |el, (icon, label)| {
+                    el.child(badge(
+                        "cue-completion",
+                        label,
+                        orbit_ui::icon(icon).into_any_element(),
+                    ))
                 })
                 .into_any_element(),
         );
@@ -1611,8 +1650,7 @@ impl CueView {
                 .overflow_hidden()
                 .p(theme.metrics.space_sm)
                 .when(
-                    text_view
-                        && (!shortcut.is_empty() || media_layers.into_iter().any(|shown| shown)),
+                    text_view && (!shortcut.is_empty() || media_layers[0]),
                     |el| el.pt(theme.metrics.row_height),
                 )
                 .child(preview_text::text(
@@ -1843,57 +1881,37 @@ impl CueView {
                         .children(copy.take()),
                 )
             })
-            .when(
-                !shortcut.is_empty() || media_layers.into_iter().any(|shown| shown),
-                |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(if table {
-                                theme.metrics.font_xl + theme.metrics.space_xs
-                            } else {
-                                theme.metrics.space_xs
-                            })
-                            .left(if table {
-                                theme.metrics.tabbar_height
-                                    + row_height * (16. / 9.)
-                                    + theme.metrics.space_xs
-                            } else {
-                                theme.metrics.space_xs
-                            })
-                            .flex()
-                            .items_center()
-                            .gap(theme.metrics.space_2xs)
-                            .when(!shortcut.is_empty(), |row| {
-                                row.child(shortcut_badge(&shortcut, cx))
-                            })
-                            .children(
-                                [
-                                    ("cue-media-background", false, "media.behavior.background"),
-                                    ("cue-media-foreground", true, "media.behavior.foreground"),
-                                ]
-                                .into_iter()
-                                .zip(media_layers)
-                                .filter(|(_, shown)| *shown)
-                                .map(
-                                    |((id, foreground, label), _)| {
-                                        let label = t.t(label);
-                                        let id = format!("{id}-{index}");
-                                        div()
-                                            .id(SharedString::from(id.clone()))
-                                            .debug_selector(move || id.clone())
-                                            .flex_none()
-                                            .aria_label(label.clone())
-                                            .tooltip(orbit_ui::controls::tooltip_text(label))
-                                            .child(orbit_ui::icons::media_layer_icon(
-                                                foreground, &theme,
-                                            ))
-                                    },
-                                ),
-                            ),
-                    )
-                },
-            )
+            .when(!shortcut.is_empty() || media_layers[0], |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(if table {
+                            theme.metrics.font_xl + theme.metrics.space_xs
+                        } else {
+                            theme.metrics.space_xs
+                        })
+                        .left(if table {
+                            theme.metrics.tabbar_height
+                                + row_height * (16. / 9.)
+                                + theme.metrics.space_xs
+                        } else {
+                            theme.metrics.space_xs
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(theme.metrics.space_2xs)
+                        .when(!shortcut.is_empty(), |row| {
+                            row.child(shortcut_badge(&shortcut, cx))
+                        })
+                        .when(media_layers[0], |row| {
+                            row.child(badge(
+                                "cue-media-background",
+                                "media.behavior.background",
+                                orbit_ui::icons::media_layer_icon(false, &theme).into_any_element(),
+                            ))
+                        }),
+                )
+            })
             .when(disabled, |el| el.opacity(0.55))
             .when(selected && self.show_selection, |el| {
                 el.child(

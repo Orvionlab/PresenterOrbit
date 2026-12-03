@@ -159,6 +159,9 @@ impl StagePanel {
                 this.selection = RowSelection::default();
                 this.menu = None;
                 this.renaming = None;
+                this.message = None;
+                this.busy = false;
+                this.status.clear();
                 this.set_picker(None, cx);
             }
             cx.notify();
@@ -190,29 +193,28 @@ impl StagePanel {
         crate::settings::persist::shown(&self.runtime, cx)["screenConfig"].clone()
     }
 
-    /// One stage content mutation. The message of the answer also becomes the live stage message.
     fn stage(&mut self, mutation: Value, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
+        let creating_layout = mutation["type"] == "createLayout";
+        if creating_layout {
+            if self.busy {
+                return;
+            }
+            self.busy = true;
         }
-        self.busy = true;
         self.status.clear();
         let runtime = self.runtime.clone();
+        let generation = runtime.content.read(cx).load_generation;
         cx.spawn(async move |this, cx| {
             let outcome = super::save::mutation(&runtime, cx, "mutateStageContent", mutation).await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                match outcome {
-                    Ok(response) => {
-                        let message = response["workspace"]["stageMessage"].clone();
-                        if !message.is_null() {
-                            crate::cues::actions::edit_native(&this.runtime, cx, move |live| {
-                                live["stageMessage"] = message;
-                                Ok(())
-                            });
-                        }
-                    }
-                    Err(error) => this.status = error,
+                if this.runtime.content.read(cx).load_generation != generation {
+                    return;
+                }
+                if creating_layout {
+                    this.busy = false;
+                }
+                if let Err(error) = outcome {
+                    this.status = error;
                 }
                 cx.notify();
             });
@@ -494,17 +496,29 @@ impl StagePanel {
         let subscription = cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = state.read(cx).value().to_string();
-                this.stage_unguarded(json!({"type": "setMessageText", "text": text}), cx);
+                let mutation = json!({"type": "setMessageText", "text": text});
+                crate::cues::actions::edit_native_before_save(&this.runtime, cx, move |live| {
+                    live["stageMessage"]["text"] = json!(text);
+                    Ok(())
+                });
+                this.stage(mutation, cx);
             }
         });
         self.message = Some((state.clone(), subscription));
         state
     }
 
-    /// Typing is never dropped because an earlier save is still running; the lane keeps the order.
-    fn stage_unguarded(&mut self, mutation: Value, cx: &mut Context<Self>) {
-        self.busy = false;
-        self.stage(mutation, cx);
+    fn set_message_visibility(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let Some((area, _)) = &self.message else {
+            return;
+        };
+        let text = area.read(cx).value().to_string();
+        let state = if visible { "visible" } else { "hidden" };
+        crate::cues::actions::edit_native_before_save(&self.runtime, cx, move |live| {
+            live["stageMessage"] = json!({"text": text, "state": state});
+            Ok(())
+        });
+        self.stage(json!({"type": "setMessageState", "state": state}), cx);
     }
 }
 
@@ -521,7 +535,10 @@ impl Render for StagePanel {
         let screens = stage_screens(&self.screens(cx));
         let order: Arc<[String]> = screens.iter().map(|(id, _)| id.clone()).collect();
         let message = workspace["stageMessage"].clone();
-        let visible = message["state"] == "visible";
+        let visible = self.runtime.output.read(cx).live["stageMessage"]["state"]
+            .as_str()
+            .or_else(|| message["state"].as_str())
+            == Some("visible");
         let workspace_open = !self.runtime.content.read(cx).workspace_path.is_empty();
         let mut column = div()
             .id("stage-panel")
@@ -537,6 +554,7 @@ impl Render for StagePanel {
         column = column.child(
             PanelHeader::new(t.t("utilityPanels.stage"))
                 .prominent()
+                .contrast()
                 .action(
                     IconButton::new("stage-create", "plus", t.t("stage.addScreen"))
                         .large_icon()
@@ -798,27 +816,39 @@ impl Render for StagePanel {
                 .flex()
                 .flex_col()
                 .gap(gap)
-                .child(Field::new(t.t("stage.message"), div()
-                    .debug_selector(|| "stage-message".into())
-                    .child(Textarea::new("stage-message", &area).rows(2.))))
+                .p(theme.metrics.space_sm)
+                .border_t_1()
+                .border_color(if visible {
+                    theme.colors.live
+                } else {
+                    theme.colors.border_strong
+                })
+                .bg(theme.colors.panel_bg_strong)
+                .child(Field::new(
+                    t.t("stage.message"),
+                    div().debug_selector(|| "stage-message".into()).child(
+                        Textarea::new("stage-message", &area)
+                            .rows(2.)
+                            .disabled(!workspace_open),
+                    ),
+                ))
                 .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(gap)
-                    .child(small(
-                        "stage-message-toggle",
-                        t.t(if visible { "stage.hide" } else { "stage.show" }),
-                        if visible { ButtonVariant::Danger } else { ButtonVariant::Primary },
-                        cx,
-                        move |this, cx| {
-                            this.stage_unguarded(
-                                json!({"type": "setMessageState", "state": if visible { "hidden" } else { "visible" }}),
-                                cx,
-                            )
-                        },
-                    )),
-            ),
+                    div().flex().justify_end().gap(gap).child(
+                        small(
+                            "stage-message-toggle",
+                            t.t(if visible { "stage.hide" } else { "stage.show" }),
+                            if visible {
+                                ButtonVariant::Danger
+                            } else {
+                                ButtonVariant::Primary
+                            },
+                            cx,
+                            move |this, cx| this.set_message_visibility(!visible, cx),
+                        )
+                        .compact()
+                        .disabled(!workspace_open),
+                    ),
+                ),
         );
         if !self.status.is_empty() {
             column = column.child(

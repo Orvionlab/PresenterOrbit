@@ -967,9 +967,7 @@ impl Render for PropsPanel {
                             .right(gap)
                             .bg(theme.colors.popover_bg)
                             .rounded(theme.metrics.radius_xs)
-                            .child(
-                                orbit_ui::icon("transition-right").text_color(theme.colors.accent),
-                            ),
+                            .child(orbit_ui::icon("square-half").text_color(theme.colors.accent)),
                     )
                 });
             if self.grid {

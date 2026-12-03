@@ -6646,9 +6646,10 @@ fn slide_and_media_takes_follow_their_layer_transitions(cx: &mut TestAppContext)
             .flatten()
     };
     let mut visual = app.visual(cx);
-    assert!(visual
-        .debug_bounds("media-layer-foreground-front")
-        .is_some());
+    let transition = visual.debug_bounds("media-transition-front").unwrap();
+    let foreground = visual.debug_bounds("media-layer-foreground-front").unwrap();
+    assert!(transition.right() <= foreground.left());
+    assert!(visual.debug_bounds("media-transition-back").is_none());
     assert!(visual.debug_bounds("media-layer-background-back").is_none());
     assert!(visual.debug_bounds("media-layer-foreground-back").is_none());
     click(&mut visual, "document-0");

@@ -547,6 +547,14 @@ pub(crate) fn edit_native(
     edit_live(runtime, cx, false, edit);
 }
 
+pub(crate) fn edit_native_before_save(
+    runtime: &Runtime,
+    cx: &mut App,
+    edit: impl FnOnce(&mut Value) -> Result<(), String> + Send + 'static,
+) {
+    edit_live(runtime, cx, true, edit);
+}
+
 fn edit_live(
     runtime: &Runtime,
     cx: &mut App,

@@ -548,9 +548,23 @@ fn stage_picker_defaults_and_switches_the_output_layout(cx: &mut TestAppContext)
     main_visual.simulate_keystrokes("escape");
 
     click(&mut main_visual, "stage-message");
-    main_visual.simulate_input("Places, please");
     let runtime = app.runtime(cx);
+    let path = cx.update(|cx| runtime.content.read(cx).workspace_path.clone());
+    let (release_save, blocked_save) = std::sync::mpsc::channel();
+    let _save_gate = runtime.lanes.task(&path, move || {
+        blocked_save.recv().map_err(|error| error.to_string())
+    });
+    main_visual.simulate_input("Places, please");
     click(&mut main_visual, "button-stage-message-toggle");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let output = runtime.output.read(cx);
+            output.live["stageMessage"]["state"] == "visible"
+                && output.live["stageMessage"]["text"] == "Places, please"
+                && runtime.content.read(cx).workspace["stageMessage"]["state"] != "visible"
+        })
+    });
+    release_save.send(()).unwrap();
     app.wait(cx, |app, cx| {
         app.snapshot()["stageMessage"]["state"] == "visible"
             && cx.update(|cx| runtime.output.read(cx).live["stageMessage"]["state"] == "visible")

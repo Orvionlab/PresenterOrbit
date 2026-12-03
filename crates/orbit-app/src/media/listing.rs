@@ -74,7 +74,7 @@ impl MediaBin {
             input
         });
         div()
-            .w(gpui::relative(0.8))
+            .w(gpui::relative(0.4))
             .min_w_0()
             .child(
                 orbit_ui::controls::FilterInput::new("media-filter", input)

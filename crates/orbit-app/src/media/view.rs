@@ -1537,7 +1537,25 @@ impl MediaBin {
             .map_or(1, |index| index + 1);
         // `.thumb-preview` + `<footer>` of `MediaCard`: a 16:9 box with the picture, the clock chip, then the number and title.
         let table = (!grid && !audio).then(|| self.table_row(&item, index, cx));
-        let foreground = grid && !audio && item["backgroundBehavior"] != "background";
+        let visual_asset = matches!(item["type"].as_str(), Some("image" | "video"));
+        let foreground = grid && visual_asset && item["backgroundBehavior"] != "background";
+        let transition = grid
+            && visual_asset
+            && item["backgroundTransition"]
+                .as_str()
+                .is_some_and(|value| value != "none");
+        let playback = if audio {
+            model::audio_behavior(&item, &self.libraries, &self.audio_library)
+        } else if grid && item["type"] == "video" {
+            item["backgroundPlayback"].as_str().unwrap_or("stop")
+        } else {
+            "stop"
+        };
+        let playback_badge = match playback {
+            "loop" => Some(("rotate-clockwise", "media.playback.loop")),
+            "next" => Some(("arrow-right", "media.playback.next")),
+            _ => None,
+        };
         let preview = grid.then(|| {
             let label = if item["motionBackground"]["playback"] == "live" {
                 Some(
@@ -1714,8 +1732,10 @@ impl MediaBin {
                         .flex()
                         .items_center()
                         .gap(theme.metrics.space_xs)
-                        .when(grid, |footer| footer.h(gpui::px(22.)).flex_none().min_w_0())
-                        .when(!grid, |footer| footer.min_w_0())
+                        .when(grid, |footer| {
+                            footer.h(theme.metrics.row_height).flex_none().min_w_0()
+                        })
+                        .when(!grid, |footer| footer.flex_1().min_w_0())
                         .when(grid, |footer| {
                             footer.child(
                                 div()
@@ -1724,13 +1744,31 @@ impl MediaBin {
                                     .child(index.to_string()),
                             )
                         })
-                        .child(div().truncate().when(audio, |title| title.flex_1()).child(
-                            if audio || grid {
-                                title.clone()
-                            } else {
-                                format!("{index}  {title}")
-                            },
-                        ))
+                        .child(div().min_w_0().flex_1().truncate().child(title.clone()))
+                        .when_some(duration.filter(|_| audio), |footer, duration| {
+                            footer.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme.colors.text_muted)
+                                    .child(duration),
+                            )
+                        })
+                        .when(transition, |footer| {
+                            let label = cx.global::<Translator>().t("media.transitions");
+                            let selector = format!("media-transition-{id}");
+                            footer.child(
+                                div()
+                                    .id(SharedString::from(selector.clone()))
+                                    .debug_selector(move || selector.clone())
+                                    .flex_none()
+                                    .aria_label(label.clone())
+                                    .tooltip(orbit_ui::controls::tooltip_text(label))
+                                    .child(
+                                        orbit_ui::icon("square-half")
+                                            .text_color(theme.colors.accent),
+                                    ),
+                            )
+                        })
                         .when(foreground, |footer| {
                             let label = cx.global::<Translator>().t("media.behavior.foreground");
                             let selector = format!("media-layer-foreground-{id}");
@@ -1743,11 +1781,23 @@ impl MediaBin {
                                     .tooltip(orbit_ui::controls::tooltip_text(label))
                                     .child(orbit_ui::icons::media_layer_icon(true, &theme)),
                             )
+                        })
+                        .when_some(playback_badge, |footer, (icon, label)| {
+                            let label = cx.global::<Translator>().t(label);
+                            let selector = format!("media-playback-{id}");
+                            footer.child(
+                                div()
+                                    .id(SharedString::from(selector.clone()))
+                                    .debug_selector(move || selector.clone())
+                                    .flex_none()
+                                    .aria_label(label.clone())
+                                    .tooltip(orbit_ui::controls::tooltip_text(label))
+                                    .child(
+                                        orbit_ui::icon(icon).text_color(theme.colors.text_muted),
+                                    ),
+                            )
                         }),
                 )
-            })
-            .when_some(duration.filter(|_| audio), |row, duration| {
-                row.child(div().text_color(theme.colors.text_muted).child(duration))
             })
             .role(gpui::Role::Button)
             .aria_label(title.clone())
