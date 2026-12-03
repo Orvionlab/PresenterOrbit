@@ -6224,7 +6224,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-app"
-version = "0.0.1-alpha.5"
+version = "0.0.1-alpha.6"
 dependencies = [
  "auto-launch",
  "base64 0.22.1",
@@ -6264,7 +6264,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-host"
-version = "0.0.1-alpha.5"
+version = "0.0.1-alpha.6"
 dependencies = [
  "aes",
  "arboard",
@@ -6308,7 +6308,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-ui"
-version = "0.0.1-alpha.5"
+version = "0.0.1-alpha.6"
 dependencies = [
  "gpui-base",
  "gpui-pre",
