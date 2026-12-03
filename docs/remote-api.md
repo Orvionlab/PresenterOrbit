@@ -25,9 +25,11 @@ environment. Set `PRESENTER_ORBIT_MCP_PORT` if Orbit uses a port other than
 Orbit's password-protected MCP endpoints on `127.0.0.1`.
 
 The Local MCP permission switches apply to all clients using the password.
-Read permissions are enabled by default. **Create presentations** and
-**Create and delete playlists** are disabled by default. The playlist permission
-also allows the source presentation edits described below.
+Read permissions are enabled by default. **Create presentations**, **Create and
+delete playlists**, **Edit workspace content**, **Control live playback**, and
+**Configure audio and video outputs** are
+disabled by default. The playlist permission also allows the source
+presentation edits described below.
 
 ### Codex
 
@@ -76,6 +78,83 @@ session, and use `/mcp` to check the connection.
 | `create_presentation` | The ID and title of a saved presentation |
 | `create_playlist` | The saved playlist ID, title, and ordered entries |
 | `delete_playlist` | The deleted playlist ID |
+| `orbit_index` | Action names, a domain summary, or a single action's schema |
+| `orbit_read` | Paginated workspace catalogs, one item or layout, and queued live outcomes |
+| `orbit_execute` | Workspace edits and live commands |
+
+Use `orbit_index` with no arguments for the action names, with
+`{"domain":"theme"}` for one domain, or with `{"action":"theme.layout.save"}`
+for a single schema and its required permission. Pass the action name and its
+`parameters` to the tool named by the index. This keeps the expanded schemas
+out of the initial tool list.
+
+Indexed lists accept a case-insensitive `query` by title or ID and return up to
+25 summaries by default. Supply `offset` from `nextOffset` for another page or
+set `limit` between 1 and 100. Read a particular item with the corresponding
+`.get` action. Use the returned `workspaceId` and `revision` to prepare an edit.
+If another edit intervenes, read the item again before retrying.
+
+- Use `macro.save` and `macro.delete` to manage macros. New action entries can
+  clear layers, show or clear props and messages, and trigger media.
+- Use `prop.edit` for prop and folder changes and `message.save` and
+  `message.delete` for messages, including text and timer tokens.
+- Use `theme.save` and `theme.delete` for themes. Use `theme.layout` to read
+  a raw layout and `theme.layout.save` or `theme.layout.delete` to edit one
+  layout by its raw ID. A layout can include native canvas layers and styles.
+  Existing presentation creation still uses the combined IDs from `list_themes`.
+- Use `media_library.edit` for graphics and audio playlists and folders.
+  Import an existing local file with `media.import` and an absolute path,
+  or edit a stored asset with `media.rename` or `media.delete`.
+- With **Control live playback**, run a macro, show or clear a message or prop,
+  or trigger media and music. Use `get_live_status` for the asset and selection
+  IDs used by `media.transport`. The transport supports stop and ordered audio
+  navigation. Read `media_library.tracks` for the current playlist order.
+- Use `look.save`, `look.delete` and `look.activate` to manage Audience Looks
+  and apply them live. Read `screen.list` for screen IDs, `mask.list` for mask
+  IDs, and `list_themes` for combined theme and layout IDs.
+- Use `audio_input.save` and `video_input.save` to configure inputs. Discover
+  local capture devices with `audio_input.devices` and `video_input.cameras`
+  or browse NDI with `video_input.ndi_sources`. `audio_input.control` changes the
+  live mode and gain. `audio_input.status` reports capture status. Use
+  `video_input.show` and `video_input.clear` to switch live video.
+- With **Configure audio and video outputs**, use `audio_output.get` and
+  `audio_output.save` for the main, SDI/NDI and inspector audio settings.
+  Use `screen.edit` with both revisions from `screen.list` to add or remove
+  audience and stage outputs, edit their settings, enable groups, or assign a
+  stage layout. Find connected monitor IDs with `screen.displays` and stage
+  layout IDs with `stage_layout.list`. The app uses the operator UI's screen
+  settings path for these edits.
+- A queued live command returns a `requestId`. Check its status with
+  `live.result`. Hardware capture depends on the devices available to Orbit.
+
+### Prepare and run a show
+
+- Read `presentation.cues` or `playlist.cues` for paginated cue occurrences.
+  Supply the returned `target` fields, the cue's `id` as `slideId`, and its
+  `cueInstanceId` when present to `cue.take`. A playlist target carries the
+  exact entry ID, including a placeholder linked to a presentation.
+  Use `cue.next`, `cue.previous`, `clear.layer`, `clear.all`, or
+  `clear_group.run` for live navigation and clears.
+- Use `timer.edit` to create, edit, reorder, or delete timers. `timer.control`
+  starts, stops, resets, or adjusts a run. `timer.status` shows run anchors and
+  the server clock. `stage_message.control` edits or changes the visibility of
+  a live stage message, and `stage_message.status` reads its current state.
+- Use `presentation.edit` for slides and their notes, operator notes, and
+  timeline definitions. `presentation.arrangement` edits arrangements and
+  their section order. `playlist.edit` adds, renames, moves, hides, links, or
+  removes entries in an existing playlist. Read the current revision before
+  editing.
+- Copy `expected` from `timeline.status` into `timeline.control` to play,
+  pause, rewind, or seek a presentation timeline. A seek selects the slide at
+  the new position. Use `ticker.control` with a saved ticker ID to play it, then
+  use the generation from `ticker.status` for pause, resume, seek, or clear.
+- Use `recording.list` to find saved recording presets. `recording.start` and
+  `recording.stop` use the existing file recorder. Read `recording.status` for
+  the file path, finalization state, and encoder errors.
+
+Creating or replacing complex layouts is subject to the MCP request size limit
+of 64 KiB, including the surrounding request fields. Edit individual layouts
+to keep requests smaller.
 
 Use `create_playlist` with `workspaceId`, `title`, and optional `entries`. For
 each entry, specify one of these types.

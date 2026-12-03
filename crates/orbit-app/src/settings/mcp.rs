@@ -89,6 +89,21 @@ impl SettingsView {
                         "settings.remote.mcp.managePlaylists",
                         "mcpManagePlaylists",
                     ),
+                    toggle(
+                        "mcp-edit-content",
+                        "settings.remote.mcp.editContent",
+                        "mcpEditContent",
+                    ),
+                    toggle(
+                        "mcp-control-live",
+                        "settings.remote.mcp.controlLive",
+                        "mcpControlLive",
+                    ),
+                    toggle(
+                        "mcp-configure-outputs",
+                        "settings.remote.mcp.configureOutputs",
+                        "mcpConfigureOutputs",
+                    ),
                 ],
                 cx,
             ))

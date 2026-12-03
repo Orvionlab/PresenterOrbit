@@ -144,7 +144,7 @@ impl Backend for AppBackend {
     }
 
     fn command(&self, command: &Value) -> Result<Value, String> {
-        let (outcome, body) = execute_command(&self.app, &self.shared, command.clone());
+        let (outcome, body) = execute_command(&self.app, &self.shared, command.clone(), false);
         if matches!(outcome, CommandOutcome::Applied | CommandOutcome::Queued)
             && body.get("ok") != Some(&json!(false))
         {

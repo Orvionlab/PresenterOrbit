@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use orbit_host::mcp_actions::actions;
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, Read, Write},
@@ -166,7 +167,9 @@ fn call_tool(params: &Value, orbit: &Orbit) -> Result<Value, &'static str> {
         "delete_playlist" => Some("playlists/delete"),
         _ => None,
     };
-    let result = if let Some(path) = write_path {
+    let result = if matches!(name, "orbit_index" | "orbit_read" | "orbit_execute") {
+        indexed_tool(name, &params["arguments"], orbit)
+    } else if let Some(path) = write_path {
         if !params["arguments"].is_object() {
             return Err("Tool arguments must be an object");
         }
@@ -188,6 +191,77 @@ fn call_tool(params: &Value, orbit: &Orbit) -> Result<Value, &'static str> {
         Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
         Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
     })
+}
+
+fn indexed_tool(name: &str, args: &Value, orbit: &Orbit) -> Result<Value, String> {
+    let registry = actions();
+    if name == "orbit_index" {
+        if args.is_null() || args.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Ok(json!({
+                "actions": registry.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(),
+                "usage": "Pass action to orbit_index to get its parameters and required permission."
+            }));
+        }
+        let args = args
+            .as_object()
+            .ok_or("Index arguments must be an object.")?;
+        if args.len() != 1 {
+            return Err("Supply only action or domain.".into());
+        }
+        if let Some(name) = args.get("action").and_then(Value::as_str) {
+            return registry
+                .iter()
+                .find(|action| action.name == name)
+                .map(|action| {
+                    let mut details = action.describe();
+                    details["tool"] = json!(if action.access.is_read() {
+                        "orbit_read"
+                    } else {
+                        "orbit_execute"
+                    });
+                    details
+                })
+                .ok_or_else(|| format!("Unknown action {name}."));
+        }
+        let domain = args
+            .get("domain")
+            .and_then(Value::as_str)
+            .ok_or("Supply action or domain.")?;
+        let matching = registry
+            .iter()
+            .filter(|action| action.name.starts_with(&format!("{domain}.")))
+            .map(|action| json!({"action":action.name,"description":action.description}))
+            .collect::<Vec<_>>();
+        return Ok(json!({"domain":domain,"actions":matching}));
+    }
+    let object = args
+        .as_object()
+        .ok_or("Tool arguments must be an object.")?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "action" | "parameters"))
+    {
+        return Err("Supply only action and parameters.".into());
+    }
+    let action_name = args["action"]
+        .as_str()
+        .ok_or("An indexed action is required.")?;
+    let action = registry
+        .iter()
+        .find(|action| action.name == action_name)
+        .ok_or("Unknown indexed action. Use orbit_index.")?;
+    if (name == "orbit_read") != action.access.is_read() {
+        return Err("Use orbit_read for catalog and result queries, and orbit_execute for edits or live actions.".into());
+    }
+    let parameters = match object.get("parameters") {
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return Err("Action parameters must be an object.".into()),
+        None => json!({}),
+    };
+    orbit.request(
+        "action",
+        Some(&json!({"action":action_name,"parameters":parameters})),
+    )
 }
 
 fn tools() -> Vec<Value> {
@@ -288,6 +362,26 @@ fn tools() -> Vec<Value> {
             }
         }),
     ]);
+    tools.extend([
+        json!({
+            "name":"orbit_index",
+            "description":"Discover Presenter Orbit actions for show preparation, live cues, timers, stage, recordings, themes, media, audio and video. Pass no arguments for the index, domain for a category, or action for one input schema.",
+            "annotations":{"readOnlyHint":true,"openWorldHint":false},
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string"},"domain":{"type":"string"}}}
+        }),
+        json!({
+            "name":"orbit_read",
+            "description":"Run an indexed catalog or command-result query. Use orbit_index with the action name to get its schema. Lists are paginated.",
+            "annotations":{"readOnlyHint":true,"openWorldHint":false},
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string"},"parameters":{"type":"object"}}}
+        }),
+        json!({
+            "name":"orbit_execute",
+            "description":"Run an indexed workspace edit or live playback action. Use orbit_index with the action name for its schema and permission.",
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string"},"parameters":{"type":"object"}}}
+        }),
+    ]);
     tools
 }
 
@@ -357,7 +451,7 @@ impl Orbit {
             .map_err(|error| format!("Could not read Presenter Orbit status: {error}"))?;
         let status: Value = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Presenter Orbit returned invalid status JSON: {error}"))?;
-        if !matches!(code, 200 | 201) {
+        if !matches!(code, 200..=202) {
             return Err(status["error"].as_str().map_or_else(
                 || format!("Presenter Orbit returned HTTP {code}."),
                 str::to_string,

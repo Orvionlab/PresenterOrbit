@@ -3,9 +3,13 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::{
-    base64_basic, current_status, port_setting, remote_pro7::password_matches, string_setting,
-    Host, HttpRequest, SharedState,
+    base64_basic, command_result, current_status, execute_command, port_setting,
+    remote_pro7::password_matches, string_setting, Host, HttpRequest, SharedState,
 };
+use crate::mcp_actions::{actions, Access, COLLECTIONS};
+
+#[path = "remote_mcp_edit.rs"]
+mod edit;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
@@ -16,6 +20,9 @@ pub(super) struct Settings {
     pub read_catalog: bool,
     pub create_presentations: bool,
     pub manage_playlists: bool,
+    pub edit_content: bool,
+    pub control_live: bool,
+    pub configure_outputs: bool,
 }
 
 impl Settings {
@@ -28,6 +35,9 @@ impl Settings {
             read_catalog: value.get("mcpReadCatalog").is_none_or(|flag| flag == true),
             create_presentations: value["mcpCreatePresentations"] == true,
             manage_playlists: value["mcpManagePlaylists"] == true,
+            edit_content: value["mcpEditContent"] == true,
+            control_live: value["mcpControlLive"] == true,
+            configure_outputs: value["mcpConfigureOutputs"] == true,
         }
     }
 }
@@ -56,6 +66,9 @@ pub(super) fn handle(
     let password = base64_basic(&format!("presenter-orbit:{}", settings.password));
     if !password_matches(&request.authorization, &format!("Basic {password}")) {
         return error(401, "Presenter Orbit rejected the MCP password.");
+    }
+    if request.method == "POST" && request.path == "/api/v1/mcp/action" {
+        return handle_action(app, shared, &settings, &request.body);
     }
     if request.path == "/api/v1/mcp/presentations" && request.method == "POST" {
         if !settings.create_presentations {
@@ -102,7 +115,10 @@ pub(super) fn handle(
                     "workspaceOpen":status["workspacePath"].is_string(),
                     "updatedAt":status["updatedAt"], "presentation":status["presentation"],
                     "livePlaylistId":status["livePlaylistId"], "currentSlide":status["currentSlide"],
-                    "outputs":status["outputs"], "layers":status["layers"]
+                    "outputs":status["outputs"], "layers":status["layers"],
+                    "livePropIds":status["livePropIds"], "activeMessage":status["activeMessage"],
+                    "activeAudienceLookId":status["activeAudienceLookId"], "liveVideoInputId":status["liveVideoInputId"],
+                    "background":status["background"], "audio":status["audio"]
                 }),
             );
         }
@@ -114,7 +130,7 @@ pub(super) fn handle(
     if !settings.read_catalog {
         return error(
             403,
-            "Reading libraries, playlists, and themes is disabled in Local MCP settings.",
+            "Reading the workspace catalog is disabled in Local MCP settings.",
         );
     }
     if field == "themes" {
@@ -332,4 +348,474 @@ fn workspace_target(app: &Host, expected_id: &str) -> Result<(std::path::PathBuf
         io.revision(&path)
     };
     Ok((path, revision))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionRequest {
+    action: String,
+    parameters: Value,
+}
+
+fn handle_action(
+    app: &Host,
+    shared: &Mutex<SharedState>,
+    settings: &Settings,
+    body: &[u8],
+) -> (u16, Value) {
+    let error = |code, message: &str| (code, json!({"error":message}));
+    let Ok(request) = serde_json::from_slice::<ActionRequest>(body) else {
+        return error(400, "Invalid indexed MCP request.");
+    };
+    let Some(action) = actions()
+        .into_iter()
+        .find(|action| action.name == request.action)
+    else {
+        return error(404, "Unknown indexed MCP action. Use orbit_index.");
+    };
+    let allowed = match action.access {
+        Access::Catalog => settings.read_catalog,
+        Access::Status => settings.read_status,
+        Access::Edit => settings.edit_content,
+        Access::Configure => settings.configure_outputs,
+        Access::Live | Access::LiveResult => settings.control_live,
+    };
+    if !allowed {
+        return error(
+            403,
+            "The required permission is disabled in Local MCP settings.",
+        );
+    }
+    if let Err(message) = action.validate(&request.parameters) {
+        return error(400, &message);
+    }
+    let result = match action.access {
+        Access::Catalog | Access::Status => read_action(app, &request.action, &request.parameters),
+        Access::LiveResult => {
+            let Some(id) = request.parameters["requestId"].as_str() else {
+                return error(400, "A request ID is required.");
+            };
+            return match command_result(app, shared, id) {
+                Some(result)
+                    if matches!(
+                        result["command"].as_str(),
+                        Some(
+                            "macro"
+                                | "message"
+                                | "audienceLook"
+                                | "audioInput"
+                                | "videoInput"
+                                | "clearGroup"
+                        )
+                    ) =>
+                {
+                    (200, public_command_result(result))
+                }
+                _ => error(404, "The queued command result is unavailable."),
+            };
+        }
+        Access::Edit | Access::Configure => edit::run(app, &request.action, &request.parameters),
+        Access::Live => {
+            return live_action(app, shared, &request.action, &request.parameters)
+                .unwrap_or_else(|message| error(400, &message))
+        }
+    };
+    match result {
+        Ok(value) => (200, value),
+        Err(message) => error(400, &message),
+    }
+}
+
+fn snapshot(app: &Host) -> Result<Value, String> {
+    let state = app.state::<crate::AppState>();
+    let path = crate::active_workspace(state, Value::Null)?;
+    let path = json!(path);
+    app.invoke("readWorkspaceSnapshot", vec![path])
+}
+
+fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, String> {
+    if matches!(
+        action,
+        "recording.status"
+            | "ticker.status"
+            | "timer.status"
+            | "stage_message.status"
+            | "timeline.status"
+    ) {
+        return show_status(app, action);
+    }
+    let device_method = match action {
+        "audio_input.devices" => Some("listAudioInputDevices"),
+        "audio_output.devices" => Some("listAudioOutputDevices"),
+        "video_input.cameras" => Some("listCameraDevices"),
+        "video_input.ndi_sources" => Some("listNdiSources"),
+        _ => None,
+    };
+    if let Some(method) = device_method {
+        return Ok(json!({"items":app.invoke(method, vec![])?}));
+    }
+    if action == "audio_input.status" {
+        return Ok(json!({"inputs":app.invoke("getAudioInputStatus", vec![])?}));
+    }
+    if action == "screen.displays" {
+        let options = app.invoke("getOutputOptions", vec![])?;
+        return Ok(json!({"items":entries(&options, "displays")?}));
+    }
+    let snapshot = snapshot(app)?;
+    let workspace = &snapshot["workspace"];
+    let path = workspace["workspacePath"]
+        .as_str()
+        .ok_or("Workspace path is required.")?;
+    let mut result = json!({"workspaceId":workspace_id(path),"revision":snapshot["revision"]});
+    if matches!(action, "presentation.cues" | "playlist.cues") {
+        let mut cues = read_cues(workspace, action, parameters)?;
+        cues["workspaceId"] = result["workspaceId"].take();
+        cues["revision"] = result["revision"].take();
+        return Ok(cues);
+    }
+    if matches!(action, "screen.list" | "audio_output.get") {
+        let settings = app.invoke("getSettings", vec![])?;
+        result["settingsRevision"] = settings["settingsRevision"].clone();
+        if action == "screen.list" {
+            result["screens"] = crate::effective_screen_config_for_mutation(
+                workspace,
+                &crate::native_screen_config_for_mutation(&settings),
+            );
+        } else {
+            result["audioSettings"] = settings["audioSettings"].clone();
+        }
+        return Ok(result);
+    }
+    if action == "workspace.details" {
+        result["propFolders"] = json!(entries(workspace, "propFolders")?);
+        return Ok(result);
+    }
+    if action == "media_library.tracks" {
+        let bins = crate::remote_media::catalog(workspace)?;
+        let playlist = find(
+            bins.as_array().ok_or("Media catalog must be an array.")?,
+            &parameters["id"],
+        )?;
+        if playlist["audioPlaylist"] != true {
+            return Err("An audio playlist is required.".into());
+        }
+        result["tracks"] = playlist["items"].clone();
+        return Ok(result);
+    }
+    let (domain, method) = action.split_once('.').ok_or("Invalid catalog action.")?;
+    let (_, field, _) = COLLECTIONS
+        .iter()
+        .find(|(name, _, _)| *name == domain)
+        .ok_or("Unknown workspace collection.")?;
+    let items = entries(workspace, field)?;
+    if method == "list" {
+        let offset = parameters["offset"].as_u64().unwrap_or(0);
+        let limit = parameters["limit"].as_u64().unwrap_or(25);
+        let query = parameters["query"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let title = |item: &Value| {
+            item.get("title")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let matching = items
+            .iter()
+            .filter(|item| {
+                query.is_empty()
+                    || title(item).to_lowercase().contains(&query)
+                    || item["id"]
+                        .as_str()
+                        .is_some_and(|id| id.to_lowercase().contains(&query))
+            })
+            .collect::<Vec<_>>();
+        let total = matching.len() as u64;
+        let summaries = matching
+            .into_iter()
+            .skip(offset.min(total) as usize)
+            .take(limit as usize)
+            .map(|item| {
+                let mut summary = json!({"id":item["id"],"title":title(item)});
+                for key in ["type", "folder", "mediaType", "parentId", "libraryId"] {
+                    if let Some(value) = item.get(key) {
+                        summary[key] = value.clone();
+                    }
+                }
+                summary
+            })
+            .collect::<Vec<_>>();
+        result["items"] = json!(summaries);
+        result["total"] = json!(total);
+        result["nextOffset"] = json!(offset.checked_add(limit).filter(|next| *next < total));
+    } else {
+        let item = find(items, &parameters["id"])?;
+        result["item"] = if method == "layout" {
+            find(entries(item, "slides")?, &parameters["layoutId"])?.clone()
+        } else {
+            item.clone()
+        };
+    }
+    Ok(result)
+}
+
+fn show_status(app: &Host, action: &str) -> Result<Value, String> {
+    let state = app.state::<crate::AppState>();
+    let path = crate::active_workspace(state, Value::Null)?;
+    let path_text = path.to_str().ok_or("Workspace path is not text.")?;
+    let mut result = json!({"workspaceId":workspace_id(path_text)});
+    if action == "recording.status" {
+        result["captureStatus"] = crate::capture_commands::capture_status(state)?;
+    } else if action == "ticker.status" {
+        result["ticker"] = app.invoke("getTickerStatus", vec![json!(path)])?;
+    } else {
+        let output = crate::lock_output_snapshot_state(&state.output_snapshot)?;
+        let snapshot = &output
+            .cache
+            .as_ref()
+            .ok_or("Native output has not accepted a snapshot yet.")?
+            .snapshot;
+        if snapshot["playbackWorkspacePath"].as_str() != Some(path_text) {
+            return Err("The output is switching workspaces.".into());
+        }
+        match action {
+            "timeline.status" => {
+                let expected = json!({
+                    "itemId":snapshot["liveItem"]["id"],"playlistId":snapshot["livePlaylistId"],
+                    "playlistEntryId":snapshot["livePlaylistEntryId"],"generation":snapshot["timelineTransport"]["generation"]
+                });
+                let automation = state
+                    .native_automation
+                    .lock()
+                    .map_err(|_| "Native automation state is unavailable.")?;
+                result["expected"] = expected;
+                result["timeline"] = snapshot["timelineTransport"].clone();
+                result["playhead"] = json!(automation.current_timeline_playhead());
+            }
+            "stage_message.status" => result["message"] = snapshot["stageMessage"].clone(),
+            "timer.status" => {
+                result["runs"] = snapshot["countdownTimerRuns"].clone();
+                result["serverTimeMs"] = json!(chrono::Utc::now().timestamp_millis());
+            }
+            _ => return Err("Unknown live status query.".into()),
+        }
+    }
+    Ok(result)
+}
+
+fn read_cues(workspace: &Value, action: &str, parameters: &Value) -> Result<Value, String> {
+    use crate::remote_cues::{arrangement_slides, cue_summaries, entry_cues};
+    let offset = usize::try_from(parameters["offset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+    let limit = parameters["limit"].as_u64().unwrap_or(25) as usize;
+    let library_items = entries(workspace, "library")?;
+    if action == "playlist.cues" {
+        let playlist = find(entries(workspace, "playlist")?, &parameters["playlistId"])?;
+        let entry = find(entries(playlist, "items")?, &parameters["playlistEntryId"])?;
+        let item_id = match entry["type"].as_str() {
+            Some("placeholder") => &entry["linkedItemId"],
+            Some("presentation") => &entry["itemId"],
+            _ => return Err("The selected entry does not contain a presentation.".into()),
+        };
+        let item = find(library_items, item_id)?;
+        let mut result = entry_cues(item, entry, offset, limit)?;
+        result["target"] = json!({"playlistId":playlist["id"],"playlistEntryId":entry["id"],"presentationId":item["id"]});
+        return Ok(result);
+    }
+    let library = find(entries(workspace, "libraries")?, &parameters["libraryId"])?;
+    if !entries(library, "itemIds")?.contains(&parameters["presentationId"]) {
+        return Err("Presentation is unavailable in the selected library.".into());
+    }
+    let item = find(library_items, &parameters["presentationId"])?;
+    let slides = arrangement_slides(item, parameters["arrangementId"].as_str())?;
+    let end = offset.saturating_add(limit).min(slides.len());
+    let items = cue_summaries(&slides);
+    let mut target = json!({"libraryId":library["id"],"presentationId":item["id"]});
+    if let Some(arrangement) = parameters.get("arrangementId") {
+        target["arrangementId"] = arrangement.clone();
+    }
+    Ok(json!({
+        "target":target,"items":items.get(offset..end).unwrap_or_default(),"total":slides.len(),
+        "nextOffset":(end < slides.len()).then_some(end)
+    }))
+}
+
+fn find<'a>(items: &'a [Value], id: &Value) -> Result<&'a Value, String> {
+    items
+        .iter()
+        .find(|item| item["id"] == *id)
+        .ok_or_else(|| format!("Target {id} is unavailable in the active workspace."))
+}
+
+fn public_command_result(result: Value) -> Value {
+    let mut result = result;
+    if let Some(object) = result.as_object_mut() {
+        object.remove("workspacePath");
+        object.remove("workspace");
+    }
+    result
+}
+
+fn live_action(
+    app: &Host,
+    shared: &Mutex<SharedState>,
+    name: &str,
+    parameters: &Value,
+) -> Result<(u16, Value), String> {
+    let (path, _) = workspace_target(
+        app,
+        parameters["workspaceId"]
+            .as_str()
+            .ok_or("Workspace ID is required.")?,
+    )?;
+    let (domain, action) = name.split_once('.').ok_or("Invalid live action.")?;
+    let command = match name {
+        "cue.next" => "nextSlide",
+        "cue.previous" => "previousSlide",
+        "cue.take" => match (
+            parameters.get("libraryId"),
+            parameters.get("playlistId"),
+            parameters.get("playlistEntryId"),
+        ) {
+            (Some(_), None, None) => "libraryCue",
+            (None, Some(_), Some(_)) if parameters.get("arrangementId").is_none() => "playlistCue",
+            _ => return Err("Choose a library presentation or an exact playlist entry.".into()),
+        },
+        "clear.all" => "clearAll",
+        "clear.layer" => "clearLayer",
+        _ => match domain {
+            "look" => "audienceLook",
+            "audio_input" => "audioInput",
+            "video_input" => "videoInput",
+            "stage_message" => "stageMessage",
+            "clear_group" => "clearGroup",
+            "recording" => "capture",
+            "timeline" => "timelineTransport",
+            _ => domain,
+        },
+    };
+    let mut payload = json!({"command":command,"workspacePath":path});
+    if let Some(id) = parameters.get("id") {
+        payload["id"] = id.clone();
+    }
+    if command != "macro" {
+        payload["action"] = json!(action);
+    }
+    if name == "media.transport" {
+        payload["action"] = parameters["mode"].clone();
+        payload["selectionId"] = parameters["selectionId"].clone();
+        for key in ["position", "playlistId", "playlistOrder"] {
+            if let Some(value) = parameters.get(key) {
+                payload[key] = value.clone();
+            }
+        }
+    }
+    if name == "audio_input.control" {
+        if let Some(mode) = parameters.get("mode") {
+            payload["behaviorMode"] = mode.clone();
+        }
+        if let Some(level) = parameters.get("levelDb") {
+            payload["levelDb"] = level.clone();
+        }
+    }
+    match name {
+        "cue.take" => {
+            for key in [
+                "presentationId",
+                "slideId",
+                "playlistEntryId",
+                "cueInstanceId",
+            ] {
+                payload[key] = parameters[key].clone();
+            }
+            for key in ["libraryId", "playlistId", "arrangementId"] {
+                if let Some(value) = parameters.get(key) {
+                    payload[key] = value.clone();
+                }
+            }
+        }
+        "clear.layer" => payload["layer"] = parameters["layer"].clone(),
+        "timer.control" | "stage_message.control" => {
+            payload["action"] = parameters["mode"].clone();
+            for key in ["seconds", "text"] {
+                if let Some(value) = parameters.get(key) {
+                    payload[key] = value.clone();
+                }
+            }
+        }
+        "ticker.control" => {
+            if let Some(fields) = payload.as_object_mut() {
+                fields.remove("action");
+            }
+            payload["type"] = parameters["mode"].clone();
+            for key in ["generation", "seconds"] {
+                if let Some(value) = parameters.get(key) {
+                    payload[key] = value.clone();
+                }
+            }
+        }
+        "timeline.control" => {
+            payload["action"] = parameters["mode"].clone();
+            for key in [
+                "presentationId",
+                "libraryId",
+                "playlistId",
+                "playlistEntryId",
+                "arrangementId",
+            ] {
+                payload[key] = parameters[key].clone();
+            }
+            let expected = parameters["expected"]
+                .as_object()
+                .ok_or("Expected timeline state is required.")?;
+            if expected.len() != 4 {
+                return Err("Copy the four expected fields from timeline.status.".into());
+            }
+            for (key, field) in [
+                ("itemId", "expectedItemId"),
+                ("playlistId", "expectedPlaylistId"),
+                ("playlistEntryId", "expectedPlaylistEntryId"),
+                ("generation", "expectedGeneration"),
+            ] {
+                payload[field] = expected
+                    .get(key)
+                    .ok_or("Copy the expected fields from timeline.status.")?
+                    .clone();
+            }
+            if let Some(seconds) = parameters.get("seconds") {
+                payload["seconds"] = seconds.clone();
+            }
+        }
+        _ => {}
+    }
+    let (outcome, mut result) = execute_command(app, shared, payload, true);
+    if matches!(
+        domain,
+        "cue" | "timeline" | "timer" | "clear" | "stage_message"
+    ) {
+        if domain == "timer" {
+            if let Some(id) = parameters["id"].as_str() {
+                if let Some(run) = result["patch"]["countdownTimerRuns"].get(id).cloned() {
+                    result["run"] = run;
+                }
+            }
+        }
+        if let Some(patch) = result.get_mut("patch").and_then(Value::as_object_mut) {
+            patch.retain(|field, _| {
+                matches!(
+                    field.as_str(),
+                    "liveItemId"
+                        | "liveSlideId"
+                        | "livePlaylistId"
+                        | "livePlaylistEntryId"
+                        | "liveCueInstanceId"
+                        | "timelineTransport"
+                        | "stageMessage"
+                )
+            });
+        }
+    }
+    Ok((outcome.http_status(), public_command_result(result)))
 }

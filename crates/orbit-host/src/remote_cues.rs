@@ -116,7 +116,10 @@ fn playlist_entry_item(item: &Value, arrangement_id: Option<&str>) -> Value {
     item
 }
 
-fn arrangement_slides(item: &Value, arrangement_id: Option<&str>) -> Result<Vec<Value>, String> {
+pub(crate) fn arrangement_slides(
+    item: &Value,
+    arrangement_id: Option<&str>,
+) -> Result<Vec<Value>, String> {
     crate::output_arrangement::resolve_live_arrangement_slides(
         &arrangement_item(item, arrangement_id)?,
         None,
@@ -125,8 +128,31 @@ fn arrangement_slides(item: &Value, arrangement_id: Option<&str>) -> Result<Vec<
     .ok_or("Presentation arrangement is unavailable.".into())
 }
 
-fn cue_summaries(slides: &[Value]) -> Vec<Value> {
+pub(crate) fn cue_summaries(slides: &[Value]) -> Vec<Value> {
     slides.iter().enumerate().map(|(index,slide)|serde_json::json!({"id":slide["id"],"index":index+1,"cueInstanceId":slide.get("arrangementInstanceId"),"title":slide.get("label"),"text":slide.get("content"),"notes":slide.get("notes"),"disabled":slide.get("disabled").and_then(Value::as_bool)==Some(true)})).collect()
+}
+
+pub(crate) fn entry_cues(
+    item: &Value,
+    entry: &Value,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, String> {
+    let id = entry["id"]
+        .as_str()
+        .ok_or("Playlist entry identity is required.")?;
+    let selected = playlist_entry_item(item, entry["arrangementId"].as_str());
+    let slides =
+        crate::output_arrangement::resolve_live_arrangement_slides(&selected, None, Some(id))
+            .ok_or("Playlist arrangement is unavailable.")?;
+    let summary = cue_summaries(&slides);
+    let end = offset.saturating_add(limit).min(summary.len());
+    Ok(serde_json::json!({
+        "items":summary.get(offset..end).unwrap_or_default(),
+        "total":summary.len(),
+        "nextOffset":(end < summary.len()).then_some(end),
+        "arrangementId":selected["selectedArrangementId"]
+    }))
 }
 
 pub(crate) fn playlist_catalog(workspace: &Value) -> Result<Value, String> {
@@ -338,8 +364,7 @@ fn select_playlist_entry(
             items.iter().find(|entry| {
                 entry["id"] == payload["playlistEntryId"]
                     && (entry["type"] == "presentation"
-                        || (operator
-                            && entry["type"] == "placeholder"
+                        || (entry["type"] == "placeholder"
                             && entry["linkedItemId"]
                                 .as_str()
                                 .is_some_and(|id| !id.is_empty())))

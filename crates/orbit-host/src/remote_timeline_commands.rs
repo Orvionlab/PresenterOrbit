@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 use crate::AppState;
 
-const COMMAND_FIELDS: [&str; 12] = [
+const COMMAND_FIELDS: &[&str] = &[
     "command",
     "workspacePath",
     "action",
@@ -16,6 +16,7 @@ const COMMAND_FIELDS: [&str; 12] = [
     "expectedPlaylistId",
     "expectedPlaylistEntryId",
     "expectedGeneration",
+    "seconds",
 ];
 
 pub(crate) fn validate_payload(payload: &Value) -> Result<(), String> {
@@ -33,9 +34,19 @@ pub(crate) fn validate_payload(payload: &Value) -> Result<(), String> {
     }
     if !matches!(
         payload.get("action").and_then(Value::as_str),
-        Some("play" | "pause" | "rewind")
+        Some("play" | "pause" | "rewind" | "seek")
     ) {
-        return Err("Timeline transport action must be play, pause, or rewind.".into());
+        return Err("Timeline transport action must be play, pause, rewind or seek.".into());
+    }
+    if payload["action"] == "seek" {
+        if !payload["seconds"]
+            .as_f64()
+            .is_some_and(|seconds| (0.0..=86400.0).contains(&seconds))
+        {
+            return Err("Timeline seek must name a position from 0 to 86400 seconds.".into());
+        }
+    } else if payload.get("seconds").is_some() {
+        return Err("Timeline seconds are only allowed for seek.".into());
     }
     required_string(payload, "workspacePath", "Workspace path is required.")?;
     required_string(
@@ -327,12 +338,31 @@ pub(crate) fn mutate(
                 (new_generation(), 0.0, 1.0, Some(now_ms), true)
             }
         }
-        "rewind" => {
+        "rewind" | "seek" => {
+            let position = if action == "seek" {
+                payload["seconds"]
+                    .as_f64()
+                    .filter(|seconds| *seconds <= duration)
+                    .ok_or("Seek position is after the end of the timeline.")?
+            } else {
+                0.0
+            };
             let playing = same_target
                 && current_transport.is_some_and(|value| {
                     value["mode"] == "playback" && value["startedAtMs"].is_i64()
                 });
-            (new_generation(), 0.0, 1.0, playing.then_some(now_ms), true)
+            let rate = if action == "seek" {
+                current_head.as_ref().map_or(1.0, |head| head.3)
+            } else {
+                1.0
+            };
+            (
+                new_generation(),
+                position,
+                rate,
+                (playing && position < duration).then_some(now_ms),
+                true,
+            )
         }
         _ => unreachable!("validate_payload accepts only supported actions"),
     };
@@ -575,6 +605,9 @@ pub(crate) fn execute(app: &Host, state: &AppState, payload: &Value) -> Result<V
             json!({"ok":false,"status":"not-ready","changed":false,"error":"Native output has not accepted a snapshot yet."}),
         );
     };
+    if cached["playbackWorkspacePath"].as_str() != path.to_str() {
+        return Err("The output is switching workspaces.".into());
+    }
     let mut automation = state
         .native_automation
         .lock()

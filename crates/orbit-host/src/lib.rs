@@ -129,6 +129,7 @@ mod output_playback;
 mod output_scene;
 pub use output_scene::resolve_stage_layout;
 
+pub mod mcp_actions;
 mod portable_bundle;
 mod portable_bundle_commands;
 mod powerpoint_import;
@@ -4872,7 +4873,7 @@ pub(crate) fn execute_native_remote_command(
             app,
             &state,
             if command == "nextSlide" { 1 } else { -1 },
-            None,
+            payload["workspacePath"].as_str(),
         );
     }
     if command != "clearAll" {
@@ -4898,6 +4899,12 @@ pub(crate) fn execute_native_remote_command(
             "error": "Native output has not accepted an output snapshot yet."
         }));
     };
+    if payload["workspacePath"]
+        .as_str()
+        .is_some_and(|path| cached_snapshot["playbackWorkspacePath"].as_str() != Some(path))
+    {
+        return Err("The output is switching workspaces.".into());
+    }
     let (snapshot, renderer_patch) = clear_all_in_output_snapshot(&cached_snapshot)?;
     let changed = snapshot != cached_snapshot;
     let (revision, pending_rss_urls) = commit_native_output_snapshot(
@@ -5374,7 +5381,8 @@ fn execute_native_remote_clear_layer(
         return remote_controls::execute(app, state, "videoInputClear", payload);
     }
     let mutation = json!({ "type": "clearLookLayer", "layerId": layer_id });
-    let persisted = mutate_remote_screen_config(app, state, mutation)?;
+    let persisted =
+        mutate_remote_screen_config(app, state, mutation, payload["workspacePath"].as_str())?;
     let screen_config = persisted.get("screenConfig").cloned().ok_or_else(|| {
         "Native screen mutation did not return a screen configuration.".to_string()
     })?;
@@ -5434,6 +5442,7 @@ fn mutate_remote_screen_config(
     app: &Host,
     state: &AppState,
     mutation: Value,
+    expected_workspace: Option<&str>,
 ) -> Result<Value, String> {
     for attempt in 0..3 {
         let workspace_path = state
@@ -5441,6 +5450,11 @@ fn mutate_remote_screen_config(
             .lock()
             .map_err(|_| "Workspace state is unavailable.".to_string())?
             .clone();
+        if expected_workspace.is_some_and(|expected| {
+            workspace_path.as_ref().and_then(|path| path.to_str()) != Some(expected)
+        }) {
+            return Err("The workspace has changed. Read the current workspace catalog.".into());
+        }
         let settings_revision = state
             .settings_revision
             .lock()

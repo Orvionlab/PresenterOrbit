@@ -373,6 +373,24 @@ impl Runtime {
         let runtime = self.clone();
         let response = payload.clone();
         cx.spawn(async move |cx| {
+            let response = if let Some(path) = response["workspacePath"].as_str() {
+                if runtime.current_path(cx) != path {
+                    return;
+                }
+                let path = response["workspacePath"].clone();
+                let host = runtime.host.clone();
+                let Ok(snapshot) = cx
+                    .background_spawn(
+                        async move { host.invoke("readWorkspaceSnapshot", vec![path]) },
+                    )
+                    .await
+                else {
+                    return;
+                };
+                snapshot
+            } else {
+                response
+            };
             let Ok(accepted) = parse_response(cx, response).await else {
                 return;
             };
@@ -384,6 +402,40 @@ impl Runtime {
                     .is_some_and(|revision| revision >= revisions.workspace(path))
             {
                 revisions.remember_workspace(path, &accepted.response);
+                cx.update(|cx| {
+                    runtime.output.update(cx, |output, cx| {
+                        let missing = |field: &str, collection: &str| {
+                            output.live[field].as_str().is_some_and(|id| {
+                                !accepted.snapshot.raw[collection]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|entry| {
+                                        entry["id"] == id
+                                            && (collection != "videoInputs"
+                                                || entry["cameraSource"].is_object()
+                                                || entry["ndiSource"].is_object())
+                                    })
+                            })
+                        };
+                        let video = missing("liveVideoInputId", "videoInputs");
+                        let look = missing("activeAudienceLookId", "audienceLooks");
+                        if video || look {
+                            output.edit_live(|live| {
+                                if video {
+                                    live["liveVideoInputId"] = Value::Null;
+                                }
+                                if look {
+                                    live["activeAudienceLookId"] = Value::Null;
+                                }
+                            });
+                            if look {
+                                output.audience_look = None;
+                            }
+                            cx.notify();
+                        }
+                    });
+                });
                 runtime.apply_canonical(cx, accepted.snapshot);
                 if let Some(deleted) = accepted.response["deletedPlaylistIds"].as_array() {
                     cx.update(|cx| {

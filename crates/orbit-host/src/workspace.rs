@@ -3901,6 +3901,7 @@ fn validate_presentation_item_mutation_keys(
         "setPresentationSetting" => &["type", "field", "value"][..],
         "setSlideShortcut" => &["type", "slideId", "shortcut", "replaceSlideId"][..],
         "setSlideName" => &["type", "slideId", "name"][..],
+        "setSlideNotes" => &["type", "slideId", "notes"][..],
         "setTimeline" => &["type", "timeline"][..],
         "setOperatorNotes" => &["type", "operatorNotes"][..],
         "setDestination" => &["type", "destination"][..],
@@ -4265,19 +4266,27 @@ fn mutate_presentation_item(
             set_presentation_item_slides(&mut next_item, next_slides)?;
             normalize_presentation_item_groups(&mut next_item);
         }
-        "setSlideName" => {
-            let name =
-                required_mutation_string(operation, "name", "Slide name is required.")?.trim();
-            if name.is_empty() {
-                return Err("Slide name is required.".into());
-            }
+        "setSlideName" | "setSlideNotes" => {
+            let (field, value) = if operation_type == "setSlideName" {
+                let name =
+                    required_mutation_string(operation, "name", "Slide name is required.")?.trim();
+                if name.is_empty() {
+                    return Err("Slide name is required.".into());
+                }
+                ("name", name)
+            } else {
+                (
+                    "notes",
+                    mutation_string(operation, "notes", "Slide notes must be a string.")?,
+                )
+            };
             let slide_id = required_mutation_string(operation, "slideId", "Slide id is required.")?;
             let mut slides = presentation_item_slides(&next_item)?;
             let slide = slides
                 .iter_mut()
                 .find(|slide| slide["id"] == slide_id)
                 .ok_or("The authoring slide was removed.")?;
-            slide["name"] = json!(name);
+            slide[field] = json!(value);
             set_presentation_item_slides(&mut next_item, slides)?;
         }
         "setSlideEnabled" | "setSlidesEnabled" => {

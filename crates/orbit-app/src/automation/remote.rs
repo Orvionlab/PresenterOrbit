@@ -10,7 +10,13 @@ fn report(runtime: &Runtime, request: &Value, result: Result<(), String>, cx: &m
         }
         return;
     }
-    let mut answer = json!({"requestId":request["requestId"],"workspacePath":request["workspacePath"],"status":if result.is_ok(){if request["completion"]==true{"completed"}else{"dispatched"}}else{"error"}});
+    let status = match (&result, request["command"].as_str()) {
+        (Err(_), _) => "error",
+        (Ok(()), Some("audienceLook")) => "applied",
+        (Ok(()), _) if request["completion"] == true => "completed",
+        (Ok(()), _) => "dispatched",
+    };
+    let mut answer = json!({"requestId":request["requestId"],"workspacePath":request["workspacePath"],"status":status});
     if let Err(error) = result {
         answer["error"] = json!(error);
     }
@@ -29,6 +35,18 @@ pub fn action(workspace: &Value, request: &Value) -> Result<Value, String> {
     let command = request["command"]
         .as_str()
         .ok_or("Unsupported remote command.")?;
+    if request["action"] == "clear" {
+        let layer = match command {
+            "message" => Some("messages"),
+            "videoInput" => Some("video-input"),
+            _ => None,
+        };
+        if let Some(layer) = layer {
+            return Ok(
+                json!({"id":uuid::Uuid::new_v4().to_string(),"type":"clear","targetLayer":layer}),
+            );
+        }
+    }
     let id = request["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -40,12 +58,25 @@ pub fn action(workspace: &Value, request: &Value) -> Result<Value, String> {
         "stageLayout" => ("stage", "stageLayouts"),
         "clearGroup" => ("clear-group", "clearGroups"),
         "audienceLook" => ("audience-look", "audienceLooks"),
+        "audioInput" => ("audio-input", "audioInputs"),
+        "videoInput" => ("video-input", "videoInputs"),
         _ => return Err("Unsupported remote command.".into()),
     };
     if !entries(&workspace[field]).iter().any(|v| v["id"] == id) {
         return Err("Target is unavailable in the active workspace.".into());
     }
     let mut action = json!({"id":uuid::Uuid::new_v4().to_string(),"type":kind,"targetId":id});
+    if command == "audioInput" {
+        let details = ["behaviorMode", "levelDb"]
+            .into_iter()
+            .filter_map(|key| {
+                request
+                    .get(key)
+                    .map(|value| (key.to_string(), value.clone()))
+            })
+            .collect::<serde_json::Map<_, _>>();
+        action["details"] = Value::Object(details);
+    }
     if command == "stageLayout" {
         let screen = request["screenId"]
             .as_str()
@@ -60,15 +91,11 @@ pub fn action(workspace: &Value, request: &Value) -> Result<Value, String> {
         if !matches!(operation, "show" | "clear") {
             return Err("Show or clear is required.".into());
         }
-        if command == "message" && operation == "clear" {
-            action = json!({"id":action["id"],"type":"clear","targetLayer":"messages"});
+        action["value"] = json!(operation);
+        if command == "prop" {
+            action["details"] = request["values"].clone();
         } else {
-            action["value"] = json!(operation);
-            if command == "prop" {
-                action["details"] = request["values"].clone();
-            } else {
-                action["details"] = json!({"tokenValues":request["tokenValues"]});
-            }
+            action["details"] = json!({"tokenValues":request["tokenValues"]});
         }
     }
     Ok(action)
@@ -123,6 +150,19 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
     }
     if command == "macro" {
         macro_run(runtime, request, cx);
+        return;
+    }
+    if command == "audienceLook" {
+        let look = entries(&runtime.content.read(cx).workspace["audienceLooks"])
+            .into_iter()
+            .find(|look| look["id"] == request["id"]);
+        let result = look
+            .ok_or_else(|| "Audience Look is unavailable in the active workspace.".to_string())
+            .and_then(|look| {
+                let configs = crate::output::looks::screen_configs(runtime, cx)?;
+                crate::output::looks::activate(runtime, &configs, &look, cx)
+            });
+        report(runtime, request, result, cx);
         return;
     }
     if matches!(command, "timerDefinition" | "messageDefinition") {

@@ -98,13 +98,13 @@ fn mcp_reads_the_open_workspace_over_the_remote_api(cx: &mut TestAppContext) {
     let responses = &responses[2..];
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 10);
     for tool in tools {
         assert_eq!(
             tool["annotations"]["readOnlyHint"],
             !matches!(
                 tool["name"].as_str().unwrap(),
-                "create_presentation" | "create_playlist" | "delete_playlist"
+                "create_presentation" | "create_playlist" | "delete_playlist" | "orbit_execute"
             )
         );
     }
@@ -384,6 +384,10 @@ fn mcp_reads_the_open_workspace_over_the_remote_api(cx: &mut TestAppContext) {
     assert_eq!(app.snapshot()["playlist"], workspace["playlist"]);
     assert_eq!(delete_playlist(&saved["id"])["isError"], true);
 
+    indexed_workspace(&mut app, &call, cx);
+    indexed_outputs(&mut app, &call, cx);
+    indexed_show(&mut app, &call, cx);
+
     let runtime = app.runtime(cx);
     app.wait(cx, |_, cx| {
         cx.update(|cx| {
@@ -420,6 +424,535 @@ fn mcp_reads_the_open_workspace_over_the_remote_api(cx: &mut TestAppContext) {
     assert!(codex.contains("Read-Host -MaskInput"));
     assert!(codex.contains(&format!("--env 'PRESENTER_ORBIT_MCP_PORT={port}'")));
     assert!(codex.ends_with("' --mcp"));
+}
+
+fn indexed_workspace(
+    app: &mut Scenario,
+    call: &impl Fn(&str, Value) -> Value,
+    cx: &mut TestAppContext,
+) {
+    let content = |result: Value| -> Value {
+        assert_ne!(result["isError"], true, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let index = content(call("orbit_index", json!({"action":"theme.layout.save"})));
+    assert_eq!(index["tool"], "orbit_execute");
+    assert_eq!(
+        index["inputSchema"]["properties"]["layout"]["type"],
+        "object"
+    );
+    let read = |action, parameters| {
+        content(call(
+            "orbit_read",
+            json!({"action":action,"parameters":parameters}),
+        ))
+    };
+    let themes = read("theme.list", json!({"limit":1}));
+    assert_eq!(themes["items"].as_array().unwrap().len(), 1);
+    assert!(themes["items"][0].get("slides").is_none());
+    let exec = |action, mut parameters: Value| {
+        parameters["workspaceId"] = themes["workspaceId"].clone();
+        call(
+            "orbit_execute",
+            json!({"action":action,"parameters":parameters}),
+        )
+    };
+    let layout = json!({"id":"main","name":"Main","width":1280,"height":720,"layers":[]});
+    let create_theme =
+        json!({"revision":themes["revision"],"patch":{"title":"MCP theme","slides":[layout]}});
+    assert_eq!(exec("theme.save", create_theme.clone())["isError"], true);
+    assert_eq!(exec("message.clear", json!({}))["isError"], true);
+
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    let mut remote = settings["remoteSettings"].clone();
+    remote["mcpEditContent"] = json!(true);
+    remote["mcpControlLive"] = json!(true);
+    app.host
+        .invoke(
+            "saveSettings",
+            vec![
+                json!({"remoteSettings":remote}),
+                settings["settingsRevision"].clone(),
+            ],
+        )
+        .unwrap();
+
+    let theme = content(exec("theme.save", create_theme.clone()));
+    assert_eq!(exec("theme.save", create_theme)["isError"], true);
+    let changed = content(exec(
+        "theme.layout.save",
+        json!({
+            "revision":theme["revision"], "id":theme["id"], "layoutId":"main",
+            "layout":{"name":"Updated","width":1920,"height":1080,"layers":[]}
+        }),
+    ));
+    assert_eq!(
+        read("theme.layout", json!({"id":theme["id"],"layoutId":"main"}))["item"]["width"],
+        1920
+    );
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["themes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value["id"] == theme["id"] && value["slides"][0]["name"] == "Updated")
+        })
+    });
+
+    let prop = content(exec(
+        "prop.edit",
+        json!({
+            "revision":changed["revision"],"mutation":{"type":"create","baseTitle":"MCP prop"}
+        }),
+    ));
+    let message = content(exec(
+        "message.save",
+        json!({
+            "revision":prop["revision"],"patch":{"title":"MCP message","text":"Welcome","themeId":theme["id"],"themeSlideId":"main"}
+        }),
+    ));
+    let macro_patch = json!({"title":"MCP macro","actions":[{
+        "id":"show-prop","type":"prop","targetId":prop["createdPropId"],"value":"show"
+    }]});
+    let saved_macro = content(exec(
+        "macro.save",
+        json!({"revision":message["revision"],"patch":macro_patch}),
+    ));
+    let macro_item = read("macro.get", json!({"id":saved_macro["id"]}));
+    assert_eq!(
+        macro_item["item"]["actions"][0]["targetId"],
+        prop["createdPropId"]
+    );
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["macros"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value["id"] == saved_macro["id"])
+        })
+    });
+    assert_eq!(exec("macro.run", json!({"id":"missing"}))["isError"], true);
+    let running = content(exec("macro.run", json!({"id":saved_macro["id"]})));
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":running["requestId"]}))["status"] == "completed"
+    });
+    let queued = content(exec("message.show", json!({"id":message["id"]})));
+    assert_eq!(queued["status"], "queued");
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":queued["requestId"]}))["status"] == "dispatched"
+    });
+    let clear = content(exec("message.clear", json!({})));
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":clear["requestId"]}))["status"] == "dispatched"
+    });
+
+    let audio = content(exec(
+        "media_library.edit",
+        json!({
+            "revision":saved_macro["revision"],"mutation":{"type":"create","baseTitle":"MCP audio","libraryType":"playlist","mediaType":"audio"}
+        }),
+    ));
+    assert_eq!(
+        read(
+            "media_library.get",
+            json!({"id":audio["selectedMediaLibraryId"]})
+        )["item"]["mediaType"],
+        "audio"
+    );
+    assert_eq!(
+        exec(
+            "media.import",
+            json!({
+                "revision":audio["revision"],"libraryId":audio["selectedMediaLibraryId"],"path":"relative.wav"
+            })
+        )["isError"],
+        true
+    );
+    let files = super::support::Folder::new();
+    let local_audio = files.0.join("MCP track.wav");
+    super::audio_fixture(&local_audio, 330.);
+    let imported = content(exec(
+        "media.import",
+        json!({
+            "revision":audio["revision"],"libraryId":audio["selectedMediaLibraryId"],"path":local_audio
+        }),
+    ));
+    let track = read("media.get", json!({"id":imported["id"]}));
+    assert_eq!(track["item"]["title"], "MCP track");
+    assert_eq!(track["item"]["type"], "audio");
+    let removed = content(exec(
+        "media.delete",
+        json!({
+            "revision":imported["revision"],"id":imported["id"]
+        }),
+    ));
+    let deleted = content(exec(
+        "macro.delete",
+        json!({"revision":removed["revision"],"id":saved_macro["id"]}),
+    ));
+    let deleted = content(exec(
+        "message.delete",
+        json!({"revision":deleted["revision"],"id":message["id"]}),
+    ));
+    let deleted = content(exec(
+        "prop.edit",
+        json!({"revision":deleted["revision"],"mutation":{"type":"delete","propId":prop["createdPropId"]}}),
+    ));
+    content(exec(
+        "theme.delete",
+        json!({"revision":deleted["revision"],"id":theme["id"]}),
+    ));
+    assert_eq!(read("theme.list", json!({"query":"MCP theme"}))["total"], 0);
+}
+
+fn indexed_outputs(
+    app: &mut Scenario,
+    call: &impl Fn(&str, Value) -> Value,
+    cx: &mut TestAppContext,
+) {
+    let content = |result: Value| -> Value {
+        assert_ne!(result["isError"], true, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let read = |action, parameters| {
+        content(call(
+            "orbit_read",
+            json!({"action":action,"parameters":parameters}),
+        ))
+    };
+    let screens = read("screen.list", json!({}));
+    let screen = screens["screens"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, value)| value["type"] == "audience")
+        .unwrap()
+        .0;
+    let exec = |action, mut parameters: Value| {
+        parameters["workspaceId"] = screens["workspaceId"].clone();
+        call(
+            "orbit_execute",
+            json!({"action":action,"parameters":parameters}),
+        )
+    };
+    let output_audio = read("audio_output.get", json!({}));
+    let mut gain = json!({"settingsRevision":output_audio["settingsRevision"],"section":"inspector","patch":{"level":-12}});
+    assert_eq!(exec("audio_output.save", gain.clone())["isError"], true);
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    let mut remote = settings["remoteSettings"].clone();
+    remote["mcpConfigureOutputs"] = json!(true);
+    app.host
+        .invoke(
+            "saveSettings",
+            vec![
+                json!({"remoteSettings":remote}),
+                settings["settingsRevision"].clone(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(exec("audio_output.save", gain.clone())["isError"], true);
+    let output_audio = read("audio_output.get", json!({}));
+    gain["settingsRevision"] = output_audio["settingsRevision"].clone();
+    assert_eq!(
+        content(exec("audio_output.save", gain))["audioSettings"]["inspector"]["level"].as_f64(),
+        Some(-12.0)
+    );
+
+    let screens_now = read("screen.list", json!({}));
+    let result = content(exec(
+        "screen.edit",
+        json!({
+            "revision":screens_now["revision"],"settingsRevision":screens_now["settingsRevision"],
+            "mutation":{"type":"setLookLayer","screenId":screen,"layerId":"props","enabled":false}
+        }),
+    ));
+    assert_eq!(result["screenConfig"][screen]["lookLayers"]["props"], false);
+    let screens_now = read("screen.list", json!({}));
+    let look = content(exec(
+        "look.save",
+        json!({
+            "revision":screens_now["revision"],"patch":{"title":"MCP look","transitionSeconds":0.0,"screenLooks":[{"screenId":screen,"lookLayers":{"props":true,"videoInput":false}}]}
+        }),
+    ));
+    let video = content(exec(
+        "video_input.save",
+        json!({
+            "revision":look["revision"],"patch":{"title":"Test camera","scale":"fit"}
+        }),
+    ));
+    assert_eq!(
+        exec("video_input.show", json!({"id":video["id"]}))["isError"],
+        true
+    );
+    let video = content(exec(
+        "video_input.save",
+        json!({
+            "revision":video["revision"],"id":video["id"],
+            "patch":{"cameraSource":{"deviceName":"Unopened test camera","width":640,"height":480,"fps":30}}
+        }),
+    ));
+    let audio = content(exec(
+        "audio_input.save",
+        json!({
+            "revision":video["revision"],"patch":{"title":"Test audio","behaviorMode":"off",
+            "capture":{"deviceName":"Unopened test device","channels":[1,1],"levelDb":0,"delayMs":0,"latencyMs":50},
+            "linkedVideoInputIds":[video["id"]]}
+        }),
+    ));
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["audioInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["id"] == audio["id"])
+                && runtime.content.read(cx).workspace["audienceLooks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["id"] == look["id"])
+        })
+    });
+    let live_look = content(exec("look.activate", json!({"id":look["id"]})));
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":live_look["requestId"]}))["status"] == "applied"
+    });
+    app.wait(cx, |_, _| {
+        read("screen.list", json!({}))["screens"][screen]["lookLayers"]["props"] == true
+    });
+    let live_video = content(exec("video_input.show", json!({"id":video["id"]})));
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":live_video["requestId"]}))["status"] == "dispatched"
+    });
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["liveVideoInputId"] == video["id"])
+    });
+    let cleared = content(exec("video_input.clear", json!({})));
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":cleared["requestId"]}))["status"] == "dispatched"
+    });
+    assert_eq!(
+        exec("audio_input.control", json!({"id":audio["id"],"levelDb":8}))["isError"],
+        true
+    );
+    let live_audio = content(exec(
+        "audio_input.control",
+        json!({"id":audio["id"],"levelDb":-15}),
+    ));
+    app.wait(cx, |_, _| {
+        read("live.result", json!({"requestId":live_audio["requestId"]}))["status"] == "dispatched"
+    });
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime
+                .output
+                .read(cx)
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot["audioInputs"].as_array().is_some_and(|inputs| {
+                        inputs.iter().any(|input| {
+                            input["id"] == audio["id"]
+                                && input["capture"]["levelDb"].as_f64() == Some(-15.0)
+                        })
+                    })
+                })
+        })
+    });
+    assert_eq!(
+        read("audio_input.get", json!({"id":audio["id"]}))["item"]["capture"]["levelDb"],
+        0
+    );
+    let current = read("video_input.get", json!({"id":video["id"]}));
+    content(exec(
+        "video_input.delete",
+        json!({"id":video["id"],"revision":current["revision"]}),
+    ));
+    assert_eq!(
+        read("audio_input.get", json!({"id":audio["id"]}))["item"]["linkedVideoInputIds"],
+        json!([])
+    );
+}
+
+fn indexed_show(app: &mut Scenario, call: &impl Fn(&str, Value) -> Value, cx: &mut TestAppContext) {
+    let content = |result: Value| -> Value {
+        assert_ne!(result["isError"], true, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let read = |action, parameters| {
+        content(call(
+            "orbit_read",
+            json!({"action":action,"parameters":parameters}),
+        ))
+    };
+    let catalog = read("playlist.list", json!({"query":"Sunday"}));
+    let playlist_id = &catalog["items"][0]["id"];
+    let exec = |action, mut parameters: Value| {
+        parameters["workspaceId"] = catalog["workspaceId"].clone();
+        call(
+            "orbit_execute",
+            json!({"action":action,"parameters":parameters}),
+        )
+    };
+    let playlist = read("playlist.get", json!({"id":playlist_id}));
+    let entry = &playlist["item"]["items"][0];
+    let item_id = &entry["itemId"];
+    let cues = read(
+        "playlist.cues",
+        json!({"playlistId":playlist_id,"playlistEntryId":entry["id"],"limit":1}),
+    );
+    assert_eq!(cues["total"], 2);
+    assert_eq!(cues["nextOffset"], 1);
+    let first = &cues["items"][0];
+    let edit = content(exec(
+        "presentation.edit",
+        json!({
+            "revision":cues["revision"],"id":item_id,"operation":{"type":"setSlideNotes","slideId":first["id"],"notes":"Keep the first cue up."}
+        }),
+    ));
+    let added = content(exec(
+        "playlist.edit",
+        json!({
+            "revision":edit["revision"],"mutation":{"type":"createEntry","playlistId":playlist_id,"entryType":"placeholder","title":"MCP linked cue"}
+        }),
+    ));
+    let placeholder = &added["createdEntryIds"][0];
+    assert_eq!(
+        exec(
+            "playlist.edit",
+            json!({
+                "revision":added["revision"],"mutation":{"type":"setPlaceholderLink","playlistId":playlist_id,"entryId":placeholder,"linkedItemId":"missing"}
+            })
+        )["isError"],
+        true
+    );
+    let linked = content(exec(
+        "playlist.edit",
+        json!({
+            "revision":added["revision"],"mutation":{"type":"setPlaceholderLink","playlistId":playlist_id,"entryId":placeholder,"linkedItemId":item_id}
+        }),
+    ));
+    let cues = read(
+        "playlist.cues",
+        json!({"playlistId":playlist_id,"playlistEntryId":placeholder}),
+    );
+    assert_eq!(cues["items"][0]["notes"], "Keep the first cue up.");
+    let mut take = cues["target"].clone();
+    take["slideId"] = cues["items"][0]["id"].clone();
+    if let Some(instance) = cues["items"][0]["cueInstanceId"].as_str() {
+        take["cueInstanceId"] = json!(instance);
+    }
+    assert_eq!(content(exec("cue.take", take))["status"], "applied");
+    assert_eq!(content(exec("cue.next", json!({})))["status"], "applied");
+
+    content(exec(
+        "stage_message.control",
+        json!({"mode":"edit","text":"Two minutes"}),
+    ));
+    content(exec("stage_message.control", json!({"mode":"show"})));
+    let status = read("stage_message.status", json!({}));
+    assert_eq!(
+        status["message"],
+        json!({"text":"Two minutes","state":"visible"})
+    );
+    content(exec("stage_message.control", json!({"mode":"clear"})));
+    let timer = content(exec(
+        "timer.edit",
+        json!({
+            "revision":linked["revision"],"mutation":{"type":"create","baseName":"MCP countdown","patch":{"durationSeconds":45}}
+        }),
+    ));
+    let timer_id = timer["createdTimerId"].as_str().unwrap();
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime
+                .output
+                .read(cx)
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot["countdownTimers"]
+                        .as_array()
+                        .is_some_and(|timers| timers.iter().any(|entry| entry["id"] == timer_id))
+                })
+        })
+    });
+    assert_eq!(
+        content(exec("timer.control", json!({"id":timer_id,"mode":"start"})))["status"],
+        "applied"
+    );
+    assert!(read("timer.status", json!({}))["serverTimeMs"].is_i64());
+    content(exec(
+        "timer.control",
+        json!({"id":timer_id,"mode":"increment","seconds":-5}),
+    ));
+    content(exec("timer.control", json!({"id":timer_id,"mode":"stop"})));
+
+    let libraries = content(call("list_libraries", json!({})));
+    let library = libraries["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|library| {
+            library["presentations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == *item_id)
+        })
+        .unwrap();
+    let timeline = content(exec(
+        "presentation.edit",
+        json!({
+            "revision":timer["revision"],"id":item_id,"operation":{"type":"setTimeline","timeline":{
+                "durationSeconds":30,"loop":false,"cues":[{"id":"second","timeSeconds":5,"cueId":cues["items"][1]["id"]}]
+            }}
+        }),
+    ));
+    let expected = read("timeline.status", json!({}));
+    let seek = json!({"mode":"seek","seconds":6,"presentationId":item_id,"libraryId":library["id"],"expected":expected["expected"]});
+    let position = content(exec("timeline.control", seek.clone()));
+    assert_eq!(
+        position["patch"]["timelineTransport"]["positionSeconds"].as_f64(),
+        Some(6.0)
+    );
+    assert_eq!(position["patch"]["liveSlideId"], cues["items"][1]["id"]);
+    assert_eq!(exec("timeline.control", seek)["isError"], true);
+
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    app.host.invoke("saveTickers", vec![settings["presenterOrbitWorkspacePath"].clone(), json!([{
+        "id":"mcp-ticker","title":"MCP ticker","text":"Welcome","speed":20,"direction":"left","repeat":true
+    }]), timeline["revision"].clone()]).unwrap();
+    let ticker = content(exec(
+        "ticker.control",
+        json!({"mode":"play","id":"mcp-ticker"}),
+    ));
+    let ticker_state = read("ticker.status", json!({}));
+    assert_eq!(
+        ticker["ticker"]["generation"],
+        ticker_state["ticker"]["generation"]
+    );
+    content(exec(
+        "ticker.control",
+        json!({"mode":"seek","seconds":4,"generation":ticker_state["ticker"]["generation"]}),
+    ));
+    content(exec(
+        "ticker.control",
+        json!({"mode":"clear","generation":ticker_state["ticker"]["generation"]}),
+    ));
+    assert_eq!(
+        read("recording.status", json!({}))["captureStatus"]["active"],
+        false
+    );
+    assert_eq!(
+        exec("recording.start", json!({"id":"missing-preset"}))["isError"],
+        true
+    );
 }
 
 fn modern_metadata() -> Value {

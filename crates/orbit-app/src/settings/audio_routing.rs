@@ -195,6 +195,7 @@ pub fn retain_overrides(
 /// The runtime overrides and the last revision of an `audio-inputs-changed` event that was taken, per workspace.
 #[derive(Default)]
 pub struct AudioInputState {
+    pub workspace: String,
     pub overrides: HashMap<String, Value>,
     seen: HashMap<String, i64>,
 }
@@ -215,6 +216,10 @@ pub fn accept_change(runtime: &Runtime, event: &Value, cx: &mut gpui::App) -> Re
     let state = cx.default_global::<AudioInputState>();
     if current_path != path || revision < state.seen.get(path).copied().unwrap_or(-1) {
         return Ok(());
+    }
+    if state.workspace != path {
+        state.workspace = path.to_owned();
+        state.overrides.clear();
     }
     state.seen.insert(path.to_string(), revision);
     let Some(inputs) = event["inputs"].as_array() else {

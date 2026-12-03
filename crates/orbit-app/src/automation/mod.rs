@@ -375,8 +375,17 @@ fn run_actions(
                         report["externalError"].as_str(),
                         cx,
                     );
-                    for entry in report["audioInputs"].as_array().into_iter().flatten() {
-                        apply_audio_override(entry, cx);
+                    if let Some(inputs) = report["audioInputs"]
+                        .as_array()
+                        .filter(|inputs| !inputs.is_empty())
+                    {
+                        for entry in inputs {
+                            apply_audio_override(&path, entry, cx);
+                        }
+                        runtime.output.update(cx, |output, cx| {
+                            output.invalidate_scene();
+                            cx.notify();
+                        });
                     }
                     if let Some(message) =
                         report["failures"].as_array().and_then(|list| list.first())
@@ -396,11 +405,15 @@ fn run_actions(
     .detach();
 }
 
-fn apply_audio_override(entry: &Value, cx: &mut App) {
+fn apply_audio_override(path: &str, entry: &Value, cx: &mut App) {
     let Some(id) = entry["id"].as_str() else {
         return;
     };
     let state = cx.default_global::<crate::settings::audio_routing::AudioInputState>();
+    if state.workspace != path {
+        state.workspace = path.to_owned();
+        state.overrides.clear();
+    }
     let current = state
         .overrides
         .entry(id.to_string())

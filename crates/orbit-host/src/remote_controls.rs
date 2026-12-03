@@ -210,6 +210,9 @@ pub(crate) fn validate_target(workspace: &Value, payload: &Value) -> Result<(), 
         Some("macro") => "macros",
         Some("message") if payload["action"] == "clear" => return Ok(()),
         Some("message") => "messages",
+        Some("videoInput") if payload["action"] == "clear" => return Ok(()),
+        Some("videoInput") => "videoInputs",
+        Some("audioInput") => "audioInputs",
         Some("stageLayout") => "stageLayouts",
         Some("clearGroup") => "clearGroups",
         _ => return Err("Unsupported workspace remote command.".into()),
@@ -231,6 +234,13 @@ pub(crate) fn validate_target(workspace: &Value, payload: &Value) -> Result<(), 
     if field == "macros" && !macro_has_enabled_actions(entry) {
         return Err("Macro has no enabled actions.".into());
     }
+    if (field == "audioInputs" && !entry["capture"].is_object())
+        || (field == "videoInputs"
+            && !entry["cameraSource"].is_object()
+            && !entry["ndiSource"].is_object())
+    {
+        return Err("The input has no configured source.".into());
+    }
     Ok(())
 }
 
@@ -250,7 +260,7 @@ pub(crate) fn execute(
     workspace_io.require_active(&path)?;
     let revision = workspace_io.revision(&path);
     let workspace = cached_workspace(&path, revision)?;
-    if matches!(
+    let workspace_bound = matches!(
         command,
         "cue"
             | "libraryCue"
@@ -259,8 +269,8 @@ pub(crate) fn execute(
             | "operatorPlaylistCue"
             | "stageMessage"
             | "media"
-    ) && payload["workspacePath"].as_str() != path.to_str()
-    {
+    ) || command == "timer" && payload.get("workspacePath").is_some();
+    if workspace_bound && payload["workspacePath"].as_str() != path.to_str() {
         return Ok(
             json!({"ok":false,"status":"invalid-target","changed":false,"error":"The remote command belongs to a different workspace."}),
         );

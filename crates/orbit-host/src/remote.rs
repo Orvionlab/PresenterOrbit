@@ -229,7 +229,10 @@ impl RemoteStatusHandle {
                 Some("audienceLook" | "stageLayout" | "timerDefinition" | "messageDefinition")
             ))
             || (status == "dispatched"
-                && !matches!(command, Some("macro" | "message" | "prop" | "clearGroup")))
+                && !matches!(
+                    command,
+                    Some("macro" | "message" | "prop" | "clearGroup" | "audioInput" | "videoInput")
+                ))
             || (status == "completed" && command != Some("macro"))
         {
             return Err("Remote result does not match the command execution contract.".into());
@@ -858,6 +861,9 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
         "mcpReadCatalog",
         "mcpCreatePresentations",
         "mcpManagePlaylists",
+        "mcpEditContent",
+        "mcpControlLive",
+        "mcpConfigureOutputs",
     ] {
         if object.get(field).is_some_and(|value| !value.is_boolean()) {
             return Err(format!("{field} must be a boolean."));
@@ -896,6 +902,9 @@ pub fn normalize_settings_value(value: &Value) -> Value {
         "mcpReadCatalog": settings.mcp.read_catalog,
         "mcpCreatePresentations": settings.mcp.create_presentations,
         "mcpManagePlaylists": settings.mcp.manage_playlists,
+        "mcpEditContent": settings.mcp.edit_content,
+        "mcpControlLive": settings.mcp.control_live,
+        "mcpConfigureOutputs": settings.mcp.configure_outputs,
         "networkName": settings.pro7.network_name,
         "proPresenterEnabled": settings.pro7.remote_enabled,
         "stageEnabled": settings.pro7.stage_enabled,
@@ -1230,7 +1239,7 @@ fn handle_connection(
     if method == "POST" && path == "/api/v1/command" {
         match serde_json::from_str(&body) {
             Ok(payload) => {
-                let (outcome, result) = execute_command(app, shared, payload);
+                let (outcome, result) = execute_command(app, shared, payload, false);
                 write_json_response(&mut stream, outcome.http_status(), &result);
             }
             Err(_) => write_json_response(
@@ -1268,15 +1277,22 @@ fn execute_command(
     app: &Host,
     shared: &Mutex<SharedState>,
     mut payload: Value,
+    local_mcp: bool,
 ) -> (CommandOutcome, Value) {
     use CommandOutcome::*;
-    if let Err(error) = validate_command(&payload) {
+    if let Err(error) = validate_command(&payload, local_mcp) {
         return (Invalid, json!({ "ok": false, "error": error }));
     }
     let command = payload["command"].as_str().expect("validated command");
     if matches!(
         command,
-        "audienceLook" | "macro" | "message" | "stageLayout" | "clearGroup"
+        "audienceLook"
+            | "macro"
+            | "message"
+            | "stageLayout"
+            | "clearGroup"
+            | "audioInput"
+            | "videoInput"
     ) || crate::remote_definitions::is_definition_command(command)
     {
         let state = app.state::<crate::AppState>();
@@ -1345,11 +1361,18 @@ fn authorized(authorization: &str, expected: &str) -> bool {
     authorization == expected
 }
 
-fn validate_command(payload: &Value) -> Result<(), &'static str> {
+fn validate_command(payload: &Value, local_mcp: bool) -> Result<(), &'static str> {
     let command = payload
         .get("command")
         .and_then(Value::as_str)
         .ok_or("A command is required.")?;
+    if !local_mcp
+        && (matches!(command, "audioInput" | "videoInput")
+            || (command == "media" && payload["action"] == "stop")
+            || (command == "timelineTransport" && payload["action"] == "seek"))
+    {
+        return Err("Unsupported remote command.");
+    }
     if !uses_native_command_path(command)
         && !matches!(
             command,
@@ -1360,6 +1383,8 @@ fn validate_command(payload: &Value) -> Result<(), &'static str> {
                 | "message"
                 | "stageLayout"
                 | "clearGroup"
+                | "audioInput"
+                | "videoInput"
                 | "timerDefinition"
                 | "messageDefinition"
         )
@@ -1453,8 +1478,8 @@ fn validate_command(payload: &Value) -> Result<(), &'static str> {
         match payload["action"].as_str() {
             Some("trigger") => {}
             Some(
-                "play" | "pause" | "restart" | "inPoint" | "outPoint" | "previous" | "next"
-                | "seek",
+                "play" | "pause" | "stop" | "restart" | "inPoint" | "outPoint" | "previous"
+                | "next" | "seek",
             ) if payload["selectionId"]
                 .as_f64()
                 .is_some_and(|id| id.is_finite() && id >= 0.0) => {}
@@ -1522,6 +1547,42 @@ fn validate_command(payload: &Value) -> Result<(), &'static str> {
                 .is_some_and(|value| !value.trim().is_empty())
             {
                 return Err("A target id and workspacePath are required.");
+            }
+        }
+    }
+    if matches!(command, "videoInput" | "audioInput") {
+        let has_id = payload["id"]
+            .as_str()
+            .is_some_and(|id| !id.trim().is_empty());
+        if !payload["workspacePath"]
+            .as_str()
+            .is_some_and(|path| !path.trim().is_empty())
+        {
+            return Err("An active workspace is required.");
+        }
+        if command == "videoInput" {
+            match payload["action"].as_str() {
+                Some("show") if has_id => {}
+                Some("clear") if payload.get("id").is_none() => {}
+                _ => return Err("Video input requires show with an input ID, or clear."),
+            }
+        } else {
+            let mode = payload.get("behaviorMode");
+            let gain = payload.get("levelDb");
+            if !has_id
+                || (mode.is_none() && gain.is_none())
+                || mode.is_some_and(|mode| {
+                    !matches!(mode.as_str(), Some("off" | "on" | "auto-on" | "auto-off"))
+                })
+                || gain.is_some_and(|gain| {
+                    !gain
+                        .as_f64()
+                        .is_some_and(|gain| (-60.0..=6.0).contains(&gain))
+                })
+            {
+                return Err(
+                    "Audio input requires an ID and a valid mode or gain from -60 to 6 dB.",
+                );
             }
         }
     }

@@ -637,9 +637,21 @@
   "@settings.remote.mcp.readStatus": {
     "description": "Allow MCP clients to read the live presentation and output state."
   },
-  "settings.remote.mcp.readCatalog": "Read libraries, playlists, and themes",
+  "settings.remote.mcp.readCatalog": "Read workspace catalog",
   "@settings.remote.mcp.readCatalog": {
-    "description": "Allow MCP clients to list libraries, playlist entries, and available theme layouts."
+    "description": "Allow MCP clients to read workspace libraries, playlists, themes, macros, props, messages, timers, and media."
+  },
+  "settings.remote.mcp.editContent": "Edit workspace content",
+  "@settings.remote.mcp.editContent": {
+    "description": "Allow MCP clients to edit workspace content including macros, props, messages, themes, media, Audience Looks, and input presets."
+  },
+  "settings.remote.mcp.controlLive": "Control live playback",
+  "@settings.remote.mcp.controlLive": {
+    "description": "Allow MCP clients to run macros, apply Audience Looks, and control live props, messages, media, and inputs."
+  },
+  "settings.remote.mcp.configureOutputs": "Configure audio and video outputs",
+  "@settings.remote.mcp.configureOutputs": {
+    "description": "Allow MCP clients to change audio output settings and configure audience and stage screens."
   },
   "settings.remote.mcp.managePlaylists": "Create and delete playlists",
   "@settings.remote.mcp.managePlaylists": {

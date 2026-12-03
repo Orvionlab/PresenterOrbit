@@ -181,6 +181,7 @@ struct SceneInput {
     focused_playlist: String,
     focused_index: Option<usize>,
     screen_config_draft: Map<String, Value>,
+    audio_input_overrides: std::collections::HashMap<String, Value>,
 }
 
 fn assignment(value: &mut Value, theme: &ThemeAssignment) {
@@ -229,6 +230,25 @@ impl SceneInput {
             if !scene.contains_key(key) {
                 if let Some(value) = self.workspace.get(key) {
                     scene.insert(key.into(), value.clone());
+                }
+            }
+        }
+        if let Some(inputs) = scene.get_mut("audioInputs").and_then(Value::as_array_mut) {
+            for input in inputs {
+                if let Some(overrides) = input["id"]
+                    .as_str()
+                    .and_then(|id| self.audio_input_overrides.get(id))
+                {
+                    if let Some(mode) = overrides.get("behaviorMode") {
+                        input["behaviorMode"] = mode.clone();
+                    }
+                    if let Some(level) = overrides.get("levelDb") {
+                        if let Some(capture) =
+                            input.get_mut("capture").and_then(Value::as_object_mut)
+                        {
+                            capture.insert("levelDb".into(), level.clone());
+                        }
+                    }
                 }
             }
         }
@@ -580,6 +600,11 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
         screen_config_draft: output
             .settings_drafts
             .section_patch(&content.workspace_path, "screenConfig"),
+        audio_input_overrides: cx
+            .try_global::<crate::settings::audio_routing::AudioInputState>()
+            .filter(|state| state.workspace == content.workspace_path)
+            .map(|state| state.overrides.clone())
+            .unwrap_or_default(),
     };
     let link = runtime
         .host

@@ -165,7 +165,7 @@ fn text_token_names(message: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-fn placeholders(text: &str) -> Vec<&str> {
+pub(crate) fn placeholders(text: &str) -> Vec<&str> {
     let mut names = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find('{') {
