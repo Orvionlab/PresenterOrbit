@@ -11015,6 +11015,10 @@ fn canonical_source(source: &Path) -> Result<PathBuf, String> {
     Ok(source)
 }
 
+pub(super) fn list_pro_presenter_workspaces(root: &Path) -> Result<Value, String> {
+    serde_json::to_value(propresenter22::workspaces(root)?).map_err(|error| error.to_string())
+}
+
 /// Read-only: what importing `source` would create, for the selection dialog. Presentations
 /// are counted as `.pro` files instead of decoded, which dominates the cost of a full read.
 pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {

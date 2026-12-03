@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, AnyElement, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::controls::{
     ActionButton, SegmentedControl, SegmentedOption, SelectOption, ToggleSwitch,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
+use super::pro_presenter_import::{choices_from_inventory, ProImport, WorkspaceEntry};
 use super::rows::{column, group, select_row};
 use super::ui::OutputField;
 use super::ui::{action_row, heading, muted, stack, title};
@@ -39,8 +40,7 @@ pub struct Services {
     #[cfg_attr(test, allow(dead_code))]
     polling: bool,
     pub import_status: Option<String>,
-    pub pro_import: Option<super::pro_presenter_import::ProImport>,
-    file_import: Option<Entity<crate::imports::Imports>>,
+    pub(super) pro_import: Option<ProImport>,
     pub review: Option<Value>,
     pub cleanup_busy: bool,
     pub cleanup_error: Option<String>,
@@ -90,29 +90,6 @@ impl SettingsView {
             .child(group([toggle], cx))
             .child(muted(orbit_host::motion_designer::CREDIT, cx))
             .into_any_element()
-    }
-
-    fn import_pro_presenter_file(&mut self, cx: &mut Context<Self>) {
-        if self.services.file_import.is_some() {
-            return;
-        }
-        let runtime = self.runtime.clone();
-        let owner = cx.weak_entity();
-        self.services.file_import = Some(cx.new(|cx| {
-            let mut import = crate::imports::Imports::new(
-                runtime,
-                move |cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        view.services.file_import = None;
-                        cx.notify();
-                    });
-                },
-                cx,
-            );
-            import.pick_file(true, cx);
-            import
-        }));
-        cx.notify();
     }
 
     /// Reads the update status once a second while the panel is shown, as the React hook does, and stops when it
@@ -296,45 +273,86 @@ impl SettingsView {
         panel.into_any_element()
     }
 
-    pub(super) fn import_pro_presenter(&mut self, cx: &mut Context<Self>) {
+    fn can_start_pro_import(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(
+            self.services.pro_import,
+            Some(ProImport::Scanning | ProImport::Importing)
+        ) {
+            return false;
+        }
         let t = *cx.global::<Translator>();
         if self.runtime.content.read(cx).workspace_path.is_empty() {
             self.services.import_status = Some(t.t("status.import.chooseWorkspace"));
             cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn import_pro_presenter(&mut self, cx: &mut Context<Self>) {
+        if !self.can_start_pro_import(cx) {
             return;
         }
-        self.services.import_status = Some(t.t("status.import.scanning"));
+        self.services.import_status = None;
+        self.services.pro_import = Some(ProImport::Scanning);
+        cx.notify();
+        self.host_call(
+            "listProPresenterWorkspaces",
+            Vec::new(),
+            cx,
+            |view, result, cx| {
+                match result.and_then(|value| {
+                    serde_json::from_value::<Vec<WorkspaceEntry>>(value)
+                        .map_err(|error| error.to_string())
+                }) {
+                    Ok(workspaces) => {
+                        view.services.pro_import = Some(ProImport::ChooseWorkspace(workspaces))
+                    }
+                    Err(error) => view.pro_import_failed(&error, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn pro_import_failed(&mut self, error: &str, cx: &Context<Self>) {
+        let t = *cx.global::<Translator>();
+        self.services.pro_import = None;
+        self.services.import_status = Some(t.format("status.import.failed", &[("error", error)]));
+    }
+
+    pub(super) fn scan_pro_import(&mut self, path: Option<&str>, cx: &mut Context<Self>) {
+        if !self.can_start_pro_import(cx) {
+            return;
+        }
+        self.services.import_status = None;
+        self.services.pro_import = Some(ProImport::Scanning);
         cx.notify();
         self.host_call(
             "scanProPresenterWorkspace",
-            Vec::new(),
+            path.into_iter().map(|path| json!(path)).collect(),
             cx,
             |view, result, cx| {
                 let t = *cx.global::<Translator>();
                 match result {
                     Ok(result) if result["canceled"] == json!(true) => {
+                        view.services.pro_import = None;
                         view.services.import_status = Some(t.t("status.import.canceled"));
                     }
                     Ok(result) => {
-                        let Some(path) = result["path"].as_str() else {
-                            return;
-                        };
-                        let (libraries, categories) =
-                            super::pro_presenter_import::choices_from_inventory(
-                                &result["inventory"],
-                            );
-                        view.services.import_status = None;
-                        view.services.pro_import =
-                            Some(super::pro_presenter_import::ProImport::Select {
+                        if let Some(path) = result["path"].as_str() {
+                            let (libraries, categories) =
+                                choices_from_inventory(&result["inventory"]);
+                            view.services.pro_import = Some(ProImport::Select {
                                 path: path.to_string(),
                                 libraries,
                                 categories,
                             });
+                        } else {
+                            view.pro_import_failed("The ProPresenter workspace has no path.", cx);
+                        }
                     }
-                    Err(error) => {
-                        view.services.import_status =
-                            Some(t.format("status.import.failed", &[("error", &error)]));
-                    }
+                    Err(error) => view.pro_import_failed(&error, cx),
                 }
                 cx.notify();
             },
@@ -342,7 +360,7 @@ impl SettingsView {
     }
 
     pub(super) fn run_pro_import(&mut self, cx: &mut Context<Self>) {
-        use super::pro_presenter_import::{report_from, selection, ImportReport, ProImport};
+        use super::pro_presenter_import::{report_from, selection, ImportReport};
         let Some(ProImport::Select {
             path,
             libraries,
@@ -602,14 +620,11 @@ impl SettingsView {
                         )
                         .child(
                             ActionButton::new(
-                                "import-pro-presenter-file",
-                                t.t("settings.import.importProPresenterFiles"),
+                                "import-legacy-pro-presenter",
+                                t.t("settings.import.importLegacyProPresenter"),
                             )
                             .variant(orbit_ui::controls::ButtonVariant::Secondary)
-                            .disabled(!has_workspace)
-                            .on_click(
-                                cx.listener(|view, _, _, cx| view.import_pro_presenter_file(cx)),
-                            ),
+                            .on_click(cx.listener(|view, _, _, cx| view.scan_pro_import(None, cx))),
                         )
                         .child(
                             ActionButton::new(
@@ -624,7 +639,6 @@ impl SettingsView {
                 .child(muted(status, cx)),
         }
         .children(self.pro_import_dialog(window, cx))
-        .children(self.services.file_import.clone())
         .into_any_element()
     }
 

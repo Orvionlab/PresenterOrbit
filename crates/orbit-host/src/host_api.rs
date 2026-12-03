@@ -417,8 +417,10 @@ impl Host {
         } else if method == "releaseMidiOutputNotes" {
             let pending = communication_midi::submit(None)?;
             communication_midi::wait(pending)
+        } else if method == "listProPresenterWorkspaces" {
+            list_pro_presenter_workspaces(&args)
         } else if method == "scanProPresenterWorkspace" {
-            scan_pro_presenter_workspace()
+            scan_pro_presenter_workspace(&args)
         } else if method == "selectProPresenterWorkspace" {
             select_pro_presenter_workspace(self, state, &argument(&args, 0)?, &argument(&args, 1)?)
         } else if method == "checkAppUpdate" {

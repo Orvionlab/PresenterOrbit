@@ -7,8 +7,10 @@ use super::support::{Folder, Scenario};
 fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     let app = Scenario::new(cx, false, |_| {});
     let fixture = Folder::new();
-    let store = fixture.0.join("DocumentStore");
-    let assets = fixture.0.join("Media/Assets");
+    let sunday = fixture.0.join("00000000-0000-0000-0000-000000000001");
+    let rehearsal = fixture.0.join("00000000-0000-0000-0000-000000000002");
+    let store = sunday.join("DocumentStore");
+    let assets = sunday.join("Media/Assets");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::create_dir_all(&assets).unwrap();
     let database = store.join("workspace-v1.sqlite3");
@@ -19,7 +21,42 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
         include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-image.png"),
     )
     .unwrap();
-    let inventory = orbit_host::scan_pro_presenter_workspace_at(&fixture.0).unwrap();
+    let registry = fixture.0.join("registry-v1.sqlite3");
+    std::fs::write(
+        &registry,
+        include_bytes!("../../../../tests/fixtures/propresenter/registry-v1.sqlite3"),
+    )
+    .unwrap();
+    let rehearsal_store = rehearsal.join("DocumentStore");
+    std::fs::create_dir_all(&rehearsal_store).unwrap();
+    std::fs::write(rehearsal_store.join("workspace-v1.sqlite3"), bytes).unwrap();
+    assert!(app
+        .host
+        .invoke("listProPresenterWorkspaces", vec![json!(true)])
+        .is_err());
+    assert!(app
+        .host
+        .invoke("scanProPresenterWorkspace", vec![json!("")])
+        .is_err());
+    let workspaces = app
+        .host
+        .invoke("listProPresenterWorkspaces", vec![json!(fixture.0)])
+        .unwrap();
+    assert_eq!(
+        workspaces,
+        json!([
+            { "title": "Rehearsal", "path": rehearsal },
+            { "title": "Sunday Service", "path": sunday }
+        ])
+    );
+    let scan = app
+        .host
+        .invoke(
+            "scanProPresenterWorkspace",
+            vec![workspaces[1]["path"].clone()],
+        )
+        .unwrap();
+    let inventory = &scan["inventory"];
     assert_eq!(inventory["libraries"][0]["title"], "Empty");
     assert_eq!(inventory["libraries"][1]["title"], "Fixture");
     let presentation = &inventory["libraries"][1]["presentations"][0]["id"];
@@ -28,7 +65,7 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
         .invoke(
             "selectProPresenterWorkspace",
             vec![
-                json!(fixture.0),
+                scan["path"].clone(),
                 json!({
                     "libraries": ["Empty", "Fixture"],
                     "categories": ["playlists", "timers", "themes", "stageLayouts", "media",
@@ -123,9 +160,9 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     );
     assert_eq!(workspace["stats"]["proPresenterStorage"], "sqlite-v1");
     assert_eq!(std::fs::read(&database).unwrap(), bytes);
-    assert!(!fixture.0.join("Libraries").exists());
+    assert!(!sunday.join("Libraries").exists());
     std::fs::write(store.join("workspace-storage-v1"), "unsupported").unwrap();
-    assert!(orbit_host::scan_pro_presenter_workspace_at(&fixture.0)
+    assert!(orbit_host::scan_pro_presenter_workspace_at(&sunday)
         .unwrap_err()
         .contains("Unsupported ProPresenter workspace storage version"));
 }

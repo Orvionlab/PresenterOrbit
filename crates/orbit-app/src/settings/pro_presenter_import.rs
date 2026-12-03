@@ -8,7 +8,8 @@ use gpui::{
     Window,
 };
 use orbit_ui::controls::{
-    ActionButton, BusyDialog, ButtonVariant, CheckboxField, Dialog, Disclosure, IconButton,
+    ActionButton, BusyDialog, ButtonVariant, CheckboxField, Dialog, Disclosure, EmptyState,
+    IconButton,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -94,7 +95,15 @@ fn items_from(list: &Value) -> Vec<Item> {
         .collect()
 }
 
-pub enum ProImport {
+#[derive(serde::Deserialize)]
+pub(super) struct WorkspaceEntry {
+    pub title: String,
+    pub path: String,
+}
+
+pub(super) enum ProImport {
+    Scanning,
+    ChooseWorkspace(Vec<WorkspaceEntry>),
     Select {
         path: String,
         libraries: Vec<Choice>,
@@ -398,6 +407,47 @@ impl SettingsView {
                 .min_w_0()
         };
         match self.services.pro_import.as_ref()? {
+            ProImport::Scanning => Some(
+                BusyDialog::new("pro-import-scanning", t.t("status.import.scanning"))
+                    .into_any_element(),
+            ),
+            ProImport::ChooseWorkspace(workspaces) => {
+                let mut body = column();
+                if workspaces.is_empty() {
+                    body = body.child(EmptyState::new(t.t("settings.import.workspaces.empty")));
+                }
+                for (index, workspace) in workspaces.iter().enumerate() {
+                    let path = workspace.path.clone();
+                    let title = if workspaces
+                        .iter()
+                        .filter(|entry| entry.title == workspace.title)
+                        .count()
+                        > 1
+                    {
+                        format!("{} ({})", workspace.title, path_for_display(&path))
+                    } else {
+                        workspace.title.clone()
+                    };
+                    body = body.child(
+                        ActionButton::new(format!("pro-import-workspace-{index}"), title)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.scan_pro_import(Some(&path), cx);
+                            })),
+                    );
+                }
+                Some(
+                    Dialog::new(
+                        "pro-import-workspaces",
+                        t.t("settings.import.workspaces.title"),
+                        t.t("common.close"),
+                        close,
+                    )
+                    .close_on_enter(false)
+                    .child(scroll("pro-import-workspaces-scroll", body))
+                    .into_any_element(),
+                )
+            }
             ProImport::Importing => Some(
                 BusyDialog::new("pro-import-busy", t.t("status.import.reading")).into_any_element(),
             ),

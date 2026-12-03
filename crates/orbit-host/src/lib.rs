@@ -2943,13 +2943,31 @@ fn safe_slug(value: &str) -> String {
     }
 }
 
-/// Lets the user pick a ProPresenter folder and lists what it holds, without importing.
-fn scan_pro_presenter_workspace() -> Result<Value, String> {
-    let Some(source) = FileDialog::new()
-        .set_title("Select ProPresenter workspace")
-        .pick_folder()
-    else {
-        return Ok(json!({ "canceled": true }));
+fn list_pro_presenter_workspaces(args: &[Value]) -> Result<Value, String> {
+    let root = match args {
+        [] => dirs::data_dir()
+            .ok_or("Application data directory is unavailable.")?
+            .join("RenewedVision/ProPresenter/Workspaces"),
+        [Value::String(path)] if !path.trim().is_empty() => PathBuf::from(path),
+        _ => return Err("Expected a ProPresenter Workspaces folder path.".into()),
+    };
+    workspace::list_pro_presenter_workspaces(&root)
+}
+
+/// Lists what a workspace holds, optionally asking for a legacy source folder first.
+fn scan_pro_presenter_workspace(args: &[Value]) -> Result<Value, String> {
+    let source = match args {
+        [] => {
+            let Some(source) = FileDialog::new()
+                .set_title("Select legacy ProPresenter folder")
+                .pick_folder()
+            else {
+                return Ok(json!({ "canceled": true }));
+            };
+            source
+        }
+        [Value::String(path)] if !path.trim().is_empty() => PathBuf::from(path),
+        _ => return Err("Expected a ProPresenter workspace folder path.".into()),
     };
     let inventory = scan_pro_presenter_workspace_at(&source)?;
     Ok(json!({ "canceled": false, "path": source, "inventory": inventory }))

@@ -12,6 +12,7 @@ use std::{
 
 use loro::LoroDoc;
 use rusqlite::{Connection, OpenFlags, Row};
+use serde::Serialize;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -21,6 +22,53 @@ const DATABASE: &str = "DocumentStore/workspace-v1.sqlite3";
 const MARKER: &str = "DocumentStore/workspace-storage-v1";
 const MAX_SNAPSHOT_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_WARNINGS: usize = 64;
+
+#[derive(Serialize)]
+pub(super) struct WorkspaceEntry {
+    title: String,
+    path: PathBuf,
+}
+
+pub(super) fn workspaces(root: &Path) -> Result<Vec<WorkspaceEntry>, String> {
+    let registry = root.join("registry-v1.sqlite3");
+    if !registry.try_exists().map_err(error)? {
+        return Ok(Vec::new());
+    }
+    let db = open_database(&registry)?;
+    let mut query = db
+        .prepare("SELECT local_uuid, display_name FROM workspaces ORDER BY display_name COLLATE NOCASE, local_uuid")
+        .map_err(error)?;
+    let mut rows = query.query([]).map_err(error)?;
+    let mut workspaces = Vec::new();
+    while let Some(row) = rows.next().map_err(error)? {
+        let id: String = row.get(0).map_err(error)?;
+        uuid::Uuid::parse_str(&id).map_err(error)?;
+        let path = root.join(id);
+        if !path.join(DATABASE).try_exists().map_err(error)? {
+            continue;
+        }
+        let title: String = row.get(1).map_err(error)?;
+        if title.trim().is_empty() {
+            return Err(format!(
+                "ProPresenter workspace '{}' has no title.",
+                path.display()
+            ));
+        }
+        workspaces.push(WorkspaceEntry { title, path });
+    }
+    Ok(workspaces)
+}
+
+fn open_database(path: &Path) -> Result<Connection, String> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(error)?;
+    db.pragma_update(None, "trusted_schema", false)
+        .map_err(error)?;
+    Ok(db)
+}
 
 pub(super) struct Projection {
     directory: TempDir,
@@ -80,13 +128,7 @@ impl Projection {
         {
             return Err("Unsupported ProPresenter workspace storage version.".into());
         }
-        let db = Connection::open_with_flags(
-            database,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(error)?;
-        db.pragma_update(None, "trusted_schema", false)
-            .map_err(error)?;
+        let db = open_database(&database)?;
         let mut query = db
             .prepare(
                 "SELECT shared.kind, shared.core_path, shared.availability,

@@ -1,8 +1,30 @@
 // Usage: node generate-v22.mjs <path to loro-crdt/nodejs/index.js>
+//        node generate-v22.mjs --registry
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+const id = (number) => `00000000-0000-0000-0000-${String(number).padStart(12, "0")}`;
+if (process.argv[2] === "--registry") {
+  const target = fileURLToPath(new URL("registry-v1.sqlite3", import.meta.url));
+  rmSync(target, { force: true });
+  const registry = new DatabaseSync(target);
+  registry.exec(`CREATE TABLE workspaces (
+    local_uuid TEXT PRIMARY KEY NOT NULL,
+    root_path TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    cloud_uuid TEXT UNIQUE,
+    schema_version TEXT NOT NULL,
+    availability TEXT NOT NULL
+  )`);
+  const insert = registry.prepare("INSERT INTO workspaces VALUES (?, ?, ?, NULL, '22.9.0', ?)");
+  insert.run(id(1), `/original/Workspaces/${id(1)}`, "Sunday Service", "local");
+  insert.run(id(2), `/original/Workspaces/${id(2)}`, "Rehearsal", "local");
+  insert.run(id(3), `/original/Workspaces/${id(3)}`, "Cloud Only", "remote");
+  registry.close();
+  process.exit(0);
+}
 
 const { LoroDoc } = await import(pathToFileURL(resolve(process.argv[2])).href);
 const target = fileURLToPath(new URL("workspace-v22.sqlite3", import.meta.url));
@@ -18,7 +40,6 @@ database.exec(`CREATE TABLE workspace_streams (
   PRIMARY KEY(document_id, scope)
 )`);
 const insert = database.prepare("INSERT INTO workspace_streams VALUES (?, ?, ?, ?, ?, ?)");
-const id = (number) => `00000000-0000-0000-0000-${String(number).padStart(12, "0")}`;
 function record(number, kind, value, path = null, scope = 0) {
   const document = new LoroDoc();
   document.setPeerId("42");

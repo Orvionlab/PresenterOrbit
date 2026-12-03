@@ -784,13 +784,21 @@
   "@settings.general.selectOrbitWorkspace": {
     "description": "Button text for selecting the Orbit workspace folder."
   },
-  "settings.import.importProPresenter": "Import ProPresenter workspace",
+  "settings.import.importProPresenter": "Import ProPresenter",
   "@settings.import.importProPresenter": {
     "description": "Button text for importing a ProPresenter workspace."
   },
-  "settings.import.importProPresenterFiles": "Import ProPresenter files",
-  "@settings.import.importProPresenterFiles": {
-    "description": "Opens the presentation file import with the ProPresenter file filter."
+  "settings.import.importLegacyProPresenter": "Import legacy ProPresenter",
+  "@settings.import.importLegacyProPresenter": {
+    "description": "Opens the folder picker for a legacy ProPresenter workspace."
+  },
+  "settings.import.workspaces.title": "Choose a ProPresenter workspace",
+  "@settings.import.workspaces.title": {
+    "description": "Title of the dialog listing local ProPresenter workspaces by name."
+  },
+  "settings.import.workspaces.empty": "No local ProPresenter workspaces found.",
+  "@settings.import.workspaces.empty": {
+    "description": "Empty state for the local ProPresenter workspace picker."
   },
   "fileImport.title": "Import files",
   "@fileImport.title": {
