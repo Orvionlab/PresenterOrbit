@@ -34,7 +34,9 @@ pub(super) struct Header {
 
 pub(super) enum Captured {
     Pages(usize),
+    #[cfg(target_os = "macos")]
     Encoded(Vec<u8>, bool),
+    #[cfg(target_os = "linux")]
     Bgra {
         width: u32,
         height: u32,
@@ -62,6 +64,7 @@ pub(super) fn decode(captured: Captured) -> Result<image::RgbaImage, String> {
     match captured {
         Captured::Pages(_) => Err("A browser status is not a pixel frame.".into()),
         Captured::Error(error) => Err(error),
+        #[cfg(target_os = "macos")]
         Captured::Encoded(bytes, associated) => {
             let mut image = image::load_from_memory(&bytes)
                 .map_err(|error| error.to_string())?
@@ -75,6 +78,7 @@ pub(super) fn decode(captured: Captured) -> Result<image::RgbaImage, String> {
             }
             Ok(image)
         }
+        #[cfg(target_os = "linux")]
         Captured::Bgra {
             width,
             height,

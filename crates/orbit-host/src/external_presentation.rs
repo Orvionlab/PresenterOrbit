@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
 #[path = "external_presentation_macos.rs"]
 mod macos;
 #[cfg(windows)]
@@ -147,13 +148,18 @@ pub struct ExternalPresentationStatus {
     pub error: Option<String>,
 }
 
-pub(crate) const MAX_EXPORT_SLIDES: i32 = 500;
+#[cfg(any(windows, target_os = "macos"))]
+const MAX_EXPORT_SLIDES: i32 = 500;
+#[cfg(any(windows, target_os = "macos"))]
 const MAX_EXPORT_WIDTH: u32 = 1920;
+#[cfg(any(windows, target_os = "macos"))]
 const MAX_EXPORT_HEIGHT: u32 = 1080;
+#[cfg(any(windows, target_os = "macos"))]
 const MIN_EXPORT_DIMENSION: u32 = 16;
 
 /// The PNG size for a slide, fitted inside 1920×1080 with its aspect ratio kept.
-pub(crate) fn fit_image_size(slide_width: f64, slide_height: f64) -> Result<(u32, u32), String> {
+#[cfg(any(windows, target_os = "macos"))]
+fn fit_image_size(slide_width: f64, slide_height: f64) -> Result<(u32, u32), String> {
     if !slide_width.is_finite()
         || !slide_height.is_finite()
         || slide_width <= 0.0

@@ -65,7 +65,9 @@ fn handle_window_command(cx: &mut App, main: &MainWindow, command: WindowCommand
         }
         WindowCommand::Hide(kind) => AuxiliaryWindows::hide(cx, kind),
         WindowCommand::MinimizeMain => with_main(cx, main, |view, window| view.minimize(window)),
+        #[cfg(any(windows, target_os = "macos"))]
         WindowCommand::RestoreMain => with_main(cx, main, |view, window| view.restore(window)),
+        #[cfg(any(windows, target_os = "macos"))]
         WindowCommand::RestoreIfHidden => {
             with_main(cx, main, |view, window| view.restore_if_hidden(window))
         }

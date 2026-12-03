@@ -27,9 +27,6 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
-    pub fn is_disabled(&self) -> bool {
-        self.disabled
-    }
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),

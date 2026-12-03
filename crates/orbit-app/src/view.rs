@@ -1218,6 +1218,7 @@ impl AppView {
     }
 
     /// Restores a main window that is hidden or minimized, as the tray icon does.
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn restore(&self, window: &Window) {
         if let Err(error) = main_window::restore(window, self.services.control.as_ref()) {
             eprintln!("[main-window] {error}");
@@ -1235,6 +1236,7 @@ impl AppView {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn restore_if_hidden(&self, window: &Window) {
         if let Ok(false) = self.services.control.is_visible(window) {
             self.restore(window);

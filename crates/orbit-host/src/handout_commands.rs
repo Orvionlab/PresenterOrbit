@@ -76,7 +76,7 @@ pub(super) fn run(state: &AppState, args: &[Value], print: bool) -> Result<Value
     )
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 fn validate_print_pdf(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.is_file() {
         return Err("Print requires a saved absolute PDF path.".into());

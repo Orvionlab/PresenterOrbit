@@ -86,7 +86,7 @@ pub fn connected_display_names() -> Result<HashMap<String, String>, String> {
     Ok(names)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn utf16_name(value: &[u16]) -> String {
     let end = value
         .iter()

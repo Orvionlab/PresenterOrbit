@@ -13,7 +13,6 @@ pub(crate) struct AppState {
     pub(crate) native_automation: Mutex<native_automation::NativeAutomationScheduler>,
     pub(crate) library_search: Mutex<library_search::LibrarySearchIndex>,
     pub(crate) output_content: Mutex<HashMap<String, Value>>,
-    pub(crate) output_revisions: Mutex<HashMap<String, u64>>,
     pub(crate) output_snapshot: Mutex<OutputSnapshotState>,
     pub(crate) rss_output: Mutex<rss_output::OutputRssCache>,
     pub(crate) rss_service: rss_output::OutputRssService,
@@ -36,7 +35,6 @@ pub(crate) struct AppState {
     pub(crate) output_render_requested: AtomicU64,
     pub(crate) output_render_worker_active: AtomicBool,
     pub(crate) output_prerender_worker_active: AtomicBool,
-    pub(crate) native_frame_cache: Mutex<HashMap<NativeFrameCacheKey, CachedNativeFrame>>,
     pub(crate) native_prerendered_frames:
         Mutex<HashMap<NativeFrameCacheKey, CachedPrerenderedFrame>>,
     pub(crate) native_preview_request_sizes: Mutex<HashMap<String, (u32, u32)>>,
@@ -75,7 +73,6 @@ impl AppState {
             native_automation: Mutex::new(native_automation::NativeAutomationScheduler::default()),
             library_search: Mutex::new(library_search::LibrarySearchIndex::default()),
             output_content: Mutex::new(HashMap::new()),
-            output_revisions: Mutex::new(HashMap::new()),
             output_snapshot: Mutex::new(OutputSnapshotState::default()),
             rss_output: Mutex::new(rss_output::OutputRssCache::default()),
             rss_service: rss_output::OutputRssService::new(),
@@ -100,7 +97,6 @@ impl AppState {
             output_render_requested: AtomicU64::new(0),
             output_render_worker_active: AtomicBool::new(false),
             output_prerender_worker_active: AtomicBool::new(false),
-            native_frame_cache: Mutex::new(HashMap::new()),
             native_prerendered_frames: Mutex::new(HashMap::new()),
             native_preview_request_sizes: Mutex::new(HashMap::new()),
             native_gpu_contexts: Mutex::new(Vec::new()),
@@ -188,12 +184,6 @@ pub(crate) struct NativeFrameCacheKey {
     pub(crate) source_screen_id: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
-}
-
-#[derive(Clone)]
-pub(crate) struct CachedNativeFrame {
-    pub(crate) revision: u64,
-    pub(crate) png: Vec<u8>,
 }
 
 #[derive(Clone)]

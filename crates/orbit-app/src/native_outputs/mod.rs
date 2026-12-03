@@ -24,17 +24,17 @@ pub use linux::NativeOutputs;
 pub(super) mod macos;
 #[cfg(all(target_os = "macos", not(test)))]
 pub use macos::NativeOutputs;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
 mod capture_process;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
 mod capture_protocol;
 pub mod framing;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 pub(crate) use capture_process::{initialize_app, pump_app};
 
+#[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
 pub fn run_capture_helper() -> bool {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if std::env::args().nth(1).as_deref() == Some("--web-fill-helper") {
         if let Err(error) = capture_process::run_helper() {
             eprintln!("[web-fill-helper] {error}");

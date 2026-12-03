@@ -2666,21 +2666,6 @@ fn refresh_playback_content<'a>(
             content.insert(source_id.clone(), output.clone());
         }
     }
-    {
-        let mut revisions = state
-            .output_revisions
-            .lock()
-            .map_err(|_| "Output revision state is unavailable.".to_string())?;
-        for source_id in canonical.keys() {
-            let revision = revisions.entry(source_id.clone()).or_default();
-            *revision = revision.saturating_add(1);
-        }
-    }
-    state
-        .native_frame_cache
-        .lock()
-        .map_err(|_| "Native frame cache is unavailable.".to_string())?
-        .retain(|key, _| !canonical.contains_key(&key.source_screen_id));
     state
         .ndi
         .lock()
@@ -4133,8 +4118,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
     let revision = snapshot_state.advance_revision();
     // Queue the physical output before the preview begins its own render.
     schedule_output_consumer_refresh(app);
-    // The preview reads output_content and output_revisions directly, so it
-    // does not depend on the snapshot coordinator held by this handler.
+    // The preview reads output_content directly, independently of the snapshot coordinator.
     let _ = app.emit("output:scene-committed", revision);
     state
         .native_automation
@@ -6021,23 +6005,6 @@ fn commit_canonical_output_content(
             .map_err(|_| "Native key/fill state is unavailable.")?
             .reconcile_scenes(&content);
     }
-    {
-        let mut revisions = state
-            .output_revisions
-            .lock()
-            .map_err(|_| "Output revision state is unavailable.".to_string())?;
-        for screen_id in canonical_inputs.keys() {
-            let revision = revisions.entry(screen_id.clone()).or_default();
-            *revision = revision.saturating_add(1);
-        }
-    }
-    {
-        let mut cache = state
-            .native_frame_cache
-            .lock()
-            .map_err(|_| "Native frame cache is unavailable.".to_string())?;
-        cache.retain(|key, _| !canonical_inputs.contains_key(&key.source_screen_id));
-    }
     Ok(())
 }
 
@@ -6437,161 +6404,6 @@ fn get_native_media_playback(
     )
 }
 
-#[derive(Clone, Copy)]
-pub enum NativeFrameTransport {
-    Png,
-    RawRgba8,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct NativeProgramPreviewScene {
-    timeline_started_at_ms: i64,
-    object_build_step_started_at_ms_by_step: std::collections::BTreeMap<u64, i64>,
-    background_css: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_behavior: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_media_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_media_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_media_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_scale: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_playback: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_end_behavior: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_selection_id: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_desaturate: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_brightness: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_contrast: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_hue: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_saturation: Option<f64>,
-    presentation_theme_slide: Value,
-    text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    linked_text_context: Option<Value>,
-    object_build_entry_key: String,
-}
-
-fn render_native_program_preview_bgra_frame_impl(
-    state: &AppState,
-    preview_id: &str,
-    scene: NativeProgramPreviewScene,
-    width: u32,
-    height: u32,
-) -> Result<native_compositor::NativeFrame, String> {
-    validate_native_program_preview_request(preview_id, &scene, width, height)?;
-    let encoded_scene = serde_json::to_vec(&scene).map_err(|error| error.to_string())?;
-    if encoded_scene.len() > 8 * 1024 * 1024 {
-        return Err("Native program preview scenes must not exceed 8 MiB.".into());
-    }
-    let content: Value =
-        serde_json::from_slice(&encoded_scene).map_err(|error| error.to_string())?;
-    let namespace = format!("program-preview:{preview_id}");
-    let frame = state
-        .native_preview_compositor
-        .lock()
-        .map_err(|_| "Native preview compositor is unavailable.".to_string())?
-        .try_render_preview_for(&namespace, &content, width as usize, height as usize)?;
-    Ok(frame)
-}
-
-fn render_native_program_preview_frame_impl(
-    state: &AppState,
-    preview_id: &str,
-    scene: NativeProgramPreviewScene,
-    width: u32,
-    height: u32,
-    transport: NativeFrameTransport,
-) -> Result<Vec<u8>, String> {
-    let frame =
-        render_native_program_preview_bgra_frame_impl(state, preview_id, scene, width, height)?;
-    let encoded = match transport {
-        NativeFrameTransport::Png => frame.encode_png()?,
-        NativeFrameTransport::RawRgba8 => frame.encode_raw_rgba()?,
-    };
-    Ok(encoded)
-}
-
-fn validate_native_program_preview_request(
-    preview_id: &str,
-    scene: &NativeProgramPreviewScene,
-    width: u32,
-    height: u32,
-) -> Result<(), String> {
-    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-    if preview_id.trim().is_empty() || preview_id.len() > 256 {
-        return Err("Native program preview requires a preview id of 1 to 256 bytes.".into());
-    }
-    if !native_compositor::frame_dimensions_allowed(width.into(), height.into()) {
-        return Err(format!(
-            "Native program preview dimensions must be non-zero, at most {} per edge, and at most {} pixels.",
-            native_compositor::MAX_FRAME_EDGE,
-            native_compositor::MAX_FRAME_PIXELS
-        ));
-    }
-    if scene.object_build_entry_key.trim().is_empty() || scene.object_build_entry_key.len() > 512 {
-        return Err(
-            "Native program preview requires a build occurrence key of 1 to 512 bytes.".into(),
-        );
-    }
-    if !scene.presentation_theme_slide.is_object() {
-        return Err("Native program preview requires a composed presentation theme slide.".into());
-    }
-    if !(1..=MAX_SAFE_INTEGER).contains(&scene.timeline_started_at_ms) {
-        return Err("Native program preview timeline start must be a positive safe epoch-millisecond value.".into());
-    }
-    let current_step = scene
-        .presentation_theme_slide
-        .get("buildStep")
-        .and_then(Value::as_u64)
-        .filter(|step| *step <= MAX_SAFE_INTEGER as u64)
-        .ok_or("Native program preview slide buildStep must be a non-negative safe integer.")?;
-    if scene.object_build_step_started_at_ms_by_step.get(&0) != Some(&scene.timeline_started_at_ms)
-    {
-        return Err(
-            "Native program preview build step zero must match the timeline start timestamp."
-                .into(),
-        );
-    }
-    if !scene
-        .object_build_step_started_at_ms_by_step
-        .contains_key(&current_step)
-    {
-        return Err("Native program preview requires an authoritative timestamp for the current build step.".into());
-    }
-    for (&step, &started_at_ms) in &scene.object_build_step_started_at_ms_by_step {
-        if step > current_step || step > MAX_SAFE_INTEGER as u64 {
-            return Err("Native program preview build clock must not contain future or unsafe step numbers.".into());
-        }
-        if !(0..=MAX_SAFE_INTEGER).contains(&started_at_ms) {
-            return Err(
-                "Native program preview build timestamps must be non-negative safe integers."
-                    .into(),
-            );
-        }
-    }
-    if scene
-        .background_behavior
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "background" | "foreground"))
-    {
-        return Err(
-            "Native program preview background behavior must be background or foreground.".into(),
-        );
-    }
-    Ok(())
-}
-
 fn validate_native_frame_request(
     source_screen_id: &str,
     width: u32,
@@ -6663,87 +6475,6 @@ fn render_native_output_bgra_frame_impl(
         ),
     };
     Ok(frame)
-}
-
-fn render_native_output_frame_impl(
-    state: &AppState,
-    source_screen_id: String,
-    width: u32,
-    height: u32,
-    transport: NativeFrameTransport,
-) -> Result<Vec<u8>, String> {
-    validate_native_frame_request(&source_screen_id, width, height)?;
-    let source_screen_id = source_screen_id.trim();
-    let key = NativeFrameCacheKey {
-        source_screen_id: source_screen_id.to_string(),
-        width,
-        height,
-    };
-    state
-        .native_preview_request_sizes
-        .lock()
-        .map_err(|_| "Native preview request state is unavailable.".to_string())?
-        .insert(source_screen_id.to_string(), (width, height));
-    let revision = state
-        .output_revisions
-        .lock()
-        .map_err(|_| "Output revision state is unavailable.".to_string())?
-        .get(source_screen_id)
-        .copied()
-        .unwrap_or(0);
-    match transport {
-        NativeFrameTransport::Png => {
-            if let Some(cached) = state
-                .native_frame_cache
-                .lock()
-                .map_err(|_| "Native frame cache is unavailable.".to_string())?
-                .get(&key)
-                .filter(|cached| cached.revision == revision)
-                .cloned()
-            {
-                return Ok(cached.png);
-            }
-        }
-        NativeFrameTransport::RawRgba8 => {}
-    }
-    let frame = render_native_output_bgra_frame_impl(state, source_screen_id, width, height)?;
-    let dynamic_media = frame.dynamic_media;
-    let encoded = match transport {
-        NativeFrameTransport::Png => frame.encode_png()?,
-        NativeFrameTransport::RawRgba8 => frame.encode_raw_rgba()?,
-    };
-    if !dynamic_media {
-        let current_revision = state
-            .output_revisions
-            .lock()
-            .map_err(|_| "Output revision state is unavailable.".to_string())?
-            .get(source_screen_id)
-            .copied()
-            .unwrap_or(0);
-        if current_revision == revision {
-            match transport {
-                NativeFrameTransport::Png => {
-                    state
-                        .native_frame_cache
-                        .lock()
-                        .map_err(|_| "Native frame cache is unavailable.".to_string())?
-                        .insert(
-                            key,
-                            CachedNativeFrame {
-                                revision,
-                                png: encoded.clone(),
-                            },
-                        );
-                }
-                // Raw 1080p frames already occupy about 8 MiB each. They are
-                // requested only on content/size changes (or for dynamic
-                // media), so retaining copies here would trade little work for
-                // unbounded native memory across screens and resize variants.
-                NativeFrameTransport::RawRgba8 => {}
-            }
-        }
-    }
-    Ok(encoded)
 }
 
 fn apply_screen_config(

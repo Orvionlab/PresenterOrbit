@@ -39,7 +39,7 @@ pub fn effect_preview(
     ))
 }
 
-pub(crate) fn effect_preview_image(
+fn effect_preview_image(
     workspace_path: &Path,
     media_id: &str,
     chain: &Value,

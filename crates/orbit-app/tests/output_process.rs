@@ -145,6 +145,7 @@ fn stand_in_controller() {
         executable: BINARY.into(),
         extra_arguments: vec!["--inert".into(), "--grace-seconds".into(), GRACE.into()],
         // A spawn that had to fall back from job breakaway is reported through this sink.
+        #[cfg(windows)]
         events: {
             let note = directory.parent().unwrap().join("spawn-events.txt");
             Arc::new(move |_, payload| {
@@ -233,6 +234,7 @@ fn start_controller(name: &str) -> Started {
         process_alive(output),
         "the output process runs while its controller lives"
     );
+    #[cfg(windows)]
     println!(
         "SPAWN FALLBACK NOTE: {:?}",
         std::fs::read_to_string(directory.parent().unwrap().join("spawn-events.txt")).ok()
@@ -382,6 +384,7 @@ fn a_reconnecting_controller_waits_for_its_old_socket_and_delivers_rapid_takes()
     let spawner = ProcessSpawner {
         executable: BINARY.into(),
         extra_arguments: vec!["--inert".into(), "--grace-seconds".into(), GRACE.into()],
+        #[cfg(windows)]
         events: silent(),
     };
     let _output = ChildOutput {

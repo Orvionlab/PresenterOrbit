@@ -127,11 +127,12 @@ impl Scenario {
                 "E2E output executable is missing: {}",
                 executable.display(),
             );
-            crate::shell::start_output_link_with(&host, sender, "normal".into(), |events| {
+            crate::shell::start_output_link_with(&host, sender, "normal".into(), |_events| {
                 Arc::new(crate::output_process::client::ProcessSpawner {
                     executable,
                     extra_arguments: vec!["--inert".into()],
-                    events,
+                    #[cfg(windows)]
+                    events: _events,
                 })
             })
             .unwrap();

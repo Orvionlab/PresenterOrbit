@@ -41,18 +41,6 @@ impl Host {
             .pick_files()
     }
 
-    /// Native bitmap counterpart of renderMediaEffectPreview for the GPUI inspector.
-    pub fn render_media_effect_preview(
-        &self,
-        workspace: &str,
-        media_id: &str,
-        chain: &Value,
-    ) -> Result<image::RgbaImage, String> {
-        let state = self.state::<AppState>();
-        let path = active_workspace(state, Value::String(workspace.to_string()))?;
-        media_thumbnail::effect_preview_image(&path, media_id, chain)
-    }
-
     /// A bounded bin thumbnail from the UI's current media snapshot, without rereading workspace files.
     pub fn render_media_thumbnail(
         &self,
@@ -567,56 +555,6 @@ impl Host {
             source_screen_id,
             width,
             height,
-        )
-    }
-
-    pub fn render_program_preview_bgra_frame(
-        &self,
-        preview_id: &str,
-        scene: NativeProgramPreviewScene,
-        width: u32,
-        height: u32,
-    ) -> Result<native_compositor::NativeFrame, String> {
-        render_native_program_preview_bgra_frame_impl(
-            self.state::<AppState>(),
-            preview_id,
-            scene,
-            width,
-            height,
-        )
-    }
-
-    pub fn render_output_frame(
-        &self,
-        source_screen_id: String,
-        width: u32,
-        height: u32,
-        transport: NativeFrameTransport,
-    ) -> Result<Vec<u8>, String> {
-        render_native_output_frame_impl(
-            self.state::<AppState>(),
-            source_screen_id,
-            width,
-            height,
-            transport,
-        )
-    }
-
-    pub fn render_program_preview_frame(
-        &self,
-        preview_id: &str,
-        scene: NativeProgramPreviewScene,
-        width: u32,
-        height: u32,
-        transport: NativeFrameTransport,
-    ) -> Result<Vec<u8>, String> {
-        render_native_program_preview_frame_impl(
-            self.state::<AppState>(),
-            preview_id,
-            scene,
-            width,
-            height,
-            transport,
         )
     }
 

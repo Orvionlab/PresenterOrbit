@@ -34,8 +34,10 @@ pub enum WindowCommand {
     },
     Hide(Kind),
     MinimizeMain,
+    #[cfg(any(windows, target_os = "macos"))]
     RestoreMain,
     /// Brings the main window back if it is hidden, as when the tray icon is turned off.
+    #[cfg(any(windows, target_os = "macos"))]
     RestoreIfHidden,
     Quit,
 }
@@ -250,11 +252,12 @@ pub fn start_output_link(
     rendering_bit_depth: String,
 ) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    start_output_link_with(host, sender, rendering_bit_depth, |events| {
+    start_output_link_with(host, sender, rendering_bit_depth, |_events| {
         Arc::new(crate::output_process::client::ProcessSpawner {
             executable,
             extra_arguments: Vec::new(),
-            events,
+            #[cfg(windows)]
+            events: _events,
         })
     })
 }

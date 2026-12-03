@@ -250,6 +250,7 @@ fn main() {
             .expect("Sample content location failed"),
     )
     .expect("Sample content initialization failed");
+    #[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
     if native_outputs::run_capture_helper() {
         return;
     }

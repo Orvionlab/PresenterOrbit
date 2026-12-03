@@ -579,7 +579,7 @@ pub(super) fn start(options: Options, on_host: impl FnOnce(&Host)) -> Result<Sta
 /// The main thread serves main-thread tasks and accepts connections; each connection runs on its own thread.
 fn main_loop(listener: &TcpListener, shared: &Arc<Shared>, queue: &Receiver<Task>) {
     loop {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(not(test), target_os = "macos"))]
         crate::native_outputs::pump_app();
         match queue.recv_timeout(Duration::from_millis(10)) {
             Ok(task) => {

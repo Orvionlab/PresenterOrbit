@@ -80,7 +80,6 @@ pub struct FrameView {
     checkerboard: bool,
     requested: Option<FrameSize>,
     last_visible: Option<Instant>,
-    presented: bool,
     pending_presentation: bool,
     on_request: RequestHandler,
 }
@@ -106,7 +105,6 @@ impl FrameView {
             checkerboard: false,
             requested: None,
             last_visible: None,
-            presented: false,
             pending_presentation: false,
             on_request: Box::new(on_request),
         }
@@ -162,19 +160,13 @@ impl FrameView {
         cx.notify();
     }
 
-    pub fn has_presented(&self) -> bool {
-        self.presented
-    }
-
     pub fn reset_presentation(&mut self, cx: &mut Context<Self>) {
-        self.presented = false;
         self.pending_presentation = false;
         cx.notify();
     }
 
     /// The accepted scene produced identical pixels, so acknowledge the existing bitmap on its next paint.
     pub fn present_current_image(&mut self, cx: &mut Context<Self>) {
-        self.presented = false;
         self.pending_presentation = self.image.is_some();
         cx.notify();
     }
@@ -182,7 +174,6 @@ impl FrameView {
     /// Replaces the shown bitmap. The old one stays in the atlas until the frame that shows the new one has
     /// been presented.
     pub fn set_image(&mut self, image: Arc<RenderImage>, cx: &mut Context<Self>) {
-        self.presented = false;
         self.pending_presentation = true;
         if let Some(old) = self.image.replace(image) {
             if self
@@ -272,7 +263,6 @@ impl Render for FrameView {
                     view.painted_image = Some(image);
                     if view.pending_presentation {
                         view.pending_presentation = false;
-                        view.presented = true;
                         cx.emit(Presented);
                         cx.notify();
                     }

@@ -56,6 +56,7 @@ pub struct ProcessSpawner {
     pub executable: PathBuf,
     pub extra_arguments: Vec<String>,
     /// Reports that the output process could not be detached from this process's job.
+    #[cfg(windows)]
     pub events: EventSink,
 }
 

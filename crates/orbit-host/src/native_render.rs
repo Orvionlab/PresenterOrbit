@@ -436,15 +436,12 @@ struct VideoDecoder {
     successful_eof: Arc<AtomicBool>,
     completion_published: bool,
     reverse_control: Option<Arc<ReverseVideoControl>>,
-    #[cfg(test)]
-    reverse_sampler_done: Option<Arc<AtomicBool>>,
     decode_error: Arc<Mutex<Option<String>>>,
 }
 
 struct ReverseVideoControl {
     target_seconds: Mutex<f64>,
     changed: Condvar,
-    samples_started: AtomicU64,
 }
 
 const REVERSE_VIDEO_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -3799,8 +3796,6 @@ fn spawn_video_decoder(
         successful_eof,
         completion_published: false,
         reverse_control: None,
-        #[cfg(test)]
-        reverse_sampler_done: None,
         decode_error,
     })
 }
@@ -3822,19 +3817,16 @@ fn spawn_reverse_video_decoder(
     let target = Arc::new(ReverseVideoControl {
         target_seconds: Mutex::new(initial_position),
         changed: Condvar::new(),
-        samples_started: AtomicU64::new(0),
     });
     let cancellation = Arc::new(AtomicBool::new(false));
     let child = Arc::new(Mutex::new(None));
     let duration = Arc::new(AtomicU64::new(0));
-    let done = Arc::new(AtomicBool::new(false));
     let decode_error = Arc::new(Mutex::new(None));
 
     let thread_target = Arc::clone(&target);
     let thread_cancellation = Arc::clone(&cancellation);
     let thread_child = Arc::clone(&child);
     let thread_duration = Arc::clone(&duration);
-    let thread_done = Arc::clone(&done);
     let thread_decode_error = Arc::clone(&decode_error);
     let thread_shared_error = Arc::clone(&shared_error);
     let worker = thread::Builder::new()
@@ -3849,7 +3841,6 @@ fn spawn_reverse_video_decoder(
                 thread_duration,
                 thread_decode_error,
                 thread_shared_error,
-                thread_done,
                 max_size,
             );
         })
@@ -3878,8 +3869,6 @@ fn spawn_reverse_video_decoder(
         successful_eof: Arc::new(AtomicBool::new(false)),
         completion_published: false,
         reverse_control: Some(target),
-        #[cfg(test)]
-        reverse_sampler_done: Some(done),
         decode_error,
     })
 }
@@ -3894,7 +3883,6 @@ fn reverse_video_sampling_loop(
     duration: Arc<AtomicU64>,
     decode_error: Arc<Mutex<Option<String>>>,
     shared_error: Arc<Mutex<Option<String>>>,
-    done: Arc<AtomicBool>,
     max_size: Option<(u32, u32)>,
 ) {
     let mut last_target = None;
@@ -3907,7 +3895,6 @@ fn reverse_video_sampling_loop(
         };
         last_target = Some(target.to_bits());
         last_sample_started = Some(started_at);
-        control.samples_started.fetch_add(1, Ordering::AcqRel);
 
         match decode_reverse_video_frame(&path, target, &child, &cancellation, &duration, max_size)
         {
@@ -3930,7 +3917,6 @@ fn reverse_video_sampling_loop(
             }
         }
     }
-    done.store(true, Ordering::Release);
 }
 
 fn next_reverse_video_target(

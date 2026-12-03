@@ -40,9 +40,11 @@ npm run check     # quick gate
 npm run verify    # check plus the focused end-to-end suite
 ```
 
-`npm run check` runs the toolchain, workflow-pin, color-literal, locale, version, and workspace-compatibility checks, Prettier on scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts`. The last runs `cargo clippy --workspace --all-targets`; `orbit-app` and `orbit-ui` must have no findings, and `orbit-host` has a known backlog that may not grow (`orbitHostClippyWarnings`: 362 library and 364 library-test warnings after retiring the internal suites; lower the baseline when it shrinks). `-D warnings` is not used because cargo applies it to every workspace crate, `orbit-host` included.
+`npm run check` runs the toolchain, workflow-pin, color-literal, locale, version, and workspace-compatibility checks, Prettier on scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts`. The last runs `cargo clippy --workspace --all-targets`. `orbit-app` and `orbit-ui` must have no findings. The `orbitHostClippyWarnings` baseline in `scripts/maintenance-baseline.json` tracks the existing `orbit-host` warnings and must be lowered as they are fixed.
 
 The focused end-to-end suite exercises complete operator workflows through GPUI's test platform with real host services, temporary workspace files, and real output child processes. Internal unit/component/timing and Node unit suites were removed by product request. See [E2E testing](e2e-testing.md) for coverage, isolation, and hardware limitations. Prefer internal E2E automation; the user handles routine visual checks.
+
+The workspace denies Rust's `dead_code`, `unused_imports`, and `unused_variables` lints in development and release builds. CI checks the release profile on Windows, macOS, and Linux so each platform's conditional code is compiled. Run `cargo check --locked --release --workspace` to check the release profile locally. Rust treats public library APIs as externally reachable, so verify their callers across the workspace before removing them.
 
 The supported toolchain is Node.js 26.5.1 with npm 12.0.2. Keep `.node-version`, `.nvmrc`, `package.json`, and CI aligned when upgrading it. `engine-strict` makes installation fail on an unsupported version.
 

@@ -70,7 +70,7 @@ pub fn run_process(arguments: impl Iterator<Item = String>) -> i32 {
             return 1;
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(not(test), target_os = "macos"))]
     if let Err(error) = crate::native_outputs::initialize_app() {
         eprintln!("[output-process] {error}");
         return 1;

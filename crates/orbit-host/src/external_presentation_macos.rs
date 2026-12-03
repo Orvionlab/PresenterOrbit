@@ -1,6 +1,3 @@
-// Compiled on every platform so the script builders stay unit-tested; only macOS selects it at runtime.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-
 use super::{
     fit_image_size, Application, Backend, ExportedSlideImage, ExportedSlideImages, Position,
     MAX_EXPORT_SLIDES,

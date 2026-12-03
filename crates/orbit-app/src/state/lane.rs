@@ -138,8 +138,7 @@ impl Lanes {
         answer
     }
 
-    /// `invokeSettingsMutation`. The settings features of Phase 14 use it.
-    #[allow(dead_code)]
+    /// Runs a settings mutation in submission order and remembers its resulting revision.
     pub fn settings(
         &self,
         operation: impl FnOnce(u64) -> Result<Value, String> + Send + 'static,
