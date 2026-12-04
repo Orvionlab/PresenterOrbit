@@ -21,6 +21,7 @@ mod rich_panel;
 mod saves;
 mod scrollbars;
 mod sidebar;
+mod stage_tools;
 mod surface;
 mod toolbar;
 mod view;

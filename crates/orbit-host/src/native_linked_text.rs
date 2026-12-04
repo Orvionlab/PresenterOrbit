@@ -16,6 +16,8 @@ pub fn content_has_dynamic_linked_text(value: &Value) -> bool {
                     value.eq_ignore_ascii_case("System Clock")
                         || value.eq_ignore_ascii_case("Countdown Timer")
                         || value == "Video Countdown"
+                        || value == "Audio Countdown"
+                        || is_marker_timer(value)
                         || value == "Slide Timer"
                         || value == "Ticker"
                         || value == "Timecode"
@@ -90,9 +92,18 @@ pub(super) fn resolve_linked_text(
         "System Clock" => format_system_clock(style),
         "Timecode" => crate::timecode_display::text(&context["timecodeStatus"]),
         "Countdown Timer" => resolve_countdown_timer(style, context, Local::now()),
-        "Video Countdown" => video_countdown_milliseconds(style, context, Local::now())
-            .map(|milliseconds| format_linked_timer(style, milliseconds, false, Local::now()))
-            .unwrap_or_default(),
+        "Video Countdown" | "Audio Countdown" => {
+            let now = Local::now();
+            media_countdown_milliseconds(source, style, context, now)
+                .map(|milliseconds| format_linked_timer(style, milliseconds, false, now))
+                .unwrap_or_default()
+        }
+        source if is_marker_timer(source) => {
+            let now = Local::now();
+            playback_marker_milliseconds(source, context, now)
+                .map(|milliseconds| format_linked_timer(style, milliseconds, false, now))
+                .unwrap_or_default()
+        }
         "Slide Timer" => context
             .get("slideTimer")
             .and_then(|timer| timer.get("dueAtMs")?.as_i64())
@@ -240,18 +251,33 @@ fn apply_linked_template(value: &str, template: &str, placeholder: &str) -> Stri
     }
 }
 
-fn video_countdown_milliseconds(
+fn is_marker_timer(source: &str) -> bool {
+    matches!(
+        source,
+        "Time to First Marker"
+            | "Time to Previous Marker"
+            | "Time to Next Marker"
+            | "Time to Last Marker"
+    )
+}
+
+fn media_countdown_milliseconds(
+    source: &str,
     style: &serde_json::Map<String, Value>,
     context: &Value,
     now: chrono::DateTime<Local>,
 ) -> Option<i64> {
-    let source = style
-        .get("videoCountdownSource")
-        .and_then(Value::as_str)
-        .unwrap_or("presentation");
-    let video = context.get("videoCountdowns")?.get(source)?;
-    let looping = video["looping"] == true;
-    if looping
+    let playback = if source == "Audio Countdown" {
+        context.get("audioCountdown")?
+    } else {
+        let destination = style
+            .get("videoCountdownSource")
+            .and_then(Value::as_str)
+            .unwrap_or("presentation");
+        context.get("videoCountdowns")?.get(destination)?
+    };
+    if playback["looping"] == true
+        && source == "Video Countdown"
         && style
             .get("videoCountdownIgnoreLooping")
             .and_then(Value::as_bool)
@@ -259,23 +285,63 @@ fn video_countdown_milliseconds(
     {
         return None;
     }
-    let end = video["outSeconds"]
+    let (_, end, position) = playback_range(playback, now)?;
+    Some(((end - position).max(0.0) * 1000.0).ceil() as i64)
+}
+
+fn playback_range(playback: &Value, now: chrono::DateTime<Local>) -> Option<(f64, f64, f64)> {
+    let end = playback["outSeconds"]
         .as_f64()
-        .or_else(|| video["duration"].as_f64())?;
-    let start = video["inSeconds"].as_f64().unwrap_or(0.0);
-    let mut position = video["currentTime"].as_f64()?;
-    if video["status"] == "playing" && video["delayed"] != true {
-        let captured = video["capturedAt"].as_i64()?;
+        .or_else(|| playback["duration"].as_f64())?;
+    let start = playback["inSeconds"].as_f64().unwrap_or(0.0);
+    let mut position = playback["currentTime"].as_f64()?;
+    if playback["status"] == "playing" && playback["delayed"] != true {
+        let captured = playback["capturedAt"].as_i64()?;
         position += (now.timestamp_millis() - captured).max(0) as f64 / 1000.0
-            * video["rate"].as_f64().unwrap_or(1.0);
+            * playback["rate"].as_f64().unwrap_or(1.0);
     }
     if !end.is_finite() || !position.is_finite() || end <= start {
         return None;
     }
-    if looping {
+    if playback["looping"] == true {
         position = start + (position - start).rem_euclid(end - start);
     }
-    Some(((end - position).max(0.0) * 1000.0).ceil() as i64)
+    Some((start, end, position))
+}
+
+fn playback_marker_milliseconds(
+    source: &str,
+    context: &Value,
+    now: chrono::DateTime<Local>,
+) -> Option<i64> {
+    let video = &context["videoCountdowns"]["presentation"];
+    let tracks = [
+        (video, &video["markers"]),
+        (&context["audioCountdown"], &context["audioPlaybackMarkers"]),
+    ];
+    let (position, markers) = tracks.into_iter().find_map(|(playback, markers)| {
+        let (start, end, position) = playback_range(playback, now)?;
+        let mut times = markers
+            .as_array()?
+            .iter()
+            .filter_map(|marker| marker["timeSeconds"].as_f64())
+            .filter(move |seconds| (start..=end).contains(seconds))
+            .peekable();
+        times.peek()?;
+        Some((position, times))
+    })?;
+    let marker = match source {
+        "Time to First Marker" => markers.min_by(f64::total_cmp),
+        "Time to Previous Marker" => markers
+            .filter(|time| *time <= position)
+            .max_by(f64::total_cmp),
+        "Time to Next Marker" => markers
+            .filter(|time| *time > position)
+            .min_by(f64::total_cmp),
+        "Time to Last Marker" => markers.max_by(f64::total_cmp),
+        _ => None,
+    }?;
+    Some(((marker - position) * 1000.0).round() as i64)
 }
 
 /// Returns the active color trigger for linked timer text, if a threshold has been reached.
@@ -290,13 +356,12 @@ pub(crate) fn resolve_countdown_timer_color(
         return None;
     }
     let triggers = style.get("linkedTextTimerColorTriggers")?.as_array()?;
-    let (milliseconds, elapsed) =
-        if style.get("linkedTextSource").and_then(Value::as_str) == Some("Video Countdown") {
-            (
-                video_countdown_milliseconds(style, context, now)? as f64,
-                false,
-            )
-        } else if style.get("linkedTextSource").and_then(Value::as_str) == Some("Countdown Timer") {
+    let (milliseconds, elapsed) = match style.get("linkedTextSource").and_then(Value::as_str) {
+        Some(source @ ("Video Countdown" | "Audio Countdown")) => (
+            media_countdown_milliseconds(source, style, context, now)? as f64,
+            false,
+        ),
+        Some("Countdown Timer") => {
             let (timer, run) = linked_countdown_timer(style, context)?;
             (
                 timer_milliseconds(timer, run, now) as f64,
@@ -306,9 +371,9 @@ pub(crate) fn resolve_countdown_timer_color(
                         .and_then(Value::as_bool)
                         == Some(true),
             )
-        } else {
-            return None;
-        };
+        }
+        _ => return None,
+    };
     let mut selected: Option<(f64, String)> = None;
 
     for trigger in triggers {
@@ -428,15 +493,11 @@ pub(crate) fn visibility_link_visible(
                     "is-running" => Some(source.get("status")?.as_str()? == "playing"),
                     "not-running" => Some(source.get("status")?.as_str()? != "playing"),
                     _ => {
-                        let remaining = video_countdown_milliseconds(
-                            &serde_json::Map::new(),
-                            &serde_json::json!({"videoCountdowns":{"presentation":source}}),
-                            now,
-                        )?;
+                        let (_, end, position) = playback_range(source, now)?;
                         Some(if criterion == "has-time-remaining" {
-                            remaining > 0
+                            end > position
                         } else {
-                            remaining <= 0
+                            end <= position
                         })
                     }
                 };

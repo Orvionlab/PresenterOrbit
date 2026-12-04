@@ -111,6 +111,11 @@ fn option_label(value: &str) -> String {
         "Current Slide Element" => "theme.linkedText.currentSlideElement",
         "Next Slide Element" => "theme.linkedText.nextSlideElement",
         "Video Countdown" => "theme.linkedText.videoCountdown",
+        "Audio Countdown" => "theme.linkedText.audioCountdown",
+        "Time to First Marker" => "theme.linkedText.firstMarkerTime",
+        "Time to Previous Marker" => "theme.linkedText.previousMarkerTime",
+        "Time to Next Marker" => "theme.linkedText.nextMarkerTime",
+        "Time to Last Marker" => "theme.linkedText.lastMarkerTime",
         "Slide Timer" => "theme.linkedText.slideTimer",
         "Line Width" => "theme.option.lineWidth",
         "Max Line Width" => "theme.option.maxLineWidth",
@@ -635,9 +640,20 @@ fn shown_text_field(key: &str, style: &Value) -> bool {
     let source = style["linkedTextSource"].as_str().unwrap_or("");
     match key {
         "linkedTextObjectId" => source == "Object",
-        "linkedTextTimerId" | "linkedTextTimerFormatString" => matches!(
+        "linkedTextTimerId" => matches!(
             source,
             "Countdown Timer" | "Slide Timer" | "Video Countdown"
+        ),
+        "linkedTextTimerFormatString" => matches!(
+            source,
+            "Countdown Timer"
+                | "Slide Timer"
+                | "Video Countdown"
+                | "Audio Countdown"
+                | "Time to First Marker"
+                | "Time to Previous Marker"
+                | "Time to Next Marker"
+                | "Time to Last Marker"
         ),
         "linkedTextGroupSource" => source == "Group",
         "linkedTextPlaylistItemSource" => source == "Playlist Item",
@@ -849,6 +865,11 @@ fn text_fields() -> Vec<(String, Kind)> {
                 "Timecode",
                 "Countdown Timer",
                 "Video Countdown",
+                "Audio Countdown",
+                "Time to First Marker",
+                "Time to Previous Marker",
+                "Time to Next Marker",
+                "Time to Last Marker",
                 "Slide Timer",
                 "Group",
                 "Slide Count",

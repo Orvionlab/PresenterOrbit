@@ -99,9 +99,25 @@ impl SlideCanvas {
                 })
             })
             .collect();
+        let mut stage_snapshot = None;
         let subscriptions = vec![
             cx.observe(&runtime.content, |view, _, cx| view.canonical_changed(cx)),
             cx.observe(&runtime.ui, |_, _, cx| cx.notify()),
+            cx.observe(&runtime.output, move |view, output, cx| {
+                if view.active && view.kind == DocumentKind::Stage {
+                    let snapshot = &output.read(cx).snapshot;
+                    let unchanged = match (&stage_snapshot, snapshot) {
+                        (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !unchanged {
+                        stage_snapshot = snapshot.clone();
+                        view.request_raster(cx);
+                    }
+                    cx.notify();
+                }
+            }),
             cx.observe(&runtime.text_files, |view, _, cx| {
                 if view.active {
                     view.request_raster(cx);
@@ -1574,6 +1590,7 @@ impl Render for SlideCanvas {
                     .child(inspector),
             )
             .children(self.canvas_zoom_menu(cx))
+            .children(self.stage_source_menu(cx))
             .children(self.prop_transition_dialog(window, cx))
             .children(self.editor_dialog(window, cx))
             .children(self.object_menu(cx))

@@ -80,6 +80,7 @@ pub struct Editor {
     pub(super) note_paragraph: usize,
     pub(super) note_open: bool,
     pub(super) shape_menu: bool,
+    pub(super) stage_menu: Option<(super::stage_tools::StageMenu, gpui::Bounds<gpui::Pixels>)>,
     fill_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     text_settings_scope: Option<String>,
     pub(super) guides_hidden: bool,
@@ -112,6 +113,7 @@ impl Editor {
         self.subscriptions.clear();
         self.scope.clear();
         self.fill_menu = None;
+        self.stage_menu = None;
         self.text_settings_scope = None;
         self.base = None;
         self.edit_nonce += 1;
@@ -872,7 +874,16 @@ impl SlideCanvas {
         if self.editor.tab == "text" && section == "linked" {
             if matches!(
                 style["linkedTextSource"].as_str(),
-                Some("Countdown Timer" | "Video Countdown" | "Slide Timer")
+                Some(
+                    "Countdown Timer"
+                        | "Video Countdown"
+                        | "Audio Countdown"
+                        | "Slide Timer"
+                        | "Time to First Marker"
+                        | "Time to Previous Marker"
+                        | "Time to Next Marker"
+                        | "Time to Last Marker"
+                )
             ) {
                 let format=style.get("linkedTextTimerFormat").cloned().filter(Value::is_object).unwrap_or(json!({"hour":"remove_short","minute":"short","second":"long","millisecond":"none"}));
                 for unit in ["hour", "minute", "second", "millisecond"] {
@@ -3207,13 +3218,27 @@ impl SlideCanvas {
         Some(index)
     }
     fn add_object(&mut self, shape: &str, cx: &mut Context<Self>) {
+        self.insert_object(shape, |_| Ok(()), cx);
+    }
+
+    pub(super) fn insert_object(
+        &mut self,
+        shape: &str,
+        configure: impl FnOnce(&mut Value) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.document.is_none() || self.saving {
+            return;
+        }
+        let mut slide = (*self.slide).clone();
+        let mut layer = editing::new_layer(&slide, shape);
+        if let Err(error) = configure(&mut layer) {
+            self.status = error;
+            cx.notify();
             return;
         }
         self.editor.pen.clear();
         self.editor.pen_tool = false;
-        let mut slide = (*self.slide).clone();
-        let layer = editing::new_layer(&slide, shape);
         if self.append_layer(&mut slide, layer).is_none() {
             cx.notify();
             return;
@@ -3323,7 +3348,10 @@ impl SlideCanvas {
             .px(theme.metrics.space_xs)
             .py(theme.metrics.space_2xs)
             .rounded(theme.metrics.radius_sm)
-            .bg(theme.colors.control_bg);
+            .bg(theme.colors.control_bg)
+            .when(self.kind == DocumentKind::Stage, |tools| {
+                tools.children(self.stage_tools(cx))
+            });
         let weak = cx.weak_entity();
         tools = tools.child(
             IconButton::new("theme-text-tool", "letter-t", t.t("theme.tool.text"))

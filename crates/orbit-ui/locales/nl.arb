@@ -1,4 +1,13 @@
 {
+  "stage.previewImage": "Voorbeeldafbeelding",
+  "stage.slideNotes": "Notities",
+  "stage.noPreviewScreens": "Geen andere uitvoerschermen beschikbaar",
+  "stage.playbackMarkers": "Afspeelmarkeringen",
+  "theme.linkedText.audioCountdown": "Resterende audiotijd",
+  "theme.linkedText.firstMarkerTime": "Tijd tot eerste markering",
+  "theme.linkedText.previousMarkerTime": "Tijd tot vorige markering",
+  "theme.linkedText.nextMarkerTime": "Tijd tot volgende markering",
+  "theme.linkedText.lastMarkerTime": "Tijd tot laatste markering",
   "media.orbitContent.cancelling": "Opslaan annuleren…",
   "media.orbitContent.cancelled": "Opslaan geannuleerd",
   "media.orbitContent.gallery": "Galerij",

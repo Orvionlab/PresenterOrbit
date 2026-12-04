@@ -105,12 +105,15 @@ fn mask_preview_content(slide: &Value) -> Value {
     json!({"backgroundCss":"transparent","maskSlide":slide})
 }
 
-fn stage_preview_content(slide: &Value, mut context: Value) -> Result<Value, String> {
+pub(super) fn stage_preview_content(slide: &Value, mut context: Value) -> Result<Value, String> {
     if !context.is_object() {
         context = json!({"stageSceneResources":native_stage_previews::sample_registry(slide)?});
     }
     if context.get("captureStatus").is_none() {
         context["captureStatus"] = json!({"active":false});
+    }
+    if context.get("chordChartPath").is_none() {
+        context["chordChartPath"] = Value::Null;
     }
     for (key, text) in [
         ("slide", "Current Slide Text"),
@@ -563,17 +566,20 @@ impl NativeCompositor {
                 .skip(index)
                 .any(|layer| scene_layer_uses_backdrop(&parsed, layer))
         });
-        let mut context = Value::Null;
-        if let Some(snapshot) = snapshot {
-            let scenes = crate::output_scene::build_output_scene_state(snapshot)?;
-            if let Some(scene) = scenes.values().next() {
-                context = scene["linkedTextContext"].clone();
-            }
-        }
         let mut content = match kind {
-            CanvasRenderKind::Stage => stage_preview_content(&slide, context)?,
+            CanvasRenderKind::Stage => match snapshot {
+                Some(snapshot) => crate::output_scene::build_stage_editor_scene(snapshot, &slide)?,
+                None => stage_preview_content(&slide, Value::Null)?,
+            },
             CanvasRenderKind::Mask => mask_preview_content(&slide),
             CanvasRenderKind::Presentation | CanvasRenderKind::Ccli => {
+                let mut context = Value::Null;
+                if let Some(snapshot) = snapshot {
+                    let scenes = crate::output_scene::build_output_scene_state(snapshot)?;
+                    if let Some(scene) = scenes.values().next() {
+                        context = scene["linkedTextContext"].clone();
+                    }
+                }
                 let mut content =
                     json!({"backgroundCss":"transparent","presentationThemeSlide":slide});
                 if let Some(text) = slide.get("content") {

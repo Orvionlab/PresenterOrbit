@@ -637,6 +637,91 @@ fn stage_picker_defaults_and_switches_the_output_layout(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn stage_toolbar_inserts_sources_into_the_assigned_output(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, true, |_| {});
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    let mut visual = app.visual(cx);
+    let layout = app.snapshot()["stageLayouts"][0].clone();
+    let id = layout["id"].as_str().unwrap();
+    visual.update(|window, cx| assert!(commands.run("open-stage-canvas", false, window, cx)));
+    visual.run_until_parked();
+    click(&mut visual, &format!("authoring-stage-{id}"));
+    let initial_count = layout["slide"]["layers"].as_array().unwrap().len();
+    for (index, (menu, option, pointer, value)) in [
+        (
+            "current",
+            "Notes",
+            "/textStyle/linkedTextSource",
+            "Slide Notes",
+        ),
+        ("next", "Preview image", "/fillType", "next-slide-image"),
+        ("screen", "Audience 1", "/previewScreenId", "audience-1"),
+        (
+            "timer",
+            "Audio countdown",
+            "/textStyle/linkedTextSource",
+            "Audio Countdown",
+        ),
+        (
+            "marker",
+            "Time to next marker",
+            "/textStyle/linkedTextSource",
+            "Time to Next Marker",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        click(&mut visual, &format!("button-stage-insert-{menu}"));
+        if menu == "screen" {
+            assert!(visual.debug_bounds("menu-item-Stage 1").is_none());
+        }
+        click(&mut visual, &format!("menu-item-{option}"));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(750));
+        app.wait(cx, |app, _| {
+            let layer_index = initial_count + index;
+            let snapshot = app.snapshot();
+            snapshot["stageLayouts"][0]["slide"]["layers"][layer_index]
+                .pointer(pointer)
+                .is_some_and(|field| field == value)
+                && output(app, "stage-1").is_ok_and(|scene| {
+                    scene["stageSlide"]["layers"][layer_index]
+                        .pointer(pointer)
+                        .is_some_and(|field| field == value)
+                })
+        });
+    }
+    let stage = output(&app, "stage-1").unwrap();
+    assert!(
+        stage["linkedTextContext"]["stageSceneResources"]["outputs"]["audience-1"]["scene"]
+            .is_object()
+    );
+    let mut timer_scene = json!({
+        "backgroundCss":"transparent",
+        "stageSlide":stage["stageSlide"],
+        "linkedTextContext":{
+            "audioCountdown":{"status":"paused","currentTime":5,"duration":13,"looping":false},
+            "audioPlaybackMarkers":[{"timeSeconds":2},{"timeSeconds":11},{"timeSeconds":8}]
+        }
+    });
+    for (offset, expected) in [(3, "0:08"), (4, "0:03")] {
+        let layer = &stage["stageSlide"]["layers"][initial_count + offset];
+        timer_scene["stageSlide"]["layers"] = json!([layer]);
+        let render = |scene: &Value| {
+            orbit_host::native_compositor::render_scene_still(scene, 320, 180)
+                .unwrap()
+                .pixels
+        };
+        let linked = render(&timer_scene);
+        timer_scene["stageSlide"]["layers"][0]["textStyle"]["linkedTextEnabled"] = json!(false);
+        timer_scene["stageSlide"]["layers"][0]["text"] = json!(expected);
+        assert!(linked.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+        assert_eq!(linked, render(&timer_scene));
+    }
+}
+
+#[gpui::test]
 fn system_display_detection_remains_available_without_an_output_connection(
     cx: &mut TestAppContext,
 ) {

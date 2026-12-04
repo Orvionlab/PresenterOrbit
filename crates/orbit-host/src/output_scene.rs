@@ -439,7 +439,7 @@ pub fn build_next_output_scene_state(value: &Value) -> Result<Option<Map<String,
     input.live_build_step = 0.0;
     input.live_build_step_started_at_ms_by_step.clear();
     input._timeline_started_at_ms = None;
-    build_output_scene_state_from_input(&input).map(Some)
+    build_output_scene_state_from_input(&input, None).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -766,6 +766,22 @@ pub fn build_output_scene(source_screen_id: &str, value: &Value) -> Result<Value
 
 /// Build all canonical scenes from the one renderer state snapshot.
 pub fn build_output_scene_state(value: &Value) -> Result<Map<String, Value>, String> {
+    build_output_scene_state_from_input(&scene_state_input(value)?, None)
+}
+
+pub(super) fn build_stage_editor_scene(value: &Value, slide: &Value) -> Result<Value, String> {
+    let input = scene_state_input(value)?;
+    let context = build_linked_text_context(
+        &input,
+        next_enabled_slide_for_live_item(&input).as_ref(),
+        next_arrangement_slide_for_live_item(&input).as_ref(),
+    )?;
+    let mut scene = crate::native_compositor::stage_preview_content(slide, Value::Object(context))?;
+    build_output_scene_state_from_input(&input, Some(&mut scene))?;
+    Ok(scene)
+}
+
+fn scene_state_input(value: &Value) -> Result<OutputSceneStateInput<'_>, String> {
     let mut input = parse_scene_state(value).map_err(|error| {
         format!("Output scene state does not match the native contract: {error}")
     })?;
@@ -793,7 +809,7 @@ pub fn build_output_scene_state(value: &Value) -> Result<Map<String, Value>, Str
     }
     validate_build_step_clock(&input)?;
 
-    build_output_scene_state_from_input(&input)
+    Ok(input)
 }
 
 fn validate_build_step_clock(input: &OutputSceneStateInput) -> Result<(), String> {
@@ -841,6 +857,7 @@ fn validate_build_step_clock(input: &OutputSceneStateInput) -> Result<(), String
 
 fn build_output_scene_state_from_input(
     input: &OutputSceneStateInput,
+    stage_editor_scene: Option<&mut Value>,
 ) -> Result<Map<String, Value>, String> {
     for library in &input.media_libraries {
         crate::workspace::validate_audio_playlist_options(library)?;
@@ -874,7 +891,7 @@ fn build_output_scene_state_from_input(
                 .map(|scene| (screen_id.clone(), scene))
         })
         .collect::<Result<_, String>>()?;
-    stage_scene_resources::attach(input, &mut outputs)?;
+    stage_scene_resources::attach(input, &mut outputs, stage_editor_scene)?;
     apply_canvas_views(input, &canvas_configs, &mut outputs)?;
     crate::key_fill::apply_scenes(
         &screen_config_value,
@@ -1411,7 +1428,11 @@ fn build_screen_scene_base(
             .cloned()
     };
 
-    let next_slide = next_slide_for_live_item(input);
+    let next_slide = if is_stage {
+        next_enabled_slide_for_live_item(input)
+    } else {
+        next_slide_for_live_item(input)
+    };
     if input
         .background_behavior
         .as_deref()
@@ -2436,6 +2457,13 @@ fn build_linked_text_context(
             .unwrap_or_default();
         snapshot.insert("selectionId".into(), background.selection_id);
         snapshot.insert("looping".into(), json!(background.playback == "loop"));
+        let media_id = slide_media_id(source).or_else(|| source.background_id.clone());
+        if let Some(markers) = media_id
+            .and_then(|id| source.media.iter().find(|media| media["id"] == id))
+            .and_then(|media| media.get("markers"))
+        {
+            snapshot.insert("markers".into(), markers.clone());
+        }
         Value::Object(snapshot)
     };
     context.insert(
@@ -2445,6 +2473,13 @@ fn build_linked_text_context(
             "announcements": video(&announcements_input(input, true))
         }),
     );
+    if let Some(markers) = input
+        .selected_audio
+        .as_ref()
+        .and_then(|audio| audio.get("markers"))
+    {
+        context.insert("audioPlaybackMarkers".into(), markers.clone());
+    }
     context.insert(
         "videoInputActivity".into(),
         input

@@ -70,17 +70,21 @@ fn slide_scene(input: &OutputSceneStateInput, next: bool) -> Result<Value, Strin
 pub(super) fn attach(
     input: &OutputSceneStateInput,
     scenes: &mut Map<String, Value>,
+    stage_editor_scene: Option<&mut Value>,
 ) -> Result<(), String> {
     let detached = scenes.clone();
-    for (screen_id, scene) in scenes.iter_mut() {
+    for (screen_id, scene) in scenes
+        .iter_mut()
+        .map(|(id, scene)| (Some(id), scene))
+        .chain(stage_editor_scene.map(|scene| (None, scene)))
+    {
         let mut required = BTreeSet::new();
         let mut images = [false; 2];
         requests(scene, &mut required, &mut images)?;
         if required.is_empty() && !images.iter().any(|requested| *requested) {
             continue;
         }
-        let current = slide_scene(input, false)?;
-        let next = slide_scene(input, true)?;
+        let mut slide_resources = [Value::Null, Value::Null];
         let mut pending: VecDeque<_> = required.iter().cloned().collect();
         let mut prepared = BTreeSet::new();
         let mut output_resources = Map::new();
@@ -89,10 +93,11 @@ pub(super) fn attach(
             for index in 0..2 {
                 if images[index] && !image_prepared[index] {
                     image_prepared[index] = true;
-                    let source = if index == 0 { &current } else { &next };
+                    let source = slide_scene(input, index == 1)?;
                     let before = required.clone();
-                    requests(source, &mut required, &mut images)?;
+                    requests(&source, &mut required, &mut images)?;
                     pending.extend(required.difference(&before).cloned());
+                    slide_resources[index] = source;
                 }
             }
             let Some(source_id) = pending.pop_front() else {
@@ -125,12 +130,14 @@ pub(super) fn attach(
             .get_mut("linkedTextContext")
             .and_then(Value::as_object_mut)
             .ok_or("Stage previews require linked text context.")?;
-        context.insert("stagePreviewScreenId".into(), json!(screen_id));
+        if let Some(screen_id) = screen_id {
+            context.insert("stagePreviewScreenId".into(), json!(screen_id));
+        }
         context.insert(
             "stageSceneResources".into(),
             json!({
-                "currentSlide": if images[0] { current } else { Value::Null },
-                "nextSlide": if images[1] { next } else { Value::Null },
+                "currentSlide": slide_resources[0],
+                "nextSlide": slide_resources[1],
                 "outputs":output_resources
             }),
         );
