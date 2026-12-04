@@ -57,7 +57,6 @@ struct Capture {
 struct Session {
     url: String,
     size: (u32, u32),
-    capture: bool,
     used: Mutex<Instant>,
     frame: Mutex<Option<Arc<DynamicImage>>>,
     error: Mutex<Option<String>>,
@@ -67,17 +66,12 @@ struct Session {
 }
 
 impl orbit_host::web_capture::WebCapture for Capture {
-    fn frame(
-        &self,
-        url: &url::Url,
-        size: (u32, u32),
-        capture: bool,
-    ) -> Result<Option<Arc<DynamicImage>>, String> {
+    fn frame(&self, url: &url::Url, size: (u32, u32)) -> Result<Option<Arc<DynamicImage>>, String> {
         if self.stopped.load(Ordering::Acquire) {
             return Err("Web capture has stopped.".into());
         }
         self.directory.as_ref().map_err(Clone::clone)?;
-        let key = format!("{}x{} {capture} {url}", size.0, size.1);
+        let key = format!("{}x{} {url}", size.0, size.1);
         let session = {
             let mut sessions = self
                 .sessions
@@ -89,7 +83,6 @@ impl orbit_host::web_capture::WebCapture for Capture {
                     Arc::new(Session {
                         url: url.to_string(),
                         size,
-                        capture,
                         used: Mutex::new(Instant::now()),
                         frame: Mutex::default(),
                         error: Mutex::default(),
@@ -282,10 +275,7 @@ fn run_pages(service: &Capture) -> Result<(), String> {
             }
             let page = &pages[&key];
             // WebView2 rejects CapturePreview before the first ContentLoading event.
-            if session.capture
-                && page.ready.get()
-                && !session.capturing.swap(true, Ordering::AcqRel)
-            {
+            if page.ready.get() && !session.capturing.swap(true, Ordering::AcqRel) {
                 if let Err(error) = capture(&page.webview, session.clone()) {
                     session.capturing.store(false, Ordering::Release);
                     *session.error.locked() = Some(error);

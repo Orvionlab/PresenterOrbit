@@ -58,6 +58,20 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   The announcement video transport reads the output process clock and scopes
   seeks to the active announcement selection across both forms of audience
   output. Slide rotation remains on the announcement player clock.
+- The motion background editor uses the host renderer for its preview, video loops,
+  and live backgrounds. The controller saves rendered video or a live design with
+  a PNG cover through the workspace revision lane. Audience scenes carry the live
+  design of the selected background to the native compositor, which renders it at
+  up to 30 frames per second with a 960-pixel long edge. Applying edits replaces
+  the saved design on the same media ID, so the active selection stays in place.
+  The gallery uses native adaptations of the Peek MBG Designer shaders and preset data.
+  WGPU renders the GLSL into an offscreen texture, with reduced-resolution optics when
+  enabled. The preview, video encoder, and native compositor consume the same BGRA frames.
+  A workspace with a live design starts shader compilation in the background. The compositor
+  holds the outgoing picture if a shader is still compiling at the time of a take.
+  No browser runtime is needed to edit or play these designs.
+  A video save reports the number of frames submitted to FFmpeg, then finalizes the asset
+  and commits it to the workspace. PNG stills use the current preview position.
 - RSS fetch completion rebuilds effective scenes from the latest accepted raw
   snapshot. It does not advance the UI session, client sequence,
   canonical snapshot hash, or native snapshot revision.

@@ -1617,8 +1617,8 @@ impl NativeCompositor {
     }
 
     fn background_media_pending(&self, content: &Value) -> bool {
-        if let Some(code) = live_background_code(content, &self.renderer) {
-            return matches!(crate::motion_designer::live_frame(code), Ok(None));
+        if !self.renderer.static_images && content.get("backgroundMotionDesign").is_some() {
+            return !crate::motion_background::live_shader_ready();
         }
         content["backgroundMediaType"].as_str().is_some_and(|kind| {
             matches!(kind, "image" | "video")
@@ -3442,7 +3442,7 @@ fn push_background_media_layer(
         content,
         &[
             "backgroundMediaType",
-            "backgroundMotionCode",
+            "backgroundMotionDesign",
             "backgroundSelectionId",
             "backgroundMediaPath",
             "backgroundMediaUrl",
@@ -3542,7 +3542,8 @@ fn compose_frame(
     renderer: &mut NativeRenderRuntime,
     background_image_cache: &mut VecDeque<CachedBackgroundImage>,
 ) {
-    output.dynamic_media = content_has_capture_fill(content)
+    output.dynamic_media = content.get("backgroundMotionDesign").is_some()
+        || content_has_capture_fill(content)
         || content_has_video(content)
         || content_has_dynamic_linked_text(content)
         || content_has_scrolling_text(content, output.scroll_elapsed_seconds);
@@ -3767,7 +3768,8 @@ pub fn content_requires_continuous_render(value: &Value) -> bool {
     {
         return false;
     }
-    content_has_capture_fill(value)
+    value.get("backgroundMotionDesign").is_some()
+        || content_has_capture_fill(value)
         || content_has_video(value)
         || content_has_dynamic_linked_text(value)
         || content_has_scrolling_text(value, 0.0)
@@ -3926,9 +3928,6 @@ fn content_has_capture_fill(value: &Value) -> bool {
     match value {
         Value::Object(object) => {
             object.get("fillType").and_then(Value::as_str) == Some("capture-status-color")
-                || object
-                    .get("backgroundMotionCode")
-                    .is_some_and(Value::is_string)
                 || object.values().any(content_has_capture_fill)
         }
         Value::Array(values) => values.iter().any(content_has_capture_fill),
@@ -3964,12 +3963,6 @@ pub(crate) fn is_video_media_path(value: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
-fn live_background_code<'a>(content: &'a Value, renderer: &NativeRenderRuntime) -> Option<&'a str> {
-    content["backgroundMotionCode"]
-        .as_str()
-        .filter(|_| !renderer.static_images)
-}
-
 fn paint_background_media(
     output: &mut RenderTarget,
     content: &Value,
@@ -3986,21 +3979,28 @@ fn paint_background_media(
     let source = content
         .get("backgroundMediaPath")
         .or_else(|| content.get("backgroundMediaUrl"));
-    let path = source.and_then(local_media_path);
-    let live_code = live_background_code(content, renderer);
-    let (image, cacheable) = if let Some(code) = live_code {
-        output.dynamic_media = true;
-        (
-            crate::motion_designer::live_frame(code).ok().flatten(),
-            false,
-        )
-    } else if let Some(path) = path {
-        background_media_image(output, content, renderer, media_type, &path)
-    } else {
+    let Some(path) = source.and_then(local_media_path) else {
         output.dynamic_media |= source
             .and_then(Value::as_str)
             .is_some_and(|source| !source.trim().is_empty());
         return;
+    };
+    let (image, cacheable) = match content
+        .get("backgroundMotionDesign")
+        .filter(|_| !renderer.static_images)
+    {
+        Some(design) => {
+            output.dynamic_media = true;
+            (
+                crate::motion_background::live_shader_ready()
+                    .then(|| {
+                        crate::motion_background::live_frame(&mut renderer.motion_frames, design)
+                    })
+                    .and_then(Result::ok),
+                false,
+            )
+        }
+        None => background_media_image(output, content, renderer, media_type, &path),
     };
     let Some(image) = image else {
         // The renderer is intentionally tolerant of media that is still

@@ -58,40 +58,6 @@ pub fn update_is_busy(update: Option<&Value>, pending: bool) -> bool {
 }
 
 impl SettingsView {
-    pub(super) fn integrations_panel(&self, cx: &Context<Self>) -> AnyElement {
-        let t = *cx.global::<Translator>();
-        let weak = cx.weak_entity();
-        let label = t.t("settings.integrations.peekDesigner.title");
-        let toggle = super::rows::setting_row(
-            label.clone(),
-            Some(t.t("settings.integrations.peekDesigner.description").into()),
-            div()
-                .debug_selector(|| "peek-motion-designer-toggle".into())
-                .child(
-                    ToggleSwitch::new(
-                        "peek-motion-designer-enabled",
-                        label,
-                        orbit_host::motion_designer::enabled(&self.settings(cx)),
-                    )
-                    .bare()
-                    .on_change(move |enabled, _, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.patch_general(
-                                json!({ (orbit_host::motion_designer::ENABLED_SETTING): enabled }),
-                                cx,
-                            );
-                        });
-                    }),
-                ),
-            cx,
-        );
-        column(cx)
-            .child(title(t.t("settings.nav.integrations"), cx))
-            .child(group([toggle], cx))
-            .child(muted(orbit_host::motion_designer::CREDIT, cx))
-            .into_any_element()
-    }
-
     /// Reads the update status once a second while the panel is shown, as the React hook does, and stops when it
     /// is not.
     #[cfg_attr(test, allow(dead_code))]

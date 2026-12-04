@@ -7,4 +7,4 @@ mod view;
 pub use video_inputs::VideoInputs;
 pub(crate) use view::reveal_asset;
 pub(crate) use view::{transparency_background, AssetDrag};
-pub use view::{AudioBin, MediaBin, SidebarChanged};
+pub use view::{AudioBin, MediaBin, MotionEditorChanged, SidebarChanged};

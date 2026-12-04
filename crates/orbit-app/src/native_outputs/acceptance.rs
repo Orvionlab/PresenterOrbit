@@ -195,8 +195,6 @@ fn exercise(
     wait("retired page reopening", || {
         Ok(orbit_host::web_capture::frame(base, width, height)?.filter(|image| red(pixel(image))))
     })?;
-    exercise_live_background()?;
-    eprintln!("[web-acceptance] Live Orbit Content pixels captured.");
     capture::close_all();
     wait("explicit browser owner shutdown", || {
         Ok((capture::page_count() == 0).then_some(()))
@@ -206,46 +204,6 @@ fn exercise(
         json!({"schemaVersion":2,"platform":std::env::consts::OS,"requestedSize":[width,height],"capturedSize":[first.width(),first.height()],"independentPages":2,"observedColors":["red","green","blue"],"forbiddenUrlsRejected":true,"transparentOverlay":true,"overlayAlpha":ink[3],"gpuiStallSeconds":10,"colorChangesDuringStall":changes,"hungPageDoesNotBlockOtherPages":true,"idleRetirement":true,"reopenedAfterRetirement":true,"explicitShutdown":true,"nativeWindowEventLoopCoexistsWithGpui":true,"physicalOutputParity":"hardware acceptance pending","elapsedSeconds":begin.elapsed().as_secs_f64()}),
     )
 }
-fn exercise_live_background() -> Result<(), String> {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-
-    let design = json!({"look":"vortex", "finish":"none", "loopSecs":4,
-        "colors":["#481372", "#942abf", "#ffc8fb", "#fffaff"], "bg":"#070218",
-        "motion":1, "warp":0.6});
-    let code = URL_SAFE_NO_PAD.encode(design.to_string());
-    wait("first live Orbit Content capture", || {
-        orbit_host::motion_designer::live_frame(&code)
-    })?;
-    let scene = json!({"backgroundMediaType":"image", "backgroundBehavior":"background",
-        "backgroundMotionCode":code, "backgroundScale":"fill"});
-    let mut compositor = orbit_host::native_compositor::NativeCompositor::new_preview();
-    let mut previous = Vec::new();
-    let mut changes = 0;
-    wait("changing Orbit Content pixels", || {
-        let frame = compositor
-            .try_render_layered_for("orbit-motion", &scene, 160, 90)?
-            .flatten();
-        if frame.pixels != previous
-            && frame
-                .pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[..3] != [0, 0, 0])
-        {
-            previous = frame.pixels;
-            changes += 1;
-        }
-        Ok((changes >= 4).then_some(()))
-    })
-    .map_err(|error| {
-        format!(
-            "{error} Observed {changes} distinct frames across {} browser pages.",
-            capture::page_count()
-        )
-    })
-}
-
 pub fn run() {
     let directory = std::env::temp_dir().join(format!(
         "orbit-gpui-web-acceptance-{}-{}",

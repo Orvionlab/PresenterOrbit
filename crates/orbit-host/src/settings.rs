@@ -757,15 +757,6 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
         ),
     );
     normalized.insert(
-        crate::motion_designer::ENABLED_SETTING.to_owned(),
-        Value::Bool(
-            configured
-                .get(crate::motion_designer::ENABLED_SETTING)
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        ),
-    );
-    normalized.insert(
         "useContinuousPlaylist".to_string(),
         Value::Bool(
             configured

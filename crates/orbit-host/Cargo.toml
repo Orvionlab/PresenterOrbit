@@ -39,7 +39,7 @@ hayro = "0.8.0"
 resvg = "0.48.1"
 ffmpeg-sidecar = { version = "2.5.2", default-features = false }
 pollster = "0.4"
-wgpu = "26.0.1"
+wgpu = { version = "26.0.1", features = ["glsl"] }
 # Native output audio. Symphonia is enabled for the common AAC/M4A and video
 # container paths; the focused license exception is recorded in
 # docs/dependency-policy.md.

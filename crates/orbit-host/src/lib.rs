@@ -88,7 +88,6 @@ mod media_relink;
 mod media_thumbnail;
 pub mod midi_input;
 pub mod motion_background;
-pub mod motion_designer;
 mod native_audio;
 mod native_automation;
 pub mod native_compositor;
@@ -427,7 +426,7 @@ fn bridge_invoke_inner(
         "saveMediaLibrary" => save_media_library(&state, &args),
         "saveMediaLibraries" => save_media_libraries(&state, &args),
         "saveMediaSettings" => save_media_settings(&state, &args),
-        "saveMotionBackground" => save_motion_background(state, &args),
+        "saveMotionBackground" => save_motion_background(state, &args, |_| true),
         "selectMacroImage" => {
             let path = active_workspace(&state, argument(&args, 0)?)?;
             macro_image::choose(&path).map(|image| json!(image))
@@ -3799,7 +3798,14 @@ fn list_missing_media(state: &AppState, args: &[Value]) -> Result<Value, String>
     media_relink::missing(&path, &argument(args, 1)?)
 }
 
-fn save_motion_background(state: &AppState, args: &[Value]) -> Result<Value, String> {
+fn save_motion_background(
+    state: &AppState,
+    args: &[Value],
+    progress: impl Fn(u8) -> bool,
+) -> Result<Value, String> {
+    if !progress(0) {
+        return Err(motion_background::SAVE_CANCELLED.into());
+    }
     let path = active_workspace(state, argument(args, 0)?)?;
     let request: motion_background::SaveRequest = serde_json::from_value(argument(args, 1)?)
         .map_err(|error| format!("Invalid moving background request: {error}"))?;
@@ -3807,9 +3813,21 @@ fn save_motion_background(state: &AppState, args: &[Value]) -> Result<Value, Str
     if title.is_empty() || title.chars().count() > 100 {
         return Err("Background names must contain 1 to 100 characters.".into());
     }
+    if request
+        .still_phase
+        .is_some_and(|phase| request.live || !(0.0..=1.0).contains(&phase))
+    {
+        return Err("A still requires a frame position between zero and one.".into());
+    }
     let expected = expected_workspace_revision(args, 2)?;
     let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let video = temporary.path().join("background.mp4");
+    let image = request.live || request.still_phase.is_some();
+    let extension = if image {
+        "png"
+    } else {
+        request.design.style().format.extension()
+    };
+    let asset = temporary.path().join(format!("background.{extension}"));
     let (patch, id) = {
         let mut workspace_io = lock_workspace_io(state)?;
         workspace_io.require_revision(&path, expected)?;
@@ -3819,16 +3837,26 @@ fn save_motion_background(state: &AppState, args: &[Value]) -> Result<Value, Str
             request.id.as_deref(),
             title,
             &json!(request.design),
-            &video,
+            request.live,
+            request.still_phase.is_some(),
+            &asset,
         )?
     };
-    motion_background::encode(&request.design, &video)?;
+    if image {
+        motion_background::save_image(&request.design, &asset, request.still_phase)?;
+    } else {
+        motion_background::encode(&request.design, &asset, &progress)?;
+    }
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected)?;
+    if !progress(99) {
+        return Err(motion_background::SAVE_CANCELLED.into());
+    }
     let workspace = workspace::save_workspace(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     let mut response = saved_patch_response(&path, workspace, &patch, revision)?;
     response["motionBackgroundId"] = json!(id);
+    response["motionBackgroundStill"] = json!(request.still_phase.is_some());
     Ok(response)
 }
 

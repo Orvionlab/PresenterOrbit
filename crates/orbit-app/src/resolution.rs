@@ -3,7 +3,7 @@ use crate::{
     settings::persist,
     state::runtime::Runtime,
 };
-use gpui::{prelude::*, App, AppContext, Context, Entity, Focusable, Window};
+use gpui::{div, prelude::*, App, AppContext, Context, Entity, Focusable, Window};
 use orbit_ui::{
     controls::{
         input_state, ActionButton, ButtonVariant, Dialog, Field, InputState, NumberInput, Select,
@@ -74,6 +74,17 @@ pub fn select(
     runtime: &Runtime,
     cx: &App,
 ) -> Select<Size> {
+    select_with(id, current, runtime, cx, &[], |_| true)
+}
+
+pub fn select_with(
+    id: impl Into<gpui::ElementId>,
+    current: Option<Size>,
+    runtime: &Runtime,
+    cx: &App,
+    extra: &[Size],
+    supported: impl Fn(Size) -> bool,
+) -> Select<Size> {
     let t = cx.global::<Translator>();
     let screens = configured(runtime, cx);
     let mut options = Vec::new();
@@ -82,11 +93,16 @@ pub fn select(
         options.extend(
             screens
                 .into_iter()
-                .map(|(size, name)| SelectOption::new(size, name)),
+                .map(|(size, name)| SelectOption::new(size, name).disabled(!supported(size))),
         );
     }
     options.push(SelectOption::new((0, 2), t.t("resolution.common")).disabled(true));
-    options.extend(COMMON.map(|size| SelectOption::new(size, label(size))));
+    options.extend(
+        COMMON
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(|size| SelectOption::new(size, label(size)).disabled(!supported(size))),
+    );
     let selected = current.filter(|size| options.iter().any(|option| option.value == *size));
     options.push(SelectOption::new(CUSTOM, t.t("screenTargets.customSize")));
     Select::new(id, options, selected.or(current.map(|_| CUSTOM)))
@@ -101,6 +117,8 @@ pub struct SizeDialog {
     width: Entity<InputState>,
     height: Entity<InputState>,
     invalid: bool,
+    invalid_key: &'static str,
+    supports: fn(Size) -> bool,
     done: Done,
 }
 
@@ -111,10 +129,23 @@ impl SizeDialog {
         cx: &mut App,
         done: impl Fn(Option<Size>, &mut App) + 'static,
     ) -> Entity<Self> {
+        Self::new_validated(size, window, cx, |_| true, "resolution.invalid", done)
+    }
+
+    pub fn new_validated(
+        size: Size,
+        window: &mut Window,
+        cx: &mut App,
+        supports: fn(Size) -> bool,
+        invalid_key: &'static str,
+        done: impl Fn(Option<Size>, &mut App) + 'static,
+    ) -> Entity<Self> {
         cx.new(|cx| Self {
             width: input_state(size.0.to_string(), window, cx),
             height: input_state(size.1.to_string(), window, cx),
             invalid: false,
+            invalid_key,
+            supports,
             done: std::rc::Rc::new(done),
         })
     }
@@ -129,7 +160,10 @@ impl SizeDialog {
                 .ok()
                 .filter(|n| (1..=16384).contains(n))
         };
-        if let Some(size) = dimension(&self.width).zip(dimension(&self.height)) {
+        if let Some(size) = dimension(&self.width)
+            .zip(dimension(&self.height))
+            .filter(|size| (self.supports)(*size))
+        {
             (self.done)(Some(size), cx);
         } else {
             self.invalid = true;
@@ -147,11 +181,15 @@ impl Render for SizeDialog {
             let label = t.t(key);
             Field::new(
                 label.clone(),
-                NumberInput::new(key, state)
-                    .label(label)
-                    .range(1., 16384.)
-                    .step(1.)
-                    .stepper(),
+                div()
+                    .debug_selector(move || format!("resolution-input-{key}"))
+                    .child(
+                        NumberInput::new(key, state)
+                            .label(label)
+                            .range(1., 16384.)
+                            .step(1.)
+                            .stepper(),
+                    ),
             )
         };
         Dialog::new(
@@ -164,9 +202,7 @@ impl Render for SizeDialog {
         .close_on_enter(false)
         .child(input("capture.width", &self.width))
         .child(input("capture.height", &self.height))
-        .when(self.invalid, |dialog| {
-            dialog.child(t.t("resolution.invalid"))
-        })
+        .when(self.invalid, |dialog| dialog.child(t.t(self.invalid_key)))
         .footer(
             ActionButton::new("custom-resolution-cancel", t.t("common.cancel"))
                 .on_click(move |_, _, cx| cancel(None, cx)),

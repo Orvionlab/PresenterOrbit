@@ -1,11 +1,20 @@
+use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::f32::consts::TAU;
+use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+mod gpu;
+pub mod presets;
+pub(crate) use gpu::warm_up;
+pub use gpu::Renderer;
 
 pub const LIBRARY_ID: &str = "orbit-content";
+pub const SAVE_CANCELLED: &str = "Moving background save cancelled.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -13,15 +22,23 @@ pub struct SaveRequest {
     pub id: Option<String>,
     pub title: String,
     pub design: Design,
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub still_phase: Option<f32>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Design {
     pub dark_color: String,
     pub light_color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid_colors: Option<[String; 3]>,
     pub speed: f32,
     pub intensity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Style>,
 }
 
 impl Default for Design {
@@ -29,29 +46,253 @@ impl Default for Design {
         Self {
             dark_color: "#080d28".into(),
             light_color: "#7252d1".into(),
+            mid_colors: None,
             speed: 1.0,
             intensity: 0.65,
+            style: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Look {
+    #[default]
+    Wave,
+    Aurora,
+    Ripple,
+    Grid,
+    Flow,
+    Mesh,
+    Rays,
+    Lines,
+    Bokeh,
+    Smoke,
+    Orb,
+    Cross,
+    Bands,
+    Vortex,
+    Sphere,
+    Pools,
+    Beams,
+    Chrome,
+    Horizon,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Finish {
+    #[default]
+    None,
+    Reeded,
+    Halftone,
+    Mosaic,
+    Prism,
+    Ripple,
+    Blinds,
+    Frosted,
+    Bloom,
+    Mirror,
+    Panels,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VideoFormat {
+    #[default]
+    Mp4,
+    WebM,
+}
+
+impl VideoFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::WebM => "webm",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Quality {
+    Standard,
+    #[default]
+    High,
+    Master,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Effects {
+    pub shape: f32,
+    pub texture: f32,
+    pub space: f32,
+    pub space_size: f32,
+    pub finish: Finish,
+    pub finish_amount: f32,
+    pub finish_size: f32,
+    pub soften: f32,
+    pub glow_size: f32,
+    pub streak: f32,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            shape: 0.5,
+            texture: 0.5,
+            space: 0.0,
+            space_size: 0.5,
+            finish: Finish::None,
+            finish_amount: 0.6,
+            finish_size: 0.35,
+            soften: 0.0,
+            glow_size: 0.5,
+            streak: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Resolution {
+    #[default]
+    Hd,
+    FullHd,
+    Qhd,
+    UltraHd,
+    Portrait,
+    Ultrawide,
+    Custom {
+        width: u32,
+        height: u32,
+    },
+}
+
+impl Resolution {
+    pub fn supports((width, height): (u32, u32)) -> bool {
+        (64..=7680).contains(&width)
+            && (64..=4320).contains(&height)
+            && width.is_multiple_of(2)
+            && height.is_multiple_of(2)
+    }
+
+    /// Keep a preview inside a bounding box while retaining the output aspect ratio.
+    pub fn preview_dimensions(self, max_side: u32) -> (u32, u32) {
+        let (width, height) = self.dimensions();
+        let longest = u64::from(width.max(height).max(1));
+        let scaled = |side| (u64::from(side) * u64::from(max_side) / longest).max(1) as u32;
+        (scaled(width), scaled(height))
+    }
+
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Hd => (1280, 720),
+            Self::FullHd => (1920, 1080),
+            Self::Qhd => (2560, 1440),
+            Self::UltraHd => (3840, 2160),
+            Self::Portrait => (1080, 1920),
+            Self::Ultrawide => (3840, 1080),
+            Self::Custom { width, height } => (width, height),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Style {
+    pub look: Look,
+    pub scale: f32,
+    pub detail: f32,
+    pub warp: f32,
+    pub angle: f32,
+    pub variation: f32,
+    pub movement: f32,
+    pub cycles: f32,
+    pub loop_seconds: f32,
+    pub softness: f32,
+    pub glow: f32,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub vignette: f32,
+    pub grain: f32,
+    pub resolution: Resolution,
+    pub fps: u8,
+    #[serde(default)]
+    pub effects: Effects,
+    #[serde(default)]
+    pub format: VideoFormat,
+    #[serde(default)]
+    pub quality: Quality,
+    #[serde(default = "one_loop")]
+    pub loops: u8,
+}
+
+fn one_loop() -> u8 {
+    1
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            look: Look::Wave,
+            scale: 1.0,
+            detail: 1.0,
+            warp: 0.45,
+            angle: 0.0,
+            variation: 0.0,
+            movement: 1.0,
+            cycles: 1.0,
+            loop_seconds: 8.0,
+            softness: 0.25,
+            glow: 0.0,
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            vignette: 0.0,
+            grain: 0.0,
+            resolution: Resolution::Hd,
+            fps: 30,
+            effects: Effects::default(),
+            format: VideoFormat::default(),
+            quality: Quality::default(),
+            loops: one_loop(),
         }
     }
 }
 
 impl Design {
-    pub fn preview(&self, seconds: f32) -> Result<Vec<u8>, String> {
-        let (width, height) = PREVIEW_SIZE;
-        let wave = Wave::new(self, width, height)?;
-        let mut pixels = vec![0; width as usize * height as usize * 4];
-        wave.paint(seconds * self.speed / 8.0, &mut pixels);
-        Ok(pixels)
+    pub fn style(&self) -> Style {
+        self.style.unwrap_or_else(|| Style {
+            loop_seconds: 8.0 / self.speed,
+            ..Style::default()
+        })
     }
-}
 
-pub const PREVIEW_SIZE: (u32, u32) = (480, 270);
-
-struct Wave {
-    columns: Vec<(f32, f32)>,
-    rows: Vec<(f32, f32)>,
-    palette: [[u8; 4]; 256],
-    intensity: f32,
+    pub fn preset(look: Look) -> Self {
+        let (dark, light, scale, warp, angle) = match look {
+            Look::Wave => ("#080d28", "#7252d1", 1.0, 0.45, 0.0),
+            Look::Aurora => ("#03181f", "#56e9b3", 1.4, 0.8, -24.0),
+            Look::Ripple => ("#200e29", "#ff8e69", 2.0, 0.2, 0.0),
+            Look::Grid => ("#081e35", "#76cfff", 2.4, 0.15, 27.0),
+            _ => ("#090f25", "#82bfdf", 1.0, 0.4, 0.0),
+        };
+        Self {
+            dark_color: dark.into(),
+            light_color: light.into(),
+            intensity: 0.85,
+            style: Some(Style {
+                look,
+                scale,
+                warp,
+                angle,
+                ..Style::default()
+            }),
+            ..Self::default()
+        }
+    }
 }
 
 fn color_channels(color: &str) -> Result<[u8; 3], String> {
@@ -63,61 +304,192 @@ fn color_channels(color: &str) -> Result<[u8; 3], String> {
     Ok([value as u8, (value >> 8) as u8, (value >> 16) as u8])
 }
 
-impl Wave {
-    fn new(design: &Design, width: u32, height: u32) -> Result<Self, String> {
-        if !(0.5..=2.0).contains(&design.speed) || !(0.0..=1.0).contains(&design.intensity) {
-            return Err("Background speed or intensity is out of range.".into());
-        }
-        let dark = color_channels(&design.dark_color)?;
-        let light = color_channels(&design.light_color)?;
-        let palette = std::array::from_fn(|index| {
-            let amount = index as f32 / 255.0;
-            let blend = |channel: usize| {
-                (f32::from(dark[channel]) * (1.0 - amount) + f32::from(light[channel]) * amount)
-                    .round() as u8
-            };
-            [blend(0), blend(1), blend(2), 255]
-        });
-        Ok(Self {
-            columns: (0..width)
-                .map(|x| (x as f32 / width as f32 * TAU * 0.72).sin_cos())
-                .collect(),
-            rows: (0..height)
-                .map(|y| (y as f32 / height as f32 * TAU * 0.92).sin_cos())
-                .collect(),
-            palette,
-            intensity: design.intensity,
-        })
-    }
+fn validate_design(design: &Design) -> Result<(), String> {
+    let style = design.style();
+    let fx = style.effects;
 
-    fn paint(&self, turns: f32, pixels: &mut [u8]) {
-        let (sine, cosine) = (turns.rem_euclid(1.0) * TAU).sin_cos();
-        for (&(row_sine, row_cosine), row) in self
-            .rows
-            .iter()
-            .zip(pixels.chunks_exact_mut(self.columns.len() * 4))
-        {
-            let bend = row_sine * cosine - row_cosine * sine;
-            let phase = (row_cosine * 1.3 + bend * self.intensity * 1.4).sin_cos();
-            let a = phase.0 * cosine + phase.1 * sine;
-            let b = phase.1 * cosine - phase.0 * sine;
-            let (row, _) = row.as_chunks_mut::<4>();
-            for (&(column_sine, column_cosine), pixel) in self.columns.iter().zip(row) {
-                let light = 0.5 + 0.5 * (column_sine * b + column_cosine * a);
-                let glow = light * light * (0.25 + 0.75 * self.intensity);
-                *pixel = self.palette[(glow * 255.0).round() as usize];
-            }
-        }
+    if !(0.5..=2.0).contains(&design.speed)
+        || !(0.0..=2.0).contains(&design.intensity)
+        || [
+            (style.scale, 0.4, 3.0),
+            (style.detail, 1.0, 6.0),
+            (style.warp, 0.0, 1.5),
+            (style.angle, -180.0, 180.0),
+            (style.variation, 0.0, 50.0),
+            (style.movement, 0.0, 1.5),
+            (style.cycles, 1.0, 4.0),
+            (style.loop_seconds, 4.0, 30.0),
+            (style.softness, 0.0, 1.0),
+            (style.glow, 0.0, 1.0),
+            (style.brightness, 0.3, 1.8),
+            (style.contrast, 0.5, 1.6),
+            (style.saturation, 0.0, 1.6),
+            (style.vignette, 0.0, 1.0),
+            (style.grain, 0.0, 1.0),
+        ]
+        .into_iter()
+        .any(|(value, min, max)| !(min..=max).contains(&value))
+        || [
+            fx.shape,
+            fx.texture,
+            fx.space,
+            fx.space_size,
+            fx.finish_amount,
+            fx.finish_size,
+            fx.soften,
+            fx.glow_size,
+            fx.streak,
+        ]
+        .iter()
+        .any(|value| !(0.0..=1.0).contains(value))
+        || !Resolution::supports(style.resolution.dimensions())
+        || !matches!(style.loops, 1 | 2 | 3 | 6)
+        || style.cycles.fract() != 0.0
+        || !matches!(style.fps, 24 | 30 | 60)
+    {
+        return Err("Moving background settings are out of range.".into());
     }
+    Ok(())
 }
 
-pub(crate) fn encode(design: &Design, path: &Path) -> Result<(), String> {
-    const WIDTH: usize = 1280;
-    const HEIGHT: usize = 720;
-    const FPS: f32 = 30.0;
-    let wave = Wave::new(design, WIDTH as u32, HEIGHT as u32)?;
-    let frames = (8.0 / design.speed * FPS).round() as usize;
-    let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+fn rgba_frame(
+    renderer: &Renderer,
+    (width, height): (u32, u32),
+    phase: f32,
+) -> Result<RgbaImage, String> {
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    renderer.paint(phase, &mut pixels)?;
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    RgbaImage::from_raw(width, height, pixels).ok_or("Invalid background frame dimensions.".into())
+}
+
+pub(crate) fn save_image(design: &Design, path: &Path, phase: Option<f32>) -> Result<(), String> {
+    let resolution = design.style().resolution;
+    let size = if phase.is_some() {
+        resolution.dimensions()
+    } else {
+        resolution.preview_dimensions(480)
+    };
+    let renderer = Renderer::new(design, size.0, size.1)?;
+    rgba_frame(&renderer, size, phase.unwrap_or(0.0))?
+        .save(path)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) struct LiveFrame {
+    design: Value,
+    renderer: Renderer,
+    size: (u32, u32),
+    loop_seconds: f64,
+    image: Option<(u64, Arc<DynamicImage>)>,
+}
+
+pub(crate) fn live_shader_ready() -> bool {
+    warm_up();
+    gpu::ready()
+}
+
+pub(crate) fn live_frame(
+    cache: &mut VecDeque<LiveFrame>,
+    design: &Value,
+) -> Result<Arc<DynamicImage>, String> {
+    static CLOCK: OnceLock<Instant> = OnceLock::new();
+    let elapsed = CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64();
+    let tick = (elapsed * 30.0) as u64;
+    let mut frame = if let Some(index) = cache.iter().position(|frame| frame.design == *design) {
+        cache
+            .remove(index)
+            .ok_or("The moving background cache entry disappeared.")?
+    } else {
+        let settings: Design = serde_json::from_value(design.clone())
+            .map_err(|error| format!("Invalid live background: {error}"))?;
+        let style = settings.style();
+        let size = style.resolution.preview_dimensions(960);
+        LiveFrame {
+            design: design.clone(),
+            renderer: Renderer::new(&settings, size.0, size.1)?,
+            size,
+            loop_seconds: f64::from(style.loop_seconds),
+            image: None,
+        }
+    };
+    let image = match &frame.image {
+        Some((cached_tick, image)) if *cached_tick == tick => Arc::clone(image),
+        _ => {
+            let phase = ((tick as f64 / 30.0) / frame.loop_seconds).fract() as f32;
+            let image = Arc::new(DynamicImage::ImageRgba8(rgba_frame(
+                &frame.renderer,
+                frame.size,
+                phase,
+            )?));
+            frame.image = Some((tick, Arc::clone(&image)));
+            image
+        }
+    };
+    cache.push_front(frame);
+    // Keep both designs warm while a background transition renders them together.
+    cache.truncate(2);
+    Ok(image)
+}
+
+fn webm_encoder() -> Option<&'static Path> {
+    static ENCODER: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    ENCODER
+        .get_or_init(|| {
+            let local = ffmpeg_sidecar::paths::ffmpeg_path();
+            let executable = if cfg!(windows) {
+                "ffmpeg.exe"
+            } else {
+                "ffmpeg"
+            };
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::iter::once(local)
+                .chain(std::env::split_paths(&path).map(|dir| dir.join(executable)))
+                .find(|path| {
+                    let mut command = Command::new(path);
+                    command
+                        .args(["-hide_banner", "-encoders"])
+                        .stdin(Stdio::null());
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        command.creation_flags(0x0800_0000);
+                    }
+                    command.output().is_ok_and(|output| {
+                        output.status.success()
+                            && String::from_utf8_lossy(&output.stdout)
+                                .lines()
+                                .any(|line| line.split_whitespace().nth(1) == Some("libvpx-vp9"))
+                    })
+                })
+        })
+        .as_deref()
+}
+
+pub fn supports_webm() -> bool {
+    webm_encoder().is_some()
+}
+
+pub(crate) fn encode(
+    design: &Design,
+    path: &Path,
+    progress: impl Fn(u8) -> bool,
+) -> Result<(), String> {
+    let style = design.style();
+    let (width, height) = style.resolution.dimensions();
+    let renderer = Renderer::new(design, width, height)?;
+    let fps = style.fps;
+    let loop_frames = (style.loop_seconds * f32::from(fps)).round() as usize;
+    let frames = loop_frames * usize::from(style.loops);
+    let executable = match style.format {
+        VideoFormat::Mp4 => ffmpeg_sidecar::paths::ffmpeg_path(),
+        VideoFormat::WebM => webm_encoder()
+            .ok_or("WebM export requires FFmpeg with the libvpx-vp9 encoder.")?
+            .to_owned(),
+    };
+    let mut command = Command::new(executable);
     command
         .args([
             "-hide_banner",
@@ -131,14 +503,56 @@ pub(crate) fn encode(design: &Design, path: &Path) -> Result<(), String> {
             "-pixel_format",
             "bgra",
             "-video_size",
-            "1280x720",
+            &format!("{width}x{height}"),
             "-framerate",
-            "30",
+            &fps.to_string(),
         ])
-        .args([
-            "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
-        ])
-        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-i", "pipe:0", "-pix_fmt", "yuv420p"]);
+    match style.format {
+        VideoFormat::Mp4 => {
+            let crf = match style.quality {
+                Quality::Standard => "23",
+                Quality::High => "17",
+                Quality::Master => "12",
+            };
+            command.args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-tune",
+                "zerolatency",
+                "-crf",
+                crf,
+                "-movflags",
+                "+faststart",
+            ]);
+        }
+        VideoFormat::WebM => {
+            let crf = match style.quality {
+                Quality::Standard => "35",
+                Quality::High => "27",
+                Quality::Master => "19",
+            };
+            command.args([
+                "-c:v",
+                "libvpx-vp9",
+                "-lag-in-frames",
+                "0",
+                "-crf",
+                crf,
+                "-b:v",
+                "0",
+                "-deadline",
+                "good",
+                "-cpu-used",
+                "4",
+                "-row-mt",
+                "1",
+            ]);
+        }
+    }
+    command
         .arg(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -151,17 +565,30 @@ pub(crate) fn encode(design: &Design, path: &Path) -> Result<(), String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("The background encoder could not start: {error}"))?;
+    let mut cancelled = false;
     let write = (|| {
         let mut input = BufWriter::new(child.stdin.take().ok_or("The encoder has no input.")?);
-        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        let mut pixels = vec![0; width as usize * height as usize * 4];
         for index in 0..frames {
-            wave.paint(index as f32 / frames as f32, &mut pixels);
+            renderer.paint(
+                (index % loop_frames) as f32 / loop_frames as f32,
+                &mut pixels,
+            )?;
             input
                 .write_all(&pixels)
                 .map_err(|error| error.to_string())?;
+            if !progress(((index + 1) * 99 / frames) as u8) {
+                cancelled = true;
+                return Ok(());
+            }
         }
         input.flush().map_err(|error| error.to_string())
     })();
+    if cancelled {
+        let _ = child.kill();
+        let _ = child.wait_with_output();
+        return Err(SAVE_CANCELLED.into());
+    }
     let output = child
         .wait_with_output()
         .map_err(|error| error.to_string())?;
@@ -174,18 +601,26 @@ pub(crate) fn encode(design: &Design, path: &Path) -> Result<(), String> {
     write
 }
 
+pub fn is_native_design(item: &Value) -> bool {
+    item["motionBackground"].is_object() && item["motionBackground"].get("engine").is_none()
+}
+
+pub fn media_decoding_mode(item: &Value) -> Option<&str> {
+    item["mediaHardwareDecoding"]
+        .as_str()
+        .or_else(|| (item["type"] == "video" && is_native_design(item)).then_some("disabled"))
+}
+
 pub(crate) fn media_patch(
     workspace: &Value,
     id: Option<&str>,
     title: &str,
     design: &Value,
+    live: bool,
+    still: bool,
     source: &Path,
 ) -> Result<(Value, String), String> {
-    let media_type = if design["playback"] == "live" {
-        "image"
-    } else {
-        "video"
-    };
+    let media_type = if live || still { "image" } else { "video" };
     let mut media = workspace["media"]
         .as_array()
         .cloned()
@@ -197,14 +632,11 @@ pub(crate) fn media_patch(
     let id = if let Some(id) = id {
         let item = media
             .iter_mut()
-            .find(|item| {
-                item["id"] == id
-                    && item["motionBackground"].is_object()
-                    && item["motionBackground"]["engine"] == design["engine"]
-            })
+            .find(|item| item["id"] == id && is_native_design(item))
             .ok_or("This moving background no longer exists.")?;
         item["title"] = json!(title);
         item["type"] = json!(media_type);
+        item["motionBackgroundLive"] = json!(live);
         item["sourcePath"] = json!(source);
         item["motionBackground"] = json!(design);
         id.to_owned()
@@ -224,6 +656,7 @@ pub(crate) fn media_patch(
         let id = uuid::Uuid::new_v4().to_string();
         media.push(json!({
             "id": id, "title": title, "type": media_type, "libraryId": LIBRARY_ID,
+            "motionBackgroundLive": live,
             "sourcePath": source, "motionBackground": design, "backgroundPlayback": "loop",
             "backgroundBehavior": "background", "backgroundScale": "fill"
         }));

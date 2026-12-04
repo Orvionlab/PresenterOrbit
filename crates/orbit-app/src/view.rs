@@ -348,6 +348,11 @@ impl AppView {
                 cx.notify()
             }),
         );
+        subscriptions.push(
+            cx.subscribe(&media, |_, _, _: &crate::media::MotionEditorChanged, cx| {
+                cx.notify()
+            }),
+        );
         let audio_bin = cx.new(|cx| crate::media::AudioBin::new(media.clone(), cx));
         let foreground_audio = crate::media::foreground_audio::attach(runtime.clone(), cx);
         let automation = cx.new(|cx| crate::automation::panels::Panels::new(runtime.clone(), cx));
@@ -794,6 +799,8 @@ impl AppView {
         self.commands
             .register("open-reflow", false, move |window, cx| {
                 let _ = weak.update(cx, |view, cx| {
+                    view.media
+                        .update(cx, |media, cx| media.close_motion_editor(cx));
                     if view.canvas_open
                         && !view
                             .canvas
@@ -828,8 +835,18 @@ impl AppView {
             });
         let weak = cx.weak_entity();
         self.commands
+            .register("open-motion-editor", false, move |window, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.media
+                        .update(cx, |media, cx| media.open_motion_editor(false, window, cx));
+                });
+            });
+        let weak = cx.weak_entity();
+        self.commands
             .register("show-workspace", false, move |window, cx| {
                 let _ = weak.update(cx, |view, cx| {
+                    view.media
+                        .update(cx, |media, cx| media.close_motion_editor(cx));
                     view.canvas_open = !view
                         .canvas
                         .update(cx, |canvas, cx| canvas.suspend(window, cx));
@@ -1029,6 +1046,8 @@ impl AppView {
             let weak = cx.weak_entity();
             self.commands.register(command, false, move |_, cx| {
                 weak.update(cx, |view, cx| {
+                    view.media
+                        .update(cx, |media, cx| media.close_motion_editor(cx));
                     if kind == crate::canvas::DocumentKind::Slide
                         && view.cue_thumbnails.read(cx).reflow_open()
                     {
@@ -1058,6 +1077,8 @@ impl AppView {
         self.commands
             .register("open-theme-canvas", false, move |_, cx| {
                 weak.update(cx, |view, cx| {
+                    view.media
+                        .update(cx, |media, cx| media.close_motion_editor(cx));
                     view.canvas
                         .update(cx, |canvas, cx| canvas.open_selected(cx));
                     view.canvas_open = true;
@@ -1620,6 +1641,7 @@ impl AppView {
             MenuId::Audience => vec![output_group(false)],
             MenuId::Stage => vec![output_group(true)],
             MenuId::More => vec![
+                command(t.t("media.orbitContent.editor"), "open-motion-editor", None),
                 command(t.t("toolbar.editor.stage"), "open-stage-canvas", None),
                 command(t.t("toolbar.editor.theme"), "open-theme-canvas", None),
                 command(t.t("toolbar.editor.ccli"), "open-ccli", None),
@@ -2145,9 +2167,12 @@ impl AppView {
                 .py(theme.metrics.space_xs)
                 .px(theme.metrics.panel_padding)
         };
-        let editing =
-            self.canvas_open && self.canvas.read(cx).kind() == crate::canvas::DocumentKind::Slide;
-        let authoring = self.canvas_open || self.cue_thumbnails.read(cx).song_editor_open();
+        let motion_editing = self.media.read(cx).motion_editor_open();
+        let editing = !motion_editing
+            && self.canvas_open
+            && self.canvas.read(cx).kind() == crate::canvas::DocumentKind::Slide;
+        let authoring =
+            motion_editing || self.canvas_open || self.cue_thumbnails.read(cx).song_editor_open();
         let reflowing = !authoring && self.cue_thumbnails.read(cx).reflow_open();
         let tool = |id: &'static str, icon: &'static str, label: String, command: &'static str| {
             assert!(
@@ -2216,7 +2241,12 @@ impl AppView {
                         )
                         .active(reflowing),
                     )
-                    .child(tool("tool-more", "dots", t.t("toolbar.more"), "open-more")),
+                    .child(
+                        div().flex().debug_selector(|| "tool-more".into()).child(
+                            tool("tool-more", "dots", t.t("toolbar.more"), "open-more")
+                                .active(motion_editing),
+                        ),
+                    ),
             )
             .child(
                 group()
@@ -2229,8 +2259,8 @@ impl AppView {
                             t.t("media.graphics"),
                             "toggle-media",
                         )
-                        .active(self.media_visible && !editing)
-                        .disabled(editing),
+                        .active(self.media_visible && !editing && !motion_editing)
+                        .disabled(editing || motion_editing),
                     )
                     .child(self.look_switcher(t, cx))
                     .child(
@@ -2540,7 +2570,9 @@ impl AppView {
             .child(self.menu_bar(t, cx))
             .child(crate::external::strip(&self.runtime, &self.external, cx))
             .child(self.tool_bar(t, cx))
-            .child(if self.canvas_open {
+            .child(if self.media.read(cx).motion_editor_open() {
+                self.media.clone().into_any_element()
+            } else if self.canvas_open {
                 let (sidebar, inspector) = (
                     self.layout.get(LayoutKey::ThemeSlideListWidth),
                     self.layout.get(LayoutKey::ThemeInspectorWidth),
@@ -2721,10 +2753,11 @@ impl Render for AppView {
                     .into_any_element()
             }
             Status::NoWorkspace | Status::Ready => {
-                let canvas_media_inspector = self.canvas_open.then(|| {
-                    self.media
-                        .update(cx, |media, cx| media.inspector(window, cx))
-                });
+                let canvas_media_inspector =
+                    (self.canvas_open && !self.media.read(cx).motion_editor_open()).then(|| {
+                        self.media
+                            .update(cx, |media, cx| media.inspector(window, cx))
+                    });
                 let menu = self.menu.as_ref().map(|menu| {
                     let id = menu.id;
                     ContextMenu::new(

@@ -255,7 +255,6 @@ impl SettingsView {
             "slideLabels" => self.slide_labels_panel(cx),
             "inputs" => self.inputs_panel(window, cx),
             "media" => self.media_panel(cx),
-            "integrations" => self.integrations_panel(cx),
             "video" => {
                 let padding = cx.theme().metrics.panel_padding;
                 let section = self.video.section;

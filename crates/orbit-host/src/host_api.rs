@@ -28,6 +28,14 @@ fn finish_operator_cue(
 }
 
 impl Host {
+    pub fn save_motion_background_with_progress(
+        &self,
+        args: &[Value],
+        progress: impl Fn(u8) -> bool,
+    ) -> Result<Value, String> {
+        save_motion_background(self.state::<AppState>(), args, progress)
+    }
+
     pub fn select_media_files(&self) -> Option<Vec<std::path::PathBuf>> {
         FileDialog::new()
             .set_title("Import media")
@@ -77,6 +85,9 @@ impl Host {
         let source = media_thumbnail::asset_path(&path, &item)?;
         item["sourcePath"] = json!(source);
         let video = item["type"] == "video";
+        if let Some(mode) = motion_background::media_decoding_mode(&item) {
+            item["mediaHardwareDecoding"] = json!(mode);
+        }
         if item["type"] != "image" && !video {
             return Err("Visual preview requires an image or video.".into());
         }

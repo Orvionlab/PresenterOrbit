@@ -98,6 +98,7 @@ pub struct NativeRenderRuntime {
     scroll_buffer: Vec<u8>,
     pub(crate) stage_preview_frames: HashMap<String, Arc<crate::native_compositor::NativeFrame>>,
     pub(crate) static_images: bool,
+    pub(crate) motion_frames: std::collections::VecDeque<crate::motion_background::LiveFrame>,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
     pub(crate) cut_out_backdrop: Option<CutOutBackdrop>,
     pub(crate) text_animation: Option<TextAnimation>,
@@ -533,6 +534,7 @@ impl NativeRenderRuntime {
             scroll_buffer: Vec::new(),
             stage_preview_frames: HashMap::new(),
             static_images: false,
+            motion_frames: Default::default(),
             cut_out_backdrop: None,
             text_animation: None,
             canvas_text_layer: None,

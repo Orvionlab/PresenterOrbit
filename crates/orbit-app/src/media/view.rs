@@ -120,7 +120,6 @@ pub struct MediaBin {
     effect_menu: Option<(effects::EffectMenu, gpui::Point<gpui::Pixels>)>,
     effect_preset_dialog: Option<effects::PresetDialog>,
     motion_editor: Option<motion_background::MotionEditor>,
-    preset_editor: Option<gpui::Task<()>>,
     effect_catalog: Vec<Value>,
     inputs: inspector::Inputs,
     preview: Arc<Mutex<orbit_host::PreviewAudio>>,
@@ -160,6 +159,9 @@ pub struct MediaBin {
     video_inputs: Entity<super::VideoInputs>,
     _subscriptions: Vec<Subscription>,
 }
+pub struct MotionEditorChanged;
+impl gpui::EventEmitter<MotionEditorChanged> for MediaBin {}
+
 pub struct SidebarChanged;
 impl gpui::EventEmitter<SidebarChanged> for MediaBin {}
 
@@ -171,9 +173,6 @@ impl MediaBin {
     }
     pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
         let output_subscription = cx.observe(&runtime.output, |this, _, cx| {
-            if this.preset_editor.is_some() && !this.preset_designer_enabled(cx) {
-                this.preset_editor = None;
-            }
             let backgrounds = this.runtime.output.read(cx).live["backgrounds"]
                 .as_array()
                 .cloned()
@@ -235,7 +234,6 @@ impl MediaBin {
                 .update(cx, |this, cx| {
                     this.graphics_tick(cx);
                     this.preview_tick(cx);
-                    this.motion_preview_tick(cx);
                 })
                 .is_err()
             {
@@ -352,7 +350,6 @@ impl MediaBin {
             effect_menu: None,
             effect_preset_dialog: None,
             motion_editor: None,
-            preset_editor: None,
             effect_catalog: vec![],
             inputs: Default::default(),
             preview,
@@ -440,9 +437,8 @@ impl MediaBin {
             self.maintenance_request += 1;
             self.effect_menu = None;
             self.effect_preset_dialog = None;
-            self.motion_editor = None;
+            self.close_motion_editor(cx);
             self.motion_menu_anchor = None;
-            self.preset_editor = None;
             self.transport_rate_slider = None;
             for (_, details) in self.details.drain() {
                 if let Some(image) = details.image {
@@ -743,6 +739,11 @@ impl MediaBin {
             self.media.clone()
         };
         let original_media = (method == "saveWorkspaceContent").then(|| self.media.clone());
+        let motion_progress = self
+            .motion_editor
+            .as_ref()
+            .filter(|_| method == motion_background::SAVE)
+            .map(|editor| editor.save_progress.clone());
         let answer = runtime.lanes.workspace(&path, move |_revision| {
             let mut args = args;
             let revision = if method == "saveMediaSettings"
@@ -807,6 +808,10 @@ impl MediaBin {
                         dynamic_media: false,
                     },
                 )?
+            } else if let Some(progress) = motion_progress {
+                host.save_motion_background_with_progress(&args, |percent| {
+                    progress.report(percent)
+                })?
             } else {
                 host.invoke(method, args)?
             };
@@ -992,10 +997,7 @@ impl MediaBin {
                         });
                         this.refresh(cx);
                         if method == motion_background::SAVE {
-                            this.motion_editor = None;
-                            if let Some(id) = response["motionBackgroundId"].as_str() {
-                                this.select_asset(id, cx);
-                            }
+                            this.finish_motion_save(&response, cx);
                         }
                         this.flush_reorder(cx);
                         if method == "relinkMissingMediaFromSearchPaths" {
@@ -1020,7 +1022,9 @@ impl MediaBin {
                     Err(error) => {
                         if method == motion_background::SAVE {
                             if let Some(editor) = this.motion_editor.as_mut() {
-                                editor.error.clone_from(&error);
+                                if error != orbit_host::motion_background::SAVE_CANCELLED {
+                                    editor.error.clone_from(&error);
+                                }
                             }
                         }
                         if thumbnail {
@@ -1050,7 +1054,11 @@ impl MediaBin {
                         if method == "relinkMissingMedia" || method == "forgetMissingMedia" {
                             this.maintenance_error = error.clone();
                         }
-                        let message = if method == "relinkMissingMediaFromSearchPaths" {
+                        let message = if method == motion_background::SAVE
+                            && error == orbit_host::motion_background::SAVE_CANCELLED
+                        {
+                            cx.global::<Translator>().t("media.orbitContent.cancelled")
+                        } else if method == "relinkMissingMediaFromSearchPaths" {
                             cx.global::<Translator>()
                                 .format("status.media.searchPathsFailed", &[("error", &error)])
                         } else {
@@ -1557,7 +1565,7 @@ impl MediaBin {
             _ => None,
         };
         let preview = grid.then(|| {
-            let label = if item["motionBackground"]["playback"] == "live" {
+            let label = if item["motionBackgroundLive"] == true {
                 Some(
                     cx.global::<Translator>()
                         .t("media.orbitContent.liveBadge")
@@ -1946,6 +1954,9 @@ impl MediaBin {
 impl Render for MediaBin {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
+        if let Some(editor) = self.motion_page(cx) {
+            return editor;
+        }
         self.prepare_media(cx);
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
@@ -2241,9 +2252,6 @@ impl Render for MediaBin {
             .text_size(theme.metrics.font_sm)
             .when_some(maintenance, |element, dialog| element.child(dialog))
             .when_some(rename_dialog, |element, dialog| element.child(dialog))
-            .when_some(self.motion_dialog(cx), |element, dialog| {
-                element.child(dialog)
-            })
             .when_some(self.delete_dialog(cx), |element, dialog| {
                 element.child(dialog)
             })
@@ -2253,6 +2261,7 @@ impl Render for MediaBin {
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drop_files(paths, cx);
             }))
+            .into_any_element()
     }
 }
 

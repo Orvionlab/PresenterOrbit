@@ -1,30 +1,74 @@
+#version 450
 // Copyright (c) 2026 Daan Suijkerbuijk / Audiopeek
-// SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-Peek-MBG-Commercial
-// Dual-licensed, with additional GPL terms (attribution, names). See LICENSING.md.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adapted for Presenter Orbit's native WGPU renderer on 2026-12-04. See PEEK-NOTICES.txt.
 
-// Uber fragment shader: one "look" (the base scene) seen through one "finish"
-// (glass, halftone, mosaic, ...), followed by a colour/grain post stage.
-//
-// Seamless loops: every moving part is driven by uPhase (0..1 over one loop)
-// via cos/sin of TAU * phase * integer. Noise is animated by moving the sample
-// point around a closed circle through 3D noise space, so frame N == frame 0.
-//
-// Every distance is expressed in "p units" (screen height == 1), so a design
-// looks identical in the small preview and in a 4K export.
+layout(location = 0) out vec4 outColor;
+layout(std140, set = 0, binding = 0) uniform Scene {
+    vec4 background;
+    vec4 color0;
+    vec4 color1;
+    vec4 color2;
+    vec4 color3;
+    vec2 resolution;
+    float phase;
+    float frame;
+    float scale;
+    float detail;
+    float warp;
+    float motion;
+    float cycles;
+    float intensity;
+    float softness;
+    float shape;
+    float textureAmount;
+    float angle;
+    float seed;
+    float finishAmount;
+    float finishSize;
+    float grain;
+    float vignette;
+    float contrast;
+    float saturation;
+    float brightness;
+    float space;
+    float spaceSize;
+    ivec4 modes;
+    vec4 optics;
+} params;
 
-export const VERT = `#version 300 es
-in vec2 aPos;
-void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
+#define uBg params.background.rgb
+#define uC0 params.color0.rgb
+#define uC1 params.color1.rgb
+#define uC2 params.color2.rgb
+#define uC3 params.color3.rgb
+#define uRes params.resolution
+#define uPhase params.phase
+#define uFrame params.frame
+#define uScale params.scale
+#define uDetail params.detail
+#define uWarp params.warp
+#define uMotion params.motion
+#define uCycles params.cycles
+#define uIntensity params.intensity
+#define uSoftness params.softness
+#define uP1 params.shape
+#define uP2 params.textureAmount
+#define uAngle params.angle
+#define uSeed params.seed
+#define uFinishAmt params.finishAmount
+#define uFinishSize params.finishSize
+#define uGrain params.grain
+#define uVignette params.vignette
+#define uContrast params.contrast
+#define uSaturation params.saturation
+#define uBrightness params.brightness
+#define uSpace params.space
+#define uSpaceSize params.spaceSize
+#define uLook params.modes.x
+#define uFinish params.modes.y
+#define uRaw params.modes.z
 
-// Post stage shared by the single-pass path and the lens composite, so both
-// finish an image in exactly the same way.
-const POST_UNIFORMS = `
-uniform vec3  uBg;
-uniform float uFrame;
-uniform float uGrain, uVignette, uContrast, uSaturation, uBrightness;
-uniform float uSpace, uSpaceSize;
-`;
-const POST_FN = `
 float postHash(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 vec3 postProcess(vec3 col, vec2 frag, vec2 p){
   // Space: let the image fall away to the background around a soft centre.
@@ -37,29 +81,55 @@ vec3 postProcess(vec3 col, vec2 frag, vec2 p){
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(l), col, uSaturation);
   col = (col - 0.5) * uContrast + 0.5;
-  float vig = smoothstep(1.25, 0.25, length(p * vec2(0.85, 1.0)));
+  float vig = (1.0 - smoothstep(0.25, 1.25, length(p * vec2(0.85, 1.0))));
   col *= mix(1.0, vig, uVignette);
   float g = postHash(frag + mod(uFrame, 997.0) * 17.31) - 0.5;
   col += g * uGrain * 0.18;
   col += (postHash(frag * 1.37 + 9.1 + uFrame) - 0.5) / 255.0;   // de-banding dither
   return clamp(col, 0.0, 1.0);
 }
-`;
 
-export const FRAG = `#version 300 es
-precision highp float;
-out vec4 outColor;
+#if LENS_COMPOSITE
+layout(set = 0, binding = 1) uniform texture2D sceneTexture;
+layout(set = 0, binding = 2) uniform texture2D reducedTexture;
+layout(set = 0, binding = 3) uniform sampler lensSampler;
 
-uniform vec2  uRes;
-uniform float uPhase;       // 0..1 across one loop
-uniform int   uLook;
-uniform int   uFinish;
-uniform vec3  uC0, uC1, uC2, uC3;
-uniform float uScale, uDetail, uWarp, uMotion, uCycles;
-uniform float uIntensity, uSoftness, uP1, uP2, uAngle, uSeed;
-uniform float uFinishAmt, uFinishSize;
-uniform int   uRaw;         // 1: write the bare scene for the lens passes, 0: finished image
-${POST_UNIFORMS}
+vec3 reduced(vec2 uv) { return texture(sampler2D(reducedTexture, lensSampler), uv).rgb; }
+vec3 lensTint(vec3 color) {
+  float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  return max(mix(vec3(luma), color, 1.7), 0.0);
+}
+void main() {
+  vec2 frag = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  vec2 uv = gl_FragCoord.xy / uRes;
+  vec3 color = texture(sampler2D(sceneTexture, lensSampler), uv).rgb;
+  vec2 stepSize = vec2(uRes.y / uRes.x, 1.0);
+  if (params.optics.x > 0.0) {
+    vec2 offset = stepSize * params.optics.x * 0.065;
+    vec3 soft = 0.4 * reduced(uv) + 0.15 * (
+      reduced(uv + vec2(offset.x, 0.0)) + reduced(uv - vec2(offset.x, 0.0)) +
+      reduced(uv + vec2(0.0, offset.y)) + reduced(uv - vec2(0.0, offset.y)));
+    color = mix(color, soft, min(params.optics.x * 5.0, 1.0));
+  }
+  if (params.optics.y > 0.0) {
+    vec2 offset = stepSize * (0.008 + params.optics.z * 0.09);
+    vec3 halo = 0.24 * reduced(uv) + 0.19 * (
+      reduced(uv + vec2(offset.x, 0.0)) + reduced(uv - vec2(offset.x, 0.0)) +
+      reduced(uv + vec2(0.0, offset.y)) + reduced(uv - vec2(0.0, offset.y)));
+    color += lensTint(halo) * params.optics.y * 1.4;
+  }
+  if (params.optics.w > 0.0) {
+    vec2 offset = vec2(stepSize.x * 0.065, 0.0);
+    vec3 streak = reduced(uv) * 0.24
+      + 0.24 * (reduced(uv + offset) + reduced(uv - offset))
+      + 0.14 * (reduced(uv + offset * 2.0) + reduced(uv - offset * 2.0));
+    color += lensTint(max(streak - 0.3, 0.0)) * params.optics.w * 2.5;
+  }
+  vec3 shoulder = 0.75 + 0.25 * (1.0 - exp(-max(color - 0.75, 0.0) / 0.25));
+  color = mix(color, shoulder, step(0.75, color));
+  outColor = vec4(postProcess(color, frag, (frag - 0.5 * uRes) / uRes.y), 1.0);
+}
+#else
 #define TAU 6.28318530718
 
 // ---------------------------------------------------------------------------
@@ -177,7 +247,7 @@ vec3 lookFlow(vec2 p){
   vec3 col = ramp(clamp(v * 1.05 + 0.2 * length(s) - 0.05, 0.0, 1.0));
   // Specular from the screen-space gradient (normalised to screen height so
   // preview and 4K export match). Softness widens and calms the highlights.
-  vec2 g = vec2(dFdx(v), dFdy(v)) * uRes.y * mix(0.012, 0.004, uSoftness);
+  vec2 g = vec2(dFdx(v), -dFdy(v)) * uRes.y * mix(0.012, 0.004, uSoftness);
   vec3 n = normalize(vec3(-g, 1.0));
   vec3 L = normalize(vec3(-0.4, 0.6, 0.7));
   float spec = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), mix(18.0, 6.0, uSoftness));
@@ -261,8 +331,8 @@ vec3 lookBokeh(vec2 p){
     vec2 o = (h - 0.5) * 2.0 * (0.48 - rad);   // keep the disc inside its cell
     float d = length(f - o);
     float edge = mix(0.02, 0.35, uSoftness);
-    float disc = smoothstep(rad, rad * (1.0 - edge), d);
-    float rim = smoothstep(rad, rad * 0.92, d) - smoothstep(rad * 0.92, rad * 0.8, d);
+    float disc = (1.0 - smoothstep(rad * (1.0 - edge), rad, d));
+    float rim = smoothstep(rad * 0.8, rad * 0.92, d) - smoothstep(rad * 0.92, rad, d);
     float tw = 0.65 + 0.35 * sin(loopAngle() * 2.0 + h.y * TAU);
     col += ramp(h.y) * (disc * 0.55 + rim * 0.25 * uP2) * tw * uIntensity / (1.0 + fl * 0.6);
   }
@@ -288,7 +358,7 @@ vec3 lookOrb(vec2 p){
   float wob = 1.0 + 0.12 * uWarp * fbm(normalize(p + 1e-4) * 1.5, r);
   float d = length(p) / (rad * wob);
   float inner = fbm(p * 2.5 + 0.4 * vec2(fbm(p * 1.2, r), fbm(p * 1.2 + 3.3, r)), r);
-  float body = smoothstep(1.0, 1.0 - mix(0.03, 0.5, uSoftness), d);
+  float body = (1.0 - smoothstep(1.0 - mix(0.03, 0.5, uSoftness), 1.0, d));
   float glow = exp(-max(d - 1.0, 0.0) * mix(6.0, 1.5, uP2));
   vec3 col = uBg + ramp(0.3) * glow * 0.6 * uIntensity;
   col = mix(col, ramp(0.5 + 0.5 * inner) * (1.1 - 0.4 * d), body * uIntensity);
@@ -310,7 +380,7 @@ vec3 lookCross(vec2 p){
   float d = min(sdBox(q - vec2(0.0, -0.05), vec2(w, 0.36)),
                 sdBox(q - vec2(0.0, 0.14), vec2(0.17, w)));
   float breathe = 1.0 + 0.1 * uMotion * sin(loopAngle());
-  float core = smoothstep(mix(0.004, 0.03, uSoftness), -0.01, d);
+  float core = (1.0 - smoothstep(-0.01, mix(0.004, 0.03, uSoftness), d));
   float glow = exp(-max(d, 0.0) * mix(30.0, 5.0, uP2)) * breathe;
   float haze = 0.5 + 0.5 * fbm(p * 1.3, r);
   vec3 col = uBg + ramp(0.25) * haze * 0.18 * uIntensity * exp(-length(p) * 2.0);
@@ -324,7 +394,7 @@ vec3 lookBands(vec2 p){
   float r = R();
   float rad = mix(0.2, 0.45, uP1);
   float d = length(p) / rad;
-  float inside = smoothstep(1.0, 1.0 - mix(0.02, 0.35, uSoftness), d);
+  float inside = (1.0 - smoothstep(1.0 - mix(0.02, 0.35, uSoftness), 1.0, d));
   float y = clamp(p.y / rad, -1.0, 1.0);
   float lat = asin(y);
   float bend = uWarp * 0.6 * fbm(p * 1.5, r);
@@ -381,7 +451,7 @@ vec3 lookSphere(vec2 p){
     vec2 cell = vec2((fract(u) - 0.5) * cos(lat) * 2.0, fract(v) - 0.5);
     float d = length(cell);
     float aa = mix(0.06, 0.25, uSoftness);
-    float dots = smoothstep(dotR + aa, dotR - aa, d);
+    float dots = (1.0 - smoothstep(dotR - aa, dotR + aa, d));
     float depth = side == 0 ? 1.0 : 0.22;
     float facing = side == 0 ? (0.45 + 0.55 * z / R0) : 0.6;
     col += ramp(0.35 + 0.6 * (0.5 + 0.5 * q.y)) * dots * depth * facing * inside * uIntensity * 1.2;
@@ -442,7 +512,7 @@ vec3 lookChrome(vec2 p){
   vec3 rf = reflect(vec3(0.0, 0.0, -1.0), n);
   float key = pow(max(dot(rf, normalize(vec3(-0.45, 0.65, 0.6))), 0.0), mix(60.0, 10.0, uSoftness));
   float fill = pow(max(dot(rf, normalize(vec3(0.6, -0.35, 0.7))), 0.0), 4.0) * 0.25;
-  float strip = smoothstep(0.08, 0.0, abs(rf.y - 0.25)) * 0.25;
+  float strip = (1.0 - smoothstep(0.0, 0.08, abs(rf.y - 0.25))) * 0.25;
   float trough = smoothstep(-0.5, 0.6, h);
   trough *= trough;
   vec3 body = ramp(0.15 + 0.5 * (0.5 + 0.5 * h)) * 0.45 * trough;
@@ -466,6 +536,20 @@ vec3 lookHorizon(vec2 p){
   return uBg + ramp(0.2 + 0.8 * v * v) * light * shimmer * uIntensity * 0.9;
 }
 
+// The three additional Orbit patterns share the same palette and closed loop.
+vec3 lookOrbit(vec2 p){
+  float t = loopAngle();
+  float travel = sin(t) * uMotion;
+  float roll = cos(t) * uMotion;
+  float curl = sin(p.y * 6.0 + travel + uSeed) * uWarp;
+  float x = sin(p.x * (3.0 + uP1 * 8.0) + curl + travel + 0.3 * cos(p.y * 4.0 - roll));
+  float y = sin(p.y * (3.0 + uP2 * 8.0) + cos(p.x * 4.0 + roll) * uWarp - travel);
+  float level = 0.5 + 0.5 * x;
+  if (uLook == 17) level = 0.5 + 0.5 * sin(length(p) * (8.0 + 26.0 * uP1) - 2.0 * travel + curl * uP2);
+  if (uLook == 18) level *= 0.5 + 0.5 * y;
+  return mix(uBg, ramp(level), uIntensity * level);
+}
+
 vec3 look(vec2 p){
   // global transform: rotate, then scale
   float ca = cos(uAngle), sa = sin(uAngle);
@@ -485,7 +569,8 @@ vec3 look(vec2 p){
   if (uLook == 12) return lookPools(p);
   if (uLook == 13) return lookBeams(p);
   if (uLook == 14) return lookChrome(p);
-  return lookHorizon(p);
+  if (uLook == 15) return lookHorizon(p);
+  return lookOrbit(p);
 }
 
 // -------------------------------------------------------------- finishes ---
@@ -535,7 +620,7 @@ vec3 finish(vec2 p){
     float id = floor(p.x / w);
     float uu = fract(p.x / w);
     panelOff = (vec2(hash12(vec2(id, 3.1)), hash12(vec2(id, 7.7))) - 0.5) * amt * vec2(0.08, 0.35);
-    edge = smoothstep(0.0, 0.04, uu) * smoothstep(1.0, 0.96, uu);
+    edge = smoothstep(0.0, 0.04, uu) * (1.0 - smoothstep(0.96, 1.0, uu));
   }
 
   vec3 first = vec3(0.0), rest = vec3(0.0);
@@ -577,7 +662,7 @@ vec3 finish(vec2 p){
     float lum = dot(c, vec3(0.299, 0.587, 0.114));
     float d = length(htCell);
     float dotR = sqrt(clamp(lum * 1.15, 0.0, 1.0)) * 0.62;
-    float m = smoothstep(dotR + 0.04, dotR - 0.04, d);
+    float m = (1.0 - smoothstep(dotR - 0.04, dotR + 0.04, d));
     vec3 ht = mix(uBg * 0.6, c * 1.15, m);
     return mix(rest, ht, amt);
   }
@@ -604,88 +689,12 @@ vec3 finish(vec2 p){
 
 // ------------------------------------------------------------------ post ---
 
-${POST_FN}
+
 void main(){
-  vec2 frag = gl_FragCoord.xy;
+  vec2 frag = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   vec2 p = (frag - 0.5 * uRes) / uRes.y;
   vec3 col = finish(p);
   if (uRaw == 1){ outColor = vec4(max(col, 0.0), 1.0); return; }
   outColor = vec4(postProcess(col, frag, p), 1.0);
-}`;
-
-// ------------------------------------------------------------------- lens ---
-// The lens is a few cheap passes at reduced resolution: downsample, separable
-// Gaussian blur (defocus, glow, horizontal streak), then one composite that
-// also runs the shared post stage.
-
-export const DOWN_FRAG = `#version 300 es
-precision highp float;
-out vec4 outColor;
-uniform sampler2D uTex;
-uniform vec2 uRes;       // destination size
-uniform vec2 uSrcTexel;  // 1 / source size
-void main(){
-  vec2 uv = gl_FragCoord.xy / uRes;
-  vec2 o = uSrcTexel * 0.75;
-  vec3 c = texture(uTex, uv + vec2(-o.x, -o.y)).rgb + texture(uTex, uv + vec2(o.x, -o.y)).rgb
-         + texture(uTex, uv + vec2(-o.x, o.y)).rgb + texture(uTex, uv + vec2(o.x, o.y)).rgb;
-  outColor = vec4(c * 0.25, 1.0);
-}`;
-
-export const BLUR_FRAG = `#version 300 es
-precision highp float;
-out vec4 outColor;
-uniform sampler2D uTex;
-uniform vec2  uRes;       // destination size (same as source)
-uniform vec2  uDir;       // one texel step, in uv units
-uniform float uSigma;     // in texels
-uniform int   uTaps;      // taps on each side
-uniform float uStride;    // texels between taps
-uniform float uThreshold; // > 0: keep only light above it (streaks)
-vec3 tap(vec2 uv){
-  vec3 c = texture(uTex, uv).rgb;
-  return uThreshold > 0.0 ? max(c - uThreshold, 0.0) : c;
 }
-void main(){
-  vec2 uv = gl_FragCoord.xy / uRes;
-  vec3 acc = tap(uv);
-  float wsum = 1.0;
-  for (int i = 1; i <= uTaps; i++){
-    float x = float(i) * uStride;
-    float w = exp(-0.5 * (x * x) / (uSigma * uSigma));
-    acc += (tap(uv + uDir * x) + tap(uv - uDir * x)) * w;
-    wsum += 2.0 * w;
-  }
-  outColor = vec4(acc / wsum, 1.0);
-}`;
-
-export const COMP_FRAG = `#version 300 es
-precision highp float;
-out vec4 outColor;
-uniform sampler2D uScene, uSoftTex, uGlowTex, uStreakTex;
-uniform vec2  uRes;
-uniform float uSoften, uGlow, uStreak;
-${POST_UNIFORMS}
-${POST_FN}
-vec3 richer(vec3 c){
-  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return max(mix(vec3(l), c, 1.7), 0.0);
-}
-// Gentle highlight roll-off so glow never clips to flat white.
-vec3 rolloff(vec3 c){
-  vec3 k = 0.75 + 0.25 * (1.0 - exp(-(c - 0.75) / 0.25));
-  return mix(c, k, step(0.75, c));
-}
-void main(){
-  vec2 frag = gl_FragCoord.xy;
-  vec2 uv = frag / uRes;
-  vec2 p = (frag - 0.5 * uRes) / uRes.y;
-  vec3 col = texture(uScene, uv).rgb;
-  if (uSoften > 0.0) col = mix(col, texture(uSoftTex, uv).rgb, clamp(uSoften * 5.0, 0.0, 1.0));
-  // Light spilling into the dark keeps more colour than its source, like
-  // halation on film: a near-white core with a saturated halo around it.
-  if (uGlow > 0.0) col += richer(texture(uGlowTex, uv).rgb) * uGlow * 1.4;
-  if (uStreak > 0.0) col += richer(texture(uStreakTex, uv).rgb) * uStreak * 2.5;
-  col = rolloff(col);
-  outColor = vec4(postProcess(col, frag, p), 1.0);
-}`;
+#endif

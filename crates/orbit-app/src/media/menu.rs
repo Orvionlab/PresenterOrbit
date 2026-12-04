@@ -311,7 +311,7 @@ impl MediaBin {
             ]
         } else {
             let mut entries = vec![inspector];
-            if self.can_edit_background(item, cx) {
+            if Self::can_edit_background(item) {
                 let weak = cx.weak_entity();
                 entries.push(
                     MenuItem::new(t.t("media.orbitContent.edit"))

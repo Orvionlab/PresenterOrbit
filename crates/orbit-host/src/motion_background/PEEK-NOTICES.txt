@@ -1,3 +1,11 @@
+Backgrounds by Peek MBG Designer · Audiopeek
+
+Presenter Orbit adapts shader logic, palettes and preset data from:
+https://github.com/daan-audiopeek/Peek-MBG-Designer/tree/ef276ad244cd2e101f0b9f0a79ee727c8f13eed6
+
+The adaptation runs on WGPU, with a different native lens pass.
+Orbit uses the GPL-3.0-or-later option. The GPL text is included with Orbit.
+
 # Licensing
 
 Peek MBG Designer, including the engine in `lib/`, is
@@ -38,13 +46,3 @@ the original or as made by Audiopeek.
 
 Videos and images you make with the software are yours to use freely, including in worship
 services, live streams and on social media. Neither licence places any conditions on them.
-
-## Third-party components
-
-Some files are third-party components under their own (MIT) licences, which are compatible
-with both options above. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Contributions
-
-To keep the dual licence possible, contributions are accepted under the terms in
-[CONTRIBUTING.md](CONTRIBUTING.md).

@@ -819,8 +819,7 @@ impl MediaBin {
                     self.choice(
                         "mediaHardwareDecoding",
                         "media.transport.hardwareDecoding",
-                        item["mediaHardwareDecoding"]
-                            .as_str()
+                        orbit_host::motion_background::media_decoding_mode(&item)
                             .unwrap_or("automatic"),
                         &[
                             ("automatic", "common.automatic"),

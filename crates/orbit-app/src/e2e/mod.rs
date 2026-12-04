@@ -5373,203 +5373,6 @@ fn media_inspector_adds_edits_and_manages_linked_effect_presets(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn orbit_content_saves_and_reopens_a_designer_preset(cx: &mut TestAppContext) {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use orbit_host::motion_designer::{Labels, Session};
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    use std::time::Duration;
-
-    let mut app = Scenario::new(cx, false, seed);
-    let labels = Labels {
-        name: "Name",
-        save: "Save to Orbit Content",
-        save_live: "Save as live background",
-        saving_live: "Saving live background",
-        preview_error: "Could not make a preview",
-        saved: "Saved to Orbit Content",
-        saving: "Saving",
-        retry: "Retry saving",
-        download: "Download video",
-        unreachable: "Orbit could not be reached",
-    };
-    let session = Session::start("Background", None, &labels).unwrap();
-    let url = url::Url::parse(session.url()).unwrap();
-    let address = url.socket_addrs(|| None).unwrap()[0];
-    // Browsers can open an idle connection before requesting an asset on another.
-    let idle = TcpStream::connect(address).unwrap();
-    let agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .timeout_global(Some(Duration::from_secs(2)))
-        .build()
-        .new_agent();
-    let page = agent
-        .get(session.url())
-        .call()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    assert!(page.contains("js/main.js"));
-    assert!(page.contains("<title>Orbit Content</title>"));
-    assert!(page.contains("<span class=\"ui-appbar__title\">Orbit Content</span>"));
-    drop(idle);
-    let looks = agent
-        .get(format!("{}lib/looks.js", session.url()))
-        .call()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    assert!(looks.contains("Light Cross"));
-    assert!(looks.contains("Silver Chrome"));
-    let origin = url.origin().ascii_serialization();
-    let save_url = format!("{}save", session.url());
-    assert!(matches!(
-        agent
-            .post(&save_url)
-            .header("Origin", "http://example.test")
-            .send("video"),
-        Err(ureq::Error::StatusCode(404))
-    ));
-    assert!(matches!(
-        agent
-            .post(&save_url)
-            .header("Origin", &origin)
-            .header("Content-Type", "video/mp4")
-            .header("X-Orbit-Design", "invalid")
-            .header("X-Orbit-Title", "Invalid")
-            .send("video"),
-        Err(ureq::Error::StatusCode(400))
-    ));
-    assert!(app.snapshot()["media"].as_array().unwrap().is_empty());
-
-    let colors = ["2b1a05", "9b6a14", "e8b649", "fff4d1"].map(|color| format!("#{color}"));
-    let design = json!({
-        "look": "cross", "finish": "reeded", "loopSecs": 8, "warp": 0.7,
-        "p1": 0.25, "motion": 0.65, "glow": 0.4,
-        "colors": colors,
-        "bg": format!("#{}", "070401")
-    });
-    let code = URL_SAFE_NO_PAD.encode(design.to_string());
-    let video = include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-video.mp4");
-    let workspace = app.workspace.0.join("workspace.json");
-    std::thread::scope(|scope| {
-        let response = scope.spawn(|| {
-            let mut socket = TcpStream::connect(address).unwrap();
-            let path = format!("{}save", url.path());
-            write!(socket, "POST {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: {origin}\r\nContent-Type: video/mp4\r\nX-Orbit-Design: {code}\r\nX-Orbit-Title: Light%20Cross\r\nContent-Length: {}\r\n\r\n", video.len()).unwrap();
-            socket.write_all(&video[..1]).unwrap();
-            std::thread::sleep(Duration::from_millis(3300));
-            socket.write_all(&video[1..]).unwrap();
-            let mut response = String::new();
-            socket.read_to_string(&mut response).unwrap();
-            response
-        });
-        let saved = session
-            .uploads
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .save(&app.host, workspace.to_str().unwrap(), None)
-            .unwrap();
-        assert!(saved["motionBackgroundId"].is_string());
-        assert!(response.join().unwrap().starts_with("HTTP/1.1 200 OK"));
-    });
-
-    let saved = app.snapshot()["media"][0].clone();
-    assert_eq!(saved["title"], "Light Cross");
-    assert_eq!(saved["libraryId"], "orbit-content");
-    assert_eq!(saved["backgroundPlayback"], "loop");
-    assert_eq!(saved["motionBackground"]["engine"], "peek-mbg");
-    assert_eq!(saved["motionBackground"]["code"], code);
-    let reopened = Session::start("Light Cross", Some(&code), &labels).unwrap();
-    let config = agent
-        .get(format!("{}orbit-config.js", reopened.url()))
-        .call()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    assert!(config.contains("Light Cross") && config.contains(&code));
-    assert!(config.contains(orbit_host::motion_designer::CREDIT));
-
-    let mut preview = std::io::Cursor::new(Vec::new());
-    image::RgbImage::from_pixel(480, 270, image::Rgb([25, 30, 50]))
-        .write_to(&mut preview, image::ImageFormat::Png)
-        .unwrap();
-    let live_id = std::thread::scope(|scope| {
-        let response = scope.spawn(|| {
-            agent
-                .post(&save_url)
-                .header("Origin", &origin)
-                .header("Content-Type", "image/png")
-                .header("X-Orbit-Design", &code)
-                .header("X-Orbit-Title", "Live%20Cross")
-                .send(preview.get_ref().as_slice())
-        });
-        let saved = session
-            .uploads
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .save(&app.host, workspace.to_str().unwrap(), None)
-            .unwrap();
-        assert_eq!(response.join().unwrap().unwrap().status(), 200);
-        saved["motionBackgroundId"].as_str().unwrap().to_owned()
-    });
-    let live = app.snapshot()["media"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|asset| asset["id"] == live_id)
-        .unwrap()
-        .clone();
-    assert_eq!(live["motionBackground"]["playback"], "live");
-    let thumbnail = std::path::Path::new(live["sourcePath"].as_str().unwrap());
-    assert_eq!(thumbnail.extension().unwrap(), "png");
-    assert!(thumbnail.is_file());
-
-    app.restart(cx);
-    let runtime = app.runtime(cx);
-    let prefs = cx.add_window(move |window, cx| {
-        let view = cx.new(|cx| {
-            let mut view = crate::settings::SettingsView::new(runtime, cx);
-            view.select("integrations", cx);
-            view
-        });
-        orbit_ui::controls::Root::new(view, window, cx)
-    });
-    let mut settings = gpui::VisualTestContext::from_window(prefs.into(), cx);
-    let mut visual = app.visual(cx);
-    settings.run_until_parked();
-    click(&mut visual, "media-library-row-orbit-content");
-    let button = "button-orbit-content-menu";
-    let presets = "menu-item-Preset designer…";
-    click(&mut visual, button);
-    assert!(visual.debug_bounds(presets).is_some());
-    visual.simulate_keystrokes("escape");
-    click(&mut settings, "peek-motion-designer-toggle");
-    app.wait(cx, |app, cx| {
-        let settings = app.host.invoke("getSettings", vec![]).unwrap();
-        !orbit_host::motion_designer::enabled(&settings)
-            && app.visual(cx).debug_bounds(button).is_some()
-    });
-    click(&mut visual, button);
-    assert!(visual.debug_bounds(presets).is_none());
-    assert!(visual
-        .debug_bounds("menu-item-New Orbit Content background…")
-        .is_some());
-    visual.simulate_keystrokes("escape");
-    assert!(app.snapshot()["media"].as_array().unwrap().contains(&saved));
-    assert!(app.snapshot()["media"].as_array().unwrap().contains(&live));
-    click(&mut settings, "peek-motion-designer-toggle");
-    app.wait(cx, |app, _| {
-        orbit_host::motion_designer::enabled(&app.host.invoke("getSettings", vec![]).unwrap())
-    });
-    click(&mut visual, button);
-    assert!(visual.debug_bounds(presets).is_some());
-}
-
-#[gpui::test]
 fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, true, seed);
     let path = json!(app.workspace.0.join("workspace.json"));
@@ -5599,6 +5402,45 @@ fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut T
     click(&mut visual, "media-library-orbit-content");
     click(&mut visual, "button-orbit-content-menu");
     click(&mut visual, "menu-item-New Orbit Content background…");
+    let runtime = app.runtime(cx);
+    let common = cx.update(|cx| {
+        let screens = crate::resolution::configured(&runtime, cx).len();
+        if screens == 0 {
+            1
+        } else {
+            screens + 2
+        }
+    });
+    click(&mut visual, "select-motion-resolution-trigger");
+    click(&mut visual, &format!("select-option-{}", common + 2));
+    click(&mut visual, "select-motion-resolution-trigger");
+    click(&mut visual, &format!("select-option-{}", common + 8));
+    click(&mut visual, "resolution-input-capture.width");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("959");
+    click(&mut visual, "button-custom-resolution-apply");
+    assert!(visual
+        .debug_bounds("button-custom-resolution-cancel")
+        .is_some());
+    click(&mut visual, "resolution-input-capture.width");
+    support::primary_shortcut(&mut visual, "a");
+    visual.simulate_input("960");
+    click(&mut visual, "button-custom-resolution-apply");
+    assert!(visual
+        .debug_bounds("button-custom-resolution-cancel")
+        .is_none());
+    let release = support::hold_workspace_writes(&app, cx);
+    click(&mut visual, "button-orbit-content-save");
+    assert!(visual.debug_bounds("motion-save-progress").is_some());
+    click(&mut visual, "button-motion-cancel-save");
+    release.send(()).unwrap();
+    app.wait_animated(cx, |app, cx| {
+        let mut visual = app.visual(cx);
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.debug_bounds("motion-save-progress").is_none()
+            && visual.debug_bounds("motion-editor").is_some()
+    });
+    assert_eq!(app.snapshot()["media"], snapshot["workspace"]["media"]);
     click(&mut visual, "button-orbit-content-save");
     app.wait(cx, |app, cx| {
         app.snapshot()["media"][0]["motionBackground"].is_object()
@@ -5614,6 +5456,24 @@ fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut T
         .unwrap()
         .starts_with(std::fs::canonicalize(app.workspace.0.join("Media")).unwrap()));
     assert_eq!(asset_path.extension().unwrap(), "mp4");
+    let metadata = app
+        .host
+        .invoke("probeMediaMetadata", vec![json!(asset_path)])
+        .unwrap();
+    assert_eq!(
+        (metadata["width"].as_f64(), metadata["height"].as_f64()),
+        (Some(960.0), Some(768.0))
+    );
+    assert_eq!(
+        orbit_host::motion_background::media_decoding_mode(&first),
+        Some("disabled")
+    );
+    let mut override_decoding = first.clone();
+    override_decoding["mediaHardwareDecoding"] = json!("automatic");
+    assert_eq!(
+        orbit_host::motion_background::media_decoding_mode(&override_decoding),
+        Some("automatic")
+    );
     assert_eq!(first["libraryId"], "orbit-content");
     assert_eq!(first["backgroundPlayback"], "loop");
     assert_eq!(first["backgroundBehavior"], "background");
@@ -5668,7 +5528,9 @@ fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut T
         app.wait_animated(cx, |app, _| {
             crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
                 .is_ok_and(|content| {
-                    content["text"] == text && content["backgroundMediaType"] == "video"
+                    content["text"] == text
+                        && content["backgroundMediaType"] == "video"
+                        && content["backgroundMediaHardwareDecoding"] == "disabled"
                 })
         });
         assert_eq!(background(cx), selection);
@@ -5722,6 +5584,136 @@ fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut T
 
     app.restart(cx);
     assert_eq!(app.snapshot()["media"][0], edited);
+}
+
+#[gpui::test]
+fn orbit_content_applies_a_native_preset_to_an_on_air_live_background(cx: &mut TestAppContext) {
+    use orbit_host::motion_background::{presets::GALLERY, Look, Renderer};
+    use std::collections::HashSet;
+
+    let mut rendered = HashSet::new();
+    for preset in GALLERY {
+        let design = preset.design();
+        let renderer = Renderer::new(&design, 64, 36).unwrap();
+        let mut frame = vec![0; 64 * 36 * 4];
+        renderer.paint(0.125, &mut frame).unwrap();
+        assert!(
+            rendered.insert(frame.clone()),
+            "{} must have its own preview",
+            preset.key
+        );
+        let first = frame.clone();
+        renderer.paint(1.125, &mut frame).unwrap();
+        assert_eq!(frame, first, "{} must loop seamlessly", preset.key);
+        renderer.paint(0.375, &mut frame).unwrap();
+        assert_ne!(frame, first, "{} must animate within the loop", preset.key);
+    }
+    assert_eq!(rendered.len(), 29);
+
+    let mut app = Scenario::new(cx, true, seed);
+    let mut visual = app.visual(cx);
+    click(&mut visual, "tool-more");
+    click(&mut visual, "menu-item-Motion background editor");
+    assert!(visual.debug_bounds("motion-editor").is_some());
+    click(&mut visual, "button-motion-preset-aurora");
+    click(&mut visual, "select-motion-mode-trigger");
+    click(&mut visual, "select-option-1");
+    click(&mut visual, "button-orbit-content-save");
+    app.wait_animated(cx, |app, cx| {
+        app.visual(cx)
+            .update(|window, cx| window.simulate_next_frame(cx));
+        app.visual(cx).debug_bounds("motion-live-saved").is_some()
+    });
+    let first = app.snapshot()["media"][0].clone();
+    assert_eq!(first["type"], "image");
+    assert_eq!(first["motionBackgroundLive"], true);
+    assert_eq!(
+        first["motionBackground"]["style"]["look"],
+        json!(Look::Aurora)
+    );
+    let path = std::path::Path::new(first["sourcePath"].as_str().unwrap());
+    assert_eq!(path.extension().unwrap(), "png");
+    assert!(path.is_file());
+
+    click(&mut visual, "button-motion-close");
+    let tile: &'static str =
+        Box::leak(format!("media-item-{}", first["id"].as_str().unwrap()).into_boxed_str());
+    app.wait_animated(cx, |app, cx| app.visual(cx).debug_bounds(tile).is_some());
+    support::click_animated(&mut visual, tile);
+
+    let runtime = app.runtime(cx);
+    let screen = cx.update(|cx| {
+        crate::output::view::screens(runtime.output.read(cx).snapshot.as_ref().unwrap())[0]
+            .0
+            .clone()
+    });
+    let scene = |app: &Scenario| {
+        crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+            .unwrap_or(Value::Null)
+    };
+    app.wait_animated(cx, |app, _| {
+        scene(app)["backgroundMotionDesign"] == first["motionBackground"]
+    });
+    let mut compositor = orbit_host::native_compositor::NativeCompositor::new_preview();
+    let mut pixels = |scene: &Value| {
+        compositor
+            .try_render_layered_for("native-motion", scene, 120, 68)
+            .unwrap()
+            .flatten()
+            .pixels
+    };
+    let initial_scene = scene(&app);
+    let before = pixels(&initial_scene);
+    assert!(before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[..3] != [0, 0, 0]));
+    app.wait_animated(cx, |_, _| pixels(&initial_scene) != before);
+
+    for selector in [
+        "button-orbit-content-menu",
+        "menu-item-Edit Orbit Content…",
+        "motion-preset-thumb-chromeRose",
+        "button-motion-undo",
+        "button-motion-redo",
+        "button-orbit-content-save",
+    ] {
+        app.wait_animated(cx, |app, cx| {
+            app.visual(cx)
+                .update(|window, cx| window.simulate_next_frame(cx));
+            app.visual(cx).debug_bounds(selector).is_some()
+        });
+        support::click_animated(&mut visual, selector);
+    }
+    app.wait_animated(cx, |app, _| {
+        let saved = app.snapshot()["media"][0].clone();
+        saved["motionBackground"]["style"]["look"] == json!(Look::Flow)
+            && scene(app)["backgroundMotionDesign"] == saved["motionBackground"]
+    });
+    let updated = app.snapshot()["media"][0].clone();
+    assert_eq!(updated["id"], first["id"]);
+    assert_eq!(
+        scene(&app)["backgroundSelectionId"],
+        initial_scene["backgroundSelectionId"]
+    );
+    assert!(visual.debug_bounds("motion-editor").is_some());
+    support::click_animated(&mut visual, "button-motion-save-still");
+    app.wait_animated(cx, |app, _| {
+        app.snapshot()["media"]
+            .as_array()
+            .is_some_and(|media| media.len() == 2)
+    });
+    let still = app.snapshot()["media"][1].clone();
+    assert_eq!(still["type"], "image");
+    assert_eq!(still["motionBackgroundLive"], false);
+    assert_eq!(still["motionBackground"], updated["motionBackground"]);
+    assert_eq!(
+        scene(&app)["backgroundSelectionId"],
+        initial_scene["backgroundSelectionId"]
+    );
+    app.restart(cx);
+    assert_eq!(app.snapshot()["media"][0], updated);
 }
 
 #[gpui::test]

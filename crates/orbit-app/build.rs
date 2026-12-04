@@ -32,6 +32,8 @@ fn main() {
         "crates/orbit-ui/Cargo.toml",
         "crates/orbit-host/Cargo.toml",
         "scripts/generate-rust-notices.mts",
+        "crates/orbit-host/src/motion_background/PEEK-NOTICES.txt",
+        "crates/orbit-host/src/motion_background/SIMPLEX-NOISE-LICENSE.txt",
         "docs/licenses/upstream-crate-notices.json",
         "crates/orbit-ui/assets/icons/LICENSE",
     ] {

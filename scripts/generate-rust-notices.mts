@@ -141,6 +141,34 @@ entries.push({
   files: [{ name: "LICENSE", textId: addText(schemaLicense, proPresenterSchemas) }],
 });
 
+const motionShader = "Backgrounds by Peek MBG Designer · Audiopeek";
+const motionShaderNotice = readFileSync(
+  new URL("../crates/orbit-host/src/motion_background/PEEK-NOTICES.txt", import.meta.url),
+  "utf8",
+).trim();
+entries.push({
+  name: motionShader,
+  version: "0.2.1",
+  license: "GPL-3.0-or-later",
+  repository: "https://github.com/daan-audiopeek/Peek-MBG-Designer",
+  source: "https://github.com/daan-audiopeek/Peek-MBG-Designer/tree/ef276ad244cd2e101f0b9f0a79ee727c8f13eed6",
+  files: [{ name: "PEEK-NOTICES.txt", textId: addText(motionShaderNotice, motionShader) }],
+});
+
+const simplexNoise = "3D Simplex Noise (Ashima Arts and Stefan Gustavson)";
+const noiseLicense = readFileSync(
+  new URL("../crates/orbit-host/src/motion_background/SIMPLEX-NOISE-LICENSE.txt", import.meta.url),
+  "utf8",
+).trim();
+entries.push({
+  name: simplexNoise,
+  version: "",
+  license: "MIT",
+  repository: "https://github.com/stegu/webgl-noise",
+  source: "https://github.com/stegu/webgl-noise/blob/master/LICENSE",
+  files: [{ name: "SIMPLEX-NOISE-LICENSE.txt", textId: addText(noiseLicense, simplexNoise) }],
+});
+
 const lines = [
   "Presenter Orbit: Third-party notices",
   "",
