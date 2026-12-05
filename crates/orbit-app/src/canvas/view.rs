@@ -1,7 +1,7 @@
 use super::{
     content_document::{open_document, DocumentKind},
     document::CanvasDocument,
-    geometry::{self, Bounds, CanvasView, Gesture, Point},
+    geometry::{self, Bounds, CanvasView, Distribution, Gesture, Point},
     raster::Worker,
     scrollbars::CanvasScrollbars,
     surface::Surface,
@@ -630,6 +630,51 @@ impl SlideCanvas {
 
     pub(super) fn has_multiple_layers_selected(&self) -> bool {
         !self.additional_selection.is_empty()
+    }
+
+    fn distribution_objects(&self) -> Option<Vec<(usize, Bounds)>> {
+        if self.saving || self.document.is_none() || self.additional_selection.len() < 2 {
+            return None;
+        }
+        let mut objects = Vec::new();
+        for (index, layer) in self.slide["layers"].as_array()?.iter().enumerate() {
+            if self.is_layer_selected(index) {
+                if layer["locked"] == true || layer["hidden"] == true {
+                    return None;
+                }
+                objects.push((index, geometry::layer_bounds(layer, self.view.slide)));
+            }
+        }
+        (objects.len() >= 3).then_some(objects)
+    }
+
+    pub(super) fn can_distribute_objects(&self) -> bool {
+        self.distribution_objects().is_some()
+    }
+
+    pub(super) fn distribute_objects(
+        &mut self,
+        distribution: Distribution,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut objects) = self.distribution_objects() else {
+            return;
+        };
+        distribution.distribute(&mut objects);
+        let mut slide = (*self.slide).clone();
+        let mut changed = false;
+        let last = objects.len() - 1;
+        for (index, bounds) in objects[1..last].iter().copied() {
+            let layer = &mut slide["layers"][index];
+            if bounds != geometry::layer_bounds(layer, self.view.slide) {
+                *layer = geometry::patch_bounds(layer, self.view.slide, bounds);
+                changed = true;
+            }
+        }
+        if changed {
+            self.editor.scope.clear();
+            self.save_object_edit(slide, cx);
+        }
     }
 
     fn removable_layer(&self, index: usize) -> bool {
@@ -1657,8 +1702,8 @@ impl Render for SlideCanvas {
                 div()
                     .absolute()
                     .top(theme.metrics.row_height * 1.5)
-                    .left_0()
-                    .right_0()
+                    .left(theme.metrics.space_lg)
+                    .right(theme.metrics.space_lg)
                     .flex()
                     .justify_center()
                     .child(tools),

@@ -10,7 +10,7 @@ use gpui::{
 use orbit_ui::{
     controls::{
         input_state, list_row, ContextMenu, IconButton, InputEvent, InputState, MenuEntry,
-        MenuItem, PanelHeader, TextInput,
+        MenuItem, PanelHeader, Scrollbar, TextInput,
     },
     icon, ActiveTheme, FrameSize, Translator,
 };
@@ -86,6 +86,33 @@ impl Rows {
         self.slide_rename = None;
         self.objects_resize = None;
     }
+}
+
+pub(super) fn scrollable_document_list(
+    id: &'static str,
+    list: impl IntoElement,
+    window: &mut Window,
+    cx: &mut Context<SlideCanvas>,
+) -> Div {
+    let scroll = window.use_keyed_state(id, cx, |_, _| gpui::ScrollHandle::new());
+    let scroll = scroll.read(cx);
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(list),
+        )
+        .child(Scrollbar::vertical(id, scroll))
 }
 
 /// The drop gap (a display index, `count` for the end) to the final display index of the moved row.
@@ -273,14 +300,10 @@ impl SlideCanvas {
                                     .pr(theme.metrics.space_sm)
                                     .child(self.object_list(cx)),
                             )
-                            .child(
-                                div().absolute().inset_0().child(
-                                    orbit_ui::controls::Scrollbar::vertical(
-                                        &self.editor.rows.objects_scroll,
-                                    )
-                                    .viewport_from_layout(),
-                                ),
-                            ),
+                            .child(Scrollbar::vertical(
+                                "editor-objects-scroll",
+                                &self.editor.rows.objects_scroll,
+                            )),
                     ),
             )
             .child(tracking)

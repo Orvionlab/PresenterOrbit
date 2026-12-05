@@ -14,6 +14,7 @@ pub(super) enum StageMenu {
     Screen,
     Timer,
     Marker,
+    More,
 }
 
 impl StageMenu {
@@ -48,12 +49,14 @@ impl StageMenu {
                 "media-marker-tag",
                 "stage.playbackMarkers",
             ),
+            Self::More => ("stage-insert-more", "dots", "stage.moreSources"),
         }
     }
 }
 
 enum Source {
     Text(&'static str),
+    Group(&'static str),
     Fill(String),
     Timer(String),
 }
@@ -70,7 +73,7 @@ impl Source {
             ) => "media-marker-tag",
             Self::Text("System Clock" | "Slide Timer" | "Video Countdown" | "Audio Countdown")
             | Self::Timer(_) => "clock",
-            Self::Text(_) => "letter-t",
+            Self::Text(_) | Self::Group(_) => "letter-t",
             Self::Fill(fill) if fill == "chord-chart" => "music",
             Self::Fill(fill) if fill.starts_with("screen-preview:") => "stage-screen-preview",
             Self::Fill(_) => "polaroid",
@@ -79,51 +82,59 @@ impl Source {
 }
 
 impl SlideCanvas {
-    pub(super) fn stage_tools(&self, cx: &Context<Self>) -> impl Iterator<Item = AnyElement> {
+    pub(super) fn stage_tools(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        StageMenu::ALL
+            .into_iter()
+            .map(|menu| self.stage_menu_button(menu, cx))
+            .collect()
+    }
+
+    pub(super) fn stage_more_tools(&self, cx: &Context<Self>) -> AnyElement {
+        self.stage_menu_button(StageMenu::More, cx)
+    }
+
+    fn stage_menu_button(&self, menu: StageMenu, cx: &Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let disabled = self.saving || self.document.is_none();
         let open = self.editor.stage_menu.map(|(menu, _)| menu);
         let owner = cx.weak_entity();
-        StageMenu::ALL.into_iter().map(move |menu| {
-            let (id, icon, key) = menu.button();
-            let bounds = Rc::new(Cell::new(None));
-            let measured = bounds.clone();
-            let owner = owner.clone();
-            div()
-                .relative()
-                .child(
-                    gpui::canvas(
-                        move |bounds, _, _| measured.set(Some(bounds)),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
+        let (id, icon, key) = menu.button();
+        let bounds = Rc::new(Cell::new(None));
+        let measured = bounds.clone();
+        div()
+            .relative()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, _, _, _| {},
                 )
-                .child(
-                    IconButton::new(id, icon, t.t(key))
-                        .toolbar()
-                        .dropdown()
-                        .selected(open == Some(menu))
-                        .disabled(disabled)
-                        .on_click(move |_, _, cx| {
-                            owner
-                                .update(cx, |view, cx| {
-                                    view.editor.stage_menu = if view
-                                        .editor
-                                        .stage_menu
-                                        .is_some_and(|(active, _)| active == menu)
-                                    {
-                                        None
-                                    } else {
-                                        bounds.get().map(|bounds| (menu, bounds))
-                                    };
-                                    cx.notify();
-                                })
-                                .ok();
-                        }),
-                )
-                .into_any_element()
-        })
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                IconButton::new(id, icon, t.t(key))
+                    .toolbar()
+                    .dropdown()
+                    .selected(open == Some(menu))
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        owner
+                            .update(cx, |view, cx| {
+                                view.editor.stage_menu = if view
+                                    .editor
+                                    .stage_menu
+                                    .is_some_and(|(active, _)| active == menu)
+                                {
+                                    None
+                                } else {
+                                    bounds.get().map(|bounds| (menu, bounds))
+                                };
+                                cx.notify();
+                            })
+                            .ok();
+                    }),
+            )
+            .into_any_element()
     }
 
     pub(super) fn stage_source_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
@@ -175,7 +186,7 @@ impl SlideCanvas {
                             "Next Slide Notes",
                         )
                     };
-                let mut entries = vec![
+                vec![
                     item(
                         t.t("theme.tool.text"),
                         t.t(text_key),
@@ -191,11 +202,7 @@ impl SlideCanvas {
                         t.t(notes_key),
                         Source::Text(notes_source),
                     ),
-                ];
-                if menu == StageMenu::Current {
-                    entries.push(fill("theme.fillType.chordChart", "chord-chart"));
-                }
-                entries
+                ]
             }
             StageMenu::Screen => self.stage_screen_entries(item, t, cx),
             StageMenu::Timer => {
@@ -231,8 +238,51 @@ impl SlideCanvas {
             .into_iter()
             .map(|(key, source)| text(key, source))
             .collect(),
+            StageMenu::More => {
+                let submenu = |key, entries| MenuEntry::Submenu {
+                    label: t.t(key).into(),
+                    disabled: false,
+                    entries,
+                };
+                let group = |key, source| item(t.t(key), t.t(key), Source::Group(source));
+                let label = |key, name, source| item(t.t(key), t.t(name), Source::Text(source));
+                vec![
+                    fill("theme.fillType.chordChart", "chord-chart"),
+                    text("theme.linkedText.stageMessage", "Stage Message"),
+                    text("theme.linkedText.timecode", "Timecode"),
+                    submenu(
+                        "theme.linkedText.group",
+                        vec![
+                            group("theme.linkedText.groupSource.currentSlide", "Current Slide"),
+                            group("theme.linkedText.groupSource.nextSlide", "Next Slide"),
+                            group(
+                                "theme.linkedText.groupSource.nextInArrangement",
+                                "Next in Arrangement",
+                            ),
+                        ],
+                    ),
+                    submenu(
+                        "stage.slideLabels",
+                        vec![
+                            label(
+                                "theme.linkedText.currentSlide",
+                                "theme.linkedText.slideLabel",
+                                "Slide Label",
+                            ),
+                            label(
+                                "theme.linkedText.nextSlide",
+                                "theme.linkedText.nextSlideLabel",
+                                "Next Slide Label",
+                            ),
+                        ],
+                    ),
+                    fill("theme.fillType.captureStatusColor", "capture-status-color"),
+                ]
+            }
         };
-        entries.insert(0, MenuEntry::Header(t.t(menu.button().2).into()));
+        if menu != StageMenu::More {
+            entries.insert(0, MenuEntry::Header(t.t(menu.button().2).into()));
+        }
         Some(
             ContextMenu::new(
                 "stage-source-menu",
@@ -353,6 +403,11 @@ impl SlideCanvas {
                     Source::Text(source) => {
                         layer["textStyle"]["linkedTextEnabled"] = json!(true);
                         layer["textStyle"]["linkedTextSource"] = json!(source);
+                    }
+                    Source::Group(source) => {
+                        layer["textStyle"]["linkedTextEnabled"] = json!(true);
+                        layer["textStyle"]["linkedTextSource"] = json!("Group");
+                        layer["textStyle"]["linkedTextGroupSource"] = json!(source);
                     }
                     Source::Timer(id) => {
                         layer["textStyle"]["linkedTextEnabled"] = json!(true);

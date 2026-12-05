@@ -8,7 +8,7 @@ use gpui_base::Button;
 
 use super::{
     child_id, input_state, ActionButton, ButtonVariant, ContextMenu, Dialog, Handler, IconButton,
-    InputState, MenuEntry, MenuItem, Popover, Scrollbar, ScrollbarMode, TextInput,
+    InputState, MenuEntry, MenuItem, Popover, Scrollbar, TextInput,
 };
 use crate::{icon, ActiveTheme, Translator};
 
@@ -701,13 +701,10 @@ impl RenderOnce for CollectionPicker {
                     )
                 })
                 .child(
-                    div().relative().child(rows).child(
-                        div().absolute().inset_0().child(
-                            Scrollbar::vertical(&scroll)
-                                .mode(ScrollbarMode::Always)
-                                .viewport_from_layout(),
-                        ),
-                    ),
+                    div()
+                        .relative()
+                        .child(rows)
+                        .child(Scrollbar::vertical("collection-picker-scroll", &scroll)),
                 );
             if let Some((id, position)) = state.read(cx).menu.clone() {
                 if let Some(option) = self.options.iter().find(|entry| entry.id == id) {

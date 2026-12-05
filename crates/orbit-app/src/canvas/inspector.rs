@@ -3,8 +3,8 @@ use super::{
     content_document::DocumentKind,
     document::ThemeDocument,
     editing,
-    geometry::{self, Gesture, Point},
-    sidebar::ThemeSlideMove,
+    geometry::{self, Distribution, Gesture, Point},
+    sidebar::{scrollable_document_list, ThemeSlideMove},
     view::{History, SlideCanvas},
 };
 use gpui::{
@@ -3592,7 +3592,11 @@ impl SlideCanvas {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
         let mut tools = div()
+            .occlude()
             .flex()
+            .flex_wrap()
+            .justify_center()
+            .max_w_full()
             .items_center()
             .gap(theme.metrics.space_2xs)
             .px(theme.metrics.space_xs)
@@ -3640,6 +3644,7 @@ impl SlideCanvas {
                 .into_iter()
                 .filter(|(action, _, _)| match self.kind {
                     DocumentKind::Mask => *action == "new-image",
+                    DocumentKind::Stage => false,
                     DocumentKind::Ccli => {
                         matches!(*action, "new-image" | "new-video-input" | "new-web")
                     }
@@ -3665,9 +3670,49 @@ impl SlideCanvas {
                 }),
             );
         }
+        tools = tools.when(self.kind == DocumentKind::Stage, |tools| {
+            tools.child(self.stage_more_tools(cx))
+        });
+        let can_distribute = self.can_distribute_objects();
+        let distribution = [
+            (
+                Distribution::Horizontal,
+                "distribute-horizontal",
+                "canvas.distributeHorizontal",
+            ),
+            (
+                Distribution::Vertical,
+                "distribute-vertical",
+                "canvas.distributeVertical",
+            ),
+            (
+                Distribution::Diagonal,
+                "distribute-diagonal",
+                "canvas.distributeDiagonal",
+            ),
+        ];
+        tools = tools.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .ml(theme.metrics.space_2xs)
+                .pl(theme.metrics.space_2xs)
+                .border_l_1()
+                .border_color(theme.colors.border)
+                .children(distribution.map(|(mode, icon, key)| {
+                    IconButton::new(icon, icon, t.t(key))
+                        .disabled(!can_distribute)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.distribute_objects(mode, cx);
+                        }))
+                })),
+        );
         div()
             .flex()
             .flex_col()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .gap(theme.metrics.space_xs)
             .child(tools)
@@ -3688,7 +3733,7 @@ impl SlideCanvas {
     }
     pub(super) fn editor_sidebar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = *cx.theme();
@@ -3751,14 +3796,12 @@ impl SlideCanvas {
             .flex_1()
             .min_h_0()
             .child(PanelHeader::new(t.t("theme.slides")))
-            .child(
-                div()
-                    .id("theme-slides-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.slide_list(cx)),
-            );
+            .child(scrollable_document_list(
+                "theme-slides-scroll",
+                self.slide_list(cx),
+                window,
+                cx,
+            ));
         let sidebar = sidebar.child(self.sidebar_panels(upper, cx));
         self.track_rows(sidebar, cx).into_any_element()
     }

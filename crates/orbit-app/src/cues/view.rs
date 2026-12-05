@@ -35,8 +35,8 @@ use gpui::{
 use orbit_ui::controls::{
     growing_textarea_state, input_state, textarea_state, ActionButton, ButtonVariant, ContextMenu,
     Dialog, EmptyState, Field, IconButton, InputEvent, InputState, MenuEntry, MenuItem,
-    PanelHeader, Popover, SegmentedControl, SegmentedOption, Select, SelectOption, TextInput,
-    Textarea, TextareaState,
+    PanelHeader, Popover, Scrollbar, SegmentedControl, SegmentedOption, Select, SelectOption,
+    TextInput, Textarea, TextareaState,
 };
 use orbit_ui::controls::{Backspace, Delete};
 use orbit_ui::{ActiveTheme, Translator};
@@ -3751,7 +3751,18 @@ impl CueView {
                     ),
             );
         }
-        list.into_any_element()
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(list)
+            .child(Scrollbar::vertical(
+                "reflow-text-scroll",
+                &self.reflow_scroll,
+            ))
+            .into_any_element()
     }
 
     fn reflow_group(&self, slides: &[Value], index: usize, cx: &App) -> (String, gpui::Rgba) {
@@ -4002,7 +4013,18 @@ impl CueView {
             }
             grid = grid.child(row);
         }
-        grid.into_any_element()
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(grid)
+            .child(Scrollbar::vertical(
+                "reflow-preview-scroll",
+                &self.reflow_preview_scroll,
+            ))
+            .into_any_element()
     }
 
     fn reflow_footer(&self, form: &Form, cx: &Context<Self>) -> AnyElement {

@@ -59,6 +59,58 @@ impl Bounds {
         )
     }
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Distribution {
+    Horizontal,
+    Vertical,
+    Diagonal,
+}
+
+impl Distribution {
+    pub fn distribute(self, objects: &mut [(usize, Bounds)]) {
+        let center = |bounds: Bounds| {
+            Point::new(bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.)
+        };
+        let coordinate = |bounds: Bounds| match self {
+            Self::Vertical => center(bounds).y,
+            Self::Horizontal | Self::Diagonal => center(bounds).x,
+        };
+        objects.sort_by(|(_, a), (_, b)| coordinate(*a).total_cmp(&coordinate(*b)));
+        let [(_, first), middle @ .., (_, last)] = objects else {
+            return;
+        };
+        let intervals = (middle.len() + 1) as f32;
+        if matches!(self, Self::Diagonal) {
+            let start = center(*first);
+            let delta = center(*last).minus(start);
+            for (index, (_, bounds)) in middle.iter_mut().enumerate() {
+                let fraction = (index + 1) as f32 / intervals;
+                bounds.x = round(start.x + delta.x * fraction - bounds.width / 2.);
+                bounds.y = round(start.y + delta.y * fraction - bounds.height / 2.);
+            }
+        } else {
+            let axis = |bounds: Bounds| match self {
+                Self::Vertical => (bounds.y, bounds.height),
+                _ => (bounds.x, bounds.width),
+            };
+            let (start, first_extent) = axis(*first);
+            let end = axis(*last).0;
+            let occupied: f32 = middle.iter().map(|(_, bounds)| axis(*bounds).1).sum();
+            let gap = (end - start - first_extent - occupied) / intervals;
+            let mut position = start + first_extent + gap;
+            for (_, bounds) in middle {
+                let extent = axis(*bounds).1;
+                match self {
+                    Self::Vertical => bounds.y = round(position),
+                    _ => bounds.x = round(position),
+                }
+                position += extent + gap;
+            }
+        }
+    }
+}
+
 fn number(value: &Value) -> Option<f32> {
     value.as_f64().filter(|n| n.is_finite()).map(|n| n as f32)
 }

@@ -3,9 +3,9 @@ use orbit_ui::controls::{
     input_state, list_row, range_state, textarea_state, tree_row, ActionButton, ButtonVariant,
     CheckboxField, CollectionAction, CollectionOption, CollectionPicker, ColorPicker, ContextMenu,
     Dialog, Disclosure, EmptyState, Field, IconButton, InputState, MenuEntry, MenuItem,
-    NumberInput, OutputField, PanelHeader, RangeInput, SegmentedControl, SegmentedOption, Select,
-    SelectOption, SliderState, TabItem, TabList, TextInput, Textarea, TextareaState, ToggleSwitch,
-    STANDARD_COLORS,
+    NumberInput, OutputField, PanelHeader, RangeInput, Scrollbar, SegmentedControl,
+    SegmentedOption, Select, SelectOption, SliderState, TabItem, TabList, TextInput, Textarea,
+    TextareaState, ToggleSwitch, STANDARD_COLORS,
 };
 use orbit_ui::{
     appearance_settings, follow_theme, set_appearance_settings, AccentSetting, ActiveTheme,
@@ -37,6 +37,7 @@ pub struct ShowcaseView {
     tab: usize,
     open_section: bool,
     selected_row: usize,
+    list_scroll: gpui::UniformListScrollHandle,
     color: String,
     menu: Option<Point<gpui::Pixels>>,
     dialog: bool,
@@ -75,6 +76,7 @@ impl ShowcaseView {
             tab: 0,
             open_section: true,
             selected_row: 3,
+            list_scroll: gpui::UniformListScrollHandle::new(),
             color: STANDARD_COLORS[5].to_string(),
             menu: None,
             dialog: false,
@@ -631,33 +633,46 @@ impl ShowcaseView {
             .child(tree_row("tree-child", 1, None, true, cx).child("Selected item"))
             .child(tree_row("tree-closed", 1, Some(false), false, cx).child("Closed folder"))
             .child(
-                uniform_list(
-                    "showcase-list",
-                    LIST_ROWS,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|index| {
-                                (if index == 0 {
-                                    orbit_ui::controls::list_row_without_hover(
-                                        ("row", index),
-                                        index == this.selected_row,
-                                        cx,
-                                    )
-                                } else {
-                                    list_row(("row", index), index == this.selected_row, cx)
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.selected_row = index;
-                                    cx.notify();
-                                }))
-                                .child(format!("Row {index} of {LIST_ROWS}"))
-                            })
-                            .collect()
-                    }),
-                )
-                .flex_1()
-                .border_t_1()
-                .border_color(theme.colors.border_soft),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        uniform_list(
+                            "showcase-list",
+                            LIST_ROWS,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                range
+                                    .map(|index| {
+                                        (if index == 0 {
+                                            orbit_ui::controls::list_row_without_hover(
+                                                ("row", index),
+                                                index == this.selected_row,
+                                                cx,
+                                            )
+                                        } else {
+                                            list_row(("row", index), index == this.selected_row, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.selected_row = index;
+                                            cx.notify();
+                                        }))
+                                        .child(format!("Row {index} of {LIST_ROWS}"))
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .track_scroll(&self.list_scroll)
+                        .flex_1()
+                        .border_t_1()
+                        .border_color(theme.colors.border_soft),
+                    )
+                    .child(Scrollbar::vertical(
+                        "showcase-list-scroll",
+                        &self.list_scroll,
+                    )),
             )
             .id(("list-area", selected))
     }

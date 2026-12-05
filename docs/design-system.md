@@ -77,6 +77,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Collapsible section | `Disclosure` |
 | Panel header | `PanelHeader` (`.contrast()` for stronger separation between adjacent list sections) |
 | List row | `list_row`, or `list_row_without_hover` when only selection changes its background |
+| Scrollbar | `Scrollbar::vertical` or `Scrollbar::horizontal` as an overlay after the tracked content, with step arrows at the ends when the content overflows |
 | Empty region | `EmptyState` |
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |
 | Menu | `ContextMenu` with `MenuItem` and `MenuEntry`. Use `Header` to group destinations, `Control` for fields that keep the menu open, `SelectableSubmenu` for a choice with secondary actions on hover, and `MenuItem::content` for rich previews |

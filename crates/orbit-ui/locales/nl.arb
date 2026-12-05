@@ -1,4 +1,13 @@
 {
+  "stage.moreSources": "Meer stage-elementen",
+  "stage.slideLabels": "Labels",
+  "canvas.distributeHorizontal": "Horizontaal verdelen",
+  "canvas.distributeVertical": "Verticaal verdelen",
+  "canvas.distributeDiagonal": "Diagonaal verdelen",
+  "scrollbar.left": "Naar links scrollen",
+  "scrollbar.right": "Naar rechts scrollen",
+  "scrollbar.up": "Omhoog scrollen",
+  "scrollbar.down": "Omlaag scrollen",
   "stage.previewImage": "Voorbeeldafbeelding",
   "stage.slideNotes": "Notities",
   "stage.noPreviewScreens": "Geen andere uitvoerschermen beschikbaar",

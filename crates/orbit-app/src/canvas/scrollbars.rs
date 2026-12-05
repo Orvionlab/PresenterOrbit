@@ -1,21 +1,25 @@
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{px, App, Bounds, Pixels, Point, Size};
+use gpui::{div, prelude::*, px, Bounds, Context, Div, Pixels, Point, Size};
 use orbit_ui::{
-    controls::{Scrollbar, ScrollbarHandle, ScrollbarMode},
+    controls::{Scrollbar, ScrollbarHandle},
     ActiveTheme,
 };
 
-use super::geometry::{CanvasView, Point as CanvasPoint};
+use super::{
+    geometry::{CanvasView, Point as CanvasPoint},
+    view::SlideCanvas,
+};
 
 #[derive(Clone, Default)]
 pub(super) struct CanvasScrollbars(Rc<Cell<Option<Point<Pixels>>>>);
 
 impl CanvasScrollbars {
-    pub fn render(&self, view: CanvasView, inset: Point<Pixels>, cx: &App) -> Scrollbar {
+    pub fn render(&self, view: CanvasView, inset: Point<Pixels>, cx: &Context<SlideCanvas>) -> Div {
         let metrics = cx.theme().metrics;
         let colors = cx.theme().colors;
         let limits = view.pan_limits();
+        let width = metrics.space_lg;
         let handle = CanvasScrollHandle {
             viewport: gpui::size(
                 (px(view.viewport.x) - inset.x).max(px(0.)),
@@ -25,23 +29,20 @@ impl CanvasScrollbars {
             pan: gpui::point(px(view.pan.x), px(view.pan.y)),
             pending_pan: self.0.clone(),
         };
-        Scrollbar::new(&handle)
-            .id("canvas-scrollbars")
-            .viewport_from_layout()
-            .mode(ScrollbarMode::Always)
-            .styles(|styles| {
-                styles
-                    .track(|track| track.width(metrics.space_md).bg(colors.panel_bg.into()))
-                    .thumb(|thumb| {
-                        thumb
-                            .bg(colors.text_subtle)
-                            .width(metrics.space_sm)
-                            .inset(metrics.space_2xs)
-                            .min_length(metrics.control_height)
-                    })
-                    .thumb_hover(|thumb| thumb.bg(colors.text_muted).width(metrics.space_sm))
-                    .thumb_active(|thumb| thumb.bg(colors.text).width(metrics.space_sm))
-            })
+        div()
+            .absolute()
+            .size_full()
+            .child(Scrollbar::horizontal("canvas-scroll", &handle).right(width))
+            .child(Scrollbar::vertical("canvas-scroll", &handle).bottom(width))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .size(width)
+                    .occlude()
+                    .bg(colors.panel_bg),
+            )
     }
 
     pub fn apply_pan(&self, view: &mut CanvasView) {

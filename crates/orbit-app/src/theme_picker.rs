@@ -11,9 +11,7 @@ use gpui::{
     div, prelude::*, px, relative, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     MouseMoveEvent, Pixels, Render, Role, ScrollHandle, SharedString, Window,
 };
-use orbit_ui::controls::{
-    ActionButton, ButtonVariant, Dialog, NativeButton, Popover, Scrollbar, ScrollbarMode,
-};
+use orbit_ui::controls::{ActionButton, ButtonVariant, Dialog, NativeButton, Popover, Scrollbar};
 use orbit_ui::{ActiveTheme, FrameSize, Translator};
 
 use crate::collections::model::Theme;
@@ -814,28 +812,7 @@ impl ThemePicker {
                     .absolute()
                     .inset_0()
                     .debug_selector(|| "theme-picker-scrollbar".into())
-                    .child(
-                        Scrollbar::vertical(&self.scroll)
-                            .viewport_from_layout()
-                            .mode(ScrollbarMode::Always)
-                            .styles(|styles| {
-                                styles
-                                    .track(|track| {
-                                        track
-                                            .width(theme.metrics.space_md)
-                                            .bg(theme.colors.panel_bg.into())
-                                    })
-                                    .thumb(|thumb| {
-                                        thumb
-                                            .bg(theme.colors.text_subtle)
-                                            .width(theme.metrics.space_sm)
-                                            .inset(theme.metrics.space_2xs)
-                                            .min_length(theme.metrics.control_height)
-                                    })
-                                    .thumb_hover(|thumb| thumb.bg(theme.colors.text_muted))
-                                    .thumb_active(|thumb| thumb.bg(theme.colors.text))
-                            }),
-                    ),
+                    .child(Scrollbar::vertical("theme-picker-scroll", &self.scroll)),
             )
             .into_any_element()
     }

@@ -1269,12 +1269,10 @@ impl Panels {
                     .min_h_0()
                     .max_h(gpui::relative(0.42))
                     .child(list)
-                    .child(
-                        div().absolute().inset_0().child(
-                            orbit_ui::controls::Scrollbar::vertical(&self.message_scroll)
-                                .viewport_from_layout(),
-                        ),
-                    ),
+                    .child(orbit_ui::controls::Scrollbar::vertical(
+                        "message-list-scroll",
+                        &self.message_scroll,
+                    )),
             )
             .child(
                 div()
@@ -1327,13 +1325,10 @@ impl Panels {
                                 .debug_selector(|| "message-detail-scrollbar".into())
                                 .absolute()
                                 .inset_0()
-                                .child(
-                                    orbit_ui::controls::Scrollbar::vertical(
-                                        &self.message_detail_scroll,
-                                    )
-                                    .viewport_from_layout()
-                                    .mode(orbit_ui::controls::ScrollbarMode::Always),
-                                ),
+                                .child(orbit_ui::controls::Scrollbar::vertical(
+                                    "message-detail-scroll",
+                                    &self.message_detail_scroll,
+                                )),
                         )
                     }),
             )

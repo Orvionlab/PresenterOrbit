@@ -1,6 +1,7 @@
 use super::{
     catalog::{Field as Spec, Kind, Target},
     content_document::{open_document, DocumentKind},
+    sidebar::scrollable_document_list,
     view::{History, SlideCanvas},
 };
 use crate::collections::song_metadata;
@@ -230,7 +231,7 @@ impl SlideCanvas {
             return self.editor_sidebar(window, cx);
         }
         if self.kind == DocumentKind::Prop {
-            return self.prop_sidebar(cx);
+            return self.prop_sidebar(window, cx);
         }
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
@@ -310,29 +311,27 @@ impl SlideCanvas {
             .children(theme_assignment);
         let upper = div().flex().flex_col().flex_1().min_h_0();
         let upper = if self.kind == DocumentKind::Slide {
-            upper.children(slides_header_row).child(
-                div()
-                    .id("authoring-slides-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.slide_list(cx)),
-            )
+            upper
+                .children(slides_header_row)
+                .child(scrollable_document_list(
+                    "authoring-slides-scroll",
+                    self.slide_list(cx),
+                    window,
+                    cx,
+                ))
         } else {
-            upper.child(
-                div()
-                    .id("authoring-layout-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.document_slide_list(cx)),
-            )
+            upper.child(scrollable_document_list(
+                "authoring-layout-scroll",
+                self.document_slide_list(cx),
+                window,
+                cx,
+            ))
         };
         let sidebar = sidebar.child(self.sidebar_panels(upper, cx));
         self.track_rows(sidebar, cx).into_any_element()
     }
 
-    fn prop_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn prop_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let disabled = self.document_controls_disabled();
@@ -384,12 +383,12 @@ impl SlideCanvas {
                     .disabled(disabled || self.runtime.content.read(cx).workspace_path.is_empty())
                     .on_click(cx.listener(|view, _, window, cx| view.new_document(window, cx))),
             );
-        let upper = div()
-            .id("authoring-props-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(self.document_slide_list(cx));
+        let upper = scrollable_document_list(
+            "authoring-props-scroll",
+            self.document_slide_list(cx),
+            window,
+            cx,
+        );
         let sidebar = div()
             .id("authoring-sidebar")
             .w(px(self.sidebar_width))

@@ -1247,13 +1247,10 @@ impl SlideCanvas {
             .flex()
             .flex_col()
             .child(body)
-            .child(
-                div().absolute().inset_0().child(
-                    orbit_ui::controls::Scrollbar::vertical(&self.editor.inspector_scroll)
-                        .mode(orbit_ui::controls::ScrollbarMode::Always)
-                        .viewport_from_layout(),
-                ),
-            )
+            .child(orbit_ui::controls::Scrollbar::vertical(
+                "editor-inspector-scroll",
+                &self.editor.inspector_scroll,
+            ))
             .into_any_element()
     }
 

@@ -3616,6 +3616,141 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             .unwrap()["slide"]["backgroundEnabled"]
             == false
     });
+    for action in ["new-image", "new-video-input", "new-web"] {
+        assert!(visual
+            .debug_bounds(Box::leak(format!("button-theme-{action}").into_boxed_str()))
+            .is_none());
+    }
+    let window_size = visual.update(|window, _| window.viewport_size());
+    visual.simulate_resize(gpui::size(gpui::px(1040.), window_size.height));
+    visual.run_until_parked();
+    let viewport = visual.debug_bounds("canvas-viewport").unwrap();
+    for selector in [
+        "button-stage-insert-current",
+        "button-stage-insert-more",
+        "button-distribute-diagonal",
+    ] {
+        let button = visual.debug_bounds(selector).unwrap();
+        assert!(button.left() > viewport.left() && button.right() < viewport.right());
+    }
+    visual.simulate_resize(window_size);
+    visual.run_until_parked();
+    for (submenu, item) in [
+        ("Labels", "Current Slide"),
+        ("Labels", "Next Slide"),
+        ("Group", "Next in Arrangement"),
+    ] {
+        click(&mut visual, "button-stage-insert-more");
+        for item in [
+            "Chord Chart",
+            "Stage Message",
+            "Timecode",
+            "Capture Status Color",
+        ] {
+            assert!(visual
+                .debug_bounds(Box::leak(format!("menu-item-{item}").into_boxed_str()))
+                .is_some());
+        }
+        click(&mut visual, &format!("menu-item-{submenu}"));
+        click(&mut visual, &format!("menu-item-{item}"));
+    }
+    for (index, x, y) in [(0, "down", "up"), (2, "up", "down")] {
+        click(&mut visual, &format!("canvas-object-{index}"));
+        for axis in [format!("x-{x}"), format!("y-{y}")] {
+            click(&mut visual, &format!("number-stepper-theme-field-{axis}"));
+            click(&mut visual, &format!("number-stepper-theme-field-{axis}"));
+        }
+    }
+    click(&mut visual, "canvas-object-1");
+    click(&mut visual, "number-stepper-theme-field-x-up");
+    click(&mut visual, "number-stepper-theme-field-y-up");
+    click(&mut visual, "canvas-object-0");
+    let third = visual.debug_bounds("canvas-object-2").unwrap().center();
+    visual.simulate_click(
+        third,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("canvas-additional-selection-0")
+        .is_some());
+    assert!(visual
+        .debug_bounds("canvas-additional-selection-1")
+        .is_some());
+    let distribute = visual.debug_bounds("button-distribute-diagonal").unwrap();
+    let viewport = visual.debug_bounds("canvas-viewport").unwrap();
+    assert!(
+        viewport.contains(&distribute.center()),
+        "{distribute:?} is outside {viewport:?}"
+    );
+    click(&mut visual, "button-distribute-diagonal");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["stageLayouts"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["slide"]["layers"]
+            .as_array()
+            .is_some_and(|layers| layers.len() == 3)
+    });
+    let snapshot = app.snapshot();
+    let layers = snapshot["stageLayouts"].as_array().unwrap().last().unwrap()["slide"]["layers"]
+        .as_array()
+        .unwrap();
+    assert_eq!(layers[0]["textStyle"]["linkedTextSource"], "Slide Label");
+    assert_eq!(
+        layers[1]["textStyle"]["linkedTextSource"],
+        "Next Slide Label"
+    );
+    assert_eq!(layers[2]["textStyle"]["linkedTextSource"], "Group");
+    assert_eq!(
+        layers[2]["textStyle"]["linkedTextGroupSource"],
+        "Next in Arrangement"
+    );
+    let positions = layers
+        .iter()
+        .map(|layer| (layer["bounds"]["x"].as_i64(), layer["bounds"]["y"].as_i64()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        positions,
+        [
+            (Some(517), Some(434)),
+            (Some(519), Some(432)),
+            (Some(521), Some(430))
+        ]
+    );
+    let move_divider = |visual: &mut gpui::VisualTestContext, to| {
+        let from = visual
+            .debug_bounds("editor-objects-divider")
+            .unwrap()
+            .center();
+        visual.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+        visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        visual.run_until_parked();
+    };
+    let divider = visual
+        .debug_bounds("editor-objects-divider")
+        .unwrap()
+        .center();
+    let list = visual.debug_bounds("authoring-layout-scroll").unwrap();
+    move_divider(
+        &mut visual,
+        gpui::point(divider.x, list.top() + list.size.height / 4.),
+    );
+    let first_tile = tile(&layouts[0]);
+    let start = visual.debug_bounds(first_tile).unwrap();
+    click(&mut visual, "button-authoring-layout-scroll-down");
+    assert!(visual
+        .debug_bounds(first_tile)
+        .is_none_or(|bounds| bounds.top() < start.top()));
+    click(&mut visual, "button-authoring-layout-scroll-up");
+    move_divider(&mut visual, divider);
     click(&mut visual, tile(&layouts[0]));
     assert_background_row(&mut visual);
     click(&mut visual, "button-theme-text-tool");
@@ -3786,7 +3921,18 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let centered = visual.debug_bounds("canvas-slide-bounds").unwrap();
     assert!((centered.center().x - viewport.center().x).abs() <= gpui::px(1.));
     assert!((centered.center().y - viewport.center().y).abs() <= gpui::px(1.));
-    let half_track = visual.update(|_, cx| orbit_ui::ActiveTheme::theme(cx).metrics.space_md / 2.);
+    click(&mut visual, "button-canvas-scroll-right");
+    let nudged = visual.debug_bounds("canvas-slide-bounds").unwrap();
+    assert!(nudged.left() < centered.left());
+    assert_eq!(nudged.top(), centered.top());
+    click(&mut visual, "button-canvas-scroll-left");
+    click(&mut visual, "button-canvas-scroll-down");
+    let nudged = visual.debug_bounds("canvas-slide-bounds").unwrap();
+    assert_eq!(nudged.left(), centered.left());
+    assert!(nudged.top() < centered.top());
+    click(&mut visual, "button-canvas-scroll-up");
+    assert_eq!(visual.debug_bounds("canvas-slide-bounds"), Some(centered));
+    let half_track = visual.update(|_, cx| orbit_ui::ActiveTheme::theme(cx).metrics.space_lg / 2.);
     let horizontal = gpui::point(
         viewport.center().x - half_track,
         viewport.bottom() - half_track,
