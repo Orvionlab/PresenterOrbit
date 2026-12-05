@@ -102,7 +102,7 @@ impl Scrollbar {
                         bar.right_0().top_0().w(width).h_full().flex_col()
                     })
                     .when(!vertical, |bar| bar.left_0().bottom_0().w_full().h(width))
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .bg(theme.colors.panel_bg)
                     .when(arrows, |bar| bar.child(arrow(start, start_key, step)))
                     .child(div().relative().flex_1().size_full().child(track))
