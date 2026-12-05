@@ -1,57 +1,12 @@
 use serde_json::Value;
 
-pub(crate) fn preview_media_layer(slide: &mut Value, shown: &Value) -> bool {
-    let mut changed = false;
-    if slide["mediaBackgroundId"].is_string()
-        && slide["mediaBackgroundId"] == shown["mediaBackgroundId"]
-        && matches!(
-            shown["mediaBackgroundBehavior"].as_str(),
-            Some("foreground" | "background")
-        )
-    {
-        for field in ["mediaBackgroundOnly", "mediaBackgroundBehavior"] {
-            if slide[field] != shown[field] {
-                slide[field] = shown[field].clone();
-                changed = true;
-            }
-        }
-    }
-    if let (Some(actions), Some(shown_actions)) = (
-        slide.get_mut("actions").and_then(Value::as_array_mut),
-        shown["actions"].as_array(),
-    ) {
-        for action in actions
-            .iter_mut()
-            .filter(|action| action["type"] == "media")
-        {
-            let behavior = shown_actions
-                .iter()
-                .find(|shown| {
-                    shown["type"] == "media"
-                        && shown["id"] == action["id"]
-                        && shown["targetId"] == action["targetId"]
-                })
-                .map(|shown| &shown["details"]["backgroundBehavior"]);
-            if let Some(behavior) = behavior.filter(|behavior| {
-                matches!(behavior.as_str(), Some("foreground" | "background"))
-                    && **behavior != action["details"]["backgroundBehavior"]
-            }) {
-                action["details"]["backgroundBehavior"] = behavior.clone();
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
-fn apply_media_preview(item: &mut Value, slide_id: &Value, preview: Option<&Value>) {
-    if let Some(preview) = preview {
-        if let Some(slide) = item["slides"]
-            .as_array_mut()
-            .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == *slide_id))
-        {
-            preview_media_layer(slide, preview);
-        }
+/// Applies the visible slide document from the local operator. The caller still resolves the
+/// presentation and playlist occurrence from the committed workspace.
+pub(crate) fn apply_operator_slide_preview(item: &mut Value, preview: Option<&Value>) {
+    if let Some(preview) = preview.filter(|preview| {
+        preview["id"].is_string() && preview["id"] == item["id"] && preview["slides"].is_array()
+    }) {
+        item["slides"] = preview["slides"].clone();
     }
 }
 
@@ -330,7 +285,7 @@ pub(crate) fn select_operator_playlist(
     workspace: &Value,
     payload: &Value,
     retain_occurrence: bool,
-    media_preview: Option<&Value>,
+    presentation_preview: Option<&Value>,
 ) -> Result<(Value, Value), String> {
     select_playlist_entry(
         snapshot,
@@ -338,7 +293,7 @@ pub(crate) fn select_operator_playlist(
         payload,
         true,
         retain_occurrence,
-        media_preview,
+        presentation_preview,
     )
 }
 
@@ -348,7 +303,7 @@ fn select_playlist_entry(
     payload: &Value,
     operator: bool,
     retain_occurrence: bool,
-    media_preview: Option<&Value>,
+    presentation_preview: Option<&Value>,
 ) -> Result<(Value, Value), String> {
     let playlist = workspace["playlist"]
         .as_array()
@@ -387,11 +342,7 @@ fn select_playlist_entry(
     // The operator shows Master for playlist entries without an explicit arrangement.
     let arrangement = entry["arrangementId"].as_str().or(operator.then_some(""));
     selected["liveItem"] = playlist_entry_item(item, arrangement);
-    apply_media_preview(
-        &mut selected["liveItem"],
-        &payload["slideId"],
-        media_preview,
-    );
+    apply_operator_slide_preview(&mut selected["liveItem"], presentation_preview);
     selected["livePlaylistId"] = playlist["id"].clone();
     selected["livePlaylistEntryId"] = entry["id"].clone();
     selected["liveCueInstanceId"] = Value::Null;
@@ -407,7 +358,7 @@ pub(crate) fn select_library(
     payload: &Value,
     operator: bool,
     retain_occurrence: bool,
-    media_preview: Option<&Value>,
+    presentation_preview: Option<&Value>,
 ) -> Result<(Value, Value), String> {
     let library = workspace["libraries"]
         .as_array()
@@ -438,11 +389,7 @@ pub(crate) fn select_library(
         })
         .transpose()?;
     selected["liveItem"] = arrangement_item(item, arrangement_id)?;
-    apply_media_preview(
-        &mut selected["liveItem"],
-        &payload["slideId"],
-        media_preview,
-    );
+    apply_operator_slide_preview(&mut selected["liveItem"], presentation_preview);
     selected["livePlaylistEntryId"] = Value::Null;
     selected["livePlaylistId"] = Value::Null;
     selected["liveCueInstanceId"] = Value::Null;

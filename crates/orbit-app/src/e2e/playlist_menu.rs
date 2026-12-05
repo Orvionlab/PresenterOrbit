@@ -6,6 +6,113 @@ use gpui::{AppContext, TestAppContext};
 use serde_json::{json, Value};
 
 #[gpui::test]
+fn theme_and_duplicate_take_live_while_workspace_save_is_blocked(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, true, seed);
+    let runtime = app.runtime(cx);
+    let item = app.snapshot()["library"][0].clone();
+    let original = &item["slides"][0]["presentationThemeId"];
+    let (thumbnail, layout, assignment) = cx.update(|cx| {
+        let content = runtime.content.read(cx);
+        let recent =
+            crate::theme_picker::known_recents(&content.recent_themes, &content.themes).len();
+        content
+            .themes
+            .iter()
+            .filter(|theme| !theme.slides.is_empty())
+            .enumerate()
+            .find_map(|(index, theme)| {
+                theme
+                    .slides
+                    .iter()
+                    .enumerate()
+                    .find_map(|(layout, (id, _))| {
+                        let assignment = format!("{}::{id}", theme.id);
+                        (original != &assignment).then(|| {
+                            (
+                                format!("theme-picker-all-{}", recent + index),
+                                format!("theme-picker-slide-{layout}"),
+                                assignment,
+                            )
+                        })
+                    })
+            })
+            .unwrap()
+    });
+    let mut visual = app.visual(cx);
+    click(&mut visual, "document-0");
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-thumbnail-1").is_some()
+            && cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+    });
+    let screen = cx.update(|cx| {
+        crate::output::view::screens(runtime.output.read(cx).snapshot.as_ref().unwrap())[0]
+            .0
+            .clone()
+    });
+    let release = support::hold_workspace_writes(&app, cx);
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Themes");
+    click(&mut visual, &thumbnail);
+    click(&mut visual, &layout);
+    assert!(visual.update(|_, cx| {
+        runtime
+            .content
+            .read(cx)
+            .items
+            .get(item["id"].as_str().unwrap())
+            .unwrap()
+            .value["slides"][0]["presentationThemeId"]
+            == assignment
+    }));
+    click(&mut visual, "cue-thumbnail-0");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let live = &runtime.output.read(cx).live;
+            live["liveSlideId"] == item["slides"][0]["id"]
+                && live["liveSlide"]["presentationThemeId"] == assignment
+        })
+    });
+    app.wait(cx, |app, _| {
+        crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+            .is_ok_and(|scene| scene["lookThemes"]["presentationThemeId"] == assignment)
+    });
+    assert_eq!(
+        app.snapshot()["library"][0]["slides"][0]["presentationThemeId"],
+        *original
+    );
+
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Duplicate");
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-thumbnail-2").is_some()
+    });
+    click(&mut visual, "cue-thumbnail-1");
+    let duplicate = visual.update(|_, cx| {
+        runtime
+            .content
+            .read(cx)
+            .items
+            .get(item["id"].as_str().unwrap())
+            .unwrap()
+            .value["slides"][1]["id"]
+            .clone()
+    });
+    assert_ne!(duplicate, item["slides"][0]["id"]);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let live = &runtime.output.read(cx).live;
+            live["liveSlideId"] == duplicate
+                && live["liveSlide"]["presentationThemeId"] == assignment
+        })
+    });
+    assert_eq!(app.snapshot()["library"][0]["slides"], item["slides"]);
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][1]["id"] == duplicate
+    });
+}
+
+#[gpui::test]
 fn slide_group_boundaries_update_before_workspace_save(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, false, |host| {
         seed(host);

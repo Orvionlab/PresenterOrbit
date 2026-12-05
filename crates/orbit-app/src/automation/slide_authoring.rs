@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use super::action_list;
 use super::form::{get, Form, Kind, Spec};
 use super::runner::Facts;
-use crate::state::runtime::{Kind as Collection, Persist, Runtime};
+use crate::state::runtime::{Kind as Collection, Runtime};
 
 const COMPLETION_FIELDS: [&str; 6] = [
     "completionAction",
@@ -266,7 +266,6 @@ pub struct SlideAuthoring {
     status: String,
     completion_only: bool,
     palette_choice: Option<super::action_palette::Choice>,
-    busy: bool,
     on_close: std::rc::Rc<dyn Fn(&mut gpui::App)>,
 }
 
@@ -350,15 +349,11 @@ impl SlideAuthoring {
             ),
             form,
             status: String::new(),
-            busy: false,
             on_close: std::rc::Rc::new(on_close),
         }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         let content = self.runtime.content.read(cx);
         let path = content.workspace_path.clone();
         let item = content
@@ -468,24 +463,19 @@ impl SlideAuthoring {
         match result {
             Ok(None) => (self.on_close.clone())(cx),
             Ok(Some(mutation)) => {
-                self.busy = true;
-                self.status.clear();
-                let runtime = self.runtime.clone();
-                cx.spawn(async move |this, cx| {
-                    let accepted = runtime
-                        .persist(cx, Persist::new(Collection::Library, mutation, |_, _| {}))
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.busy = false;
-                        if accepted.is_some() {
-                            (this.on_close.clone())(cx);
-                        } else {
-                            this.status = "automation.slideActions.saveFailed".into();
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+                let id = self.item_id.clone();
+                let before = mutation["operation"]["expectedSlides"].clone();
+                let slides = mutation["operation"]["slides"].clone();
+                self.runtime
+                    .save_preview(cx, Collection::Library, mutation, move |content| {
+                        crate::collections::arrangements::edit_item(content, &id, |item| {
+                            if item["slides"] == before {
+                                item["slides"] = slides.clone();
+                            }
+                        });
+                    })
+                    .detach();
+                (self.on_close.clone())(cx);
             }
             Err(error) => self.status = error,
         }
@@ -618,7 +608,6 @@ impl Render for SlideAuthoring {
                 .gap(gap)
                 .child(
                     ActionButton::new("slide-authoring-save", t.t("automation.macros.save"))
-                        .disabled(self.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
                 .child({

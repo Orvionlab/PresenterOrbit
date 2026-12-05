@@ -225,7 +225,7 @@ impl Runtime {
         let (id, load) = self.content.update(cx, |content, cx| {
             let id = content.preview_content(
                 Rc::new(change),
-                kind == Kind::Library && mutation["operation"]["type"] == "insertBlankSlide",
+                kind == Kind::Library && mutation["type"] == "mutateItem",
             );
             cx.notify();
             (id, content.load_generation)

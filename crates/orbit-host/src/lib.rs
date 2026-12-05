@@ -4979,6 +4979,7 @@ pub(crate) fn execute_native_remote_command(
             &state,
             if command == "nextSlide" { 1 } else { -1 },
             payload["workspacePath"].as_str(),
+            None,
         );
     }
     if command != "clearAll" {
@@ -5049,6 +5050,7 @@ fn execute_native_remote_slide_navigation(
     state: &AppState,
     direction: i8,
     expected_workspace: Option<&str>,
+    presentation_preview: Option<&Value>,
 ) -> Result<Value, String> {
     let rss_snapshot = state
         .rss_output
@@ -5074,8 +5076,17 @@ fn execute_native_remote_slide_navigation(
     {
         return Err("The output is switching workspaces.".into());
     }
-    let Some((snapshot, renderer_patch)) =
-        navigate_remote_slide_in_output_snapshot(&cached_snapshot, direction)?
+    let visible = presentation_preview.map(|preview| {
+        let mut snapshot = cached_snapshot.clone();
+        if let Some(item) = snapshot.get_mut("liveItem") {
+            remote_cues::apply_operator_slide_preview(item, Some(preview));
+        }
+        snapshot
+    });
+    let Some((snapshot, mut renderer_patch)) = navigate_remote_slide_in_output_snapshot(
+        visible.as_ref().unwrap_or(&cached_snapshot),
+        direction,
+    )?
     else {
         return Ok(json!({
             "ok": false,
@@ -5085,6 +5096,9 @@ fn execute_native_remote_slide_navigation(
             "error": "Native output has no live presentation to navigate."
         }));
     };
+    if snapshot["liveItem"] != cached_snapshot["liveItem"] {
+        renderer_patch["liveItem"] = snapshot["liveItem"].clone();
+    }
     let changed = snapshot != cached_snapshot;
     let (revision, pending_rss_urls) = commit_native_output_snapshot(
         state,

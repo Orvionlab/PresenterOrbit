@@ -32,13 +32,30 @@ pub fn preview_slide_shortcut(item: &mut Value, operation: &Value) -> Result<(),
     )
 }
 
-pub fn preview_slide_deletion(item: &mut Value, operation: &Value) -> Result<(), String> {
-    crate::workspace::apply_presentation_slide_deletion(
-        item,
-        operation
-            .as_object()
-            .ok_or("Slide deletion must be an operation object.")?,
-    )
+pub fn preview_context_slide_edit(
+    workspace: &Value,
+    item: &mut Value,
+    operation: &Value,
+) -> Result<(), String> {
+    let operation = operation
+        .as_object()
+        .ok_or("Slide edit must be an operation object.")?;
+    match operation.get("type").and_then(Value::as_str) {
+        Some("setSlidesTheme") => crate::workspace::apply_presentation_slide_theme(
+            workspace
+                .as_object()
+                .ok_or("Workspace must be an object.")?,
+            item,
+            operation,
+        ),
+        Some("pasteSlides") => {
+            crate::workspace::apply_presentation_slide_paste(item, operation).map(drop)
+        }
+        Some("deleteSlides") => {
+            crate::workspace::apply_presentation_slide_deletion(item, operation)
+        }
+        _ => Err("Unsupported slide menu operation.".into()),
+    }
 }
 
 pub fn preview_blank_slide(

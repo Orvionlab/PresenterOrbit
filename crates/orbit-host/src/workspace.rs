@@ -3927,7 +3927,7 @@ fn validate_presentation_item_mutation_keys(
         ][..],
         "mergeSlides" => &["type", "keepSlideId", "removeSlideId", "content"][..],
         "pasteSlide" => &["type", "afterSlideId", "slide"][..],
-        "pasteSlides" => &["type", "afterSlideId", "slides"][..],
+        "pasteSlides" => &["type", "afterSlideId", "slides", "newSlideIds"][..],
         "insertBlankSlide" => &["type", "afterSlideId", "newSlideId"][..],
         "insertMediaSlide" => &["type", "beforeSlideId", "mediaId"][..],
         "insertMediaSlides" => &["type", "slideId", "placement", "mediaIds", "newSlideIds"][..],
@@ -4315,19 +4315,7 @@ fn mutate_presentation_item(
             created_slide_id = apply_presentation_media_edit(document, &mut next_item, operation)?;
         }
         "setSlideTheme" | "setSlidesTheme" => {
-            let assignment = required_mutation_string(
-                operation,
-                "assignment",
-                "Choose an available theme layout.",
-            )?;
-            if content_themes::layout(document, assignment).is_none() {
-                return Err("Choose an available theme layout.".into());
-            }
-            let mut slides = presentation_item_slides(&next_item)?;
-            for index in slide_mutation_indices(&slides, operation)? {
-                content_themes::assign(document, &mut slides[index], assignment)?;
-            }
-            set_presentation_item_slides(&mut next_item, slides)?;
+            apply_presentation_slide_theme(document, &mut next_item, operation)?;
         }
         "setSlideGroup" | "setSlidesGroup" => {
             apply_presentation_slide_group(&mut next_item, operation)?;
@@ -4467,56 +4455,7 @@ fn mutate_presentation_item(
             selected_slide_id = Some(keep_slide_id.to_string());
         }
         "pasteSlide" | "pasteSlides" => {
-            if !operation.contains_key("afterSlideId") {
-                return Err("Presentation slide paste anchor is required.".to_string());
-            }
-            let mut slides = presentation_item_slides(&next_item)?;
-            let insert_index = match operation.get("afterSlideId") {
-                Some(Value::Null) => 0,
-                Some(Value::String(value)) if !value.trim().is_empty() => {
-                    find_presentation_slide_index(&slides, value.trim())? + 1
-                }
-                _ => {
-                    return Err(
-                        "Presentation slide paste anchor must be a non-empty string or null."
-                            .to_string(),
-                    )
-                }
-            };
-            let pasted = if operation_type == "pasteSlide" {
-                std::slice::from_ref(
-                    operation
-                        .get("slide")
-                        .ok_or("Presentation pasted slide is required.")?,
-                )
-            } else {
-                operation
-                    .get("slides")
-                    .and_then(Value::as_array)
-                    .filter(|slides| !slides.is_empty())
-                    .ok_or("Presentation pasted slides must be a non-empty array.")?
-                    .as_slice()
-            };
-            for (offset, source) in pasted.iter().enumerate() {
-                let mut slide = source
-                    .as_object()
-                    .cloned()
-                    .ok_or("Presentation pasted slide must be an object.")?;
-                let source_id = required_mutation_string(
-                    &slide,
-                    "id",
-                    "Presentation pasted slide id is required.",
-                )?;
-                let new_id = next_presentation_slide_id(&slides, source_id)?;
-                slide.insert("id".into(), json!(&new_id));
-                slide.remove("shortcut");
-                slides.insert(insert_index + offset, Value::Object(slide));
-                if offset == 0 {
-                    created_slide_id = Some(new_id);
-                }
-            }
-            set_presentation_item_slides(&mut next_item, slides)?;
-            normalize_presentation_item_groups(&mut next_item);
+            created_slide_id = Some(apply_presentation_slide_paste(&mut next_item, operation)?);
         }
         "insertBlankSlide" => {
             created_slide_id = Some(insert_blank_slide(document, &mut next_item, operation)?);
@@ -4763,6 +4702,94 @@ pub(crate) fn apply_presentation_media_edit(
         _ => return Err("Unsupported presentation media operation.".into()),
     }
     Ok(created_slide_id)
+}
+
+pub(crate) fn apply_presentation_slide_theme(
+    document: &Map<String, Value>,
+    item: &mut Value,
+    operation: &Map<String, Value>,
+) -> Result<(), String> {
+    let assignment =
+        required_mutation_string(operation, "assignment", "Choose an available theme layout.")?;
+    if content_themes::layout(document, assignment).is_none() {
+        return Err("Choose an available theme layout.".into());
+    }
+    let mut slides = presentation_item_slides(item)?;
+    for index in slide_mutation_indices(&slides, operation)? {
+        content_themes::assign(document, &mut slides[index], assignment)?;
+    }
+    set_presentation_item_slides(item, slides)
+}
+
+pub(crate) fn apply_presentation_slide_paste(
+    item: &mut Value,
+    operation: &Map<String, Value>,
+) -> Result<String, String> {
+    let mut created_slide_id = None;
+    if !operation.contains_key("afterSlideId") {
+        return Err("Presentation slide paste anchor is required.".to_string());
+    }
+    let mut slides = presentation_item_slides(item)?;
+    let insert_index = match operation.get("afterSlideId") {
+        Some(Value::Null) => 0,
+        Some(Value::String(value)) if !value.trim().is_empty() => {
+            find_presentation_slide_index(&slides, value.trim())? + 1
+        }
+        _ => {
+            return Err(
+                "Presentation slide paste anchor must be a non-empty string or null.".to_string(),
+            )
+        }
+    };
+    let pasted = if operation.get("type").and_then(Value::as_str) == Some("pasteSlide") {
+        std::slice::from_ref(
+            operation
+                .get("slide")
+                .ok_or("Presentation pasted slide is required.")?,
+        )
+    } else {
+        operation
+            .get("slides")
+            .and_then(Value::as_array)
+            .filter(|slides| !slides.is_empty())
+            .ok_or("Presentation pasted slides must be a non-empty array.")?
+            .as_slice()
+    };
+    let new_ids = if operation.contains_key("newSlideIds") {
+        let requested = required_mutation_string_array(
+            operation,
+            "newSlideIds",
+            "New presentation slide ids are required.",
+        )?;
+        let mut used = presentation_slide_ids(&slides)?;
+        if requested.len() != pasted.len() || requested.iter().any(|id| !used.insert(id.clone())) {
+            return Err("Each pasted slide requires a unique new slide id.".into());
+        }
+        Some(requested)
+    } else {
+        None
+    };
+    for (offset, source) in pasted.iter().enumerate() {
+        let mut slide = source
+            .as_object()
+            .cloned()
+            .ok_or("Presentation pasted slide must be an object.")?;
+        let source_id =
+            required_mutation_string(&slide, "id", "Presentation pasted slide id is required.")?;
+        let new_id = match &new_ids {
+            Some(ids) => ids[offset].clone(),
+            None => next_presentation_slide_id(&slides, source_id)?,
+        };
+        slide.insert("id".into(), json!(&new_id));
+        slide.remove("shortcut");
+        slides.insert(insert_index + offset, Value::Object(slide));
+        if offset == 0 {
+            created_slide_id = Some(new_id);
+        }
+    }
+    set_presentation_item_slides(item, slides)?;
+    normalize_presentation_item_groups(item);
+    created_slide_id.ok_or_else(|| "No presentation slides were pasted.".into())
 }
 
 pub(crate) fn apply_presentation_slide_group(

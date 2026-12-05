@@ -284,7 +284,7 @@ pub(crate) fn execute_operator_cue_before_save(
     command: &str,
     payload: &Value,
     revision: u64,
-    media_preview: Option<&Value>,
+    presentation_preview: Option<&Value>,
 ) -> Result<Value, String> {
     let command = match command {
         "playlistCue" => "operatorPlaylistCue",
@@ -306,7 +306,7 @@ pub(crate) fn execute_operator_cue_before_save(
         payload,
         &workspace,
         path.to_str(),
-        media_preview,
+        presentation_preview,
     )
 }
 
@@ -317,7 +317,7 @@ fn execute_resolved(
     payload: &Value,
     workspace: &Value,
     expected_workspace: Option<&str>,
-    media_preview: Option<&Value>,
+    presentation_preview: Option<&Value>,
 ) -> Result<Value, String> {
     let rss = state
         .rss_output
@@ -346,7 +346,7 @@ fn execute_resolved(
         command,
         payload,
         expected_workspace.is_some(),
-        media_preview,
+        presentation_preview,
     ) {
         Ok(value) => value,
         Err(error) => {
@@ -462,7 +462,7 @@ fn mutate(
     command: &str,
     payload: &Value,
     retain_occurrence: bool,
-    media_preview: Option<&Value>,
+    presentation_preview: Option<&Value>,
 ) -> Result<(Value, Value), String> {
     if command == "videoInputClear" {
         return crate::video_input::clear_snapshot(snapshot);
@@ -479,7 +479,7 @@ fn mutate(
             workspace,
             payload,
             retain_occurrence,
-            media_preview,
+            presentation_preview,
         );
     }
     if matches!(command, "libraryCue" | "operatorLibraryCue") {
@@ -489,7 +489,7 @@ fn mutate(
             payload,
             command == "operatorLibraryCue",
             retain_occurrence,
-            media_preview,
+            presentation_preview,
         );
     }
     if command == "stageMessage" {

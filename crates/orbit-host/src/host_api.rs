@@ -261,13 +261,13 @@ impl Host {
         Ok(response)
     }
 
-    /// Take or navigate committed cues without waiting for queued workspace edits.
+    /// Take or navigate the visible operator slides while workspace edits are queued.
     pub fn execute_operator_cue_before_save(
         &self,
         command: &str,
         payload: &Value,
         workspace_revision: u64,
-        media_preview: Option<&Value>,
+        presentation_preview: Option<&Value>,
     ) -> Result<Value, String> {
         let state = self.state::<AppState>();
         let mut response = if matches!(command, "nextSlide" | "previousSlide") {
@@ -277,6 +277,7 @@ impl Host {
                 state,
                 if command == "nextSlide" { 1 } else { -1 },
                 path.to_str(),
+                presentation_preview,
             )?
         } else {
             remote_controls::execute_operator_cue_before_save(
@@ -285,16 +286,11 @@ impl Host {
                 command,
                 payload,
                 workspace_revision,
-                media_preview,
+                presentation_preview,
             )?
         };
         finish_operator_cue(state, command, &mut response)?;
         Ok(response)
-    }
-
-    pub fn operator_cue_media_preview(committed: &Value, shown: &Value) -> Option<Value> {
-        let mut slide = committed.clone();
-        remote_cues::preview_media_layer(&mut slide, shown).then_some(slide)
     }
 
     /// The same occurrence identities and master/arrangement order as native program output.

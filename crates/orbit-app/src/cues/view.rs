@@ -1245,12 +1245,12 @@ impl CueView {
                     return;
                 };
                 if action == "duplicate" {
-                    let operation =
-                        json!({"type":"pasteSlides","afterSlideId":last["id"],"slides":slides});
+                    let operation = actions::paste_operation(&last["id"], &slides);
                     if reflow {
                         self.reflow_run(operation, None, cx);
                     } else {
-                        actions::mutate(&self.runtime, &item.id, operation, cx);
+                        actions::preview_context_edit(&self.runtime, &item.id, operation, cx)
+                            .detach();
                     }
                     cx.notify();
                     return;
@@ -1267,12 +1267,12 @@ impl CueView {
             }
             "paste" => {
                 if !self.clipboard.is_empty() {
-                    let operation =
-                        json!({"type":"pasteSlides","afterSlideId":id,"slides":self.clipboard});
+                    let operation = actions::paste_operation(&json!(id), &self.clipboard);
                     if reflow {
                         self.reflow_run(operation, None, cx);
                     } else {
-                        actions::mutate(&self.runtime, &item.id, operation, cx);
+                        actions::preview_context_edit(&self.runtime, &item.id, operation, cx)
+                            .detach();
                     }
                 }
             }
@@ -3098,9 +3098,9 @@ impl CueView {
         let Some(form) = self.form.as_mut() else {
             return;
         };
+        let (item, nonce) = (form.item.clone(), form.nonce);
         form.saving = true;
         form.error.clear();
-        let (item, nonce) = (form.item.clone(), form.nonce);
         let fallback_index = if let FormKind::Text(id) = &form.kind {
             snapshot
                 .iter()
@@ -3109,13 +3109,21 @@ impl CueView {
         } else {
             0
         };
+        let preview = (!merge && text_save.is_none())
+            .then(|| actions::preview_context_edit(&self.runtime, &item, operation.clone(), cx));
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
             let ready = match text_save {
                 Some(save) => save.await,
                 None => true,
             };
-            let answer = if ready {
+            let answer = if let Some(preview) = preview {
+                let selected = operation["newSlideIds"]
+                    .get(0)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                preview.await.then(|| json!({"selectedSlideId":selected}))
+            } else if ready {
                 runtime
                     .persist(
                         cx,
@@ -4310,8 +4318,8 @@ impl CueView {
                                 cx.notify();
                             });
                         },
-                        move |assignment, _, cx| actions::mutate(&runtime, &item,
-                            json!({"type":"setSlidesTheme","slideIds":slides,"assignment":assignment}), cx),
+                        move |assignment, _, cx| actions::preview_context_edit(&runtime, &item,
+                            json!({"type":"setSlidesTheme","slideIds":slides,"assignment":assignment}), cx).detach(),
                         cx,
                     ));
                     cx.notify();

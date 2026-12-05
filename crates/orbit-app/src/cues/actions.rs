@@ -144,39 +144,29 @@ pub(crate) fn run_native(
 ) {
     let content = runtime.content.read(cx);
     let path = content.workspace_path.clone();
-    let target_item = payload["presentationId"].as_str();
-    let committed = target_item.and_then(|item| content.committed_slide(item, &payload["slideId"]));
-    let media_preview = committed.and_then(|committed| {
-        let shown = content.items.get(target_item?)?.value["slides"]
-            .as_array()?
-            .iter()
-            .find(|slide| slide["id"] == payload["slideId"])?;
-        if committed == shown {
-            return None;
-        }
-        orbit_host::Host::operator_cue_media_preview(committed, shown)
+    let live_item = &runtime.output.read(cx).live["liveItemId"];
+    let selection = runtime.ui.read(cx).selected_library_item_id.clone();
+    let target_item = payload["presentationId"]
+        .as_str()
+        .or_else(|| cross_documents.then(|| live_item.as_str().unwrap_or(&selection)));
+    let edits_pending = content.presentation_edit_pending();
+    let presentation_preview = target_item.and_then(|id| {
+        let current = content.items.get(id)?;
+        let committed = content.committed_item(id)?;
+        (edits_pending || current.value["slides"] != committed.value["slides"])
+            .then(|| current.value.clone())
     });
     let before_save = timing == CueTiming::Reordering
-        || media_preview.is_some()
+        || presentation_preview.is_some()
         || (timing == CueTiming::Latest
-            && target_item.is_some_and(|item| {
-                content.cue_flags_pending(item)
-                    || content.blank_slide_pending() && committed.is_some()
-            }))
-        || (cross_documents && content.blank_slide_pending());
+            && target_item.is_some_and(|item| content.cue_flags_pending(item)))
+        || (cross_documents && edits_pending);
     let workspace_revision = runtime.lanes.revisions().workspace(&path);
     let host = runtime.host.clone();
-    let selection = runtime.ui.read(cx).selected_library_item_id.clone();
     let occurrence = selected_occurrence(runtime, cx);
     let fallback = cross_documents
         .then(|| model::seed(runtime.content.read(cx), runtime.ui.read(cx)))
-        .flatten()
-        .and_then(|mut seed| {
-            if before_save {
-                seed.item = content.committed_item(&seed.item.id)?.clone();
-            }
-            Some(seed)
-        });
+        .flatten();
     let library = fallback
         .as_ref()
         .map(|seed| {
@@ -195,7 +185,6 @@ pub(crate) fn run_native(
     let workspace = runtime.content.read(cx).workspace.clone();
     let lanes = runtime.lanes.clone();
     let execute = move || {
-        // A direct take can use the committed cue while its order or flags are being saved.
         let mut payload = payload;
         payload["workspacePath"] = json!(expected);
         let response = if before_save {
@@ -203,7 +192,7 @@ pub(crate) fn run_native(
                 command,
                 &payload,
                 workspace_revision,
-                media_preview.as_ref(),
+                presentation_preview.as_deref(),
             )?
         } else {
             host.execute_cue_command(command, &payload)?
@@ -227,7 +216,7 @@ pub(crate) fn run_native(
                         command,
                         &payload,
                         workspace_revision,
-                        None,
+                        Some(document.item.value.as_ref()),
                     )
                 } else {
                     host.execute_cue_command(command, &payload)
@@ -672,6 +661,7 @@ pub fn clear_group(runtime: &Runtime, id: &str, cx: &mut App) {
     });
 }
 
+#[cfg(test)]
 pub fn mutate(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut App) {
     mutate_checked(runtime, item_id, operation, cx).detach();
 }
@@ -740,20 +730,13 @@ pub fn set_slide_group(
 }
 
 pub fn delete_selected(runtime: &Runtime, item: &str, ids: Vec<String>, cx: &mut App) {
-    let item = item.to_string();
-    let operation = json!({"type":"deleteSlides","slideIds":ids});
-    let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
-    runtime
-        .save_preview(cx, Kind::Library, mutation, move |content| {
-            let Some(current) = content.items.get(&item) else {
-                return;
-            };
-            let mut preview = (*current.value).clone();
-            if orbit_host::authoring::preview_slide_deletion(&mut preview, &operation).is_ok() {
-                edit_item(content, &item, |value| *value = preview);
-            }
-        })
-        .detach();
+    preview_context_edit(
+        runtime,
+        item,
+        json!({"type":"deleteSlides","slideIds":ids}),
+        cx,
+    )
+    .detach();
 }
 
 pub fn set_selected_enabled(
@@ -804,7 +787,8 @@ pub fn drop_media(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut A
         operation,
         orbit_host::authoring::preview_media_edit,
         cx,
-    );
+    )
+    .detach();
 }
 
 pub fn add_blank_slide(runtime: &Runtime, item_id: &str, after: Option<&str>, cx: &mut App) {
@@ -819,7 +803,30 @@ pub fn add_blank_slide(runtime: &Runtime, item_id: &str, after: Option<&str>, cx
         operation,
         orbit_host::authoring::preview_blank_slide,
         cx,
-    );
+    )
+    .detach();
+}
+
+pub fn paste_operation(after: &Value, slides: &[Value]) -> Value {
+    let ids = (0..slides.len())
+        .map(|_| format!("slide-{}", uuid::Uuid::new_v4()))
+        .collect::<Vec<_>>();
+    json!({"type":"pasteSlides","afterSlideId":after,"slides":slides,"newSlideIds":ids})
+}
+
+pub fn preview_context_edit(
+    runtime: &Runtime,
+    item: &str,
+    operation: Value,
+    cx: &mut App,
+) -> gpui::Task<bool> {
+    preview_slide_edit(
+        runtime,
+        item,
+        operation,
+        orbit_host::authoring::preview_context_slide_edit,
+        cx,
+    )
 }
 
 fn preview_slide_edit(
@@ -828,21 +835,19 @@ fn preview_slide_edit(
     operation: Value,
     apply: fn(&Value, &mut Value, &Value) -> Result<(), String>,
     cx: &mut App,
-) {
+) -> gpui::Task<bool> {
     let id = item_id.to_string();
     let mutation = json!({"type":"mutateItem","itemId":id,"operation":operation});
-    runtime
-        .save_preview(cx, Kind::Library, mutation, move |content| {
-            let workspace = content.workspace.clone();
-            let Some(item) = content.items.get(&id) else {
-                return;
-            };
-            let mut preview = item.value.as_ref().clone();
-            if apply(&workspace, &mut preview, &operation).is_ok() {
-                edit_item(content, &id, |item| *item = preview);
-            }
-        })
-        .detach();
+    runtime.save_preview_checked(cx, Kind::Library, mutation, move |content| {
+        let workspace = content.workspace.clone();
+        let Some(item) = content.items.get(&id) else {
+            return;
+        };
+        let mut preview = item.value.as_ref().clone();
+        if apply(&workspace, &mut preview, &operation).is_ok() {
+            edit_item(content, &id, |item| *item = preview);
+        }
+    })
 }
 
 pub fn mutate_optimistic(
