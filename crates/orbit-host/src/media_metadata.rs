@@ -165,6 +165,7 @@ fn metadata(value: &Value) -> Value {
         "fps": fps,
         "dynamicRange": dynamic_range,
         "hasAudio": audio.is_some(),
-        "audioChannels": audio.and_then(|stream| stream["channels"].as_u64())
+        "audioChannels": audio.and_then(|stream| stream["channels"].as_u64()),
+        "audioSampleRate": audio.and_then(|stream| stream["sample_rate"].as_str()?.parse::<u32>().ok())
     })
 }

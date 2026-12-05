@@ -2218,6 +2218,14 @@
     "description": "Label for the media codec metadata value."
   },
   "media.inspector.probeFailed": "Media metadata could not be read. Check that the source and ffprobe are available.",
+  "media.inspector.waveformLoading": "Loading waveform…",
+  "@media.inspector.waveformLoading": {
+    "description": "Status while the media inspector decodes the audio waveform."
+  },
+  "media.inspector.waveformUnavailable": "Waveform unavailable",
+  "@media.inspector.waveformUnavailable": {
+    "description": "Status when the media inspector cannot decode the audio waveform."
+  },
   "@media.inspector.probeFailed": {
     "description": "Shown when native metadata probing fails."
   },

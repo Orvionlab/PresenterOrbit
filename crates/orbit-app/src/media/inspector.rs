@@ -2,11 +2,169 @@ use super::*;
 use orbit_ui::controls::{
     range_state, CheckboxField, Field, InputEvent, NumberInput, RangeInput, SliderEvent,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub(super) type Inputs = HashMap<String, (Entity<InputState>, Subscription)>;
 
+pub(super) struct Waveform {
+    key: [String; 3],
+    pending: Option<u64>,
+    windows: VecDeque<(u64, Result<Arc<WaveformWindow>, String>)>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WaveformWindow {
+    bucket_seconds: f64,
+    channels: Vec<Vec<f32>>,
+}
+
 impl MediaBin {
+    fn audio_waveform(&mut self, item: &Value, cx: &mut Context<Self>) -> impl IntoElement {
+        const VISIBLE_SECONDS: f64 = 3.;
+        let key = [
+            self.workspace.clone(),
+            self.selected.clone(),
+            text(item, "sourcePath").to_owned(),
+        ];
+        if !self
+            .inspector_waveform
+            .as_ref()
+            .is_some_and(|waveform| waveform.key == key)
+        {
+            self.inspector_waveform = Some(Waveform {
+                key: key.clone(),
+                pending: None,
+                windows: VecDeque::new(),
+            });
+        }
+        let position = self.preview_position;
+        let duration = self.preview_duration();
+        let start = (position / VISIBLE_SECONDS).floor() as u64 * VISIBLE_SECONDS as u64;
+        let next = start + VISIBLE_SECONDS as u64;
+        let waveform = self
+            .inspector_waveform
+            .as_mut()
+            .expect("waveform state is initialized");
+        let loaded = |start| waveform.windows.iter().any(|(window, _)| *window == start);
+        let requested = if !loaded(start) {
+            Some(start)
+        } else if self.preview_playing
+            && position >= next as f64 - 1.
+            && duration.is_none_or(|duration| (next as f64) < duration)
+            && !loaded(next)
+        {
+            Some(next)
+        } else {
+            None
+        };
+        if let Some(requested) = requested.filter(|requested| waveform.pending != Some(*requested))
+        {
+            waveform.pending = Some(requested);
+            let host = self.runtime.host.clone();
+            let [workspace, id, _] = key.clone();
+            let result = cx.background_spawn(async move {
+                let waveform = host.invoke(
+                    "getMediaWaveformWindow",
+                    vec![json!(workspace), json!(id), json!(requested)],
+                )?;
+                serde_json::from_value::<WaveformWindow>(waveform)
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            });
+            cx.spawn(async move |this, cx| {
+                let result = result.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(waveform) = this.inspector_waveform.as_mut().filter(|waveform| {
+                        waveform.key == key && waveform.pending == Some(requested)
+                    }) {
+                        waveform.pending = None;
+                        waveform.windows.push_back((requested, result));
+                        if waveform.windows.len() > 2 {
+                            waveform.windows.pop_front();
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        let theme = *cx.theme();
+        let t = *cx.global::<Translator>();
+        let state = waveform
+            .windows
+            .iter()
+            .find(|(window, _)| *window == start)
+            .or_else(|| {
+                waveform.windows.iter().rev().find(|(window, result)| {
+                    result.is_ok()
+                        && *window <= start
+                        && position < *window as f64 + VISIBLE_SECONDS * 2.
+                })
+            });
+        div()
+            .size_full()
+            .p(theme.metrics.panel_padding)
+            .child(match state {
+                Some((start, Ok(window))) => {
+                    let start = *start;
+                    let window_data = window.clone();
+                    div()
+                        .debug_selector(|| "audio-inspector-waveform".into())
+                        .child(
+                            div()
+                                .absolute()
+                                .debug_selector(move || format!("audio-waveform-window-{start}")),
+                        )
+                        .size_full()
+                        .child(
+                            gpui::canvas(
+                                |_, _, _| (),
+                                move |bounds, (), window, _| {
+                                    let lane_height = bounds.size.height
+                                        / window_data.channels.len().max(1) as f32;
+                                    let mut waveform = gpui::PathBuilder::stroke(gpui::px(1.));
+                                    for (index, peaks) in window_data.channels.iter().enumerate() {
+                                        let center =
+                                            bounds.top() + lane_height * (index as f32 + 0.5);
+                                        for (bucket, peak) in peaks.iter().enumerate() {
+                                            let time = start as f64
+                                                + (bucket as f64 + 0.5)
+                                                    * window_data.bucket_seconds
+                                                - position;
+                                            if !(0. ..=VISIBLE_SECONDS).contains(&time) {
+                                                continue;
+                                            }
+                                            let x = bounds.left()
+                                                + bounds.size.width
+                                                    * (time / VISIBLE_SECONDS) as f32;
+                                            let amplitude =
+                                                (lane_height * 0.42 * *peak).max(gpui::px(0.5));
+                                            waveform.move_to(gpui::point(x, center - amplitude));
+                                            waveform.line_to(gpui::point(x, center + amplitude));
+                                        }
+                                    }
+                                    if let Ok(path) = waveform.build() {
+                                        window.paint_path(path, theme.colors.accent);
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        )
+                        .into_any_element()
+                }
+                Some((_, Err(error))) => div()
+                    .id("inspector-waveform-error")
+                    .tooltip(orbit_ui::controls::tooltip_text(error.clone()))
+                    .child(orbit_ui::controls::EmptyState::new(
+                        t.t("media.inspector.waveformUnavailable"),
+                    ))
+                    .into_any_element(),
+                None => orbit_ui::controls::EmptyState::new(t.t("media.inspector.waveformLoading"))
+                    .into_any_element(),
+            })
+    }
+
     pub(super) fn patch_asset(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
         let mut media = self.media.clone();
         let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
@@ -602,11 +760,10 @@ impl MediaBin {
         let viewport = window.viewport_size();
         let visual = matches!(item["type"].as_str(), Some("image" | "video"));
         let playable = matches!(item["type"].as_str(), Some("audio" | "video"));
-        let width =
-            (viewport.width * 0.94).min(metrics.control_height * if visual { 40. } else { 18. });
+        let width = (viewport.width * 0.94).min(metrics.control_height * 40.);
         let height = (viewport.height * 0.80).min(metrics.row_height * 23.);
         let settings_width = metrics.control_height * 11.;
-        let split = visual && width >= settings_width * 2.;
+        let split = width >= settings_width * 2.;
         self.request_details(&item, cx);
 
         let weak = cx.weak_entity();
@@ -832,7 +989,7 @@ impl MediaBin {
         if tab == 3 && (item["type"] == "audio" || item["type"] == "video") {
             body = body.child(self.markers(&item, window, cx));
         }
-        let preview = (visual || playable).then(|| {
+        let preview = {
             let mut pane = div()
                 .flex()
                 .flex_col()
@@ -851,73 +1008,76 @@ impl MediaBin {
                         .border_b_1()
                         .border_color(theme.colors.border_soft)
                 });
-            if visual {
+            let surface = div()
+                .id("media-inspector-preview")
+                .debug_selector(|| "media-inspector-preview".into())
+                .relative()
+                .min_h_0()
+                .overflow_hidden()
+                .rounded(metrics.radius_sm)
+                .bg(theme.colors.preview_matte_bg)
+                .when(split, |surface| surface.flex_1())
+                .when(!split, |surface| surface.h(height * 0.26));
+            let surface = if visual {
                 self.request_effect_preview(&item, cx);
                 #[cfg(test)]
                 let current_frame = self.rendered_media_preview.as_ref().is_some_and(|frame| {
                     frame.key == self.effect_preview_key
                         && frame.key[2].as_f64() == Some(self.preview_frame_time())
                 });
-                pane = pane.child(
-                    div()
-                        .id("media-inspector-preview")
-                        .debug_selector(|| "media-inspector-preview".into())
-                        .map(|surface| {
-                            #[cfg(test)]
-                            return surface.children(current_frame.then(|| {
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .debug_selector(|| "media-inspector-current-frame".into())
-                            }));
-                            #[cfg(not(test))]
-                            surface
-                        })
-                        .relative()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .rounded(metrics.radius_sm)
-                        .bg(theme.colors.preview_matte_bg)
-                        .when(split, |surface| surface.flex_1())
-                        .when(!split, |surface| surface.h(height * 0.26))
-                        .child(self.effect_preview.clone())
-                        .children(
-                            (item["type"] == "video"
-                                && self
-                                    .details
-                                    .get(&self.selected)
-                                    .is_some_and(|details| details.metadata["hasAudio"] == true))
-                            .then(|| {
-                                let audio = crate::settings::audio_logic::get_audio_settings(
-                                    &self.runtime.output.read(cx).settings,
-                                );
-                                let bars = audio["inspector"]["routing"]["deviceChannels"]
-                                    .as_u64()
-                                    .unwrap_or(2)
-                                    as usize;
-                                let levels = self
-                                    .preview
-                                    .try_lock()
-                                    .ok()
-                                    .filter(|_| self.preview_playing)
-                                    .map(|preview| preview.channel_levels())
-                                    .unwrap_or_default();
-                                crate::output::meters::overlay(
-                                    &levels,
-                                    bars,
-                                    0.,
-                                    "inspector-audio-meters",
-                                    cx,
-                                )
-                            }),
-                        ),
-                );
-            }
+                surface
+                    .map(|surface| {
+                        #[cfg(test)]
+                        return surface.children(current_frame.then(|| {
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .debug_selector(|| "media-inspector-current-frame".into())
+                        }));
+                        #[cfg(not(test))]
+                        surface
+                    })
+                    .child(self.effect_preview.clone())
+            } else {
+                surface.child(self.audio_waveform(&item, cx))
+            };
+            pane = pane.child(
+                surface.children(
+                    (item["type"] == "audio"
+                        || (item["type"] == "video"
+                            && self
+                                .details
+                                .get(&self.selected)
+                                .is_some_and(|details| details.metadata["hasAudio"] == true)))
+                    .then(|| {
+                        let audio = crate::settings::audio_logic::get_audio_settings(
+                            &self.runtime.output.read(cx).settings,
+                        );
+                        let bars = audio["inspector"]["routing"]["deviceChannels"]
+                            .as_u64()
+                            .unwrap_or(2) as usize;
+                        let levels = self
+                            .preview
+                            .try_lock()
+                            .ok()
+                            .filter(|_| self.preview_playing)
+                            .map(|preview| preview.channel_levels())
+                            .unwrap_or_default();
+                        crate::output::meters::overlay(
+                            &levels,
+                            bars,
+                            0.,
+                            "inspector-audio-meters",
+                            cx,
+                        )
+                    }),
+                ),
+            );
             if playable {
                 pane = pane.child(self.preview_controls(&item, cx));
             }
             pane
-        });
+        };
         let settings = div()
             .id(("media-inspector-scroll", tab))
             .debug_selector(|| "media-inspector-scroll".into())
@@ -975,7 +1135,7 @@ impl MediaBin {
                 .flex()
                 .h(height)
                 .when(!split, |pane| pane.flex_col())
-                .children(preview)
+                .child(preview)
                 .child(settings),
         );
         div()

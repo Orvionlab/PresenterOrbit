@@ -2732,7 +2732,8 @@ fn refresh_playback_content<'a>(
             })
             .collect::<serde_json::Map<_, _>>()
     };
-    synchronize_native_audio_outputs(state, &mut canonical, &source_ids, now)?;
+    let active_audio_ids = active_native_audio_source_ids(state)?;
+    synchronize_native_audio_outputs(state, &mut canonical, &active_audio_ids, now)?;
     {
         let mut content = state
             .output_content

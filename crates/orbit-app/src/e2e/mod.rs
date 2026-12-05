@@ -2588,10 +2588,14 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             .clone()
     };
     app.wait_animated(cx, |app, _| playback(app)["status"] == "paused");
-    assert!(visual.debug_bounds("transport-end-offset-10").is_some());
+    assert!(visual
+        .debug_bounds("button-transport-jump-before-end-caption--10")
+        .is_some());
     context(&mut visual, "button-transport-jump-before-end");
     click(&mut visual, "menu-item--5");
-    assert!(visual.debug_bounds("transport-end-offset-5").is_some());
+    assert!(visual
+        .debug_bounds("button-transport-jump-before-end-caption--5")
+        .is_some());
     app.wait_animated(cx, |app, _| {
         let state = playback(app);
         state["duration"]
@@ -2682,6 +2686,30 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             "{error}"
         );
     }
+    click(&mut visual, "media-item-audio-0");
+    app.wait_animated(cx, |app, _| playback(app)["status"] == "playing");
+    let rail = visual.debug_bounds("scrub-track").unwrap();
+    let start = gpui::point(rail.left() + rail.size.width * 0.18, rail.center().y);
+    let end = gpui::point(rail.left() + rail.size.width * 0.58, rail.center().y);
+    visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
+    visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+    app.wait_animated(cx, |app, _| {
+        let state = playback(app);
+        state["status"] == "playing" && state["currentTime"].as_f64().is_some_and(|time| time > 4.)
+    });
+    let output_content = |screen: &str| {
+        crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+            .unwrap()
+    };
+    assert!(output_content(&screen)["nativeAudioLayers"].is_object());
+    let inactive = output_content("stage-1");
+    assert_eq!(inactive["audioId"], "audio-0");
+    assert!(inactive["nativeAudioLayers"].is_null());
+    visual.simulate_keystrokes("f1");
+    app.wait_animated(cx, |app, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["audioId"].is_null()) && playback(app).is_null()
+    });
     app.restart(cx);
     let saved = app.snapshot();
     let library = saved["mediaLibraries"]
@@ -4870,8 +4898,21 @@ fn media_panel_and_filters_survive_operator_navigation(cx: &mut TestAppContext) 
 #[gpui::test]
 fn audio_inspector_trim_reopens_and_preview_jumps_respect_the_range(cx: &mut TestAppContext) {
     let files = support::Folder::new();
+    let mono = files.0.join("Mono preview.wav");
     let wav = files.0.join("Trimmed preview.wav");
-    audio_fixture(&wav, 440.);
+    audio_fixture(&mono, 440.);
+    let stereo = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(mono)
+        .args(["-af", "pan=stereo|c0=c0|c1=0.25*c0"])
+        .arg(&wav)
+        .output()
+        .unwrap();
+    assert!(
+        stereo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stereo.stderr)
+    );
     let mut app = Scenario::new(cx, false, |host| {
         let path =
             host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
@@ -4900,8 +4941,33 @@ fn audio_inspector_trim_reopens_and_preview_jumps_respect_the_range(cx: &mut Tes
     context(&mut visual, "media-item-trim-audio");
     click(&mut visual, "menu-item-Inspector...");
     app.wait(cx, |app, cx| {
-        app.visual(cx).debug_bounds("preview-timeline").is_some()
+        let mut visual = app.visual(cx);
+        visual.debug_bounds("preview-timeline").is_some()
+            && visual.debug_bounds("audio-inspector-waveform").is_some()
     });
+    let waveform = visual.debug_bounds("audio-inspector-waveform").unwrap();
+    let inspector = visual.debug_bounds("media-inspector-scroll").unwrap();
+    assert!(waveform.right() < inspector.left());
+    let path = cx.update(|cx| runtime.content.read(cx).workspace_path.clone());
+    assert!(app
+        .host
+        .invoke(
+            "getMediaWaveformWindow",
+            vec![json!(path), json!("trim-audio"), json!(-1)]
+        )
+        .is_err());
+    let waveform = app
+        .host
+        .invoke(
+            "getMediaWaveformWindow",
+            vec![json!(path), json!("trim-audio"), json!(7)],
+        )
+        .unwrap();
+    let channels = waveform["channels"].as_array().unwrap();
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].as_array().unwrap().len(), 120);
+    assert!(channels[0][0].as_f64().unwrap() > 0.1);
+    assert!(channels[1][0].as_f64().unwrap() < channels[0][0].as_f64().unwrap() / 2.);
     let timeline = visual.debug_bounds("preview-timeline").unwrap();
     let start = gpui::point(timeline.left() + gpui::px(1.), timeline.center().y);
     let target = gpui::point(timeline.left() + timeline.size.width * 0.25, start.y);
@@ -4919,6 +4985,11 @@ fn audio_inspector_trim_reopens_and_preview_jumps_respect_the_range(cx: &mut Tes
     context(&mut visual, "media-item-trim-audio");
     click(&mut visual, "menu-item-Inspector...");
     click(&mut visual, "button-asset-preview-forward-15");
+    app.wait(cx, |app, cx| {
+        app.visual(cx)
+            .debug_bounds("audio-waveform-window-6")
+            .is_some()
+    });
     let end = visual.debug_bounds("preview-playhead").unwrap();
     assert!((end.left() - timeline.right()).abs() < gpui::px(2.));
     click(&mut visual, "button-asset-preview-back-15");

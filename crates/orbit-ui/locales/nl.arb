@@ -784,6 +784,14 @@
   "media.inspector.duration": "Duur",
   "media.inspector.codec": "Codec",
   "media.inspector.probeFailed": "De mediagegevens konden niet worden gelezen. Controleer of de bron en ffprobe beschikbaar zijn.",
+  "media.inspector.waveformLoading": "Golfvorm laden…",
+  "@media.inspector.waveformLoading": {
+    "description": "Status while the media inspector decodes the audio waveform."
+  },
+  "media.inspector.waveformUnavailable": "Golfvorm niet beschikbaar",
+  "@media.inspector.waveformUnavailable": {
+    "description": "Status when the media inspector cannot decode the audio waveform."
+  },
   "@media.inspector.probeFailed": {
     "description": "Shown when native metadata probing fails."
   },

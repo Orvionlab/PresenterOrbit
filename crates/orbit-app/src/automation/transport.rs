@@ -216,6 +216,7 @@ impl Transport {
         let measured = bounds.clone();
         let button = IconButton::new("transport-markers", "media-marker-tag", title)
             .large_icon()
+            .foreground_hover(false)
             .disabled(disabled)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = Some((TransportMenu::Markers, bounds.get(), this.playback_key(cx)));
@@ -371,6 +372,9 @@ impl Transport {
     pub fn control(&mut self, command: Value, cx: &mut Context<Self>) {
         self.status.clear();
         let host = self.runtime.host.clone();
+        let remote = host
+            .try_state::<crate::output_process::OutputRoute>()
+            .is_some();
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(
@@ -379,7 +383,7 @@ impl Transport {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match outcome {
-                    Ok(answer) => this.accept(&answer, cx),
+                    Ok(answer) => this.accept(&answer, remote, cx),
                     Err(error) => this.status = error,
                 }
                 cx.notify();
@@ -389,15 +393,13 @@ impl Transport {
         cx.notify();
     }
 
-    fn accept(&mut self, answer: &Value, cx: &mut Context<Self>) {
+    fn accept(&mut self, answer: &Value, remote: bool, cx: &mut Context<Self>) {
         if answer["patch"]
             .as_object()
             .is_some_and(|patch| !patch.is_empty())
         {
             self.runtime.output.update(cx, |output, cx| {
-                if let Err(error) = output.accept_native_patch(&json!({
-                    "revision": answer["revision"], "patch": answer["patch"]
-                })) {
+                if let Err(error) = output.accept_transport_patch(answer, remote) {
                     output.error = Some(error);
                 }
                 cx.notify();
@@ -632,6 +634,7 @@ impl Render for Transport {
                     .child(
                         IconButton::new(id, icon, label)
                             .large_icon()
+                            .foreground_hover(true)
                             .disabled(if layer == "announcements" {
                                 !announcement.is_object()
                             } else {
@@ -667,6 +670,7 @@ impl Render for Transport {
                     label,
                 )
                 .large_icon()
+                .foreground_hover(false)
                 .disabled(duration.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| this.seek(action, None, cx)))
                 .into_any_element()
@@ -676,8 +680,6 @@ impl Render for Transport {
         let jump_label = t.format("transport.beforeEnd.jump", &[("seconds", &offset)]);
         let jump = div()
             .id("transport-end-control")
-            .relative()
-            .pt(theme.metrics.space_snug)
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -688,22 +690,13 @@ impl Render for Transport {
                 }),
             )
             .child(
-                div()
-                    .debug_selector(move || format!("transport-end-offset-{offset}"))
-                    .absolute()
-                    .top(theme.metrics.space_2xs)
-                    .left(theme.metrics.space_xs)
-                    .text_size(theme.metrics.font_xs)
-                    .line_height(theme.metrics.font_xs)
-                    .text_color(theme.colors.text_muted)
-                    .child(format!("-{}", self.before_end)),
-            )
-            .child(
                 IconButton::new(
                     "transport-jump-before-end",
                     "transport-jump-end",
                     jump_label,
                 )
+                .foreground_hover(false)
+                .caption_above(format!("-{}", self.before_end))
                 .disabled(duration.is_none())
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((_, end)) = this.playback_range(cx) {

@@ -158,6 +158,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                 })
                 .text_size(theme.metrics.font_sm)
                 .text_color(theme.colors.text_muted)
+                .when(self.centered_icons, |tab| tab.group("centered-icon-tab"))
                 .styles(|styles| {
                     styles
                         .selected(|style| {
@@ -173,7 +174,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                 })
                 .when(!tab.disabled, |this| {
                     this.cursor_pointer()
-                        .when(!active, |this| {
+                        .when(!active && !self.centered_icons, |this| {
                             this.hover(|style| {
                                 style
                                     .bg(theme.colors.accent_soft)
@@ -214,6 +215,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                                 theme.colors.accent
                             } else {
                                 theme.colors.text_muted
+                            })
+                            .when(!tab.disabled, |icon| {
+                                icon.group_hover("centered-icon-tab", |style| {
+                                    style.text_color(theme.colors.text_strong)
+                                })
                             }),
                     )
                     .into_any_element(),

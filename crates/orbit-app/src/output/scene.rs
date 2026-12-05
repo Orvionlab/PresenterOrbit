@@ -35,6 +35,7 @@ pub struct Output {
     protocol: Arc<Mutex<Protocol>>,
     /// The protocol toward the output process. A new link connection gets a new one, so its first send is a full.
     remote: Arc<Mutex<Protocol>>,
+    remote_transport_revision: u64,
     native_patches: NativePatches,
     workspace_path: String,
     workspace_load: u64,
@@ -83,6 +84,7 @@ impl Default for Output {
             key: None,
             protocol: Arc::new(Mutex::new(Protocol::default())),
             remote: Arc::new(Mutex::new(Protocol::default())),
+            remote_transport_revision: 0,
             native_patches: Arc::default(),
             workspace_path: String::new(),
             workspace_load: 0,
@@ -110,6 +112,7 @@ impl Output {
     pub fn link_changed(&mut self) {
         self.media_preparation_epoch += 1;
         self.remote = Arc::new(Mutex::new(Protocol::default()));
+        self.remote_transport_revision = 0;
         self.generation += 1;
     }
 
@@ -124,14 +127,21 @@ impl Output {
         self.generation += 1;
     }
 
+    pub fn accept_transport_patch(&mut self, payload: &Value, remote: bool) -> Result<(), String> {
+        if !remote {
+            return self.accept_native_patch(payload);
+        }
+        // The output process has its own revision sequence. Mirror its transport change as a live edit.
+        let (revision, patch) = native_patch(payload)?;
+        if revision >= self.remote_transport_revision {
+            self.remote_transport_revision = revision;
+            self.edit_live(|live| protocol::merge_patch(live, patch));
+        }
+        Ok(())
+    }
+
     pub fn accept_native_patch(&mut self, payload: &Value) -> Result<(), String> {
-        let revision = payload["revision"]
-            .as_u64()
-            .filter(|revision| *revision > 0)
-            .ok_or("A native output patch has no positive revision.")?;
-        let patch = payload["patch"]
-            .as_object()
-            .ok_or("A native output patch has no patch object.")?;
+        let (revision, patch) = native_patch(payload)?;
         if revision < self.committed_revision {
             return Ok(());
         }
@@ -167,6 +177,17 @@ impl Output {
         self.generation += 1;
         Ok(())
     }
+}
+
+fn native_patch(payload: &Value) -> Result<(u64, &Map<String, Value>), String> {
+    let revision = payload["revision"]
+        .as_u64()
+        .filter(|revision| *revision > 0)
+        .ok_or("A native output patch has no positive revision.")?;
+    let patch = payload["patch"]
+        .as_object()
+        .ok_or("A native output patch has no patch object.")?;
+    Ok((revision, patch))
 }
 
 struct SceneInput {

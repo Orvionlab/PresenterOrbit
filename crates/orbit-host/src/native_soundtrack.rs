@@ -67,6 +67,18 @@ pub(crate) fn waveform_for_media(
     media_id: &str,
     buckets: usize,
 ) -> Result<Value, String> {
+    crate::native_waveform::waveform(&waveform_path(workspace_path, media_id)?, buckets)
+}
+
+pub(crate) fn waveform_window_for_media(
+    workspace_path: &std::path::Path,
+    media_id: &str,
+    start: f64,
+) -> Result<Value, String> {
+    crate::native_waveform::window(&waveform_path(workspace_path, media_id)?, start)
+}
+
+fn waveform_path(workspace_path: &std::path::Path, media_id: &str) -> Result<PathBuf, String> {
     let workspace = crate::workspace::read_workspace(workspace_path)?;
     let asset = workspace["media"]
         .as_array()
@@ -79,10 +91,7 @@ pub(crate) fn waveform_for_media(
     if asset["type"].as_str() != Some("audio") {
         return Err("Waveforms require an audio asset.".into());
     }
-    crate::native_waveform::waveform(
-        &crate::media_thumbnail::asset_path(workspace_path, asset)?,
-        buckets,
-    )
+    crate::media_thumbnail::asset_path(workspace_path, asset)
 }
 
 pub(crate) trait SoundtrackOutput {

@@ -117,6 +117,8 @@ Use `ActionButton::menu_trigger()` with a value label and a trailing chevron for
 `Textarea` renders inline tokens with the accent colors. Token labels are displayed in the editor and their source text is preserved for clipboard and persistence.
 
 Use `TabList::equal_width()` when tabs divide the full panel width into equal sections, such as the three slide-document inspector tabs.
+
+Transport icons use `IconButton::foreground_hover()` for a muted icon that brightens on hover. The emphasized play or pause action uses the strong foreground at rest. Use `.caption_above()` when a value and its icon belong to one button and share its hover state.
 Use `Field::label_width()` with a metrics value to align a group of inline inspector labels.
 Selected canvas objects have equal-width Shape and Text inspector tabs, plus Build in editors that support object builds. Position and size use paired compact fields; effect checkboxes reveal their settings. Keep source-specific media and linked-text controls in the owning fill or text section.
 Pair the `AngleDial` with a degree input for pointer and keyboard rotation.

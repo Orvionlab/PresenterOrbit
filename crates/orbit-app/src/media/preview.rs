@@ -118,6 +118,7 @@ impl MediaBin {
         let icon_button = |id, icon, label, jump| {
             IconButton::new(id, icon, t.t(label))
                 .large_icon()
+                .foreground_hover(false)
                 .disabled(range.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| this.preview_jump(&jump, cx)))
         };
@@ -152,6 +153,7 @@ impl MediaBin {
                     }),
                 )
                 .large_icon()
+                .foreground_hover(true)
                 .on_click(cx.listener(|this, _, _, cx| this.preview_toggle(cx))),
             )
             .child(icon_button(

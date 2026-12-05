@@ -222,6 +222,8 @@ pub struct IconButton {
     full_height: bool,
     inline: bool,
     large_icon: bool,
+    foreground_hover: Option<bool>,
+    caption: Option<SharedString>,
     toolbar: bool,
     dropdown: bool,
     on_click: Option<ClickHandler>,
@@ -243,6 +245,8 @@ impl IconButton {
             full_height: false,
             inline: false,
             large_icon: false,
+            foreground_hover: None,
+            caption: None,
             toolbar: false,
             dropdown: false,
             on_click: None,
@@ -252,6 +256,17 @@ impl IconButton {
     /// The 20px icon of the prominent panel headers.
     pub fn large_icon(mut self) -> Self {
         self.large_icon = true;
+        self
+    }
+
+    /// Highlight only the foreground. An emphasized action uses the strong color at rest.
+    pub fn foreground_hover(mut self, emphasized: bool) -> Self {
+        self.foreground_hover = Some(emphasized);
+        self
+    }
+
+    pub fn caption_above(mut self, caption: impl Into<SharedString>) -> Self {
+        self.caption = Some(caption.into());
         self
     }
 
@@ -307,6 +322,23 @@ impl RenderOnce for IconButton {
         let theme = *cx.theme();
         let colors = self.variant.colors(cx);
         let selector = format!("button-{}", self.id);
+        let caption_selector = selector.clone();
+        let foreground = self.foreground_hover.is_some();
+        let text = match self.foreground_hover {
+            Some(_) if self.disabled => theme.colors.disabled_text,
+            Some(true) => theme.colors.text_strong,
+            Some(false) => theme.colors.text_muted,
+            None => colors.text,
+        };
+        let size = if self.inline {
+            theme.metrics.space_lg
+        } else if self.toolbar {
+            theme.metrics.control_height + theme.metrics.space_xs
+        } else if self.full_height {
+            theme.metrics.control_height
+        } else {
+            theme.metrics.control_height_compact
+        };
         Button::new(self.id)
             .debug_selector(move || selector.clone())
             .disabled(self.disabled)
@@ -314,15 +346,13 @@ impl RenderOnce for IconButton {
             .styles(|styles| styles.selected(|style| style.bg(theme.colors.selected)))
             .accessibility_label(self.label.clone())
             .tooltip(tooltip_text(self.label))
-            .size(if self.inline {
-                theme.metrics.space_lg
-            } else if self.toolbar {
-                theme.metrics.control_height + theme.metrics.space_xs
-            } else if self.full_height {
-                theme.metrics.control_height
-            } else {
-                theme.metrics.control_height_compact
+            .size(size)
+            .when(self.caption.is_some(), |this| {
+                this.relative()
+                    .h(size + theme.metrics.space_snug)
+                    .pt(theme.metrics.space_snug)
             })
+            .when(foreground, |this| this.group("icon-button-foreground"))
             .when(self.toolbar || self.dropdown, |this| {
                 let extra_width = if self.toolbar {
                     theme.metrics.space_lg
@@ -336,28 +366,61 @@ impl RenderOnce for IconButton {
             })
             .flex_none()
             .rounded(theme.metrics.radius_sm)
-            .text_color(colors.text)
+            .text_color(text)
             .when_some(colors.background, |this, color| this.bg(color))
             .when_some(colors.border, |this, color| {
                 this.border_1().border_color(color)
             })
-            .when(self.disabled, |this| this.opacity(0.55))
+            .when(self.disabled && !foreground, |this| this.opacity(0.55))
             .when(!self.disabled, |this| {
                 this.cursor_pointer()
-                    .hover(|style| style.bg(colors.hover))
+                    .when(!foreground, |this| {
+                        this.hover(|style| style.bg(colors.hover))
+                    })
                     .focus_visible(|style| focus_ring(style, cx))
             })
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
+            .when_some(self.caption, |this, caption| {
+                this.child(
+                    div()
+                        .debug_selector({
+                            let selector = format!("{caption_selector}-caption-{caption}");
+                            move || selector.clone()
+                        })
+                        .absolute()
+                        .top(theme.metrics.space_2xs)
+                        .left_0()
+                        .w_full()
+                        .text_center()
+                        .text_size(theme.metrics.font_xs)
+                        .text_color(text)
+                        .when(foreground && !self.disabled, |label| {
+                            label.group_hover("icon-button-foreground", |style| {
+                                style.text_color(theme.colors.text_strong)
+                            })
+                        })
+                        .child(caption),
+                )
+            })
             .child(
                 icon(&self.icon)
                     .when(self.large_icon, |icon| icon.size_5())
+                    .when(
+                        self.large_icon && self.foreground_hover == Some(true),
+                        |icon| icon.size(theme.metrics.space_lg + theme.metrics.space_sm),
+                    )
                     .when(self.toolbar, |icon| {
                         icon.size(theme.metrics.space_lg + theme.metrics.space_snug)
                     })
                     .when(self.inline, |icon| icon.size(theme.metrics.space_md))
-                    .text_color(colors.text),
+                    .text_color(text)
+                    .when(foreground && !self.disabled, |icon| {
+                        icon.group_hover("icon-button-foreground", |style| {
+                            style.text_color(theme.colors.text_strong)
+                        })
+                    }),
             )
             .when(self.dropdown, |this| {
                 this.child(

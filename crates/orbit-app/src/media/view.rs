@@ -86,6 +86,7 @@ pub struct MediaBin {
     marker_clipboard: Option<Value>,
     inspector_open: bool,
     inspector_tab: usize,
+    inspector_waveform: Option<inspector::Waveform>,
     routing_open: bool,
     routing_sliders: std::collections::HashMap<String, routing::GainSlider>,
     inspector_transition: Option<Entity<crate::transitions::TransitionDefaults>>,
@@ -307,6 +308,7 @@ impl MediaBin {
             marker_clipboard: None,
             inspector_open: false,
             inspector_tab: 0,
+            inspector_waveform: None,
             routing_open: false,
             routing_sliders: Default::default(),
             inspector_transition: None,
@@ -420,6 +422,7 @@ impl MediaBin {
             self.maintenance_busy = false;
             self.maintenance_error.clear();
             self.inspector_transition = None;
+            self.inspector_waveform = None;
             self.reset_marker_editor();
             self.marker_clipboard = None;
             self.library_rename = None;

@@ -257,6 +257,16 @@ impl ShowcaseView {
                 )
                 .child(IconButton::new(id("icon"), "search", "Search").disabled(disabled))
                 .child(
+                    IconButton::new(
+                        id("icon-transport"),
+                        "transport-jump-end",
+                        "Jump before end",
+                    )
+                    .foreground_hover(false)
+                    .caption_above("-10")
+                    .disabled(disabled),
+                )
+                .child(
                     IconButton::new(id("icon-dropdown"), "shapes", "Shapes")
                         .toolbar()
                         .dropdown()

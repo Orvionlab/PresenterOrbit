@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    process::Command,
     sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
@@ -117,4 +118,78 @@ pub fn waveform(path: &Path, buckets: usize) -> Result<Value, String> {
             .collect()
     };
     Ok(json!({ "durationSeconds": overview.duration, "peaks": peaks }))
+}
+
+/// Decode a small interval with an input seek, even when the file is several hours long.
+pub fn window(path: &Path, start: f64) -> Result<Value, String> {
+    const WINDOW_SECONDS: &str = "6";
+    const BUCKETS_PER_SECOND: usize = 120;
+    if !start.is_finite() || start < 0. {
+        return Err("The waveform start must be finite and non-negative.".into());
+    }
+    let metadata = crate::media_metadata::probe(&json!(path))?;
+    let rate = metadata["audioSampleRate"]
+        .as_u64()
+        .and_then(|rate| u32::try_from(rate).ok())
+        .filter(|rate| *rate > 0)
+        .ok_or("The audio waveform requires a valid sample rate.")? as usize;
+    let channels = metadata["audioChannels"]
+        .as_u64()
+        .filter(|count| (1..=64).contains(count))
+        .ok_or("The audio waveform requires between 1 and 64 channels.")?
+        as usize;
+    let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+    command
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-protocol_whitelist",
+            "file",
+            "-ss",
+        ])
+        .arg(start.to_string())
+        .arg("-i")
+        .arg(path)
+        .args([
+            "-map",
+            "0:a:0",
+            "-t",
+            WINDOW_SECONDS,
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = command
+        .output()
+        .map_err(|error| format!("Cannot start the audio waveform decoder: {error}"))?;
+    if !result.status.success() {
+        return Err(format!(
+            "Cannot decode the audio waveform: {}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    let frame_bytes = channels * size_of::<f32>();
+    if !result.stdout.len().is_multiple_of(frame_bytes) {
+        return Err("The audio waveform contains an incomplete frame.".into());
+    }
+    let frames_per_bucket = rate.div_ceil(BUCKETS_PER_SECOND);
+    let mut peaks = vec![Vec::new(); channels];
+    for bucket in result.stdout.chunks(frames_per_bucket * frame_bytes) {
+        let mut maximum = [0.0_f32; 64];
+        for frame in bucket.chunks_exact(frame_bytes) {
+            for (peak, sample) in maximum.iter_mut().zip(frame.as_chunks::<4>().0) {
+                *peak = peak.max(f32::from_le_bytes(*sample).abs().min(1.));
+            }
+        }
+        for (peaks, peak) in peaks.iter_mut().zip(maximum) {
+            peaks.push(peak);
+        }
+    }
+    Ok(json!({"bucketSeconds": frames_per_bucket as f64 / rate as f64, "channels": peaks}))
 }

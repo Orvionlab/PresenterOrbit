@@ -484,12 +484,18 @@ impl Host {
         } else if method == "probeMediaMetadata" {
             let source = argument(&args, 0)?;
             media_metadata::probe(&source)
-        } else if method == "getTimelineWaveform" {
+        } else if matches!(method, "getTimelineWaveform" | "getMediaWaveformWindow") {
             let path = active_workspace(state, argument(&args, 0)?.clone())?;
             let media_id = argument(&args, 1)?
                 .as_str()
                 .ok_or("Media asset id is required.")?
                 .to_owned();
+            if method == "getMediaWaveformWindow" {
+                let start = argument(&args, 2)?
+                    .as_f64()
+                    .ok_or("Waveform start must be a number.")?;
+                return native_soundtrack::waveform_window_for_media(&path, &media_id, start);
+            }
             let buckets = argument(&args, 2)?
                 .as_u64()
                 .ok_or("Waveform buckets must be a whole number.")?
