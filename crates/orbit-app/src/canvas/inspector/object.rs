@@ -1,4 +1,5 @@
 use super::*;
+use crate::canvas::geometry::Distribution;
 use orbit_ui::controls::{
     AngleDial, Disclosure, RangeInput, SegmentedControl, SegmentedOption, SliderEvent,
 };
@@ -591,23 +592,22 @@ impl SlideCanvas {
     }
 
     fn object_alignment(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
         let t = *cx.global::<Translator>();
-        let mut row = div().flex().gap(cx.theme().metrics.space_2xs).flex_wrap();
-        for (axis, icon) in [
-            ("left", "align-left"),
-            ("center", "align-center"),
-            ("right", "align-right"),
-            ("top", "layout-align-top"),
-            ("middle", "layout-align-middle"),
-            ("bottom", "layout-align-bottom"),
-        ] {
-            row = row.child(
+        let group = || {
+            div()
+                .flex()
+                .flex_none()
+                .rounded(theme.metrics.radius_sm)
+                .bg(theme.colors.control_bg)
+        };
+        let alignment_group = |axes: [(&'static str, &'static str); 3]| {
+            group().children(axes.map(|(axis, icon)| {
                 IconButton::new(
                     SharedString::from(format!("object-align-{axis}")),
                     icon,
                     t.t(&format!("theme.gpui.align.{axis}")),
                 )
-                .variant(ButtonVariant::Secondary)
                 .disabled(
                     self.saving
                         || self
@@ -633,10 +633,52 @@ impl SlideCanvas {
                         geometry::patch_bounds(&slide["layers"][index], view.view.slide, bounds);
                     view.editor.scope.clear();
                     view.save_object_edit(slide, cx);
-                })),
-            );
-        }
-        row.into_any_element()
+                }))
+            }))
+        };
+        let can_distribute = self.can_distribute_objects();
+        let distribution = group().children(
+            [
+                (
+                    Distribution::Horizontal,
+                    "distribute-horizontal",
+                    "canvas.distributeHorizontal",
+                ),
+                (
+                    Distribution::Vertical,
+                    "distribute-vertical",
+                    "canvas.distributeVertical",
+                ),
+                (
+                    Distribution::Diagonal,
+                    "distribute-diagonal",
+                    "canvas.distributeDiagonal",
+                ),
+            ]
+            .map(|(mode, icon, key)| {
+                IconButton::new(icon, icon, t.t(key))
+                    .disabled(!can_distribute)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.distribute_objects(mode, cx);
+                    }))
+            }),
+        );
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(theme.metrics.space_xs)
+            .child(alignment_group([
+                ("left", "align-left"),
+                ("center", "align-center"),
+                ("right", "align-right"),
+            ]))
+            .child(alignment_group([
+                ("top", "layout-align-top"),
+                ("middle", "layout-align-middle"),
+                ("bottom", "layout-align-bottom"),
+            ]))
+            .child(distribution)
+            .into_any_element()
     }
 
     fn object_transform(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

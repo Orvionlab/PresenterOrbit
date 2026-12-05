@@ -3,7 +3,7 @@ use super::{
     content_document::DocumentKind,
     document::ThemeDocument,
     editing,
-    geometry::{self, Distribution, Gesture, Point},
+    geometry::{self, Gesture, Point},
     sidebar::{scrollable_document_list, ThemeSlideMove},
     view::{History, SlideCanvas},
 };
@@ -3673,41 +3673,6 @@ impl SlideCanvas {
         tools = tools.when(self.kind == DocumentKind::Stage, |tools| {
             tools.child(self.stage_more_tools(cx))
         });
-        let can_distribute = self.can_distribute_objects();
-        let distribution = [
-            (
-                Distribution::Horizontal,
-                "distribute-horizontal",
-                "canvas.distributeHorizontal",
-            ),
-            (
-                Distribution::Vertical,
-                "distribute-vertical",
-                "canvas.distributeVertical",
-            ),
-            (
-                Distribution::Diagonal,
-                "distribute-diagonal",
-                "canvas.distributeDiagonal",
-            ),
-        ];
-        tools = tools.child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .ml(theme.metrics.space_2xs)
-                .pl(theme.metrics.space_2xs)
-                .border_l_1()
-                .border_color(theme.colors.border)
-                .children(distribution.map(|(mode, icon, key)| {
-                    IconButton::new(icon, icon, t.t(key))
-                        .disabled(!can_distribute)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.distribute_objects(mode, cx);
-                        }))
-                })),
-        );
         div()
             .flex()
             .flex_col()

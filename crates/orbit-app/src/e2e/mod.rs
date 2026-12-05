@@ -3625,14 +3625,11 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     visual.simulate_resize(gpui::size(gpui::px(1040.), window_size.height));
     visual.run_until_parked();
     let viewport = visual.debug_bounds("canvas-viewport").unwrap();
-    for selector in [
-        "button-stage-insert-current",
-        "button-stage-insert-more",
-        "button-distribute-diagonal",
-    ] {
+    for selector in ["button-stage-insert-current", "button-stage-insert-more"] {
         let button = visual.debug_bounds(selector).unwrap();
         assert!(button.left() > viewport.left() && button.right() < viewport.right());
     }
+    assert!(visual.debug_bounds("button-distribute-diagonal").is_none());
     visual.simulate_resize(window_size);
     visual.run_until_parked();
     for (submenu, item) in [
@@ -3680,12 +3677,28 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     assert!(visual
         .debug_bounds("canvas-additional-selection-1")
         .is_some());
-    let distribute = visual.debug_bounds("button-distribute-diagonal").unwrap();
-    let viewport = visual.debug_bounds("canvas-viewport").unwrap();
-    assert!(
-        viewport.contains(&distribute.center()),
-        "{distribute:?} is outside {viewport:?}"
-    );
+    let inspector = visual.debug_bounds("object-inspector-fields").unwrap();
+    let buttons = [
+        "button-object-align-left",
+        "button-object-align-center",
+        "button-object-align-right",
+        "button-object-align-top",
+        "button-object-align-middle",
+        "button-object-align-bottom",
+        "button-distribute-horizontal",
+        "button-distribute-vertical",
+        "button-distribute-diagonal",
+    ]
+    .map(|selector| visual.debug_bounds(selector).unwrap());
+    for button in buttons {
+        assert!(inspector.contains(&button.center()));
+        assert_eq!(button.top(), buttons[0].top());
+    }
+    for pair in buttons.windows(2) {
+        assert!(pair[0].center().x < pair[1].center().x);
+    }
+    assert!(buttons[2].right() < buttons[3].left());
+    assert!(buttons[5].right() < buttons[6].left());
     click(&mut visual, "button-distribute-diagonal");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(750));
