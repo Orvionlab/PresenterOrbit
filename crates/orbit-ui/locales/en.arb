@@ -3920,13 +3920,13 @@
   "@cue.menu.noGroup": {
     "description": "User-facing no group text in the cue interface."
   },
-  "cue.menu.noGroupGroup": "No Group (group)",
-  "@cue.menu.noGroupGroup": {
-    "description": "Assigns the selected cue to the special standalone no-group group."
+  "cue.menu.ungroup": "Ungroup",
+  "@cue.menu.ungroup": {
+    "description": "Removes the slide's group marker, or starts a neutral group on an inherited slide."
   },
-  "cue.menu.editGroups": "Edit Groups...",
+  "cue.menu.editGroups": "Edit…",
   "@cue.menu.editGroups": {
-    "description": "User-facing edit groups text in the cue interface."
+    "description": "Opens group settings with the slide's group selected for editing."
   },
   "cue.groupNamePrompt": "Group name",
   "@cue.groupNamePrompt": {

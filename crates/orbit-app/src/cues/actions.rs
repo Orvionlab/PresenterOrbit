@@ -709,24 +709,15 @@ pub fn set_slide_labels(
 pub fn set_slide_group(
     runtime: &Runtime,
     item: &str,
-    slides: &[String],
+    slide: &str,
     group: Option<&str>,
     cx: &mut App,
 ) {
-    let item = item.to_string();
-    let operation = json!({"type":"setSlidesGroup","slideIds":slides,"groupId":group});
-    let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
-    runtime
-        .save_preview(cx, Kind::Library, mutation, move |content| {
-            let Some(current) = content.items.get(&item) else {
-                return;
-            };
-            let mut preview = current.value.as_ref().clone();
-            if orbit_host::authoring::preview_slide_group(&mut preview, &operation).is_ok() {
-                edit_item(content, &item, |value| *value = preview);
-            }
-        })
-        .detach();
+    let operation = match group {
+        Some(group) => json!({"type":"setSlideGroup","slideId":slide,"groupId":group}),
+        None => json!({"type":"ungroupSlide","slideId":slide}),
+    };
+    preview_context_edit(runtime, item, operation, cx).detach();
 }
 
 pub fn delete_selected(runtime: &Runtime, item: &str, ids: Vec<String>, cx: &mut App) {

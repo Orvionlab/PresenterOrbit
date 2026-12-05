@@ -141,9 +141,9 @@ fn slide_group_boundaries_update_before_workspace_save(cx: &mut TestAppContext) 
                 path,
                 json!({"type":"mutateItem","itemId":item["id"],"operation":{
                     "type":"setSlideDocument","title":item["title"],"slides":[
-                        {"id":"first","content":"First","presentationThemeId":theme,"groupId":"verse"},
-                        {"id":"second","content":"Second","presentationThemeId":theme},
-                        {"id":"third","content":"Third","presentationThemeId":theme},
+                        {"id":"first","content":"First","presentationThemeId":theme,"groupId":"verse","groupName":"Verse","sourceGroupId":"imported-verse"},
+                        {"id":"second","content":"Second","presentationThemeId":theme,"sourceGroupId":"imported-verse"},
+                        {"id":"third","content":"Third","presentationThemeId":theme,"groupId":"verse","groupName":"Verse","sourceGroupId":"imported-verse"},
                         {"id":"fourth","content":"Fourth","presentationThemeId":theme,"groupId":"chorus"},
                         {"id":"fifth","content":"Fifth","presentationThemeId":theme}
                     ]
@@ -207,14 +207,66 @@ fn slide_group_boundaries_update_before_workspace_save(cx: &mut TestAppContext) 
     let release = support::hold_workspace_writes(&app, cx);
     context(&mut visual, "cue-thumbnail-1");
     click(&mut visual, "menu-item-Group");
-    click(&mut visual, "menu-item-No Group");
+    click(&mut visual, "menu-item-Ungroup");
     assert_groups(&mut visual, ["chorus-2", "", "", "chorus", "chorus"]);
+    assert!(visual.debug_bounds("cue-group-1-no-group").is_some());
     assert!(app.snapshot()["library"][0]["slides"][1]
         .get("groupId")
         .is_none());
     release.send(()).unwrap();
     app.wait(cx, |app, _| {
         app.snapshot()["library"][0]["slides"][1]["groupId"] == "no-group"
+    });
+
+    let release = support::hold_workspace_writes(&app, cx);
+    context(&mut visual, "cue-thumbnail-1");
+    click(&mut visual, "menu-item-Group");
+    click(&mut visual, "menu-item-Ungroup");
+    assert_groups(
+        &mut visual,
+        ["chorus-2", "chorus-2", "chorus-2", "chorus", "chorus"],
+    );
+    assert!(visual.debug_bounds("cue-group-1-no-group").is_none());
+    click(&mut visual, "cue-thumbnail-0");
+    let fourth = visual.debug_bounds("cue-thumbnail-3").unwrap().center();
+    visual.simulate_click(
+        fourth,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("cue-selection-0").is_some());
+    assert!(visual.debug_bounds("cue-selection-3").is_some());
+    context(&mut visual, "cue-thumbnail-3");
+    click(&mut visual, "menu-item-Group");
+    click(&mut visual, "menu-item-Ungroup");
+    assert_groups(
+        &mut visual,
+        ["chorus-2", "chorus-2", "chorus-2", "chorus-2", "chorus-2"],
+    );
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let slides = &snapshot["library"][0]["slides"];
+        slides[1].get("groupId").is_none() && slides[3].get("groupId").is_none()
+    });
+
+    context(&mut visual, "cue-thumbnail-3");
+    click(&mut visual, "menu-item-Group");
+    click(&mut visual, "menu-item-New Group");
+    app.wait(cx, |app, cx| {
+        let snapshot = app.snapshot();
+        let slides = &snapshot["library"][0]["slides"];
+        slides[0]["groupId"] == "chorus-2"
+            && slides[3]["groupId"] == "new-group"
+            && slides[4].get("groupId").is_none()
+            && cx.update(|cx| cx.windows()).into_iter().any(|handle| {
+                gpui::VisualTestContext::from_window(handle, cx)
+                    .debug_bounds("settings-groups-tabs")
+                    .is_some()
+            })
     });
 }
 
@@ -1981,7 +2033,7 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
 
     context(&mut visual, "cue-thumbnail-3");
     click(&mut visual, "menu-item-Group");
-    assert!(visual.debug_bounds("menu-item-No Group").is_none());
+    assert!(visual.debug_bounds("menu-item-Ungroup").is_some());
     let windows_before_shortcut = cx.update(|cx| cx.windows().len());
     click(&mut visual, "menu-item-Hot Key…");
     let shortcut_window = |cx: &mut TestAppContext| {

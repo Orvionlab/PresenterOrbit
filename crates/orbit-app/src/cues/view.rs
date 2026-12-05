@@ -1476,7 +1476,13 @@ impl CueView {
             .as_array()
             .and_then(|slides| slides.iter().position(|slide| slide["id"] == cue["id"]))
             .unwrap_or(index);
-        let group = model::effective_group(&item.cues, index);
+        let neutral_group =
+            item.item.value["slides"][master]["groupId"] == orbit_host::authoring::NO_GROUP;
+        let group = if neutral_group {
+            orbit_host::authoring::NO_GROUP.to_owned()
+        } else {
+            model::effective_group(&item.cues, index)
+        };
         let setting = self
             .runtime
             .output
@@ -1485,11 +1491,15 @@ impl CueView {
             .as_ref()
             .map(|snapshot| snapshot["groupSettings"][&group].clone())
             .unwrap_or(Value::Null);
-        let label = setting["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&group)
-            .to_string();
+        let label = if neutral_group {
+            t.t("cue.menu.group")
+        } else {
+            setting["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&group)
+                .to_string()
+        };
         let color = setting["color"]
             .as_str()
             .and_then(|color| color.strip_prefix('#'))
@@ -3782,20 +3792,22 @@ impl CueView {
             .snapshot
             .as_ref()
             .map_or(&Value::Null, |snapshot| &snapshot["groupSettings"][&group]);
-        let name = if index == 0 || orbit_host::authoring::slide_group_id(&slides[index]).is_some()
-        {
+        let name = if slides[index]["groupId"] == orbit_host::authoring::NO_GROUP {
+            cx.global::<Translator>().t("cue.menu.group")
+        } else if index == 0 || orbit_host::authoring::slide_group_id(&slides[index]).is_some() {
             setting["name"]
                 .as_str()
                 .filter(|name| !name.is_empty())
                 .unwrap_or(&group)
+                .to_string()
         } else {
-            ""
+            String::new()
         };
         let color = setting["color"]
             .as_str()
             .and_then(parse_hex_color)
             .unwrap_or(cx.theme().colors.cue_default);
-        (name.to_string(), color)
+        (name, color)
     }
 
     fn reflow_columns(&self, cx: &App) -> usize {
@@ -4257,48 +4269,6 @@ impl CueView {
             entries.push(action("cue.menu.disable", "disable"));
         }
         entries.push(MenuEntry::Separator);
-        let groups = self
-            .runtime
-            .output
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot["groupSettings"].as_object())
-            .cloned()
-            .unwrap_or_default();
-        let mut group_entries = Vec::new();
-        let mut groups = groups
-            .into_iter()
-            .map(|(id, setting)| {
-                (
-                    id.clone(),
-                    setting["name"].as_str().unwrap_or(&id).to_string(),
-                )
-            })
-            .collect::<Vec<_>>();
-        groups.insert(0, (String::new(), t.t("cue.menu.noGroup")));
-        let assigned_group = orbit_host::authoring::slide_group_id(cue);
-        for (group, label) in groups {
-            let runtime = self.runtime.clone();
-            let item = item.id.clone();
-            let ids = selected.clone();
-            let checked = assigned_group.as_deref()
-                == Some(if group.is_empty() {
-                    orbit_host::authoring::NO_GROUP
-                } else {
-                    &group
-                });
-            group_entries.push(
-                MenuItem::new(label)
-                    .checked(checked)
-                    .on_click(move |_, _, cx| {
-                        let group = (!group.is_empty()).then_some(group.as_str());
-                        actions::set_slide_group(&runtime, &item, &ids, group, cx);
-                    })
-                    .into(),
-            );
-        }
-
         let owner = cx.weak_entity();
         let theme_item = item.id.clone();
         let theme_slides = selected.clone();
@@ -4333,11 +4303,7 @@ impl CueView {
             entries.extend(self.slide_action_entries(item, cue, cx));
         }
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Submenu {
-            label: t.t("cue.menu.group").into(),
-            disabled: selected.len() > 1,
-            entries: group_entries,
-        });
+        entries.push(self.group_menu(item, cue, cx));
         let labels = crate::settings::slide_labels(
             &self.runtime.output.read(cx).settings["generalSettings"],
         );

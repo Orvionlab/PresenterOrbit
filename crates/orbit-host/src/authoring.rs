@@ -48,6 +48,9 @@ pub fn preview_context_slide_edit(
             item,
             operation,
         ),
+        Some("setSlideGroup" | "ungroupSlide") => {
+            crate::workspace::apply_presentation_slide_group(item, operation)
+        }
         Some("pasteSlides") => {
             crate::workspace::apply_presentation_slide_paste(item, operation).map(drop)
         }

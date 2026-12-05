@@ -394,11 +394,7 @@ pub fn merge_missing_workspace_group_settings(workspace: &mut Value, current: &V
 /// Assign a presentation slide to a newly-created group in the supplied
 /// workspace snapshot.
 ///
-/// This mirrors the existing `mutateItem/setSlideGroup` semantics: the
-/// canonical `groupId` is written, any legacy group metadata is left intact
-/// while the canonical field takes precedence, and the denormalized item
-/// `groups` list is removed. The caller can then persist the changed snapshot
-/// together with the group-settings mutation as one transaction.
+/// The caller persists the assignment and the group settings in one transaction.
 pub fn assign_group_reference(
     workspace: &mut Value,
     item_id: &str,
@@ -443,19 +439,12 @@ fn assign_group_reference_in_place(
         .find(|item| item.get("id").and_then(Value::as_str) == Some(item_id))
         .ok_or_else(|| format!("Presentation item '{item_id}' was not found."))?;
     let original_item = item.clone();
-    let mut slides = presentation_item_slides(item)?;
-    let slide_index = find_presentation_slide_index(&slides, slide_id)?;
-    let slide = slides
-        .get_mut(slide_index)
-        .ok_or_else(|| format!("Presentation slide '{slide_id}' was not found."))?;
-    let slide_object = slide
-        .as_object_mut()
-        .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
-    if slide_object.get("groupId").and_then(Value::as_str) != Some(group_id) {
-        slide_object.insert("groupId".to_string(), json!(group_id));
-    }
-    set_presentation_item_slides(item, slides)?;
-    normalize_presentation_item_groups(item);
+    let operation = Map::from_iter([
+        ("type".into(), json!("setSlideGroup")),
+        ("slideId".into(), json!(slide_id)),
+        ("groupId".into(), json!(group_id)),
+    ]);
+    apply_presentation_slide_group(item, &operation)?;
     Ok(*item != original_item)
 }
 
@@ -3917,6 +3906,7 @@ fn validate_presentation_item_mutation_keys(
         "setSlidesTheme" => &["type", "slideIds", "assignment", "expectedSlides"][..],
         "setSlideGroup" => &["type", "slideId", "groupId"][..],
         "setSlidesGroup" => &["type", "slideIds", "groupId"][..],
+        "ungroupSlide" => &["type", "slideId"][..],
         "setSlidesLabel" => &["type", "slideIds", "label"][..],
         "splitSlide" => &[
             "type",
@@ -4317,7 +4307,7 @@ fn mutate_presentation_item(
         "setSlideTheme" | "setSlidesTheme" => {
             apply_presentation_slide_theme(document, &mut next_item, operation)?;
         }
-        "setSlideGroup" | "setSlidesGroup" => {
+        "setSlideGroup" | "setSlidesGroup" | "ungroupSlide" => {
             apply_presentation_slide_group(&mut next_item, operation)?;
         }
         "setSlidesLabel" => {
@@ -4797,27 +4787,62 @@ pub(crate) fn apply_presentation_slide_group(
     operation: &Map<String, Value>,
 ) -> Result<(), String> {
     let group = match operation.get("groupId") {
-        Some(Value::Null) => NO_GROUP,
-        Some(Value::String(value)) if !value.trim().is_empty() => value.trim(),
+        Some(Value::Null) => Some(NO_GROUP),
+        Some(Value::String(value)) if !value.trim().is_empty() => Some(value.trim()),
         Some(_) => {
             return Err("Presentation slide group id must be a non-empty string or null.".into())
         }
+        None if operation.get("type").and_then(Value::as_str) == Some("ungroupSlide") => None,
         None => return Err("Presentation slide group id is required.".into()),
     };
     let mut slides = presentation_item_slides(item)?;
     for index in slide_mutation_indices(&slides, operation)? {
+        remove_repeated_imported_groups(&mut slides, index);
+        let group = group.or_else(|| slide_group_id(&slides[index]).is_none().then_some(NO_GROUP));
         let slide = slides[index]
             .as_object_mut()
             .ok_or("Presentation slides must be objects.")?;
-        if slide.get("groupId").and_then(Value::as_str) != Some(group) || group == NO_GROUP {
+        if group.is_none_or(|group| {
+            group == NO_GROUP || slide.get("groupId").and_then(Value::as_str) != Some(group)
+        }) {
             slide.remove("groupName");
             slide.remove("groupColor");
         }
-        slide.insert("groupId".into(), json!(group));
+        if let Some(group) = group {
+            slide.insert("groupId".into(), json!(group));
+        } else {
+            slide.remove("groupId");
+        }
     }
     set_presentation_item_slides(item, slides)?;
     normalize_presentation_item_groups(item);
     Ok(())
+}
+
+fn remove_repeated_imported_groups(slides: &mut [Value], index: usize) {
+    let Some(source) = slides[index]["sourceGroupId"]
+        .as_str()
+        .filter(|source| !source.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let start = slides[..index]
+        .iter()
+        .rposition(|slide| slide["sourceGroupId"] != source)
+        .map_or(0, |previous| previous + 1);
+    // Older imports copied the source group fields to every slide in the run.
+    // Orbit-authored boundaries have a group ID without an imported group name.
+    for slide in slides[start + 1..]
+        .iter_mut()
+        .take_while(|slide| slide["sourceGroupId"] == source)
+        .filter(|slide| slide["groupName"].is_string())
+        .filter_map(Value::as_object_mut)
+    {
+        slide.remove("groupId");
+        slide.remove("groupName");
+        slide.remove("groupColor");
+    }
 }
 
 pub(crate) fn apply_presentation_slide_deletion(

@@ -22,6 +22,7 @@ pub(crate) mod devices;
 pub(crate) mod drafts;
 mod general;
 mod groups;
+pub(crate) use groups::create_group;
 mod input_tab;
 mod inputs;
 mod mcp;

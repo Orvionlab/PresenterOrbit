@@ -505,6 +505,17 @@ impl AppView {
                         .update(cx, |media, cx| media.open_inspector(id, cx));
                     cx.notify();
                 }
+                crate::cues::SlideMenuRequest::GroupSettings(group) => {
+                    let panel = group
+                        .as_ref()
+                        .map_or_else(|| "groups".to_string(), |id| format!("groups:{id}"));
+                    request_auxiliary(
+                        view.runtime.host.clone(),
+                        json!({"kind":"settings","panel":panel}),
+                        cx.weak_entity(),
+                        cx,
+                    );
+                }
             },
         ));
         subscriptions.push(cx.subscribe(

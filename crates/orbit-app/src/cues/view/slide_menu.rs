@@ -9,10 +9,149 @@ pub enum SlideMenuRequest {
         selected: Vec<String>,
     },
     InspectMedia(String),
+    GroupSettings(Option<String>),
 }
 
 impl gpui::EventEmitter<SlideMenuRequest> for CueView {}
 impl gpui::EventEmitter<action_palette::Request> for CueView {}
+
+const GROUP_FAMILIES: &[&str] = &[
+    "verse",
+    "chorus",
+    "bridge",
+    "prechorus",
+    "tag",
+    "intro",
+    "ending",
+    "outro",
+    "interlude",
+    "vamp",
+    "turnaround",
+    "blank",
+];
+
+impl CueView {
+    pub(super) fn group_menu(&self, item: &Item, cue: &Value, cx: &Context<Self>) -> MenuEntry {
+        let t = *cx.global::<Translator>();
+        let theme = cx.theme();
+        let slide = cue["id"].as_str().unwrap_or_default();
+        let groups = self
+            .runtime
+            .output
+            .read(cx)
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot["groupSettings"].as_object());
+        let mut groups = groups.into_iter().flatten().collect::<Vec<_>>();
+        groups.sort_by_key(|(id, setting)| {
+            let family = id.split('-').next().unwrap_or(id);
+            (
+                GROUP_FAMILIES
+                    .iter()
+                    .position(|key| *key == family)
+                    .unwrap_or(GROUP_FAMILIES.len()),
+                setting["name"].as_str().unwrap_or(id),
+            )
+        });
+        let assigned = item.value["slides"].as_array().and_then(|slides| {
+            let index = slides.iter().position(|value| value["id"] == slide)?;
+            orbit_host::authoring::effective_slide_group_id(slides, index)
+        });
+        let edit_group = assigned
+            .clone()
+            .filter(|id| groups.iter().any(|(group, _)| *group == id));
+        let owner = cx.weak_entity();
+        let open_settings = move |group, cx: &mut App| {
+            let _ = owner.update(cx, |_, cx| cx.emit(SlideMenuRequest::GroupSettings(group)));
+        };
+        let assign = |group: Option<String>| {
+            let (runtime, item, slide) = (self.runtime.clone(), item.id.clone(), slide.to_owned());
+            move |_, _: &mut Window, cx: &mut App| {
+                actions::set_slide_group(&runtime, &item, &slide, group.as_deref(), cx);
+            }
+        };
+        let edit_settings = open_settings.clone();
+        let mut entries = vec![
+            MenuItem::new(t.t("cue.menu.editGroups"))
+                .disabled(edit_group.is_none())
+                .on_click(move |_, _, cx| edit_settings(edit_group.clone(), cx))
+                .into(),
+            MenuEntry::Separator,
+            MenuItem::new(t.t("cue.menu.ungroup"))
+                .on_click(assign(None))
+                .into(),
+            MenuEntry::Separator,
+        ];
+        entries.extend(groups.into_iter().map(|(id, group)| {
+            let label = group["name"].as_str().unwrap_or(id).to_owned();
+            let color = group["color"]
+                .as_str()
+                .and_then(parse_hex_color)
+                .unwrap_or(theme.colors.cue_default);
+            MenuItem::new(label.clone())
+                .checked(assigned.as_deref() == Some(id))
+                .content(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.metrics.space_snug)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(theme.metrics.space_md)
+                                .border_1()
+                                .border_color(theme.colors.border)
+                                .bg(color),
+                        )
+                        .child(label),
+                )
+                .on_click(assign(Some(id.clone())))
+                .into()
+        }));
+        let (runtime, item, new_group_slide) =
+            (self.runtime.clone(), item.id.clone(), slide.to_owned());
+        let new_group_settings = open_settings.clone();
+        entries.push(
+            MenuItem::new(t.t("settings.groups.defaultName"))
+                .on_click(move |_, _, cx| {
+                    let workspace = runtime.content.read(cx).workspace_path.clone();
+                    let task = crate::settings::create_group(
+                        &runtime,
+                        Some((&item, &new_group_slide)),
+                        cx,
+                    );
+                    let runtime = runtime.clone();
+                    let open = new_group_settings.clone();
+                    cx.spawn(async move |cx| {
+                        let result = task.await;
+                        cx.update(|cx| match result {
+                            Ok(accepted) => {
+                                if let Some(id) = accepted["createdGroupId"].as_str() {
+                                    if runtime.content.read(cx).workspace_path == workspace {
+                                        open(Some(id.to_owned()), cx);
+                                    }
+                                }
+                            }
+                            Err(error) => actions::error(&runtime, cx, error),
+                        });
+                    })
+                    .detach();
+                })
+                .into(),
+        );
+        entries.push(MenuEntry::Separator);
+        entries.push(
+            MenuItem::new(t.t("settings.title"))
+                .on_click(move |_, _, cx| open_settings(None, cx))
+                .into(),
+        );
+        MenuEntry::Submenu {
+            label: t.t("cue.menu.group").into(),
+            disabled: slide.is_empty(),
+            entries,
+        }
+    }
+}
 
 const BEHAVIORS: [(&str, &str); 2] = [
     ("background", "media.behavior.background"),

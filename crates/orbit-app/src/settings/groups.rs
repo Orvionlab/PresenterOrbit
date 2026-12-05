@@ -3,7 +3,7 @@
 
 use gpui::{
     div, prelude::*, AnyElement, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Subscription, Window,
+    ScrollHandle, SharedString, Subscription, Window,
 };
 use orbit_ui::controls::{
     input_state, ActionButton, ColorPicker, ContextMenu, InputEvent, InputState, MenuItem,
@@ -20,6 +20,19 @@ use crate::keys::normalize_shortcut_key;
 const COLOR_COLUMN: Pixels = gpui::px(72.);
 const KEY_COLUMN: Pixels = gpui::px(54.);
 pub const DEFAULT_COLOR: &str = "#0f7db7";
+
+pub(crate) fn create_group(
+    runtime: &crate::state::runtime::Runtime,
+    slide: Option<(&str, &str)>,
+    cx: &mut gpui::App,
+) -> gpui::Task<Result<Value, String>> {
+    let name = cx.global::<Translator>().t("settings.groups.defaultName");
+    let mut mutation = json!({"type":"add","baseName":name,"color":DEFAULT_COLOR,"key":""});
+    if let Some((item, slide)) = slide {
+        mutation["assignment"] = json!({"itemId":item,"slideId":slide});
+    }
+    persist::mutate(runtime, cx, "mutateGroupSettings", mutation)
+}
 const NO_GROUP: &str = "no-group";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +197,7 @@ pub struct Rename {
 pub struct Groups {
     pub renaming: Option<Rename>,
     pub menu: Option<(String, Point<Pixels>)>,
+    scroll: ScrollHandle,
 }
 
 impl SettingsView {
@@ -209,16 +223,7 @@ impl SettingsView {
     }
 
     pub(super) fn add_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let t = *cx.global::<Translator>();
-        let task = self.mutate_groups(
-            json!({
-                "type": "add",
-                "baseName": t.t("settings.groups.defaultName"),
-                "color": DEFAULT_COLOR,
-                "key": "",
-            }),
-            cx,
-        );
+        let task = create_group(&self.runtime, None, cx);
         self.groups.menu = None;
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
@@ -252,12 +257,14 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let (source, library) = self.group_source(cx);
-        let Some(group) = group_rows(&source, &library)
+        let Some((index, group)) = group_rows(&source, &library)
             .into_iter()
-            .find(|group| group.id == id)
+            .enumerate()
+            .find(|(_, group)| group.id == id)
         else {
             return;
         };
+        self.groups.scroll.scroll_to_item(index);
         let input = input_state(group.name.clone(), window, cx);
         let owner = id.to_string();
         let subscription = cx.subscribe_in(
@@ -517,6 +524,7 @@ impl SettingsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.groups.scroll)
                     .flex()
                     .flex_col()
                     .gap(gpui::px(1.))

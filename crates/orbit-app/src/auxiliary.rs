@@ -145,17 +145,22 @@ impl AuxiliaryWindows {
             .get(&kind)
             .ok_or_else(|| "The auxiliary window is unavailable.".to_string())?;
         let (window, view) = (entry.window, entry.view.clone());
-        view.update(cx, |view, cx| view.set_panel(&panel, cx));
+        let group = (kind == Kind::Settings)
+            .then(|| panel.strip_prefix("groups:"))
+            .flatten();
+        view.update(cx, |view, cx| {
+            view.set_panel(if group.is_some() { "groups" } else { &panel }, cx)
+        });
         window
-            .update(cx, |_, window, _| {
-                if first {
-                    window.activate_window();
-                    Ok(())
-                } else {
-                    let shown = control.show(window);
-                    window.activate_window();
-                    shown
+            .update(cx, |_, window, cx| {
+                if !first {
+                    control.show(window)?;
                 }
+                window.activate_window();
+                if let Some((id, settings)) = group.zip(view.read(cx).settings.clone()) {
+                    settings.update(cx, |settings, cx| settings.edit_group(id, window, cx));
+                }
+                Ok::<_, String>(())
             })
             .map_err(|error| error.to_string())??;
         let manager = cx.global_mut::<Self>();

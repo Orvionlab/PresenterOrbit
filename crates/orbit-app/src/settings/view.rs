@@ -116,8 +116,8 @@ impl SettingsView {
             cx.notify();
         }
         let clear = panel == super::CLEAR_GROUPS_PANEL;
-        if clear && !self.show_clear_groups {
-            self.show_clear_groups = true;
+        if (clear || panel == "groups") && clear != self.show_clear_groups {
+            self.show_clear_groups = clear;
             cx.notify();
         }
         let panel = initial_panel(if looks {
@@ -133,6 +133,11 @@ impl SettingsView {
             self.status = None;
             cx.notify();
         }
+    }
+
+    pub(crate) fn edit_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.select("groups", cx);
+        self.begin_group_rename(id, window, cx);
     }
 
     pub(super) fn open_page(&mut self, page: &'static str, cx: &mut Context<Self>) {
