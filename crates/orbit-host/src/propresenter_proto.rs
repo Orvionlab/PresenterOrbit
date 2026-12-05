@@ -5448,7 +5448,12 @@ pub fn encode_clear_groups(groups: &[Value]) -> Result<Vec<u8>, String> {
     Ok(document)
 }
 
-fn parse_cue(fields: &[Field], index: usize, group: Option<&Map<String, Value>>) -> Value {
+fn parse_cue(
+    fields: &[Field],
+    index: usize,
+    group: Option<&Map<String, Value>>,
+    starts_group: bool,
+) -> Value {
     let mut slide = None;
     let actions = nested_fields(fields, 10)
         .enumerate()
@@ -5506,7 +5511,9 @@ fn parse_cue(fields: &[Field], index: usize, group: Option<&Map<String, Value>>)
         }
         if let Some(value) = group {
             for (key, group_value) in value {
-                object.insert(key.clone(), group_value.clone());
+                if starts_group || matches!(key.as_str(), "sectionId" | "sourceGroupId") {
+                    object.insert(key.clone(), group_value.clone());
+                }
             }
         }
         if let Some(notes) = cue_notes(fields) {
@@ -7238,11 +7245,15 @@ pub fn decode_presentation(bytes: &[u8], source: &Path) -> Option<Value> {
     let fields = decode_message(bytes).ok()?;
     let title = string_field(&fields, 3).unwrap_or_default();
     let (groups, groups_by_cue) = parse_groups(&fields);
+    let mut previous_group = None;
     let cues = nested_fields(&fields, 13)
         .enumerate()
         .map(|(index, cue)| {
             let group = uuid(&cue, 1).and_then(|id| groups_by_cue.get(&id));
-            parse_cue(&cue, index, group)
+            let group_source = group.and_then(|group| group.get("sourceGroupId"));
+            let starts_group = group_source != previous_group;
+            previous_group = group_source;
+            parse_cue(&cue, index, group, starts_group)
         })
         .collect::<Vec<_>>();
     // A cue that cannot be read must not silently shift the cues after it.
@@ -7297,12 +7308,18 @@ fn parse_groups(fields: &[Field]) -> (Vec<Value>, BTreeMap<String, Map<String, V
             continue;
         };
         let name = string_field(&group, 2)
-            .or_else(|| string_field(&group, 6))
-            .unwrap_or_else(|| format!("Group {}", groups.len() + 1));
-        let group_id = group_id(&name);
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| string_field(&group, 6).filter(|value| !value.trim().is_empty()));
+        let group_id = name
+            .as_deref()
+            .map(group_id)
+            .unwrap_or_else(|| crate::output_arrangement::NO_GROUP.to_string());
         let mut group_value = Map::new();
         group_value.insert("id".to_string(), json!(group_id));
-        group_value.insert("name".to_string(), json!(name));
+        group_value.insert(
+            "name".to_string(),
+            json!(name.as_deref().unwrap_or_default()),
+        );
         group_value.insert("sourceId".to_string(), json!(id));
         if let Some(value) = nested_field(&group, 3).and_then(|value| color(&value)) {
             group_value.insert("color".to_string(), json!(value));
@@ -7310,11 +7327,13 @@ fn parse_groups(fields: &[Field]) -> (Vec<Value>, BTreeMap<String, Map<String, V
         groups.push(Value::Object(group_value.clone()));
         let mut slide_group = Map::new();
         slide_group.insert("groupId".to_string(), json!(group_id));
-        slide_group.insert("groupName".to_string(), json!(name));
         slide_group.insert("sectionId".to_string(), json!(id));
         slide_group.insert("sourceGroupId".to_string(), json!(id));
-        if let Some(value) = group_value.get("color") {
-            slide_group.insert("groupColor".to_string(), value.clone());
+        if group_id != crate::output_arrangement::NO_GROUP {
+            slide_group.insert("groupName".to_string(), json!(name));
+            if let Some(value) = group_value.get("color") {
+                slide_group.insert("groupColor".to_string(), value.clone());
+            }
         }
         for cue_identifier in nested_fields(&cue_group, 2) {
             if let Some(cue_id) = uuid(&cue_identifier, 1) {

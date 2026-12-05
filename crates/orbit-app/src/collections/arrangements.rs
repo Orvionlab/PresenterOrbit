@@ -5,6 +5,7 @@
 //! optimistic changes here touch only the document and the editor.
 
 use gpui::{App, Task};
+use orbit_host::authoring::{effective_slide_group_id, NO_GROUP};
 use serde_json::{json, Value};
 
 use super::document_actions::set_entry_arrangement;
@@ -20,60 +21,12 @@ pub struct Section {
     pub slide_count: usize,
 }
 
-const NO_GROUP: &str = "no-group";
-
-/// `isGeneratedSlideMetadataLabel`: imported numeric labels and "new slide" copies are not group names.
-fn generated_label(value: &str) -> bool {
-    let label = value.trim();
-    let numeric = label.len() >= 8 && label.chars().all(|c| c.is_ascii_digit());
-    let lower = label.to_lowercase();
-    let copy = lower.strip_prefix("new-slide").is_some_and(|rest| {
-        rest.is_empty()
-            || rest.strip_prefix("-copy").is_some_and(|tail| {
-                tail.is_empty()
-                    || tail
-                        .strip_prefix('-')
-                        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-            })
-    });
-    numeric || copy
-}
-
-/// `getSlideGroupId`.
-pub(crate) fn slide_group_id(slide: &Value) -> String {
-    let value = if slide.get("groupId").is_some() {
-        &slide["groupId"]
-    } else {
-        &slide["groupName"]
-    };
-    let text = value.as_str().unwrap_or("");
-    if generated_label(text) {
-        String::new()
-    } else {
-        text.trim().to_string()
-    }
-}
-
-/// `getEffectiveSlideGroupId`: the slide's own group, else the nearest one before it.
-pub(crate) fn effective_group_id(slides: &[Value], index: usize) -> String {
-    for slide in slides[..slides.len().min(index.saturating_add(1))]
-        .iter()
-        .rev()
-    {
-        let id = slide_group_id(slide);
-        if !id.is_empty() {
-            return id;
-        }
-    }
-    NO_GROUP.to_string()
-}
-
 /// `getPresentationSections`.
 pub fn presentation_sections(item: &Item) -> Vec<Section> {
     let slides: Vec<Value> = item.value["slides"].as_array().cloned().unwrap_or_default();
     let mut sections: Vec<Section> = Vec::new();
     for (index, slide) in slides.iter().enumerate() {
-        let group = effective_group_id(&slides, index);
+        let group = effective_slide_group_id(&slides, index).unwrap_or_else(|| NO_GROUP.to_owned());
         let id = if group == NO_GROUP {
             format!("section-{}", index + 1)
         } else {

@@ -474,6 +474,8 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
     }
     let first_cue = b"cue-one";
     let second_cue = b"cue-two";
+    let third_cue = b"cue-three";
+    let fourth_cue = b"cue-four";
     let verse = [
         message(1, b"571eed42-9b52-4c48-9fd1-879153887992"),
         message(2, b"Verse 8"),
@@ -485,10 +487,17 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
         message(2, &message(1, second_cue)),
     ]
     .concat();
+    let unnamed_group = [
+        message(1, &message(1, b"36c56be0-398c-4010-a6ed-786f5bcfceb1")),
+        message(2, &message(1, third_cue)),
+        message(2, &message(1, fourth_cue)),
+    ]
+    .concat();
     let named_cues = [
         message(1, &[vec![0x18, 1], message(4, &[8, 22, 24, 1])].concat()),
         message(3, b"Named cues"),
         message(12, &cue_group),
+        message(12, &unnamed_group),
         message(
             13,
             &[message(1, first_cue), message(2, b"Slide 1")].concat(),
@@ -505,6 +514,8 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
             ]
             .concat(),
         ),
+        message(13, &message(1, third_cue)),
+        message(13, &message(1, fourth_cue)),
     ]
     .concat();
     std::fs::write(library.join("Named cues.pro"), named_cues).unwrap();
@@ -561,8 +572,22 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
     assert_eq!(slides[1]["name"], "Slide 2");
     assert_eq!(slides[1]["label"], "Slide 1");
     assert_eq!(slides[0]["groupId"], "verse-8");
-    assert_eq!(slides[1]["groupId"], "verse-8");
+    assert!(slides[1].get("groupId").is_none());
+    assert_eq!(slides[1]["sectionId"], slides[0]["sectionId"]);
+    assert_eq!(slides[2]["groupId"], "no-group");
+    assert!(slides[3].get("groupId").is_none());
+    assert_eq!(slides[3]["sectionId"], slides[2]["sectionId"]);
+    let slides = slides.as_array().unwrap();
+    assert_eq!(
+        orbit_host::authoring::effective_slide_group_id(slides, 1).as_deref(),
+        Some("verse-8")
+    );
+    assert_eq!(
+        orbit_host::authoring::effective_slide_group_id(slides, 3),
+        None
+    );
     let groups = workspace["groupSettings"].as_object().unwrap();
+    assert!(!groups.contains_key("no-group"));
     assert_eq!(groups["verse-8"]["name"], "Verse 8");
     assert_eq!(groups["verse-8"]["key"], "V");
     assert_eq!(groups["42"]["name"], "42");

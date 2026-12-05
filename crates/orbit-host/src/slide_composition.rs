@@ -29,6 +29,7 @@ pub fn merge_conflict(first: &Value, second: &Value) -> bool {
                 "label",
                 "groupId",
                 "groupName",
+                "groupColor",
                 "sectionId",
                 "notes",
                 "notesRuns",

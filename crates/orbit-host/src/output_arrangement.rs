@@ -2,6 +2,9 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
+/// An explicit stop to group inheritance. Slides without a group marker inherit.
+pub const NO_GROUP: &str = "no-group";
+
 pub(crate) fn resolve_live_arrangement_slides(
     item: &Value,
     live_instance_id: Option<&str>,
@@ -82,31 +85,36 @@ fn resolve_arrangement_slides(
     let item_slides = item.get("slides")?.as_array()?;
     let arrangement_id = arrangement.get("id")?.as_str()?;
     let section_ids = arrangement.get("sectionIds")?.as_array()?;
-    let mut slides_by_section: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut slides_by_section: HashMap<String, Vec<(usize, &Value)>> = HashMap::new();
     for (index, slide) in item_slides.iter().enumerate() {
         let section_id = slide_section_id(item_slides, index);
         slides_by_section
             .entry(section_id.clone())
             .or_default()
-            .push(slide.clone());
+            .push((index, slide));
         if let Some(explicit) = slide.get("sectionId").and_then(Value::as_str) {
             if explicit != section_id {
                 slides_by_section
                     .entry(explicit.to_string())
                     .or_default()
-                    .push(slide.clone());
+                    .push((index, slide));
             }
         }
     }
     let mut resolved = Vec::new();
     for (section_index, section_id) in section_ids.iter().filter_map(Value::as_str).enumerate() {
-        for (slide_index, slide) in slides_by_section
+        for (slide_index, (master_index, slide)) in slides_by_section
             .get(section_id)
             .into_iter()
             .flatten()
             .enumerate()
         {
+            let inherits_group = slide_group_id(slide).is_none();
             let mut slide = slide.as_object()?.clone();
+            if slide_index == 0 && inherits_group {
+                let id = effective_slide_group_id(item_slides, *master_index);
+                slide.insert("groupId".into(), json!(id.as_deref().unwrap_or(NO_GROUP)));
+            }
             let slide_id = slide.get("id").and_then(Value::as_str)?;
             slide.insert(
                 "arrangementInstanceId".to_string(),
@@ -150,18 +158,34 @@ pub(crate) fn arrangement_instance_matches(live: &str, unscoped: &str) -> bool {
 }
 
 pub(crate) fn slide_section_id(slides: &[Value], index: usize) -> String {
-    let group_id = (0..=index)
-        .rev()
-        .find_map(|candidate| slide_group_id(&slides[candidate]))
-        .unwrap_or_else(|| "no-group".to_string());
-    if group_id == "no-group" {
-        format!("section-{}", index + 1)
-    } else {
-        format!("section-{group_id}")
-    }
+    effective_slide_group_id(slides, index).map_or_else(
+        || format!("section-{}", index + 1),
+        |id| format!("section-{id}"),
+    )
 }
 
-pub(crate) fn slide_group_id(slide: &Value) -> Option<String> {
+pub(crate) fn slide_group_marker(
+    slides: &[Value],
+    index: usize,
+) -> Option<(usize, &Value, String)> {
+    slides[..slides.len().min(index.saturating_add(1))]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, slide)| slide_group_id(slide).map(|id| (index, slide, id)))
+}
+
+pub(crate) fn effective_slide_group(slides: &[Value], index: usize) -> Option<(&Value, String)> {
+    slide_group_marker(slides, index)
+        .filter(|(_, _, id)| id != NO_GROUP)
+        .map(|(_, slide, id)| (slide, id))
+}
+
+pub fn effective_slide_group_id(slides: &[Value], index: usize) -> Option<String> {
+    effective_slide_group(slides, index).map(|(_, id)| id)
+}
+
+pub fn slide_group_id(slide: &Value) -> Option<String> {
     let object = slide.as_object()?;
     let value = if object.contains_key("groupId") {
         object.get("groupId")
@@ -170,8 +194,8 @@ pub(crate) fn slide_group_id(slide: &Value) -> Option<String> {
     }?;
     let group = match value {
         Value::String(value) => value.trim().to_string(),
-        Value::Null => String::new(),
-        value => value.to_string(),
+        Value::Bool(_) | Value::Number(_) => value.to_string(),
+        _ => return None,
     };
     (!group.is_empty() && !is_generated_slide_metadata_label(&group)).then_some(group)
 }

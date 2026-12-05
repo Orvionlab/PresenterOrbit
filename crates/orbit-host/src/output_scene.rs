@@ -2534,19 +2534,14 @@ fn build_linked_text_context(
     if let Some(item) = input.live_item.as_ref().and_then(build_linked_item) {
         context.insert("item".to_string(), Value::Object(item));
     }
-    if let Some(slide) =
-        current_slide.and_then(|slide| build_colored_linked_slide(slide, &input.group_settings))
-    {
+    let linked_slide = |slide| build_colored_linked_slide(slide, input);
+    if let Some(slide) = current_slide.and_then(linked_slide) {
         context.insert("slide".to_string(), Value::Object(slide));
     }
-    if let Some(slide) =
-        next_slide.and_then(|slide| build_colored_linked_slide(slide, &input.group_settings))
-    {
+    if let Some(slide) = next_slide.and_then(linked_slide) {
         context.insert("nextSlide".to_string(), Value::Object(slide));
     }
-    if let Some(slide) = next_arrangement_slide
-        .and_then(|slide| build_colored_linked_slide(slide, &input.group_settings))
-    {
+    if let Some(slide) = next_arrangement_slide.and_then(linked_slide) {
         context.insert("nextArrangementSlide".to_string(), Value::Object(slide));
     }
     let item = input.live_item.as_ref();
@@ -2825,16 +2820,38 @@ fn build_linked_item(item: &Value) -> Option<Map<String, Value>> {
 
 fn build_colored_linked_slide(
     slide: &Value,
-    groups: &BTreeMap<String, Value>,
+    input: &OutputSceneStateInput,
 ) -> Option<Map<String, Value>> {
+    use crate::output_arrangement::{effective_slide_group, slide_group_id, NO_GROUP};
+
     let mut linked = build_linked_slide(slide)?;
-    if let Some(color) = slide
-        .get("groupId")
-        .and_then(Value::as_str)
-        .and_then(|id| groups.get(id))
-        .and_then(|group| group.get("color"))
-    {
-        linked.insert("groupColor".to_string(), color.clone());
+    let master_position = input.live_item.as_ref().and_then(|item| {
+        let slides = item["slides"].as_array()?;
+        let index = slides
+            .iter()
+            .position(|candidate| candidate["id"] == slide["id"])?;
+        Some((slides, index))
+    });
+    let group = match master_position {
+        Some((slides, index)) => effective_slide_group(slides, index),
+        None => slide_group_id(slide)
+            .filter(|id| id != NO_GROUP)
+            .map(|id| (slide, id)),
+    };
+    for key in ["groupId", "groupName", "groupColor"] {
+        linked.remove(key);
+    }
+    if let Some((marker, id)) = group {
+        let setting = input.group_settings.get(&id);
+        for (setting_key, slide_key) in [("name", "groupName"), ("color", "groupColor")] {
+            if let Some(value) = setting
+                .and_then(|setting| setting.get(setting_key))
+                .or_else(|| marker.get(slide_key))
+            {
+                linked.insert(slide_key.into(), value.clone());
+            }
+        }
+        linked.insert("groupId".into(), json!(id));
     }
     Some(linked)
 }

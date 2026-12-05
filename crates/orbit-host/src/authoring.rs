@@ -1,7 +1,17 @@
 //! Shared slide-editor composition and text commits. The renderer equivalents live in slide-composition.ts.
 use serde_json::{json, Map, Value};
 
+pub use crate::output_arrangement::{effective_slide_group_id, slide_group_id, NO_GROUP};
 pub use crate::workspace::{reordered_slides, split_presentation_text};
+
+pub fn preview_slide_group(item: &mut Value, operation: &Value) -> Result<(), String> {
+    crate::workspace::apply_presentation_slide_group(
+        item,
+        operation
+            .as_object()
+            .ok_or("Slide grouping must be an operation object.")?,
+    )
+}
 
 pub fn preview_slide_split(
     slides: &mut Vec<Value>,

@@ -1940,6 +1940,9 @@ fn preview_item_operation(root: &mut Value, operation: &Value) -> Result<(), Str
         }
         return Ok(());
     }
+    if kind == "setSlideGroup" {
+        return orbit_host::authoring::preview_slide_group(root, operation);
+    }
     let slides = root["slides"]
         .as_array_mut()
         .ok_or("Presentation slides must be an array.")?;
@@ -1998,20 +2001,6 @@ fn preview_item_operation(root: &mut Value, operation: &Value) -> Result<(), Str
                 slide.remove("disabled");
             } else {
                 slide.insert("disabled".into(), json!(true));
-            }
-        }
-        "setSlideGroup" => {
-            let group = operation.get("groupId").ok_or("Slide group is required.")?;
-            if group.is_null() {
-                for key in ["groupId", "groupName", "sectionId"] {
-                    slide.remove(key);
-                }
-            } else {
-                let id = group
-                    .as_str()
-                    .filter(|id| !id.trim().is_empty())
-                    .ok_or("Slide group must be a non-empty string or null.")?;
-                slide.insert("groupId".into(), json!(id.trim()));
             }
         }
         _ => return Err("Unsupported document preview operation.".into()),

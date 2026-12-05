@@ -650,22 +650,12 @@ impl CueView {
         self.rows.clear();
         for (document, item) in self.documents.iter().enumerate() {
             let mut start = 0;
-            let mut group = String::new();
             for (index, cue) in item.cues.iter().enumerate() {
-                let next_group = if self.view_options.shown.group_slides {
-                    arrangements::slide_group_id(cue)
-                } else {
-                    String::new()
-                };
-                let new_group = !next_group.is_empty() && next_group != group;
-                if index - start == columns
-                    || self.view_options.shown.group_slides && new_group && index > start
-                {
+                let new_group = self.view_options.shown.group_slides
+                    && orbit_host::authoring::slide_group_id(cue).is_some();
+                if index - start == columns || new_group && index > start {
                     self.rows.push((document, start, index));
                     start = index;
-                }
-                if new_group {
-                    group = next_group;
                 }
             }
             if start < item.cues.len() {
@@ -1553,7 +1543,7 @@ impl CueView {
         let table = self.mode == Mode::Table;
         let row_height = table_height(self.columns);
         let first_in_group = !group.is_empty()
-            && (index == 0 || model::effective_group(&item.cues, index - 1) != group);
+            && (index == 0 || orbit_host::authoring::slide_group_id(&cue).is_some());
         let shortcut = self
             .runtime
             .output
@@ -1613,7 +1603,17 @@ impl CueView {
                 .bg(color)
                 .text_size(theme.metrics.font_sm)
                 .when(!table, |el| el.child((index + 1).to_string()))
-                .child(div().min_w_0().flex_1().truncate().child(label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .when(!label.is_empty(), |name| {
+                            let selector = format!("cue-group-{index}-{group}");
+                            name.debug_selector(move || selector.clone())
+                        })
+                        .child(label),
+                )
                 .when_some(label_chip, |el, (name, color)| {
                     el.child(
                         div()
@@ -2152,8 +2152,8 @@ impl CueView {
                 self.mode == Mode::Table
                     && self.view_options.shown.group_slides
                     && start > 0
-                    && model::effective_group(&self.documents[document].cues, start)
-                        != model::effective_group(&self.documents[document].cues, start - 1),
+                    && orbit_host::authoring::slide_group_id(&self.documents[document].cues[start])
+                        .is_some(),
                 |row| row.pt(theme.metrics.space_sm),
             )
             .when(selected, |row| row.bg(theme.colors.selected.opacity(0.20)))
@@ -3774,10 +3774,15 @@ impl CueView {
             .snapshot
             .as_ref()
             .map_or(&Value::Null, |snapshot| &snapshot["groupSettings"][&group]);
-        let name = setting["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&group);
+        let name = if index == 0 || orbit_host::authoring::slide_group_id(&slides[index]).is_some()
+        {
+            setting["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&group)
+        } else {
+            ""
+        };
         let color = setting["color"]
             .as_str()
             .and_then(parse_hex_color)
@@ -4264,11 +4269,26 @@ impl CueView {
             })
             .collect::<Vec<_>>();
         groups.insert(0, (String::new(), t.t("cue.menu.noGroup")));
+        let assigned_group = orbit_host::authoring::slide_group_id(cue);
         for (group, label) in groups {
             let runtime = self.runtime.clone();
             let item = item.id.clone();
             let ids = selected.clone();
-            group_entries.push(MenuItem::new(label).checked(model::group_id(cue)==group).on_click(move|_,_,cx|actions::mutate(&runtime,&item,json!({"type":"setSlidesGroup","slideIds":ids,"groupId":if group.is_empty(){Value::Null}else{json!(group)}}),cx)).into());
+            let checked = assigned_group.as_deref()
+                == Some(if group.is_empty() {
+                    orbit_host::authoring::NO_GROUP
+                } else {
+                    &group
+                });
+            group_entries.push(
+                MenuItem::new(label)
+                    .checked(checked)
+                    .on_click(move |_, _, cx| {
+                        let group = (!group.is_empty()).then_some(group.as_str());
+                        actions::set_slide_group(&runtime, &item, &ids, group, cx);
+                    })
+                    .into(),
+            );
         }
 
         let owner = cx.weak_entity();

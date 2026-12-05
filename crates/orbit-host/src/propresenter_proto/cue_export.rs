@@ -3,7 +3,7 @@
 //! and the cue's other actions (`decode_action`).
 
 use super::*;
-use crate::output_arrangement::slide_section_id;
+use crate::output_arrangement::{slide_group_marker, slide_section_id, NO_GROUP};
 use std::collections::BTreeSet;
 
 /// Set by the workspace exporter on a slide whose `mediaBackgroundId` resolved to a workspace
@@ -21,56 +21,65 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
     let slides = item["slides"].as_array().map_or(&[][..], Vec::as_slice);
     let scope = item["id"].as_str().unwrap_or("presentation");
     let mut groups: Vec<(String, String, Option<String>, Vec<usize>)> = Vec::new();
-    let mut current: Option<(String, usize)> = None;
+    let mut current = None::<(_, usize)>;
+    let mut imported = BTreeMap::<_, usize>::new();
     let mut used = BTreeSet::new();
     for (index, slide) in slides.iter().enumerate() {
-        let group_id = (0..=index)
-            .rev()
-            .find_map(|candidate| crate::output_arrangement::slide_group_id(&slides[candidate]));
+        let marker = slide_group_marker(slides, index);
+        let group_id = marker
+            .as_ref()
+            .map(|(_, _, id)| id.as_str())
+            .filter(|id| *id != NO_GROUP);
         let explicit = slide["sectionId"].as_str();
-        if explicit.is_none() && group_id.is_none() {
+        if explicit.is_none() && marker.is_none() {
             current = None;
             continue;
         }
-        let key = explicit
-            .map(str::to_string)
-            .unwrap_or_else(|| slide_section_id(slides, index));
-        if let Some((_, group)) = current.as_ref().filter(|(previous, _)| *previous == key) {
+        let key = explicit.map(str::to_owned).unwrap_or_else(|| {
+            marker.as_ref().map_or_else(
+                || slide_section_id(slides, index),
+                |(boundary, _, id)| format!("section-{id}-{boundary}"),
+            )
+        });
+        let run = (key.clone(), group_id.map(str::to_owned));
+        if let Some((_, group)) = current.as_ref().filter(|(previous, _)| *previous == run) {
             groups[*group].3.push(index);
             continue;
         }
         // An imported group keeps its identity even when its cues are not consecutive.
-        if let Some(group) = explicit
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .and_then(|id| groups.iter().position(|group| group.0 == id.to_string()))
-        {
+        if let Some(group) = imported.get(&run).copied() {
             groups[group].3.push(index);
-            current = Some((key, group));
+            current = Some((run, group));
             continue;
         }
-        current = Some((key.clone(), groups.len()));
+        if explicit.is_some() {
+            imported.insert(run.clone(), groups.len());
+        }
+        current = Some((run, groups.len()));
         let id = Uuid::parse_str(&key)
             .ok()
             .map(|id| id.to_string())
             .filter(|id| used.insert(id.clone()))
             .unwrap_or_else(|| derived_uuid(&format!("{scope}/group/{key}/{index}")));
         let declared_groups = item["groups"].as_array().map_or(&[][..], Vec::as_slice);
-        let declared = declared_groups
-            .iter()
-            .find(|group| group["sourceId"] == json!(key))
-            .or_else(|| {
-                declared_groups
-                    .iter()
-                    .find(|group| group_id.as_deref().is_some_and(|id| group["id"] == id))
-            });
-        let name = slide["groupName"]
-            .as_str()
+        let declared = group_id.and_then(|id| {
+            declared_groups
+                .iter()
+                .find(|group| group["sourceId"] == json!(key) && group["id"] == id)
+                .or_else(|| declared_groups.iter().find(|group| group["id"] == id))
+        });
+        let marker = marker
+            .as_ref()
+            .map(|(_, slide, _)| *slide)
+            .filter(|_| group_id.is_some());
+        let name = marker
+            .and_then(|slide| slide["groupName"].as_str())
             .or_else(|| declared.and_then(|group| group["name"].as_str()))
-            .map(str::to_string)
             .or(group_id)
+            .map(str::to_string)
             .unwrap_or_default();
-        let color = slide["groupColor"]
-            .as_str()
+        let color = marker
+            .and_then(|slide| slide["groupColor"].as_str())
             .or_else(|| declared.and_then(|group| group["color"].as_str()))
             .map(str::to_string);
         groups.push((id, name, color, vec![index]));

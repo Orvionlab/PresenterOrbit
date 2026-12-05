@@ -178,18 +178,14 @@ pub fn is_presentation_live(live: &Value, document: &Document, cue: &Value) -> b
 }
 
 pub fn group_id(cue: &Value) -> &str {
-    cue["groupId"]
-        .as_str()
-        .or_else(|| cue["groupName"].as_str())
+    cue.get("groupId")
+        .or_else(|| cue.get("groupName"))
+        .and_then(Value::as_str)
+        .filter(|id| *id != orbit_host::authoring::NO_GROUP)
         .unwrap_or("")
 }
 pub fn effective_group(cues: &[Value], index: usize) -> String {
-    let group = crate::collections::arrangements::effective_group_id(cues, index);
-    if group == "no-group" {
-        String::new()
-    } else {
-        group
-    }
+    orbit_host::authoring::effective_slide_group_id(cues, index).unwrap_or_default()
 }
 
 /// The cue a group hotkey takes: the first enabled cue whose group has that key (`activateGroupShortcut`).

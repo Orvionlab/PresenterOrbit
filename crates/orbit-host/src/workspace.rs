@@ -13,8 +13,11 @@ use chrono::Utc;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::settings;
 pub use crate::workspace_import_selection::ImportSelection;
+use crate::{
+    output_arrangement::{effective_slide_group_id, slide_group_id, NO_GROUP},
+    settings,
+};
 
 #[path = "propresenter_proto.rs"]
 pub(crate) mod propresenter_proto;
@@ -4327,37 +4330,7 @@ fn mutate_presentation_item(
             set_presentation_item_slides(&mut next_item, slides)?;
         }
         "setSlideGroup" | "setSlidesGroup" => {
-            if !operation.contains_key("groupId") {
-                return Err("Presentation slide group id is required.".to_string());
-            }
-            let group_id = match operation.get("groupId") {
-                Some(Value::Null) => None,
-                Some(Value::String(value)) if !value.trim().is_empty() => {
-                    Some(value.trim().to_string())
-                }
-                Some(_) => {
-                    return Err(
-                        "Presentation slide group id must be a non-empty string or null."
-                            .to_string(),
-                    )
-                }
-                None => return Err("Presentation slide group id is required.".to_string()),
-            };
-            let mut slides = presentation_item_slides(&next_item)?;
-            for index in slide_mutation_indices(&slides, operation)? {
-                let slide = slides[index]
-                    .as_object_mut()
-                    .ok_or("Presentation slides must be objects.")?;
-                if let Some(group_id) = &group_id {
-                    slide.insert("groupId".into(), json!(group_id));
-                } else {
-                    slide.remove("groupId");
-                    slide.remove("groupName");
-                    slide.remove("sectionId");
-                }
-            }
-            set_presentation_item_slides(&mut next_item, slides)?;
-            normalize_presentation_item_groups(&mut next_item);
+            apply_presentation_slide_group(&mut next_item, operation)?;
         }
         "setSlidesLabel" => {
             let label = match operation.get("label") {
@@ -4465,9 +4438,9 @@ fn mutate_presentation_item(
             if keep_index.abs_diff(remove_index) != 1 {
                 return Err("Presentation slide merge targets must be adjacent.".to_string());
             }
-            let keep_group = effective_presentation_slide_group_id(&slides, keep_index);
-            let remove_group = effective_presentation_slide_group_id(&slides, remove_index);
-            if keep_group == "no-group" || keep_group != remove_group {
+            let keep_group = effective_slide_group_id(&slides, keep_index);
+            let remove_group = effective_slide_group_id(&slides, remove_index);
+            if keep_group.is_none() || keep_group != remove_group {
                 return Err("Presentation slides do not share a mergeable group.".to_string());
             }
             if crate::slide_composition::merge_conflict(&slides[keep_index], &slides[remove_index])
@@ -4792,6 +4765,34 @@ pub(crate) fn apply_presentation_media_edit(
     Ok(created_slide_id)
 }
 
+pub(crate) fn apply_presentation_slide_group(
+    item: &mut Value,
+    operation: &Map<String, Value>,
+) -> Result<(), String> {
+    let group = match operation.get("groupId") {
+        Some(Value::Null) => NO_GROUP,
+        Some(Value::String(value)) if !value.trim().is_empty() => value.trim(),
+        Some(_) => {
+            return Err("Presentation slide group id must be a non-empty string or null.".into())
+        }
+        None => return Err("Presentation slide group id is required.".into()),
+    };
+    let mut slides = presentation_item_slides(item)?;
+    for index in slide_mutation_indices(&slides, operation)? {
+        let slide = slides[index]
+            .as_object_mut()
+            .ok_or("Presentation slides must be objects.")?;
+        if slide.get("groupId").and_then(Value::as_str) != Some(group) || group == NO_GROUP {
+            slide.remove("groupName");
+            slide.remove("groupColor");
+        }
+        slide.insert("groupId".into(), json!(group));
+    }
+    set_presentation_item_slides(item, slides)?;
+    normalize_presentation_item_groups(item);
+    Ok(())
+}
+
 pub(crate) fn apply_presentation_slide_deletion(
     item: &mut Value,
     operation: &Map<String, Value>,
@@ -4805,29 +4806,21 @@ pub(crate) fn apply_presentation_slide_deletion(
             .get(removed_index)
             .cloned()
             .ok_or_else(|| "Presentation slide was not found.".to_string())?;
-        let removed_group_id = presentation_slide_group_id(Some(&removed_slide));
-        let should_promote_next = removed_group_id
-            .as_deref()
-            .is_some_and(|group_id| group_id != "no-group")
-            && slides
-                .get(removed_index + 1)
-                .is_some_and(|slide| presentation_slide_group_id(Some(slide)).is_none());
+        let removed_group_id = slide_group_id(&removed_slide);
         slides.remove(removed_index);
-        if should_promote_next {
-            let next_slide = slides
+        if let Some((group, next_slide)) = removed_group_id.zip(
+            slides
                 .get_mut(removed_index)
-                .ok_or_else(|| "Presentation slide was not found.".to_string())?;
+                .filter(|slide| slide_group_id(slide).is_none()),
+        ) {
             let next_object = next_slide
                 .as_object_mut()
-                .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
-            if let Some(group_id) = removed_group_id {
-                next_object.insert("groupId".to_string(), json!(group_id));
-            }
-            if let Some(section_id) = removed_slide
-                .get("sectionId")
-                .filter(|value| value.as_str().is_some_and(|value| !value.is_empty()))
-            {
-                next_object.insert("sectionId".to_string(), section_id.clone());
+                .ok_or("Presentation slides must be objects.")?;
+            next_object.insert("groupId".into(), json!(group));
+            for key in ["groupName", "groupColor", "sectionId"] {
+                if let Some(value) = removed_slide.get(key) {
+                    next_object.insert(key.into(), value.clone());
+                }
             }
         }
     }
@@ -5034,6 +5027,9 @@ pub(crate) fn split_presentation_slide(
     next_object.remove("notesTextStyle");
     next_object.remove("actions");
     next_object.remove("shortcut");
+    next_object.remove("groupId");
+    next_object.remove("groupName");
+    next_object.remove("groupColor");
     let mut layer_ids = std::collections::HashMap::new();
     if let Some(layers) = next_object.get_mut("layers").and_then(Value::as_array_mut) {
         for layer in layers {
@@ -5172,13 +5168,6 @@ fn optional_slide_insert_before_index(
     }
 }
 
-fn effective_presentation_slide_group_id(slides: &[Value], index: usize) -> String {
-    (0..=index.min(slides.len().saturating_sub(1)))
-        .rev()
-        .find_map(|candidate| presentation_slide_group_id(slides.get(candidate)))
-        .unwrap_or_else(|| "no-group".to_string())
-}
-
 fn set_presentation_item_slides(item: &mut Value, slides: Vec<Value>) -> Result<(), String> {
     item.as_object_mut()
         .ok_or_else(|| "Presentation item must be an object.".to_string())?
@@ -5278,27 +5267,6 @@ fn known_presentation_theme_assignment(document: &Map<String, Value>, assignment
                     .flatten()
                     .any(|slide| slide.get("id").and_then(Value::as_str) == Some(slide_id))
         })
-}
-
-fn presentation_slide_group_id(slide: Option<&Value>) -> Option<String> {
-    let slide = slide?.as_object()?;
-    let value = if slide.contains_key("groupId") {
-        slide.get("groupId")
-    } else {
-        slide.get("groupName")
-    }?;
-    let value = match value {
-        Value::String(value) => value.trim().to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::Null => return None,
-        _ => return None,
-    };
-    let value = value.trim();
-    if value.is_empty() || is_generated_slide_metadata_label(value) {
-        return None;
-    }
-    Some(value.to_string())
 }
 
 fn is_generated_slide_metadata_label(value: &str) -> bool {
@@ -5839,8 +5807,8 @@ fn presentation_section_ids(item: &Value) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut effective_group = None;
     for (index, slide) in slides.iter().enumerate() {
-        if let Some(group_id) = native_slide_group_change(slide) {
-            effective_group = group_id;
+        if let Some(group_id) = slide_group_id(slide) {
+            effective_group = (group_id != NO_GROUP).then_some(group_id);
         }
         let section_id = match effective_group.as_deref() {
             Some(group_id) => format!("section-{group_id}"),
@@ -5851,33 +5819,6 @@ fn presentation_section_ids(item: &Value) -> Vec<String> {
         }
     }
     known
-}
-
-fn native_slide_group_change(slide: &Value) -> Option<Option<String>> {
-    let object = slide.as_object()?;
-    let value = if object.contains_key("groupId") {
-        object.get("groupId")
-    } else {
-        object.get("groupName")
-    }?;
-    let value = value.as_str()?.trim();
-    if value.is_empty() || generated_slide_metadata_label(value) {
-        return None;
-    }
-    if value == "no-group" {
-        return Some(None);
-    }
-    Some(Some(value.to_string()))
-}
-
-fn generated_slide_metadata_label(value: &str) -> bool {
-    let is_digits = !value.is_empty() && value.chars().all(|character| character.is_ascii_digit());
-    (is_digits && value.chars().count() >= 8)
-        || value.eq_ignore_ascii_case("new-slide")
-        || value.strip_prefix("new-slide-copy-").is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.chars().all(|character| character.is_ascii_digit())
-        })
-        || value.eq_ignore_ascii_case("new-slide-copy")
 }
 
 fn unique_presentation_library_title(base_title: &str, libraries: &[Value]) -> String {

@@ -6,6 +6,112 @@ use gpui::{AppContext, TestAppContext};
 use serde_json::{json, Value};
 
 #[gpui::test]
+fn slide_group_boundaries_update_before_workspace_save(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        seed(host);
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        host.invoke(
+            "saveSettings",
+            vec![
+                json!({"groupSettings":{
+                    "verse":{"name":"Verse"},
+                    "chorus":{"name":"Chorus"},
+                    "chorus-2":{"name":"Chorus 2"}
+                }}),
+                settings["settingsRevision"].clone(),
+            ],
+        )
+        .unwrap();
+        let path = settings["presenterOrbitWorkspacePath"].clone();
+        let workspace = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let item = &workspace["workspace"]["library"][0];
+        let theme = item["slides"][0]["presentationThemeId"].as_str().unwrap();
+        host.invoke(
+            "mutatePresentationLibrary",
+            vec![
+                path,
+                json!({"type":"mutateItem","itemId":item["id"],"operation":{
+                    "type":"setSlideDocument","title":item["title"],"slides":[
+                        {"id":"first","content":"First","presentationThemeId":theme,"groupId":"verse"},
+                        {"id":"second","content":"Second","presentationThemeId":theme},
+                        {"id":"third","content":"Third","presentationThemeId":theme},
+                        {"id":"fourth","content":"Fourth","presentationThemeId":theme,"groupId":"chorus"},
+                        {"id":"fifth","content":"Fifth","presentationThemeId":theme}
+                    ]
+                }}),
+                workspace["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let item = app.snapshot()["library"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut visual = app.visual(cx);
+    click(&mut visual, "document-0");
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-group-0-verse").is_some()
+    });
+
+    let assert_groups = |visual: &mut gpui::VisualTestContext, expected| {
+        visual.update(|_, cx| {
+            let item = &runtime.content.read(cx).items.get(&item).unwrap().value;
+            let slides = item["slides"].as_array().unwrap();
+            let groups = (0..slides.len())
+                .map(|index| {
+                    orbit_host::authoring::effective_slide_group_id(slides, index)
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(groups, expected);
+            assert!(slides[2].get("groupId").is_none());
+            assert!(slides[4].get("groupId").is_none());
+        });
+    };
+
+    let release = support::hold_workspace_writes(&app, cx);
+    context(&mut visual, "cue-thumbnail-0");
+    click(&mut visual, "menu-item-Group");
+    click(&mut visual, "menu-item-Chorus 2");
+    app.wait(cx, |app, cx| {
+        app.visual(cx)
+            .debug_bounds("cue-group-0-chorus-2")
+            .is_some()
+    });
+    assert!(visual.debug_bounds("cue-group-1-chorus-2").is_none());
+    assert!(visual.debug_bounds("cue-group-3-chorus").is_some());
+    assert_groups(
+        &mut visual,
+        ["chorus-2", "chorus-2", "chorus-2", "chorus", "chorus"],
+    );
+    assert_eq!(
+        app.snapshot()["library"][0]["slides"][0]["groupId"],
+        "verse"
+    );
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][0]["groupId"] == "chorus-2"
+    });
+
+    let release = support::hold_workspace_writes(&app, cx);
+    context(&mut visual, "cue-thumbnail-1");
+    click(&mut visual, "menu-item-Group");
+    click(&mut visual, "menu-item-No Group");
+    assert_groups(&mut visual, ["chorus-2", "", "", "chorus", "chorus"]);
+    assert!(app.snapshot()["library"][0]["slides"][1]
+        .get("groupId")
+        .is_none());
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][1]["groupId"] == "no-group"
+    });
+}
+
+#[gpui::test]
 fn transport_seeks_announcement_video_and_disables_scrubbing_for_still_content(
     cx: &mut TestAppContext,
 ) {
