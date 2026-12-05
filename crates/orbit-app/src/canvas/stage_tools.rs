@@ -29,15 +29,19 @@ impl StageMenu {
         match self {
             Self::Current => (
                 "stage-insert-current",
-                "stack-front",
+                "stage-current-slide",
                 "theme.linkedText.currentSlide",
             ),
             Self::Next => (
                 "stage-insert-next",
-                "stack-back",
+                "stage-next-slide",
                 "theme.linkedText.nextSlide",
             ),
-            Self::Screen => ("stage-insert-screen", "eye", "theme.fillType.screenPreview"),
+            Self::Screen => (
+                "stage-insert-screen",
+                "stage-screen-preview",
+                "theme.fillType.screenPreview",
+            ),
             Self::Timer => ("stage-insert-timer", "clock", "utilityPanels.timers"),
             Self::Marker => (
                 "stage-insert-marker",
@@ -52,6 +56,26 @@ enum Source {
     Text(&'static str),
     Fill(String),
     Timer(String),
+}
+
+impl Source {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::Text("Slide Notes" | "Next Slide Notes") => "notes",
+            Self::Text(
+                "Time to First Marker"
+                | "Time to Previous Marker"
+                | "Time to Next Marker"
+                | "Time to Last Marker",
+            ) => "media-marker-tag",
+            Self::Text("System Clock" | "Slide Timer" | "Video Countdown" | "Audio Countdown")
+            | Self::Timer(_) => "clock",
+            Self::Text(_) => "letter-t",
+            Self::Fill(fill) if fill == "chord-chart" => "music",
+            Self::Fill(fill) if fill.starts_with("screen-preview:") => "stage-screen-preview",
+            Self::Fill(_) => "polaroid",
+        }
+    }
 }
 
 impl SlideCanvas {
@@ -111,8 +135,10 @@ impl SlideCanvas {
         let owner = cx.weak_entity();
         let navigation = self.navigation_id;
         let item = |label: String, name: String, source: Source| {
+            let icon = source.icon();
             let owner = owner.clone();
             MenuItem::new(label)
+                .icon(icon)
                 .on_click(move |_, _, cx| {
                     owner
                         .update(cx, |view, cx| {

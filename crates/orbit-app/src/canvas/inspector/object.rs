@@ -3,7 +3,7 @@ use orbit_ui::controls::{
     AngleDial, Disclosure, RangeInput, SegmentedControl, SegmentedOption, SliderEvent,
 };
 
-fn take(fields: &mut Vec<Spec>, key: &str) -> Option<Spec> {
+pub(super) fn take(fields: &mut Vec<Spec>, key: &str) -> Option<Spec> {
     fields
         .iter()
         .position(|field| field.key == key)
@@ -162,7 +162,10 @@ impl SlideCanvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.editor.pen_tool || !matches!(self.gesture, Gesture::Idle) {
+        if self.editor.pen_tool
+            || self.has_multiple_layers_selected()
+            || !matches!(self.gesture, Gesture::Idle)
+        {
             return None;
         }
         let index = self.selected?;
@@ -290,11 +293,10 @@ impl SlideCanvas {
     ) -> AnyElement {
         let key = field.key.clone();
         let caption = match key.as_str() {
-            "strokeStyle" => Some("theme.text.style"),
             "strokeWidth" => Some("theme.width"),
             "shadowBlur" => Some("theme.blur"),
             "shadowOpacity" => Some("theme.opacity"),
-            "shadowAngle" => Some("theme.angle"),
+            "shadowAngle" | "fillAngle" | "textGradientAngle" => Some("theme.angle"),
             "shadowOffset" => Some("theme.offset"),
             "x" => Some("theme.gpui.x"),
             "y" => Some("theme.gpui.y"),
@@ -305,6 +307,11 @@ impl SlideCanvas {
         }
         .map(|key| cx.global::<Translator>().t(key));
         let color = matches!(field.kind, Kind::Color);
+        let dial = matches!(
+            key.as_str(),
+            "shadowAngle" | "fillAngle" | "textGradientAngle"
+        )
+        .then(|| self.object_angle_dial(&field, cx));
         let control = self.inspector_field(field, window, cx);
         div()
             .min_w_0()
@@ -317,7 +324,13 @@ impl SlideCanvas {
                     .flex()
                     .flex_col()
                     .gap(cx.theme().metrics.space_2xs)
-                    .child(control)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(cx.theme().metrics.space_xs)
+                            .children(dial)
+                            .child(div().flex_1().min_w_0().child(control)),
+                    )
                     .children(caption.map(|caption| {
                         div()
                             .text_center()
@@ -667,22 +680,8 @@ impl SlideCanvas {
         )
         .named("theme.rotation");
         let field = self.object_field(rotation.clone(), window, cx);
-        let dial = AngleDial::new("object-rotation-dial", t.t("theme.rotation"), angle)
-            .disabled(disabled)
-            .on_change(cx.listener(move |view, angle: &f64, window, cx| {
-                if view.selected.is_some_and(|i| {
-                    view.slide["layers"][i]["rotation"].as_f64().unwrap_or(0.) == *angle
-                }) {
-                    return;
-                }
-                if let Some(input) = view.editor.inputs.get("rotation") {
-                    input.update(cx, |input, cx| {
-                        input.set_value(angle.to_string(), window, cx)
-                    });
-                }
-                view.patch_inspector(&rotation, editing::numeric(*angle), cx);
-            }));
-        Field::new(
+        let dial = self.object_angle_dial(&rotation, cx);
+        self.geometry_row(
             t.t("theme.transform"),
             div()
                 .flex()
@@ -692,10 +691,88 @@ impl SlideCanvas {
                 .child(buttons)
                 .child(dial)
                 .child(div().w(theme.metrics.space_lg * 5.).min_w_0().child(field)),
+            cx,
         )
-        .inline()
-        .label_width(theme.metrics.space_lg * 6.)
-        .into_any_element()
+    }
+
+    fn geometry_row(&self, label: String, control: impl IntoElement, cx: &gpui::App) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .gap(theme.metrics.space_sm)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(theme.metrics.control_height_compact)
+                    .w(theme.metrics.space_lg * 6.)
+                    .flex_none()
+                    .text_size(theme.metrics.font_md)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(control))
+            .into_any_element()
+    }
+
+    fn gradient_swap(&self, start: &Spec, end: &Spec, cx: &mut Context<Self>) -> IconButton {
+        let start = start.clone();
+        let end = end.clone();
+        IconButton::new(
+            "object-swap-gradient",
+            "arrows-exchange",
+            cx.global::<Translator>().t("theme.text.swapGradient"),
+        )
+        .disabled(self.document_controls_disabled())
+        .on_click(cx.listener(move |view, _, _, cx| {
+            let swap = |slide: &Value, field: &Spec, value: &Value| {
+                if field.target == Target::Text {
+                    editing::patch_text(
+                        slide,
+                        view.selected,
+                        &field.key,
+                        value.clone(),
+                        view.editor.paragraph,
+                    )
+                } else {
+                    let index = view.selected.ok_or("Select an object.")?;
+                    editing::patch_shape(slide, index, &field.key, value.clone())
+                }
+            };
+            match swap(&view.slide, &start, &end.value)
+                .and_then(|slide| swap(&slide, &end, &start.value))
+            {
+                Ok(slide) => view.draft(slide, cx),
+                Err(error) => {
+                    view.status = error;
+                    cx.notify();
+                }
+            }
+        }))
+    }
+
+    fn object_angle_dial(&self, field: &Spec, cx: &mut Context<Self>) -> AngleDial {
+        let label = cx.global::<Translator>().t(&field.label);
+        let angle = field.value.as_f64().unwrap_or_default();
+        let disabled = self.document_controls_disabled()
+            || self
+                .selected
+                .is_some_and(|i| self.slide["layers"][i]["locked"] == true);
+        let id = SharedString::from(format!("object-{}-dial", field.key));
+        let field = field.clone();
+        let scope = self.editor.scope.clone();
+        AngleDial::new(id, label, angle)
+            .disabled(disabled)
+            .on_change(cx.listener(move |view, angle: &f64, window, cx| {
+                if view.editor.scope != scope {
+                    return;
+                }
+                if let Some(input) = view.editor.inputs.get(&field.key) {
+                    input.update(cx, |input, cx| {
+                        input.set_value(angle.to_string(), window, cx)
+                    });
+                }
+                view.patch_inspector(&field, editing::numeric(*angle), cx);
+            }))
     }
 
     pub(super) fn object_inspector(
@@ -713,10 +790,12 @@ impl SlideCanvas {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.editor.inspector_scroll)
             .flex()
             .flex_col()
             .gap(theme.metrics.space_xs)
-            .p(theme.metrics.space_sm);
+            .p(theme.metrics.space_sm)
+            .pr(theme.metrics.space_lg);
         if tab == "shape" {
             body = body.child(
                 div()
@@ -730,18 +809,18 @@ impl SlideCanvas {
                 ("theme.position", ["x", "y"]),
                 ("theme.size", ["width", "height"]),
             ] {
+                let pair = self.inspector_pair(&mut specs, keys, window, cx);
                 body = body.child(
-                    Field::new(
+                    self.geometry_row(
                         t.t(label),
                         div().flex().justify_end().child(
                             div()
                                 .w(theme.metrics.space_lg * 10. + theme.metrics.space_xs)
                                 .min_w_0()
-                                .child(self.inspector_pair(&mut specs, keys, window, cx)),
+                                .child(pair),
                         ),
-                    )
-                    .inline()
-                    .label_width(theme.metrics.space_lg * 6.),
+                        cx,
+                    ),
                 );
             }
             body = body.child(self.object_transform(window, cx));
@@ -1041,6 +1120,41 @@ impl SlideCanvas {
                         );
                     }
                 }
+                let gradient = match (tab.as_str(), number) {
+                    ("shape", 0) => Some(["fillStartColor", "fillEndColor", "fillAngle"]),
+                    ("text", 1) => {
+                        Some(["textGradientStart", "textGradientEnd", "textGradientAngle"])
+                    }
+                    _ => None,
+                };
+                if let Some([start, end, angle]) = gradient {
+                    if let (Some(start), Some(end), Some(angle)) = (
+                        take(&mut fields, start).filter(|field| self.show_object_field(field)),
+                        take(&mut fields, end),
+                        take(&mut fields, angle),
+                    ) {
+                        let swap = self.gradient_swap(&start, &end, cx);
+                        section = section
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap(theme.metrics.space_xs)
+                                    .items_center()
+                                    .child(self.object_field(start, window, cx))
+                                    .child(swap)
+                                    .child(self.object_field(end, window, cx)),
+                            )
+                            .child(
+                                div().flex().justify_end().child(
+                                    div()
+                                        .w(theme.metrics.space_lg * 6.)
+                                        .min_w_0()
+                                        .child(self.object_field(angle, window, cx)),
+                                ),
+                            );
+                    }
+                }
                 let compact_rows: &[&[&str]] =
                     if tab == "shape" && number == 1 || tab == "text" && number == 3 {
                         &[&["strokeStyle", "strokeWidth", "strokeColor"]]
@@ -1066,7 +1180,8 @@ impl SlideCanvas {
                                     .min_w_0()
                                     .when(color, |field| field.flex_none())
                                     .when(!color, |field| {
-                                        field.flex_none().w(theme.metrics.space_lg * 4.)
+                                        field.flex_none().w(theme.metrics.space_lg
+                                            * if *key == "shadowAngle" { 6. } else { 4. })
                                     })
                                     .child(self.object_field(field, window, cx)),
                             );
@@ -1074,6 +1189,12 @@ impl SlideCanvas {
                     }
                     section = section.child(row);
                 }
+                let fill_media =
+                    if (tab == "shape" && number == 0) || (tab == "text" && number == 1) {
+                        self.fill_media_controls(&mut fields, window, cx)
+                    } else {
+                        None
+                    };
                 for field in fields {
                     if self.show_object_field(&field) {
                         section = section.child(
@@ -1088,9 +1209,7 @@ impl SlideCanvas {
                         );
                     }
                 }
-                if tab == "shape" && number == 0 || tab == "text" && number == 1 {
-                    section = section.child(self.editor_collections("media", window, cx));
-                }
+                section = section.children(fill_media);
                 if tab == "text" && number == 8 {
                     section = section.child(self.editor_collections("linked", window, cx));
                 }
@@ -1121,10 +1240,24 @@ impl SlideCanvas {
                 }
             }
         }
-        body.into_any_element()
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(
+                div().absolute().inset_0().child(
+                    orbit_ui::controls::Scrollbar::vertical(&self.editor.inspector_scroll)
+                        .mode(orbit_ui::controls::ScrollbarMode::Always)
+                        .viewport_from_layout(),
+                ),
+            )
+            .into_any_element()
     }
 
-    fn show_object_field(&self, field: &Spec) -> bool {
+    pub(super) fn show_object_field(&self, field: &Spec) -> bool {
         let Some(index) = self.selected else {
             return true;
         };
@@ -1202,7 +1335,7 @@ impl SlideCanvas {
                 )
                 .child(format!("{step}. {name} · {}", t.t(label)))
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    view.selected = Some(index);
+                    view.select_only(Some(index));
                     view.editor.scope.clear();
                     cx.notify();
                 })),

@@ -166,7 +166,7 @@ impl SlideCanvas {
             }
         });
         let caret_changed = cx.observe(&text, |_, _, cx| cx.notify());
-        self.selected = Some(index);
+        self.select_only(Some(index));
         self.gesture = super::geometry::Gesture::Idle;
         self.editor.object_text = Some(ObjectText {
             layer: id,
@@ -745,7 +745,7 @@ impl SlideCanvas {
                     self.redo.push(self.slide.clone());
                     self.set_slide(base);
                     self.rich = None;
-                    self.selected = None;
+                    self.select_only(None);
                     self.editor.reset();
                     self.request_raster(cx);
                 } else if let Some(slide) = self.undo.last() {

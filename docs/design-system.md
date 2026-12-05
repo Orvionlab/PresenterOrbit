@@ -69,7 +69,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Need | Use |
 | --- | --- |
 | Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft; `.compact()` for toolbars), `IconButton` for icon-only (`.inline()` inside a chip, `.toolbar()` for a larger editing button, `.dropdown()` for a menu trigger), `ToolButton`, `BarButton`, `BrandButton` for the bars |
-| Form field | `Field` with `TextInput`, `Textarea`, `Select`, `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
+| Form field | `Field` with `TextInput`, `Textarea`, `Select` (`.icon_options()` for graphical samples with accessible names), `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
 | Name filter | `FilterInput` with `filter_state`, with a funnel icon and localized placeholder; keep its bar outside scrolling item lists |
 | Boolean | `CheckboxField` in forms (`.bare()` for compact grid cells with accessible names), `ToggleSwitch` for immediate on/off (its translated label sits beside the switch and both activate the same handler) |
 | Exclusive choice | `SegmentedControl` |
@@ -81,7 +81,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |
 | Menu | `ContextMenu` with `MenuItem` and `MenuEntry`. Use `Header` to group destinations, `Control` for fields that keep the menu open, `SelectableSubmenu` for a choice with secondary actions on hover, and `MenuItem::content` for rich previews |
 | Anchored overlay | `Popover` |
-| Collection selector | `CollectionPicker` with `CollectionOption` and `CollectionAction`: add, inline rename, duplicate, confirmed delete and drag insertion in one popover |
+| Collection selector | `CollectionPicker` with `CollectionOption` and `CollectionAction`: add, inline rename, duplicate, confirmed delete and drag insertion in one popover. Use `.management(create, manage)` for a checked selection menu and a separate management dialog |
 | Slide text and notes | `RichText` (shared field colors, compact formatting controls, focus ring, IME, commit on blur; weight, style, decoration and color per run) |
 | Icon | `icon(...)` from `orbit_ui::icons` (Tabler set); no text glyphs as icons |
 

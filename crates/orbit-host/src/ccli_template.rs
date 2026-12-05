@@ -52,7 +52,6 @@ pub(crate) fn validate(slide: &Value) -> Result<(), String> {
     if linked.next().is_some()
         || layer["type"] != "Text"
         || layer["text"] != SAMPLE_TEXT
-        || layer["hidden"] == true
         || layer["textStyle"]["linkedTextEnabled"] != true
         || layer["textStyle"]["linkedTextSource"] != "CCLI"
     {

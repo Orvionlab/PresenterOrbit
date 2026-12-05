@@ -390,6 +390,7 @@ impl ShowcaseView {
                 )
                 .compact()
                 .label("Stroke preview")
+                .icon_options()
                 .on_change({
                     let owner = cx.entity();
                     move |value, _, cx| {
@@ -415,6 +416,7 @@ impl ShowcaseView {
                     self.collection.clone(),
                     "Delete this collection?",
                 )
+                .management("New Collection", "Manage Collections")
                 .on_action(move |action, _, cx| {
                     collection_view.update(cx, |this, cx| {
                         match action {

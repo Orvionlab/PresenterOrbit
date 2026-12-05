@@ -12,9 +12,10 @@ use gpui::{
     SharedString, Subscription, Window,
 };
 use orbit_ui::controls::{
-    input_state, list_row, ActionButton, ButtonVariant, CheckboxField, ColorPicker, Dialog, Field,
-    IconButton, InputEvent, InputState, NumberInput, PanelHeader, Popover, Select, SelectOption,
-    TabItem, TabList, TextInput,
+    input_state, list_row, ActionButton, ButtonVariant, CheckboxField, CollectionAction,
+    CollectionOption, CollectionPicker, ColorPicker, Dialog, Field, IconButton, InputEvent,
+    InputState, NumberInput, PanelHeader, Popover, Select, SelectOption, TabItem, TabList,
+    TextInput,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -96,7 +97,9 @@ pub struct Editor {
     pub navigate: Option<(super::content_document::DocumentKind, String, String)>,
     pub close_after_save: bool,
     pub(super) after_slide_action: Option<String>,
+    pub(super) pending_prop_change: Option<Value>,
     pub(super) pending_operation: Option<super::documents_ui::DocumentOperation>,
+    inspector_scroll: gpui::ScrollHandle,
     media_target: String,
     picking_media_file: bool,
     media_probe: String,
@@ -122,6 +125,7 @@ impl Editor {
         self.node_drag = None;
         self.paragraph = None;
         self.pending_operation = None;
+        self.pending_prop_change = None;
         self.document_preview = None;
         self.document_history = false;
         self.document_before_slide = None;
@@ -997,7 +1001,7 @@ impl SlideCanvas {
                 );
             }
         }
-        if section == "media"
+        if section == "media-details"
             && ((self.editor.tab == "shape" && self.slide["layers"][index]["fillType"] == "media")
                 || (self.editor.tab == "text" && style["textFillMode"] == "Media Fill"))
         {
@@ -1183,15 +1187,6 @@ impl SlideCanvas {
                         weak.update(cx, |view, cx| view.add_effect(&id, cx)).ok();
                     }),
             );
-            let weak = cx.weak_entity();
-            body = body.child(
-                ActionButton::new("choose-theme-media", t.t("common.open")).on_click(
-                    move |_, window, cx| {
-                        weak.update(cx, |view, cx| view.editor_action("media", window, cx))
-                            .ok();
-                    },
-                ),
-            );
         }
         if self.editor.tab == "shape" && section == "path" {
             if self.slide["layers"][index]["pathPoints"]
@@ -1273,15 +1268,6 @@ impl SlideCanvas {
                     }
                 }
             }
-        }
-        if section == "media"
-            && self.editor.tab == "shape"
-            && matches!(
-                self.slide["layers"][index]["fillType"].as_str(),
-                Some("video-input" | "ndi")
-            )
-        {
-            body = body.child(self.video_input_field(index, window, cx));
         }
         if self.editor.tab == "build" && section == "build" {
             body = body.child(self.transition_favorites(cx));
@@ -1372,6 +1358,236 @@ impl SlideCanvas {
                 )
             })
             .into_any_element()
+    }
+    fn fill_media_controls(
+        &mut self,
+        fields: &mut Vec<Spec>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let index = self.selected?;
+        let layer = &self.slide["layers"][index];
+        let text = self.editor.tab == "text";
+        let style = editing::style(&self.slide, Some(layer));
+        let fill = layer["fillType"].as_str();
+        let video = !text && matches!(fill, Some("video-input" | "ndi"));
+        let media = if text {
+            style["textFillMode"] == "Media Fill"
+        } else {
+            fill == Some("media")
+        };
+        if !media && !video {
+            return None;
+        }
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let disabled = self.document_controls_disabled();
+        let target = if text { "text" } else { "shape" };
+        let details = if video {
+            "video-details"
+        } else {
+            "media-details"
+        };
+        let inspect = self.fill_dialog_button(details, "theme.mediaAction.inspect", disabled, cx);
+        let scale_key = if text { "mediaFillScale" } else { "mediaScale" };
+        let mut scale = object::take(fields, scale_key)?;
+        if video && layer["mediaScale"].is_null() {
+            if let Some(input) = self.runtime.content.read(cx).workspace["videoInputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|input| {
+                    input["id"]
+                        .as_str()
+                        .is_some_and(|id| layer["videoInputId"] == id)
+                })
+            {
+                scale.value = json!(match input["scale"].as_str() {
+                    Some("fill") => "Scale to Fill",
+                    Some("stretch") => "Stretch to Fill",
+                    _ => "Scale to Fit",
+                });
+            }
+        }
+        let scale = self.inspector_field(scale, window, cx);
+        let mut body = div().flex().flex_col().gap(theme.metrics.space_xs);
+        let row = || div().grid().grid_cols(2).gap(theme.metrics.space_xs);
+        if video {
+            body = body
+                .child(self.video_input_field(index, window, cx))
+                .child(row().child(inspect).child(scale));
+        } else {
+            let layer = &self.slide["layers"][index];
+            let owner = if text { &style } else { layer };
+            let (title_key, source_key) = if text {
+                ("mediaFillTitle", "mediaFillSourcePath")
+            } else {
+                ("mediaTitle", "sourcePath")
+            };
+            let name = owner[source_key]
+                .as_str()
+                .and_then(|path| std::path::Path::new(path).file_name()?.to_str())
+                .or_else(|| owner[title_key].as_str().filter(|title| !title.is_empty()))
+                .or_else(|| {
+                    owner[if text { "mediaFillUrl" } else { "mediaUrl" }]
+                        .as_str()
+                        .filter(|url| !url.is_empty())
+                });
+            let has_media = name.is_some();
+            let replace = ActionButton::new(
+                "choose-theme-media",
+                t.t(if has_media {
+                    "theme.mediaAction.replace"
+                } else {
+                    "theme.mediaAction.choose"
+                }),
+            )
+            .compact()
+            .variant(ButtonVariant::Secondary)
+            .disabled(disabled || self.editor.picking_media_file)
+            .on_click(
+                cx.listener(move |view, _, _, cx| view.choose_canvas_media(target.into(), cx)),
+            );
+            let library =
+                IconButton::new("canvas-media-library", "search", t.t("theme.media.library"))
+                    .disabled(disabled)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.editor_action("media", window, cx)),
+                    );
+            if has_media {
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.metrics.space_xs)
+                            .child(orbit_ui::icons::icon("polaroid"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(name.unwrap_or_default().to_owned()),
+                            )
+                            .child(library),
+                    )
+                    .child(row().child(inspect).child(replace))
+                    .child(row().child(scale).child(self.fill_dialog_button(
+                        "media-scale",
+                        "theme.mediaAction.editScale",
+                        disabled,
+                        cx,
+                    )));
+            } else {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.metrics.space_xs)
+                        .child(div().flex_1().child(replace))
+                        .child(library),
+                );
+            }
+        }
+        fields.retain(|field| {
+            !field
+                .key
+                .starts_with(if text { "mediaFill" } else { "media" })
+        });
+        Some(body.into_any_element())
+    }
+
+    fn fill_dialog_button(
+        &self,
+        id: &'static str,
+        label: &str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> ActionButton {
+        ActionButton::new(id, cx.global::<Translator>().t(label))
+            .compact()
+            .variant(ButtonVariant::Secondary)
+            .disabled(disabled)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.editor.dialog = Some((id.into(), input_state("", window, cx)));
+                cx.notify();
+            }))
+    }
+
+    fn fill_dialog_content(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(index) = self.selected else {
+            return div().into_any_element();
+        };
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_xs)
+            .max_h(window.viewport_size().height * 0.6)
+            .id("editor-fill-dialog-fields")
+            .debug_selector(|| "editor-fill-dialog-fields".into())
+            .overflow_y_scroll();
+        if action == "video-details" {
+            let layer = &self.slide["layers"][index];
+            let input = self.runtime.content.read(cx).workspace["videoInputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|input| {
+                    input["id"]
+                        .as_str()
+                        .is_some_and(|id| layer["videoInputId"] == id)
+                });
+            let source = if layer["fillType"] == "ndi" {
+                layer
+            } else {
+                input.unwrap_or(&Value::Null)
+            };
+            for (key, label) in [
+                ("ndiSource", "videoInputs.sourceNdi"),
+                ("cameraSource", "videoInputs.sourceCamera"),
+            ] {
+                if let Some(name) = source[key]["name"].as_str() {
+                    body = body.child(orbit_ui::controls::OutputField::new(
+                        t.t(label),
+                        name.to_owned(),
+                    ));
+                }
+            }
+            return body
+                .child(self.video_input_field(index, window, cx))
+                .into_any_element();
+        }
+        let text = self.editor.tab == "text";
+        let fields = catalog::fields(
+            if text { "textMedia" } else { "media" },
+            &self.slide,
+            Some(index),
+            self.editor.paragraph,
+            &self.editor.transitions,
+        );
+        let prefix = if text { "mediaFill" } else { "media" };
+        for field in fields {
+            let Some(suffix) = field.key.strip_prefix(prefix) else {
+                continue;
+            };
+            let scale = suffix == "Scale"
+                || suffix.starts_with("Crop")
+                || matches!(suffix, "FlipX" | "FlipY" | "Rotation");
+            if scale == (action == "media-scale") && self.show_object_field(&field) {
+                body = body.child(self.inspector_field(field, window, cx));
+            }
+        }
+        if action == "media-details" {
+            body = body.child(self.editor_collections(action, window, cx));
+        }
+        body.into_any_element()
     }
     fn media_preview_for_selection(
         &mut self,
@@ -1640,6 +1856,11 @@ impl SlideCanvas {
                         | "strokeWidth"
                         | "shadowBlur"
                         | "shadowOpacity"
+                        | "fillAngle"
+                        | "textGradientAngle"
+                        | "mediaScale"
+                        | "mediaFillScale"
+                        | "videoInputSource"
                         | "shadowAngle"
                         | "shadowOffset"
                         | "rotation"
@@ -1814,12 +2035,17 @@ impl SlideCanvas {
                         }
                     }
                     Select::new(id, options, spec.value.as_str().unwrap_or("").to_string())
+                        .when(spec.key == "strokeStyle", Select::icon_options)
                         .label(label.clone())
                         .compact()
                         .disabled(disabled)
                         .on_change(move |value, _, cx| {
                             weak.update(cx, |view, cx| {
-                                view.patch_inspector(&spec, json!(value), cx)
+                                if spec.key == "textFillMode" && value == "Media Fill" {
+                                    view.choose_canvas_media("text".into(), cx);
+                                } else {
+                                    view.patch_inspector(&spec, json!(value), cx);
+                                }
                             })
                             .ok();
                         })
@@ -2778,7 +3004,7 @@ impl SlideCanvas {
                     if let Some(layers) = slide["layers"].as_array_mut() {
                         layers.remove(index);
                     }
-                    self.selected = None;
+                    self.select_only(None);
                     self.draft(slide, cx);
                 }
             }
@@ -2786,7 +3012,7 @@ impl SlideCanvas {
         }
         if action.starts_with("delete-") {
             self.editor.dialog = None;
-            self.delete_theme_document(action == "delete-slide", cx);
+            self.delete_theme_document(self.theme_id.clone(), action == "delete-slide", cx);
             return;
         }
         if name.is_empty() {
@@ -2861,11 +3087,11 @@ impl SlideCanvas {
         }
         cx.notify();
     }
-    fn delete_theme_document(&mut self, layout: bool, cx: &mut Context<Self>) {
+    fn delete_theme_document(&mut self, theme: String, layout: bool, cx: &mut Context<Self>) {
         let path = self.runtime.content.read(cx).workspace_path.clone();
         let scope = path.clone();
         let host = self.runtime.host.clone();
-        let theme = self.theme_id.clone();
+        let active = theme == self.theme_id;
         let slide = if layout {
             json!(self.slide_id)
         } else {
@@ -2900,9 +3126,11 @@ impl SlideCanvas {
                 match result {
                     Ok((revision, snapshot)) => {
                         ThemeDocument::publish_snapshot(&runtime, revision, snapshot, cx);
-                        view.editor.reset();
-                        view.document = None;
-                        view.open_after_theme_save(cx);
+                        if active {
+                            view.editor.reset();
+                            view.document = None;
+                            view.open_after_theme_save(cx);
+                        }
                         view.emit_close_if_requested(cx);
                     }
                     Err(error) => view.status = error,
@@ -2923,7 +3151,7 @@ impl SlideCanvas {
 
     pub(super) fn editor_dialog(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(dialog) = &self.editor.custom_size {
@@ -2938,12 +3166,20 @@ impl SlideCanvas {
             "theme-editor-dialog",
             t.t(if action == "media" {
                 "theme.fillType.media"
+            } else if action == "media-details" {
+                "media.inspector.title"
+            } else if action == "video-details" {
+                "theme.fillType.videoInput"
+            } else if action == "media-scale" {
+                "theme.mediaAction.editScale"
             } else if action.starts_with("delete-") {
                 "common.delete"
             } else if action == "prop-auto-clear" {
                 "props.autoClear.title"
             } else if action.starts_with("preset:") {
                 "transition.favoriteName"
+            } else if action == "new-theme" {
+                "theme.collections.new"
             } else if action == "new-slide" {
                 "presentation.command.newSlide"
             } else {
@@ -2958,8 +3194,21 @@ impl SlideCanvas {
                 .ok();
             },
         );
-        if matches!(action.as_str(), "prop-auto-clear" | "new-slide") {
+        if matches!(
+            action.as_str(),
+            "prop-auto-clear" | "new-slide" | "new-theme"
+        ) {
             dialog = dialog.initial_focus(input.read(cx).focus_handle(cx));
+        }
+        if matches!(
+            action.as_str(),
+            "media-details" | "media-scale" | "video-details"
+        ) {
+            return Some(
+                dialog
+                    .child(self.fill_dialog_content(&action, window, cx))
+                    .into_any_element(),
+            );
         }
         if action == "media" {
             let weak = cx.weak_entity();
@@ -3069,6 +3318,7 @@ impl SlideCanvas {
             owner[format!("{prefix}{suffix}")] = media[source].clone();
         }
         if text {
+            owner["textFillMode"] = json!("Media Fill");
             owner["mediaFillSourcePath"] = media["sourcePath"].clone();
         } else {
             owner["fillType"] = json!("media");
@@ -3214,7 +3464,7 @@ impl SlideCanvas {
         };
         let index = layers.len();
         layers.push(layer);
-        self.selected = Some(index);
+        self.select_only(Some(index));
         Some(index)
     }
     fn add_object(&mut self, shape: &str, cx: &mut Context<Self>) {
@@ -3453,59 +3703,46 @@ impl SlideCanvas {
             .bg(theme.colors.panel_bg)
             .border_r_1()
             .border_color(theme.colors.border);
-        let mut header = PanelHeader::new(t.t("theme.themes"));
-        for (action, label, icon) in [
-            ("new-theme", "common.new", "plus"),
-            ("rename-theme", "common.rename", "pencil"),
-        ] {
-            let weak = cx.weak_entity();
-            header = header.action(
-                IconButton::new(SharedString::from(action), icon, t.t(label))
-                    .disabled(self.saving)
-                    .on_click(move |_, window, cx| {
-                        weak.update(cx, |view, cx| view.editor_action(action, window, cx))
-                            .ok();
-                    }),
-            );
-        }
-        sidebar = sidebar.child(header);
-        let content = self.runtime.content.read(cx);
-        let themes = content.themes.clone();
-        let options = themes
+        let options = self
+            .runtime
+            .content
+            .read(cx)
+            .themes
             .iter()
-            .map(|theme| SelectOption::new(theme.id.clone(), theme.title.clone()))
+            .map(|theme| CollectionOption::new(theme.id.clone(), theme.title.clone()))
             .collect();
-        let first_slides: HashMap<String, String> = themes
-            .into_iter()
-            .filter_map(|theme| Some((theme.id, theme.slides.first()?.0.clone())))
-            .collect();
-        let weak = cx.weak_entity();
+        let owner = cx.weak_entity();
         sidebar = sidebar.child(
-            div()
-                .debug_selector(|| "theme-select".into())
-                .p(theme.metrics.space_xs)
-                .child(
-                    Select::new("theme-select", options, self.theme_id.clone())
-                        .compact()
-                        .label(t.t("theme.theme"))
-                        .disabled(self.saving)
-                        .on_change(move |id, _, cx| {
-                            if let Some(slide) = first_slides.get(&id) {
-                                weak.update(cx, |view, cx| {
-                                    if !view.saving {
-                                        view.open(&id, slide, cx);
-                                    }
-                                })
-                                .ok();
-                            }
+            PanelHeader::new("")
+                .title_control(
+                    div().debug_selector(|| "theme-select".into()).child(
+                        CollectionPicker::new(
+                            "editor-theme-collection",
+                            t.t("theme.themes"),
+                            options,
+                            self.theme_id.clone(),
+                            t.t("theme.collections.confirmDelete"),
+                        )
+                        .management(
+                            t.t("theme.collections.new"),
+                            t.t("theme.collections.manage"),
+                        )
+                        .disabled(
+                            self.saving || self.runtime.content.read(cx).workspace_path.is_empty(),
+                        )
+                        .on_action(move |action, window, cx| {
+                            let _ = owner.update(cx, |view, cx| {
+                                view.theme_collection_action(action, window, cx)
+                            });
                         }),
-                ),
-        );
-        let slide_header = PanelHeader::new(t.t("theme.slides")).action(
-            IconButton::new("new-slide", "plus", t.t("common.add"))
-                .disabled(self.saving || self.document.is_none())
-                .on_click(
-                    cx.listener(|view, _, window, cx| view.editor_action("new-slide", window, cx)),
+                    ),
+                )
+                .action(
+                    IconButton::new("new-slide", "plus", t.t("common.add"))
+                        .disabled(self.saving || self.document.is_none())
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.editor_action("new-slide", window, cx)
+                        })),
                 ),
         );
         let upper = div()
@@ -3513,7 +3750,7 @@ impl SlideCanvas {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(slide_header)
+            .child(PanelHeader::new(t.t("theme.slides")))
             .child(
                 div()
                     .id("theme-slides-scroll")
@@ -3525,6 +3762,116 @@ impl SlideCanvas {
         let sidebar = sidebar.child(self.sidebar_panels(upper, cx));
         self.track_rows(sidebar, cx).into_any_element()
     }
+    fn theme_collection_action(
+        &mut self,
+        action: CollectionAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        match action {
+            CollectionAction::Select(id) => {
+                let slide = self
+                    .runtime
+                    .content
+                    .read(cx)
+                    .themes
+                    .iter()
+                    .find(|theme| theme.id == id)
+                    .and_then(|theme| theme.slides.first().map(|(slide, _)| slide.clone()));
+                if let Some(slide) = slide {
+                    self.open(&id, &slide, cx);
+                }
+            }
+            CollectionAction::Create => self.editor_action("new-theme", window, cx),
+            CollectionAction::Rename { id, title } => {
+                let title = title.trim().to_owned();
+                if title.is_empty() {
+                    self.status = cx.global::<Translator>().t("theme.gpui.nameRequired");
+                    cx.notify();
+                    return;
+                }
+                self.save_theme_change(
+                    id,
+                    ThemeChange::Rename,
+                    move |current, _| {
+                        let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                        theme["title"] = json!(title);
+                        Ok(theme)
+                    },
+                    cx,
+                );
+            }
+            CollectionAction::Duplicate(source) => {
+                let id = editing::id("theme");
+                let slide = self
+                    .runtime
+                    .content
+                    .read(cx)
+                    .themes
+                    .iter()
+                    .find(|theme| theme.id == source)
+                    .and_then(|theme| theme.slides.first().map(|(slide, _)| slide.clone()));
+                let Some(slide) = slide else {
+                    return;
+                };
+                let new_id = id.clone();
+                let copy = cx.global::<Translator>().t("theme.collections.copySuffix");
+                self.save_theme_change(
+                    id,
+                    ThemeChange::Open(slide),
+                    move |current, themes| {
+                        if current.is_some() {
+                            return Err("The new theme identity is already in use.".into());
+                        }
+                        let mut theme = themes
+                            .iter()
+                            .find(|theme| theme["id"] == source)
+                            .cloned()
+                            .ok_or("The theme was removed.")?;
+                        let title = theme["title"]
+                            .as_str()
+                            .ok_or("The theme name is missing.")?;
+                        let base = format!("{title} ({copy})");
+                        let title = std::iter::once(base.clone())
+                            .chain((2..).map(|suffix| format!("{base} {suffix}")))
+                            .find(|title| themes.iter().all(|theme| theme["title"] != *title))
+                            .ok_or("A unique theme name is unavailable.")?;
+                        theme["id"] = json!(new_id);
+                        theme["title"] = json!(title);
+                        Ok(theme)
+                    },
+                    cx,
+                );
+            }
+            CollectionAction::Delete(id) => self.delete_theme_document(id, false, cx),
+            CollectionAction::Reorder {
+                source,
+                target,
+                after,
+            } => {
+                let movement = ThemeSlideMove {
+                    slide: source,
+                    anchor: target,
+                    before: !after,
+                };
+                let task = ThemeDocument::reorder(&self.runtime, movement, cx);
+                cx.spawn(async move |view, cx| {
+                    if let Err(error) = task.await {
+                        let _ = view.update(cx, |view, cx| {
+                            view.status = error;
+                            view.report_background_save_error(cx);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
     pub(super) fn move_theme_slide(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let choices = self.layout_choices(cx);
         let (Some(slide), Some(anchor)) = (choices.get(from), choices.get(to)) else {
@@ -3562,9 +3909,6 @@ impl SlideCanvas {
         if self.saving {
             return;
         }
-        if action == "hide" && self.required_ccli_layer(index) {
-            return;
-        }
         let mut slide = (*self.slide).clone();
         let Some(layers) = slide["layers"].as_array_mut() else {
             return;
@@ -3572,7 +3916,7 @@ impl SlideCanvas {
         if index >= layers.len() {
             return;
         }
-        self.selected = Some(index);
+        self.select_only(Some(index));
         match action {
             "hide" => layers[index]["hidden"] = json!(layers[index]["hidden"] != true),
             "lock" => layers[index]["locked"] = json!(layers[index]["locked"] != true),

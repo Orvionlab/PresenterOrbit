@@ -78,6 +78,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     value_label: Option<SharedString>,
     disabled: bool,
     compact: bool,
+    icon_options: bool,
     on_change: Option<Handler<T>>,
 }
 
@@ -95,6 +96,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             value_label: None,
             disabled: false,
             compact: false,
+            icon_options: false,
             on_change: None,
         }
     }
@@ -117,6 +119,12 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     /// The inspector and toolbar size.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Display graphical samples on their own while retaining their accessible names.
+    pub fn icon_options(mut self) -> Self {
+        self.icon_options = true;
         self
     }
 
@@ -278,7 +286,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                                 .debug_selector(move || format!("select-option-icon-{index}")),
                         )
                     })
-                    .child(div().child(option.label.clone()))
+                    .when(!self.icon_options || option.preview_icon.is_none(), |row| {
+                        row.child(div().child(option.label.clone()))
+                    })
             });
             let close_state = state.clone();
             let edge = px(8.) + window.client_inset().unwrap_or_default();

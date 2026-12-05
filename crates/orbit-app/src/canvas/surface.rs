@@ -9,8 +9,8 @@ use gpui::{
 };
 use orbit_ui::ActiveTheme;
 
-const RULER_TOP: f32 = 18.;
-const RULER_LEFT: f32 = 24.;
+pub(super) const RULER_TOP: f32 = 18.;
+pub(super) const RULER_LEFT: f32 = 24.;
 
 /// True when `p`, relative to the surface, lies under a ruler.
 fn on_ruler(p: Point) -> bool {
@@ -125,6 +125,30 @@ impl Element for Surface {
             .overflow_hidden()
             .bg(theme.colors.canvas_bg)
             .child(content);
+        for (index, layer) in view.slide["layers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if view.selected != Some(index)
+                && view.is_layer_selected(index)
+                && layer["hidden"] != true
+            {
+                let bounds = view.selection_view_bounds(index);
+                root = root.child(
+                    div()
+                        .absolute()
+                        .debug_selector(move || format!("canvas-additional-selection-{index}"))
+                        .left(px(bounds.x))
+                        .top(px(bounds.y))
+                        .w(px(bounds.width))
+                        .h(px(bounds.height))
+                        .border_2()
+                        .border_color(theme.colors.selected),
+                );
+            }
+        }
         if let Some(index) = view.selected.filter(|index| {
             view.slide["layers"]
                 .as_array()
@@ -151,7 +175,10 @@ impl Element for Surface {
                     ),
             );
             root = root.children(super::guides::slide_overlay(view, cx));
-            for handle in geometry::HANDLES {
+            for handle in geometry::HANDLES
+                .into_iter()
+                .filter(|_| !view.has_multiple_layers_selected())
+            {
                 let p = bounds.handle(handle);
                 root = root.child(
                     div()
@@ -372,37 +399,43 @@ impl Element for Surface {
             let first = view.view.to_slide(Point::new(RULER_LEFT, RULER_TOP));
             let last = view.view.to_slide(view.view.viewport);
             for (horizontal, start, end) in [(true, first.x, last.x), (false, first.y, last.y)] {
-                let mut tick = (start / step).ceil() * step;
-                while tick <= end {
+                let minor_step = step / 5.;
+                let mut mark = (start / minor_step).ceil() as i32;
+                while mark as f32 * minor_step <= end {
+                    let tick = mark as f32 * minor_step;
                     let p = view.view.to_view(Point::new(tick, tick));
-                    let label = div()
+                    let major = mark % 5 == 0;
+                    if major {
+                        let label = div()
+                            .absolute()
+                            .text_size(px(9.))
+                            .text_color(theme.colors.text_muted)
+                            .child(format!("{}", geometry::round(tick)));
+                        root = root.child(if horizontal {
+                            label.left(px(p.x + 2.)).top(px(1.))
+                        } else {
+                            label.left(px(1.)).top(px(p.y + 2.))
+                        });
+                    }
+                    let length = if major { 5. } else { 2. };
+                    let tick = div()
                         .absolute()
-                        .text_size(px(9.))
-                        .text_color(theme.colors.text_muted)
-                        .child(format!("{}", geometry::round(tick)));
+                        .bg(theme.colors.border_strong)
+                        .when(!major, |tick| {
+                            tick.debug_selector(|| "canvas-ruler-minor-tick".into())
+                        });
                     root = root.child(if horizontal {
-                        label.left(px(p.x + 2.)).top(px(1.))
-                    } else {
-                        label.left(px(1.)).top(px(p.y + 2.))
-                    });
-                    root = root.child(if horizontal {
-                        div()
-                            .absolute()
-                            .left(px(p.x))
-                            .top(px(13.))
+                        tick.left(px(p.x))
+                            .top(px(RULER_TOP - length))
                             .w(px(1.))
-                            .h(px(5.))
-                            .bg(theme.colors.border_strong)
+                            .h(px(length))
                     } else {
-                        div()
-                            .absolute()
-                            .left(px(19.))
+                        tick.left(px(RULER_LEFT - length))
                             .top(px(p.y))
-                            .w(px(5.))
+                            .w(px(length))
                             .h(px(1.))
-                            .bg(theme.colors.border_strong)
                     });
-                    tick += step;
+                    mark += 1;
                 }
             }
         }
@@ -471,7 +504,7 @@ impl Element for Surface {
                         cx.stop_propagation();
                         return false;
                     }
-                    view.down(p, event.button, window, cx)
+                    view.down(p, event.button, event.modifiers, window, cx)
                 });
                 if capture {
                     window.capture_pointer(hit.id);

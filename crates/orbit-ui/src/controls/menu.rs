@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, relative, Anchor, AnyElement, App, Bounds, ElementId,
@@ -244,6 +244,15 @@ fn panel(
         .shadow(theme.shadow_soft())
         .child(
             div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(SEPARATOR_OFFSET)
+                .w(px(1.))
+                .bg(theme.colors.menu_separator),
+        )
+        .child(
+            div()
                 .id("menu-rows")
                 .flex()
                 .flex_col()
@@ -253,23 +262,14 @@ fn panel(
                 .overflow_y_scroll()
                 .children(entries),
         )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(SEPARATOR_OFFSET)
-                .w(px(1.))
-                .bg(theme.colors.menu_separator),
-        )
 }
 
 fn render_entries(
     id: &ElementId,
     entries: Vec<MenuEntry>,
     path: &[usize],
-    menu_x: Pixels,
-    menu_width: Pixels,
+    menu: Range<Pixels>,
+    occupied: Range<Pixels>,
     context: &Rc<MenuContext>,
     cx: &App,
 ) -> Vec<gpui::AnyElement> {
@@ -318,6 +318,11 @@ fn render_entries(
                         .into_any_element()
                 }
                 MenuEntry::Header(label) => div()
+                    .debug_selector({
+                        let label = label.clone();
+                        move || format!("menu-header-{label}")
+                    })
+                    .bg(theme.colors.popover_bg)
                     .flex_none()
                     .px(theme.metrics.space_sm)
                     .min_h(theme.metrics.header_height)
@@ -417,26 +422,42 @@ fn render_entries(
                     let open_path = context.open_path.clone();
                     let target = row_path.clone();
                     let child = opened.then(|| {
-                        let width = context.submenu_width;
-                        let room_right = context.viewport_width - menu_x - menu_width;
-                        let opens_left = room_right < width + context.edge && menu_x > room_right;
-                        let x = fit_menu_x(
-                            if opens_left {
-                                menu_x - width
+                        let viewport_right = context.viewport_width - context.edge;
+                        // Keep deeper menus outside the whole open chain when an outer edge is reachable.
+                        let room_left = if menu.start == occupied.start {
+                            menu.start - context.edge
+                        } else {
+                            px(0.)
+                        };
+                        let room_right = if menu.end == occupied.end {
+                            viewport_right - menu.end
+                        } else {
+                            px(0.)
+                        };
+                        let (room_left, room_right) =
+                            if room_left.max(room_right) >= context.submenu_width / 2. {
+                                (room_left, room_right)
                             } else {
-                                menu_x + menu_width
-                            },
-                            width,
-                            context.viewport_width,
-                            context.edge,
+                                (menu.start - context.edge, viewport_right - menu.end)
+                            };
+                        let opens_left =
+                            room_right < context.submenu_width && room_left > room_right;
+                        let room = if opens_left { room_left } else { room_right };
+                        let width = context.submenu_width.min(room.max(px(1.)));
+                        let next = if opens_left {
+                            menu.start - width..menu.start
+                        } else {
+                            menu.end..menu.end + width
+                        };
+                        let occupied = occupied.start.min(next.start)..occupied.end.max(next.end);
+                        let inner = render_entries(
+                            &row_id, entries, &row_path, next, occupied, context, cx,
                         );
-                        let inner =
-                            render_entries(&row_id, entries, &row_path, x, width, context, cx);
                         div()
                             .absolute()
                             .top_0()
-                            .when(opens_left, |this| this.left_0())
-                            .when(!opens_left, |this| this.left_full())
+                            .when(opens_left, |this| this.left(px(-1.)))
+                            .when(!opens_left, |this| this.right(px(-1.)))
                             .child(
                                 deferred(
                                     anchored()
@@ -543,7 +564,16 @@ impl RenderOnce for ContextMenu {
             max_height: (viewport.height - edge * 2.).max(px(16.)),
             submenu_width: self.submenu_width.unwrap_or(self.width).min(max_width),
         });
-        let entries = render_entries(&self.id, self.entries, &[], x, width, &context, cx);
+        let menu = x..x + width;
+        let entries = render_entries(
+            &self.id,
+            self.entries,
+            &[],
+            menu.clone(),
+            menu,
+            &context,
+            cx,
+        );
         let (backdrop_close, secondary_close, key_close) = (
             self.on_close.clone(),
             self.on_close.clone(),

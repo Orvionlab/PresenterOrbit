@@ -71,6 +71,7 @@ pub struct Rows {
     pub(super) mask_focus: Option<FocusHandle>,
     collapsed: HashSet<String>,
     objects_fraction: Option<f32>,
+    objects_scroll: gpui::ScrollHandle,
     pub(super) objects_resize: Option<(f32, f32, f32)>,
 }
 impl Rows {
@@ -257,11 +258,29 @@ impl SlideCanvas {
                     )
                     .child(
                         div()
-                            .id("editor-objects-scroll")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .child(self.object_list(cx)),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("editor-objects-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.editor.rows.objects_scroll)
+                                    .pr(theme.metrics.space_sm)
+                                    .child(self.object_list(cx)),
+                            )
+                            .child(
+                                div().absolute().inset_0().child(
+                                    orbit_ui::controls::Scrollbar::vertical(
+                                        &self.editor.rows.objects_scroll,
+                                    )
+                                    .viewport_from_layout(),
+                                ),
+                            ),
                     ),
             )
             .child(tracking)
@@ -1130,7 +1149,7 @@ impl SlideCanvas {
             input: input.clone(),
             _subscription: subscription,
         });
-        self.selected = Some(index);
+        self.select_only(Some(index));
         self.request_raster(cx);
         input.update(cx, |state, cx| {
             state.focus(window, cx);
@@ -1259,8 +1278,7 @@ impl SlideCanvas {
             }));
         list = list.child(PanelHeader::new(t.t("theme.objects")));
         for (position, (index, layer)) in layers.into_iter().enumerate().rev().enumerate() {
-            let selected = self.selected == Some(index);
-            let required = self.required_ccli_layer(index);
+            let selected = self.is_layer_selected(index);
             let (before, after) = self.row_marker(Lane::Objects, position, count);
             let dragging = self.row_drag_state(Lane::Objects, position);
             let hidden = layer["hidden"] == true;
@@ -1321,7 +1339,12 @@ impl SlideCanvas {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, _, _| {
-                    if !view.saving && !editing_name {
+                    if !view.saving
+                        && !editing_name
+                        && !event.modifiers.shift
+                        && !event.modifiers.control
+                        && !event.modifiers.platform
+                    {
                         view.press_row(Lane::Objects, position, None, event)
                     }
                 }),
@@ -1336,20 +1359,21 @@ impl SlideCanvas {
                     if view.saving {
                         return;
                     }
-                    view.selected = Some(index);
+                    view.select_only(Some(index));
                     view.request_raster(cx);
                     view.editor.rows.menu = Some((event.position, index));
                     cx.notify();
                     cx.stop_propagation();
                 }),
             )
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, window, cx| {
                 weak.update(cx, |view, cx| {
                     if std::mem::take(&mut view.editor.rows.suppress_click) {
                         return;
                     }
                     if !view.saving && view.slide["layers"].get(index).is_some() {
-                        view.selected = Some(index);
+                        view.select_layer(index, event.modifiers());
+                        view.focus.focus(window, cx);
                         view.request_raster(cx);
                         cx.notify();
                     }
@@ -1381,7 +1405,7 @@ impl SlideCanvas {
                         icon_name,
                         t.t(label),
                     )
-                    .disabled(self.saving || (required && action == "hide"))
+                    .disabled(self.saving)
                     .on_click(move |_, _, cx| {
                         weak.update(cx, |view, cx| view.object_action(index, action, cx))
                             .ok();
@@ -1426,7 +1450,6 @@ impl SlideCanvas {
                 }),
                 "hide",
             )
-            .disabled(required)
             .into(),
             item(
                 t.t(if layer["locked"] == true {
@@ -1459,7 +1482,7 @@ impl SlideCanvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected = Some(index);
+        self.select_only(Some(index));
         match action {
             "rename" => self.start_object_rename(index, window, cx),
             "delete" => self.editor_action("delete-object", window, cx),

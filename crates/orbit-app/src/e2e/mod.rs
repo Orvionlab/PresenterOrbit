@@ -705,10 +705,18 @@ fn prop_and_macro_collections_support_context_actions_drag_and_reopening(cx: &mu
                     .is_some_and(|layers| layers.len() == 1)
             });
             click(&mut visual, "canvas-prop-collection-picker");
-            click(&mut visual, "select-option-1");
+            click(&mut visual, "menu-item-Derived Collection");
             assert!(visual.debug_bounds(first).is_none());
             assert!(visual.debug_bounds(derived).is_some());
+            let release = support::hold_workspace_writes(&app, cx);
             click(&mut visual, "button-new-editor-document");
+            let props = cx.update(|cx| runtime.content.read(cx).workspace["props"].clone());
+            let tile = Box::leak(
+                format!("authoring-prop-{}", props[2]["id"].as_str().unwrap()).into_boxed_str(),
+            );
+            assert!(visual.debug_bounds(tile).is_some());
+            assert_eq!(app.snapshot()["props"].as_array().unwrap().len(), 2);
+            release.send(()).unwrap();
             app.wait(cx, |app, cx| {
                 app.snapshot()["props"].as_array().unwrap().len() == 3
                     && app
@@ -738,8 +746,59 @@ fn prop_and_macro_collections_support_context_actions_drag_and_reopening(cx: &mu
                     .is_some_and(|layers| layers.len() == 2)
             });
             click(&mut visual, "canvas-prop-collection-picker");
-            click(&mut visual, "select-option-0");
+            click(&mut visual, "menu-item-First Collection");
             assert!(visual.debug_bounds(first).is_some());
+            click(&mut visual, "canvas-prop-collection-picker");
+            click(&mut visual, "menu-item-New Prop Collection");
+            app.wait(cx, |app, _| {
+                app.snapshot()["propFolders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|folder| folder == "New Prop Collection")
+            });
+            click(&mut visual, "canvas-prop-collection-picker");
+            click(&mut visual, "menu-item-Manage Prop Collections");
+            let row = "collection-row-canvas-prop-collection-New Prop Collection";
+            let position = visual.debug_bounds(row).unwrap().center();
+            visual.simulate_event(gpui::MouseDownEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+                first_mouse: false,
+                modifiers: Default::default(),
+            });
+            visual.simulate_event(gpui::MouseUpEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+                modifiers: Default::default(),
+            });
+            visual.run_until_parked();
+            assert!(visual
+                .debug_bounds("collection-rename-canvas-prop-collection")
+                .is_some());
+            visual.simulate_input("Managed collection");
+            visual.simulate_keystrokes("enter");
+            app.wait(cx, |app, _| {
+                app.snapshot()["propFolders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|folder| folder == "Managed collection")
+            });
+            context(
+                &mut visual,
+                "collection-row-canvas-prop-collection-Managed collection",
+            );
+            click(&mut visual, "menu-item-Delete");
+            click(
+                &mut visual,
+                "button-collection-delete-confirm-canvas-prop-collection",
+            );
+            app.wait(cx, |app, _| {
+                app.snapshot()["propFolders"].as_array().unwrap().len() == 1
+            });
             visual.update(|window, cx| assert!(commands.run("close-canvas", false, window, cx)));
             visual.run_until_parked();
         }
@@ -2518,6 +2577,46 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
                 .as_f64()
                 .is_some_and(|seconds| seconds > 2.)
     });
+    support::click_animated(&mut visual, "transport-tabs-2");
+    app.wait_animated(cx, |app, cx| {
+        app.visual(cx).debug_bounds("scrub-thumb").is_some()
+    });
+    support::click_animated(&mut visual, "button-transport-music-toggle");
+    let playback = |app: &Scenario| {
+        crate::state::runtime::output_call(&app.host, "getNativeMusicPlayback", vec![json!(screen)])
+            .unwrap()["playback"]
+            .clone()
+    };
+    app.wait_animated(cx, |app, _| playback(app)["status"] == "paused");
+    click(&mut visual, "button-transport-end-offset");
+    click(&mut visual, "menu-item--5");
+    app.wait_animated(cx, |app, _| {
+        let state = playback(app);
+        state["duration"]
+            .as_f64()
+            .zip(state["currentTime"].as_f64())
+            .is_some_and(|(duration, position)| (position - (duration - 5.).max(0.)).abs() < 0.1)
+    });
+    click(&mut visual, "button-transport-markers");
+    click(&mut visual, "menu-item-Add Marker at Playhead");
+    app.wait(cx, |app, cx| {
+        app.snapshot()["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| {
+                asset["id"] == "audio-0"
+                    && asset["markers"]
+                        .as_array()
+                        .is_some_and(|markers| markers.len() == 1)
+            })
+            && app.visual(cx).debug_bounds("transport-marker-0").is_some()
+    });
+    click(&mut visual, "button-transport-markers");
+    click(&mut visual, "menu-item-Edit Markers…");
+    assert!(visual.debug_bounds("button-marker-add").is_some());
+    click(&mut visual, "dialog-close");
+
     let accepted = crate::state::runtime::output_call(
         &app.host,
         "updateOutputScene",
@@ -3178,6 +3277,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     click(&mut visual, "object-field-strokeEnabled");
     assert!(visual.debug_bounds("object-field-strokeWidth").is_none());
     click(&mut visual, "object-field-shapeShadowEnabled");
+    assert!(visual.debug_bounds("object-shadowAngle-dial").is_some());
     click(&mut visual, "object-field-shapeFeatheringEnabled");
     assert!(visual
         .debug_bounds("object-field-featheringStyle")
@@ -3602,10 +3702,15 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     click(&mut visual, "menu-item-Fit");
     assert!(visual.debug_bounds("canvas-zoom-fit").is_some());
     let viewport = visual.debug_bounds("canvas-viewport").unwrap();
+    let tracks = visual.debug_bounds("canvas-scrollbar-overlay").unwrap();
+    assert!(tracks.left() > viewport.left() && tracks.top() > viewport.top());
+    assert!(visual.debug_bounds("canvas-ruler-minor-tick").is_some());
+    click(&mut visual, "button-canvas-guides");
     assert_eq!(
         visual.debug_bounds("canvas-scrollbar-overlay"),
         Some(viewport)
     );
+    click(&mut visual, "button-canvas-guides");
     let centered = visual.debug_bounds("canvas-slide-bounds").unwrap();
     assert!((centered.center().x - viewport.center().x).abs() <= gpui::px(1.));
     assert!((centered.center().y - viewport.center().y).abs() <= gpui::px(1.));
@@ -4059,6 +4164,18 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
             .is_some());
     }
     assert!(visual.debug_bounds("button-theme-new-ndi").is_none());
+    click(&mut visual, "button-theme-object-0-hide");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["ccliTemplate"]["layers"][0]["hidden"] == true
+    });
+    click(&mut visual, "button-theme-object-0-hide");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["ccliTemplate"]["layers"][0]["hidden"] == false
+    });
     click(&mut visual, "canvas-object-0");
     visual.simulate_keystrokes("delete");
     assert!(visual.debug_bounds("canvas-object-0").is_some());
@@ -5613,6 +5730,13 @@ fn orbit_content_applies_a_native_preset_to_an_on_air_live_background(cx: &mut T
     let mut app = Scenario::new(cx, true, seed);
     let mut visual = app.visual(cx);
     click(&mut visual, "tool-more");
+    let more = visual.debug_bounds("tool-more").unwrap();
+    let mask = visual.debug_bounds("menu-item-Mask Editor").unwrap();
+    let motion = visual
+        .debug_bounds("menu-item-Motion background editor")
+        .unwrap();
+    assert!(mask.top() >= more.bottom());
+    assert!(mask.bottom() <= motion.top());
     click(&mut visual, "menu-item-Motion background editor");
     assert!(visual.debug_bounds("motion-editor").is_some());
     click(&mut visual, "button-motion-preset-aurora");

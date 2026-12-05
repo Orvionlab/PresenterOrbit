@@ -2313,6 +2313,8 @@
   "@media.crop.bottom": {
     "description": "User-facing bottom text in the media interface."
   },
+  "common.back": "Back",
+  "@common.back": {"description": "Return to the previous view."},
   "common.close": "Close",
   "@common.close": {
     "description": "Closes the current dialog, popover, or inspector."
@@ -2441,6 +2443,14 @@
   "@transport.progress": {
     "description": "User-facing progress text in the transport interface."
   },
+  "transport.beforeEnd.jump": "Jump to {seconds} seconds before the end",
+  "@transport.beforeEnd.jump": {"description": "Jumps relative to the playable end of the current media.", "placeholders": {"seconds": {"type": "String"}}},
+  "transport.beforeEnd.offset": "Seconds before the end",
+  "@transport.beforeEnd.offset": {"description": "Opens the jump-to-end offset settings."},
+  "transport.markers.add": "Add Marker at Playhead",
+  "@transport.markers.add": {"description": "Adds a playback marker at the live playhead."},
+  "transport.markers.edit": "Edit Markers…",
+  "@transport.markers.edit": {"description": "Opens marker editing for the current media."},
   "transport.back10": "10 seconds back",
   "@transport.back10": {
     "description": "User-facing back10 text in the transport interface."
@@ -2634,6 +2644,10 @@
   "@theme.mediaAction.inspect": {
     "description": "Opens the inspector for the theme slide's chosen media asset."
   },
+  "theme.mediaAction.replace": "Replace",
+  "@theme.mediaAction.replace": {"description": "Replaces the media file used as an object fill."},
+  "theme.mediaAction.editScale": "Edit Scale",
+  "@theme.mediaAction.editScale": {"description": "Opens the crop and transform controls for an object media fill."},
   "theme.mediaAction.choose": "Choose",
   "@theme.mediaAction.choose": {
     "description": "Chooses a replacement media asset for the theme slide."
@@ -2649,6 +2663,14 @@
   "@theme.background": {
     "description": "User-facing background text in the theme interface."
   },
+  "theme.collections.new": "New Theme",
+  "@theme.collections.new": {"description": "Creates a theme from the editor picker."},
+  "theme.collections.manage": "Manage Themes",
+  "@theme.collections.manage": {"description": "Opens theme management."},
+  "theme.collections.copySuffix": "Copy",
+  "@theme.collections.copySuffix": {"description": "Suffix appended to a duplicated theme name."},
+  "theme.collections.confirmDelete": "Delete this theme and its slides?",
+  "@theme.collections.confirmDelete": {"description": "Confirmation before deleting a theme and its layouts."},
   "theme.themes": "Themes",
   "@theme.themes": {
     "description": "Plural label for reusable presentation designs."
@@ -5023,6 +5045,10 @@
   "@props.defaultCollection": {
     "description": "Fallback props collection name."
   },
+  "props.collections.new": "New Prop Collection",
+  "@props.collections.new": {"description": "Creates a prop collection from the editor picker."},
+  "props.collections.manage": "Manage Prop Collections",
+  "@props.collections.manage": {"description": "Opens prop collection management."},
   "props.collections.title": "Prop Collections",
   "@props.collections.title": {
     "description": "Title of the props collection picker."

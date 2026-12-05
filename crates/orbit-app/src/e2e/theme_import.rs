@@ -100,8 +100,8 @@ fn imported_slide_formatting_stays_out_of_the_theme_editor_catalog(cx: &mut Test
     visual.update(|window, cx| assert!(commands.run("open-theme-canvas", false, window, cx)));
     visual.run_until_parked();
     click(&mut visual, "theme-select");
-    assert!(visual.debug_bounds("select-option-0").is_some());
-    assert!(visual.debug_bounds("select-option-1").is_none());
+    let row = Box::leak(format!("menu-item-{}", legacy.themes[0].title).into_boxed_str());
+    assert!(visual.debug_bounds(row).is_some());
 }
 
 #[gpui::test]
@@ -113,12 +113,13 @@ fn theme_slide_structure_saves_leave_the_canvas_editable(cx: &mut TestAppContext
         .unwrap_err()
         .contains("label 'title' is required"));
     let runtime = app.runtime(cx);
-    let (theme, first, second) = cx.update(|cx| {
+    let (theme, first, second, other_theme) = cx.update(|cx| {
         let theme = &runtime.content.read(cx).themes[0];
         (
             theme.id.clone(),
             theme.slides[0].0.clone(),
             theme.slides[1].0.clone(),
+            runtime.content.read(cx).themes[1].id.clone(),
         )
     });
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
@@ -153,11 +154,26 @@ fn theme_slide_structure_saves_leave_the_canvas_editable(cx: &mut TestAppContext
         );
     }
 
+    let theme_row =
+        Box::leak(format!("collection-row-editor-theme-collection-{theme}").into_boxed_str());
+    let other_row =
+        Box::leak(format!("collection-row-editor-theme-collection-{other_theme}").into_boxed_str());
+    let menus = cx.update(|cx| {
+        let themes = &runtime.content.read(cx).themes;
+        [theme.as_str(), other_theme.as_str()].map(|id| {
+            let item = themes.iter().find(|theme| theme.id == id).unwrap();
+            format!("menu-item-{}", item.title)
+        })
+    });
+    let picker = visual.debug_bounds("theme-select").unwrap();
+    let plus = visual.debug_bounds("button-new-slide").unwrap();
+    assert_eq!(picker.center().y, plus.center().y);
+    assert!(picker.right() <= plus.left());
     click(&mut visual, "theme-select");
-    assert!(visual.debug_bounds("select-option-1").is_some());
-    click(&mut visual, "select-option-1");
+    assert!(visual.debug_bounds("menu-item-New Theme").is_some());
+    click(&mut visual, &menus[1]);
     click(&mut visual, "theme-select");
-    click(&mut visual, "select-option-0");
+    click(&mut visual, &menus[0]);
     click(&mut visual, first_tile);
     click(&mut visual, "button-theme-pen");
     assert!(visual.debug_bounds("canvas-pen-hint").is_some());
@@ -219,6 +235,112 @@ fn theme_slide_structure_saves_leave_the_canvas_editable(cx: &mut TestAppContext
                     && entry["slides"][0]["id"] == second
                     && entry["slides"][0]["name"] == "Renamed layout"
             })
+    });
+    click(&mut visual, "theme-select");
+    click(&mut visual, "menu-item-Manage Themes");
+    super::support::context(&mut visual, other_row);
+    click(&mut visual, "menu-item-Rename");
+    assert!(visual
+        .debug_bounds("collection-rename-editor-theme-collection")
+        .is_some());
+    visual.simulate_input("Managed theme");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == other_theme && entry["title"] == "Managed theme")
+    });
+    let source = visual.debug_bounds(other_row).unwrap().center();
+    let row = visual.debug_bounds(theme_row).unwrap();
+    let target = gpui::point(row.center().x, row.top() + gpui::px(3.));
+    visual.simulate_mouse_down(source, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(
+        source + gpui::point(gpui::px(10.), gpui::px(0.)),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    visual.simulate_mouse_move(target, Some(gpui::MouseButton::Left), Default::default());
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("collection-drop-editor-theme-collection")
+        .is_some());
+    visual.simulate_mouse_up(target, gpui::MouseButton::Left, Default::default());
+    app.wait(cx, |app, _| {
+        let themes = app.snapshot()["themes"].as_array().unwrap().clone();
+        let index = |id: &str| themes.iter().position(|entry| entry["id"] == id).unwrap();
+        index(&other_theme) < index(&theme)
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    click(&mut visual, "theme-select");
+    click(&mut visual, "menu-item-New Theme");
+    visual.simulate_input("New editor theme");
+    click(&mut visual, "button-theme-dialog-submit");
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["title"] == "New editor theme")
+    });
+
+    click(&mut visual, "theme-select");
+    click(&mut visual, "menu-item-Manage Themes");
+    super::support::context(&mut visual, other_row);
+    click(&mut visual, "menu-item-Duplicate");
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["title"] == "Managed theme (Copy)")
+    });
+    let workspace = app.snapshot();
+    let copy = workspace["themes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["title"] == "Managed theme (Copy)")
+        .unwrap();
+    let copy_row = Box::leak(
+        format!(
+            "collection-row-editor-theme-collection-{}",
+            copy["id"].as_str().unwrap()
+        )
+        .into_boxed_str(),
+    );
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime
+                .content
+                .read(cx)
+                .themes
+                .iter()
+                .any(|entry| entry.title == "Managed theme (Copy)")
+        })
+    });
+    visual.run_until_parked();
+    if visual
+        .debug_bounds("collection-popup-editor-theme-collection")
+        .is_none()
+    {
+        click(&mut visual, "theme-select");
+        click(&mut visual, "menu-item-Manage Themes");
+    }
+    super::support::context(&mut visual, copy_row);
+    click(&mut visual, "menu-item-Delete");
+    click(
+        &mut visual,
+        "button-collection-delete-confirm-editor-theme-collection",
+    );
+    app.wait(cx, |app, _| {
+        app.snapshot()["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["title"] != "Managed theme (Copy)")
     });
 }
 
@@ -425,6 +547,9 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
     assert!(visual.debug_bounds("menu-item-Slide Object").is_some());
     assert!(visual.debug_bounds("menu-item-Screen Preview").is_some());
     click(&mut visual, "menu-item-Background Effect");
+    let parent = visual.debug_bounds("menu-item-Background Effect").unwrap();
+    let child = visual.debug_bounds("menu-item-Background Invert").unwrap();
+    assert!(child.right() <= parent.left() || child.left() >= parent.right());
     click(&mut visual, "menu-item-Background Invert");
     tick_save(cx);
     app.wait(cx, |app, _| {
@@ -440,6 +565,45 @@ fn canvas_toolbar_adds_web_and_video_fills_and_saves_menu_choices(cx: &mut TestA
         let layer = last_layer(app);
         layer["fillType"] == "video-input" && layer["videoInputId"] == "test-video"
     });
+
+    click(&mut visual, "button-video-details");
+    assert!(visual.debug_bounds("editor-fill-dialog-fields").is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+
+    let theme = app.snapshot()["themes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|theme| theme["id"] == theme_id)
+        .unwrap()
+        .clone();
+    let count = theme["slides"][0]["layers"].as_array().unwrap().len();
+    let last = Box::leak(format!("canvas-object-{}", count - 1).into_boxed_str());
+    let previous = Box::leak(format!("canvas-object-{}", count - 2).into_boxed_str());
+    let outline = Box::leak(format!("canvas-additional-selection-{}", count - 1).into_boxed_str());
+    click(&mut visual, last);
+    let point = visual.debug_bounds(previous).unwrap().center();
+    visual.simulate_click(
+        point,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(outline).is_some());
+    let point = visual.debug_bounds(last).unwrap().center();
+    visual.simulate_click(
+        point,
+        gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(outline).is_none());
+    click(&mut visual, last);
 
     click(&mut visual, "button-theme-shape-tool");
     click(&mut visual, "canvas-shape-rectangle");

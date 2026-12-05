@@ -134,7 +134,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                 self.on_change.clone(),
             );
             let value = tab.value.clone();
+            let selector = format!("{}-{index}", self.id);
             let button = Button::new(child_id(&self.id, index.to_string()))
+                .debug_selector(move || selector.clone())
                 .role(Role::Tab)
                 .selected(active)
                 .disabled(tab.disabled)
@@ -228,18 +230,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                         theme.colors.text_muted
                     }))
                     .into_any_element(),
-                None => {
-                    let selector = format!("{}-{index}", self.id);
-                    button
-                        .h(theme.metrics.tabbar_height)
-                        .px(theme.metrics.space_sm)
-                        .child(
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .child(tab.label),
-                        )
-                        .into_any_element()
-                }
+                None => button
+                    .h(theme.metrics.tabbar_height)
+                    .px(theme.metrics.space_sm)
+                    .child(tab.label)
+                    .into_any_element(),
             });
         }
         div()

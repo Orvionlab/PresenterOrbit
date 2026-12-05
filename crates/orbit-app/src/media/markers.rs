@@ -180,6 +180,42 @@ impl MediaBin {
         self.save_markers(cx);
     }
 
+    pub(crate) fn add_playback_marker(&mut self, id: &str, position: f64, cx: &mut Context<Self>) {
+        if self.edits_blocked() || !position.is_finite() || position < 0. {
+            return;
+        }
+        let Some(index) = self.media.iter().position(|item| {
+            item["id"] == id && matches!(item["type"].as_str(), Some("audio" | "video"))
+        }) else {
+            return;
+        };
+        let item = &self.media[index];
+        let original = item.get("markers").cloned().unwrap_or_else(|| json!([]));
+        let title = cx.global::<Translator>().t("media.markers.new");
+        if self.selected == id {
+            self.marker_baseline.get_or_insert_with(|| original.clone());
+            let Some(markers) = self.marker_draft.get_or_insert(original).as_array_mut() else {
+                return;
+            };
+            self.selected_marker = Some(append_marker(markers, item, position, title));
+            self.save_markers(cx);
+        } else {
+            let Some(mut markers) = original.as_array().cloned() else {
+                return;
+            };
+            append_marker(&mut markers, item, position, title);
+            markers.sort_by(|a, b| {
+                a["timeSeconds"]
+                    .as_f64()
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&b["timeSeconds"].as_f64().unwrap_or(f64::INFINITY))
+            });
+            let mut media = self.media.clone();
+            media[index]["markers"] = json!(markers);
+            self.mutate("saveMediaSettings", vec![json!(media)], cx);
+        }
+    }
+
     pub(super) fn save_markers(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
             return;
@@ -436,7 +472,6 @@ impl MediaBin {
         let original = item.get("markers").cloned().unwrap_or_else(|| json!([]));
         self.marker_baseline.get_or_insert_with(|| original.clone());
         let draft = self.marker_draft.get_or_insert(original).clone();
-        let allow_repeat = allows_repeat(item);
         let theme = *cx.theme();
         let mut body = div()
             .id("media-markers-list")
@@ -456,50 +491,8 @@ impl MediaBin {
                 ActionButton::new("marker-add", t.t("media.markers.add"))
                     .compact()
                     .disabled(self.edits_blocked())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut marker = new_marker(
-                            cx.global::<Translator>().t("media.markers.new"),
-                            allow_repeat,
-                        );
-                        let position = this.preview_position;
-                        marker["timeSeconds"] = json!(position);
-                        if let Some(item) =
-                            this.media.iter().find(|item| item["id"] == this.selected)
-                        {
-                            let transport = &item["mediaTransport"];
-                            if position < transport["inSeconds"].as_f64().unwrap_or(0.)
-                                || transport["outSeconds"]
-                                    .as_f64()
-                                    .is_some_and(|end| position >= end)
-                            {
-                                marker["repeatOnLoop"] = json!(false);
-                            }
-                        }
-                        this.selected_marker = marker["id"].as_str().map(str::to_owned);
-                        if let Some(markers) =
-                            this.marker_draft.as_mut().and_then(Value::as_array_mut)
-                        {
-                            let last = markers
-                                .last()
-                                .and_then(|marker| marker["color"].as_str())
-                                .and_then(|color| {
-                                    MARKER_COLORS.iter().position(|entry| *entry == color)
-                                });
-                            let first = last.map_or(0, |index| (index + 1) % MARKER_COLORS.len());
-                            let color = MARKER_COLORS
-                                .iter()
-                                .cycle()
-                                .skip(first)
-                                .take(MARKER_COLORS.len())
-                                .find(|color| {
-                                    !markers.iter().any(|marker| marker["color"] == **color)
-                                })
-                                .copied()
-                                .unwrap_or(MARKER_COLORS[first]);
-                            marker["color"] = json!(color);
-                            markers.push(marker);
-                            this.save_markers(cx);
-                        }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.add_playback_marker(&this.selected.clone(), this.preview_position, cx);
                     })),
             );
         for (index, marker) in draft.as_array().into_iter().flatten().enumerate() {
@@ -727,6 +720,37 @@ fn valid_markers(draft: &Value, item: &Value) -> bool {
 /// React offers the repeat-on-loop switch only for video and for audio that loops.
 pub(super) fn allows_repeat(item: &Value) -> bool {
     item["type"] == "video" || item["audioPlayback"] == "loop"
+}
+
+fn append_marker(markers: &mut Vec<Value>, item: &Value, position: f64, title: String) -> String {
+    let transport = &item["mediaTransport"];
+    let repeat = allows_repeat(item)
+        && position >= transport["inSeconds"].as_f64().unwrap_or(0.)
+        && transport["outSeconds"]
+            .as_f64()
+            .is_none_or(|end| position < end);
+    let mut marker = new_marker(title, repeat);
+    let id = marker["id"]
+        .as_str()
+        .expect("new marker has an id")
+        .to_owned();
+    marker["timeSeconds"] = json!(position);
+    let last = markers
+        .last()
+        .and_then(|marker| marker["color"].as_str())
+        .and_then(|color| MARKER_COLORS.iter().position(|entry| *entry == color));
+    let first = last.map_or(0, |index| (index + 1) % MARKER_COLORS.len());
+    let color = MARKER_COLORS
+        .iter()
+        .cycle()
+        .skip(first)
+        .take(MARKER_COLORS.len())
+        .find(|color| !markers.iter().any(|marker| marker["color"] == **color))
+        .copied()
+        .unwrap_or(MARKER_COLORS[first]);
+    marker["color"] = json!(color);
+    markers.push(marker);
+    id
 }
 
 pub(super) fn new_marker(title: String, allow_repeat: bool) -> Value {

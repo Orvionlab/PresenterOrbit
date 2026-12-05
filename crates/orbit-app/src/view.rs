@@ -401,8 +401,18 @@ impl AppView {
                 )
             })
         };
-        let transport =
-            cx.new(|cx| crate::automation::transport::Transport::new(runtime.clone(), cx));
+        let transport = cx.new(|cx| {
+            crate::automation::transport::Transport::new(runtime.clone(), media.clone(), cx)
+        });
+        subscriptions.push(cx.subscribe(
+            &transport,
+            |view, _, event: &crate::automation::transport::EditMarkers, cx| {
+                view.media_visible = true;
+                view.media
+                    .update(cx, |media, cx| media.open_marker_inspector(&event.0, cx));
+                cx.notify();
+            },
+        ));
         let trees = cx.new(|cx| TreesView::new(runtime.clone(), cx));
         let documents = cx.new(|cx| DocumentsView::new(runtime.clone(), cx));
         let search_view = cx.new(|cx| SearchView::new(runtime.clone(), cx));
@@ -811,25 +821,6 @@ impl AppView {
                     view.canvas_open = false;
                     view.cue_thumbnails
                         .update(cx, |cues, cx| cues.command("editCue", window, cx));
-                    cx.notify();
-                });
-            });
-        let weak = cx.weak_entity();
-        self.commands
-            .register("open-more", false, move |window, cx| {
-                let _ = weak.update(cx, |view, cx| {
-                    view.menu = if view
-                        .menu
-                        .as_ref()
-                        .is_some_and(|menu| menu.id == MenuId::More)
-                    {
-                        None
-                    } else {
-                        Some(OpenMenu {
-                            id: MenuId::More,
-                            anchor: window.mouse_position(),
-                        })
-                    };
                     cx.notify();
                 });
             });
@@ -1640,14 +1631,50 @@ impl AppView {
             }
             MenuId::Audience => vec![output_group(false)],
             MenuId::Stage => vec![output_group(true)],
-            MenuId::More => vec![
-                command(t.t("media.orbitContent.editor"), "open-motion-editor", None),
-                command(t.t("toolbar.editor.stage"), "open-stage-canvas", None),
-                command(t.t("toolbar.editor.theme"), "open-theme-canvas", None),
-                command(t.t("toolbar.editor.ccli"), "open-ccli", None),
-                command(t.t("toolbar.editor.props"), "open-prop-canvas", None),
-                command(t.t("toolbar.editor.mask"), "open-mask-canvas", None),
-            ],
+            MenuId::More => {
+                use crate::canvas::DocumentKind;
+                let motion = self.media.read(cx).motion_editor_open();
+                let active = (self.canvas_open && !motion).then(|| self.canvas.read(cx).kind());
+                [
+                    (
+                        "toolbar.editor.stage",
+                        "open-stage-canvas",
+                        active == Some(DocumentKind::Stage),
+                    ),
+                    (
+                        "toolbar.editor.theme",
+                        "open-theme-canvas",
+                        active == Some(DocumentKind::Theme),
+                    ),
+                    (
+                        "toolbar.editor.ccli",
+                        "open-ccli",
+                        active == Some(DocumentKind::Ccli),
+                    ),
+                    (
+                        "toolbar.editor.props",
+                        "open-prop-canvas",
+                        active == Some(DocumentKind::Prop),
+                    ),
+                    (
+                        "toolbar.editor.mask",
+                        "open-mask-canvas",
+                        active == Some(DocumentKind::Mask),
+                    ),
+                    ("media.orbitContent.editor", "open-motion-editor", motion),
+                ]
+                .into_iter()
+                .map(|(key, command, active)| {
+                    let commands = self.commands.clone();
+                    MenuItem::new(t.t(key))
+                        .checked(active)
+                        .on_click(move |_, window, cx| {
+                            commands.run(command, false, window, cx);
+                        })
+                        .into()
+                })
+                .collect()
+            }
             MenuId::File => vec![
                 command(
                     t.t("appMenu.newPresentation"),
@@ -2243,8 +2270,30 @@ impl AppView {
                     )
                     .child(
                         div().flex().debug_selector(|| "tool-more".into()).child(
-                            tool("tool-more", "dots", t.t("toolbar.more"), "open-more")
-                                .active(motion_editing),
+                            ToolButton::new("tool-more", "dots", t.t("toolbar.more"))
+                                .active(
+                                    motion_editing
+                                        || self
+                                            .menu
+                                            .as_ref()
+                                            .is_some_and(|menu| menu.id == MenuId::More),
+                                )
+                                .on_click_bounds({
+                                    let owner = cx.weak_entity();
+                                    move |bounds, _, cx| {
+                                        let _ = owner.update(cx, |view, cx| {
+                                            let closing = view
+                                                .menu
+                                                .as_ref()
+                                                .is_some_and(|menu| menu.id == MenuId::More);
+                                            view.menu = (!closing).then(|| OpenMenu {
+                                                id: MenuId::More,
+                                                anchor: bounds.bottom_left(),
+                                            });
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
                         ),
                     ),
             )
@@ -2921,7 +2970,9 @@ fn tab_list(
         .map(|(value, key)| {
             let tab = TabItem::new(*value, t.t(key));
             match (id, *value) {
-                ("utility-tabs", "audio") => tab.icon("music"),
+                ("transport-tabs", "media") => tab.icon("notes"),
+                ("transport-tabs", "announcements") => tab.icon("speakerphone"),
+                ("transport-tabs", "music") | ("utility-tabs", "audio") => tab.icon("music"),
                 ("utility-tabs", "props") => tab.icon("stack-front"),
                 ("utility-tabs", "timers") => tab.icon("clock"),
                 ("utility-tabs", "stage") => tab.icon("microphone"),

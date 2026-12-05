@@ -31,6 +31,8 @@ pub struct SlideCanvas {
     scrollbars: CanvasScrollbars,
     pub(super) gesture: Gesture,
     pub(super) selected: Option<usize>,
+    additional_selection: Vec<String>,
+    selection_anchor: Option<String>,
     pub(super) frames: Vec<Entity<FrameView>>,
     pub(super) planes: bool,
     raster_layer: Option<(usize, String)>,
@@ -166,6 +168,8 @@ impl SlideCanvas {
             scrollbars: CanvasScrollbars::default(),
             gesture: Gesture::Idle,
             selected: None,
+            additional_selection: Vec::new(),
+            selection_anchor: None,
             frames,
             planes: false,
             raster_layer: None,
@@ -306,7 +310,7 @@ impl SlideCanvas {
                     .unwrap_or_else(|| CanvasView::new(geometry::slide_size(&self.slide)));
                 self.document = Some(document);
                 self.editor.reset();
-                self.selected = None;
+                self.select_only(None);
                 self.gesture = Gesture::Idle;
                 self.undo.clear();
                 self.redo.clear();
@@ -323,7 +327,7 @@ impl SlideCanvas {
                 self.set_slide(Arc::new(Value::Null));
                 self.rich = None;
                 self.editor.reset();
-                self.selected = None;
+                self.select_only(None);
                 self.gesture = Gesture::Idle;
                 self.undo.clear();
                 self.redo.clear();
@@ -518,7 +522,7 @@ impl SlideCanvas {
                 self.document = Some(document.clone());
                 self.set_slide(document.slide());
                 self.rich = None;
-                self.selected = None;
+                self.select_only(None);
                 self.gesture = Gesture::Idle;
                 self.undo.clear();
                 self.redo.clear();
@@ -545,12 +549,106 @@ impl SlideCanvas {
             }
         }
     }
+    pub(super) fn select_only(&mut self, index: Option<usize>) {
+        self.selected = index;
+        self.additional_selection.clear();
+        self.selection_anchor = None;
+    }
+
+    pub(super) fn is_layer_selected(&self, index: usize) -> bool {
+        self.selected == Some(index)
+            || self.slide["layers"][index]["id"]
+                .as_str()
+                .is_some_and(|id| self.additional_selection.iter().any(|other| other == id))
+    }
+
+    pub(super) fn select_layer(&mut self, index: usize, modifiers: gpui::Modifiers) {
+        let Some(id) = self.slide["layers"][index]["id"]
+            .as_str()
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let toggle = modifiers.control || modifiers.platform;
+        let old = self.selected;
+        if modifiers.shift {
+            let Some(layers) = self.slide["layers"].as_array() else {
+                return;
+            };
+            let anchor = self
+                .selection_anchor
+                .as_ref()
+                .and_then(|id| layers.iter().position(|layer| layer["id"] == *id))
+                .or(old)
+                .unwrap_or(index);
+            self.selection_anchor = layers[anchor]["id"].as_str().map(str::to_owned);
+            if !toggle {
+                self.additional_selection.clear();
+            } else if let Some(old) = old {
+                if let Some(id) = layers[old]["id"].as_str() {
+                    self.additional_selection.push(id.to_owned());
+                }
+            }
+            self.additional_selection.extend(
+                (anchor.min(index)..=anchor.max(index))
+                    .filter(|&i| i != index)
+                    .filter_map(|i| layers[i]["id"].as_str().map(str::to_owned)),
+            );
+            self.selected = Some(index);
+        } else if toggle {
+            if old == Some(index) {
+                self.selected = self.additional_selection.pop().and_then(|id| {
+                    self.slide["layers"]
+                        .as_array()?
+                        .iter()
+                        .position(|layer| layer["id"] == id)
+                });
+            } else if self.additional_selection.contains(&id) {
+                self.additional_selection.retain(|other| *other != id);
+            } else {
+                if let Some(id) = old.and_then(|i| self.slide["layers"][i]["id"].as_str()) {
+                    self.additional_selection.push(id.to_owned());
+                }
+                self.selected = Some(index);
+            }
+            self.selection_anchor = self
+                .selected
+                .and_then(|i| self.slide["layers"][i]["id"].as_str())
+                .map(str::to_owned);
+        } else {
+            self.select_only(Some(index));
+        }
+        if let Some(primary) = self
+            .selected
+            .and_then(|i| self.slide["layers"][i]["id"].as_str())
+        {
+            self.additional_selection.retain(|id| id != primary);
+        }
+        self.additional_selection.sort_unstable();
+        self.additional_selection.dedup();
+    }
+
+    pub(super) fn has_multiple_layers_selected(&self) -> bool {
+        !self.additional_selection.is_empty()
+    }
+
+    fn removable_layer(&self, index: usize) -> bool {
+        self.is_layer_selected(index)
+            && !self.required_ccli_layer(index)
+            && self.slide["layers"][index]["locked"] != true
+    }
+
     /// Every slide assignment goes through here so `selected` never outlives the layer it names.
     pub(super) fn set_slide(&mut self, slide: Arc<Value>) {
         let layers = slide["layers"].as_array().map_or(0, Vec::len);
         if self.selected.is_some_and(|index| index >= layers) {
-            self.selected = None;
+            self.select_only(None);
         }
+        self.additional_selection.retain(|id| {
+            slide["layers"]
+                .as_array()
+                .is_some_and(|layers| layers.iter().any(|layer| layer["id"] == *id))
+        });
         self.slide = slide;
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
@@ -649,6 +747,11 @@ impl SlideCanvas {
         }
         if let Some(index) = active {
             if let Some(bounds) = self.gesture_raster_bounds(index) {
+                if self.has_multiple_layers_selected()
+                    && matches!(self.gesture, Gesture::Moving { .. })
+                {
+                    self.move_selected_layers(&mut slide, index, bounds);
+                }
                 let layer = &slide["layers"][index];
                 slide["layers"][index] = geometry::patch_bounds(layer, self.view.slide, bounds);
                 base = Some(bounds);
@@ -743,7 +846,8 @@ impl SlideCanvas {
     }
 
     pub(super) fn radius_handle(&self) -> Option<(Point, f32, f32)> {
-        if self.saving || self.editor.pen_tool || self.space {
+        if self.saving || self.editor.pen_tool || self.space || self.has_multiple_layers_selected()
+        {
             return None;
         }
         let layer = self.editable_canvas_layer()?;
@@ -755,7 +859,8 @@ impl SlideCanvas {
     }
 
     fn shape_handle_at(&self, p: Point) -> Option<ShapeHandle> {
-        if self.saving || self.editor.pen_tool || self.space {
+        if self.saving || self.editor.pen_tool || self.space || self.has_multiple_layers_selected()
+        {
             return None;
         }
         self.editable_canvas_layer()?;
@@ -787,6 +892,7 @@ impl SlideCanvas {
         &mut self,
         p: Point,
         button: MouseButton,
+        modifiers: gpui::Modifiers,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -797,7 +903,8 @@ impl SlideCanvas {
         if self.editor.pen_tool && self.editor_pen_down(p, button, cx) {
             return false;
         }
-        if button == MouseButton::Left && self.node_down(p, cx) {
+        let extend = modifiers.shift || modifiers.control || modifiers.platform;
+        if button == MouseButton::Left && !extend && self.node_down(p, cx) {
             return true;
         }
         if self.document.is_none() || self.saving {
@@ -814,7 +921,7 @@ impl SlideCanvas {
         }
         if button == MouseButton::Right {
             if let Some(index) = geometry::hit_layer(&self.slide, self.view, p) {
-                self.selected = Some(index);
+                self.select_only(Some(index));
                 self.request_raster(cx);
                 self.editor.rows.open_menu(
                     gpui::point(gpui::px(p.x + self.origin.x), gpui::px(p.y + self.origin.y)),
@@ -827,17 +934,43 @@ impl SlideCanvas {
         if button != MouseButton::Left {
             return false;
         }
-        let handle = self.shape_handle_at(p);
+        let handle = (!extend && !self.has_multiple_layers_selected())
+            .then(|| self.shape_handle_at(p))
+            .flatten();
         let index = if handle.is_some() {
             self.selected
         } else {
             geometry::hit_layer(&self.slide, self.view, p)
         };
-        self.selected = index;
+        if extend {
+            if let Some(index) = index {
+                self.select_layer(index, modifiers);
+                self.request_raster(cx);
+                cx.notify();
+            }
+            return false;
+        }
+        if let Some(index) = index
+            .filter(|&index| self.has_multiple_layers_selected() && self.is_layer_selected(index))
+        {
+            if let Some(old) = self.selected.filter(|old| *old != index) {
+                if let (Some(old), Some(active)) = (
+                    self.slide["layers"][old]["id"].as_str(),
+                    self.slide["layers"][index]["id"].as_str(),
+                ) {
+                    self.additional_selection.retain(|id| id != active);
+                    self.additional_selection.push(old.to_owned());
+                }
+                self.selected = Some(index);
+            }
+        } else {
+            self.select_only(index);
+        }
         if let Some(index) = index {
             let layer = &self.slide["layers"][index];
             let bounds = geometry::layer_bounds(layer, self.view.slide);
             if layer["locked"] == true {
+                self.request_raster(cx);
                 self.status = cx.global::<Translator>().t("status.theme.objectLocked");
                 cx.notify();
                 return false;
@@ -927,13 +1060,20 @@ impl SlideCanvas {
             } if original != current => Some(current),
             _ => None,
         };
+        let clicked = matches!(self.gesture, Gesture::PendingMove { .. });
         let change = self.gesture.finish();
+        if clicked && self.has_multiple_layers_selected() {
+            self.select_only(self.selected);
+        }
         if let Some((index, roundness)) = self.selected.zip(roundness) {
             let mut slide = (*self.slide).clone();
             super::editing::set_rectangle_roundness(&mut slide["layers"][index], roundness);
             self.save(slide, History::Edit, cx);
-        } else if let (Some((bounds, _)), Some(index)) = (change, self.selected) {
+        } else if let (Some((bounds, resizing)), Some(index)) = (change, self.selected) {
             let mut slide = (*self.slide).clone();
+            if !resizing && self.has_multiple_layers_selected() {
+                self.move_selected_layers(&mut slide, index, bounds);
+            }
             slide["layers"][index] =
                 geometry::patch_bounds(&slide["layers"][index], self.view.slide, bounds);
             self.save(slide, History::Edit, cx);
@@ -945,6 +1085,25 @@ impl SlideCanvas {
         }
         cx.notify();
     }
+    fn move_selected_layers(&self, slide: &mut Value, primary: usize, target: Bounds) {
+        let origin = geometry::layer_bounds(&self.slide["layers"][primary], self.view.slide);
+        if let Some(layers) = slide["layers"].as_array_mut() {
+            for (i, layer) in layers.iter_mut().enumerate() {
+                if i != primary
+                    && self.is_layer_selected(i)
+                    && layer["locked"] != true
+                    && layer["hidden"] != true
+                {
+                    let mut bounds =
+                        geometry::layer_bounds(&self.slide["layers"][i], self.view.slide);
+                    bounds.x += target.x - origin.x;
+                    bounds.y += target.y - origin.y;
+                    *layer = geometry::patch_bounds(layer, self.view.slide, bounds);
+                }
+            }
+        }
+    }
+
     pub(super) fn save(&mut self, slide: Value, history: History, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
             return;
@@ -983,7 +1142,7 @@ impl SlideCanvas {
         if matches!(history, History::Undo | History::Redo) {
             self.editor.reset();
             self.rich = None;
-            self.selected = None;
+            self.select_only(None);
         }
         self.set_slide(Arc::new(slide.clone()));
         self.request_raster(cx);
@@ -1112,7 +1271,7 @@ impl SlideCanvas {
                 let idle = matches!(self.gesture, Gesture::Idle);
                 self.cancel(window, cx);
                 if idle {
-                    self.selected = None;
+                    self.select_only(None);
                 }
             }
             "z" if modifier && !self.saving && matches!(self.gesture, Gesture::Idle) => {
@@ -1126,7 +1285,7 @@ impl SlideCanvas {
                     self.set_slide(base);
                     self.editor.reset();
                     self.rich = None;
-                    self.selected = None;
+                    self.select_only(None);
                     self.request_raster(cx);
                 } else if let Some(slide) = self.undo.last() {
                     self.save((**slide).clone(), History::Undo, cx);
@@ -1138,20 +1297,18 @@ impl SlideCanvas {
                 }
             }
             "delete" | "backspace" if !self.saving && matches!(self.gesture, Gesture::Idle) => {
-                if let Some(index) = self
-                    .selected
-                    .filter(|&index| !self.required_ccli_layer(index))
-                {
-                    let mut slide = (*self.slide).clone();
-                    if let Some(layers) = slide["layers"].as_array_mut() {
-                        if layers
-                            .get(index)
-                            .is_some_and(|layer| layer["locked"] != true)
-                        {
-                            layers.remove(index);
-                            self.selected = None;
-                            self.save(slide, History::Edit, cx);
-                        }
+                let mut slide = (*self.slide).clone();
+                if let Some(layers) = slide["layers"].as_array_mut() {
+                    let before = layers.len();
+                    let mut index = 0;
+                    layers.retain(|_| {
+                        let keep = !self.removable_layer(index);
+                        index += 1;
+                        keep
+                    });
+                    if layers.len() != before {
+                        self.select_only(None);
+                        self.save(slide, History::Edit, cx);
                     }
                 }
             }
@@ -1167,10 +1324,16 @@ impl SlideCanvas {
         match action {
             "undo" => !self.undo.is_empty() || self.editor.base.is_some(),
             "redo" => !self.redo.is_empty(),
-            "cut" | "delete" => self
-                .selected
-                .is_some_and(|index| !self.required_ccli_layer(index)),
-            "copy" | "duplicate" => self.selected.is_some(),
+            "delete" => self.slide["layers"]
+                .as_array()
+                .is_some_and(|layers| (0..layers.len()).any(|index| self.removable_layer(index))),
+            "cut" => {
+                !self.has_multiple_layers_selected()
+                    && self
+                        .selected
+                        .is_some_and(|index| self.removable_layer(index))
+            }
+            "copy" | "duplicate" => self.selected.is_some() && !self.has_multiple_layers_selected(),
             "paste" => self.document.is_some(),
             "deselectAll" => self.selected.is_some(),
             _ => false,
@@ -1208,7 +1371,7 @@ impl SlideCanvas {
                 );
             }
             "deselectAll" => {
-                self.selected = None;
+                self.select_only(None);
                 cx.notify();
             }
             "copy" | "cut" | "duplicate" => {
@@ -1275,7 +1438,21 @@ impl SlideCanvas {
     }
 
     pub(super) fn selection_view_bounds(&self, index: usize) -> Bounds {
-        let bounds = self.shown_bounds(index);
+        let mut bounds = self.shown_bounds(index);
+        if let (
+            Some(primary),
+            Gesture::Moving {
+                bounds: original,
+                current,
+                ..
+            },
+        ) = (self.selected, &self.gesture)
+        {
+            if index != primary && self.slide["layers"][index]["locked"] != true {
+                bounds.x += current.x - original.x;
+                bounds.y += current.y - original.y;
+            }
+        }
         let origin = self.view.to_view(Point::new(bounds.x, bounds.y));
         let zoom = self.view.zoom;
         let logical = Bounds {
@@ -1328,7 +1505,8 @@ impl SlideCanvas {
         let bounds = self.gesture.manipulating_bounds()?;
         // Resizing a bitmap magnifies rounded edges. An image cropped by the slide also cannot
         // reveal the missing pixels when its object moves back inside.
-        (matches!(self.gesture, Gesture::Resizing { .. })
+        (self.has_multiple_layers_selected()
+            || matches!(self.gesture, Gesture::Resizing { .. })
             || self.raster_layer_index() != Some(index)
             || self.dependent
             || self
@@ -1488,12 +1666,23 @@ impl Render for SlideCanvas {
             .when(
                 self.document.is_some() && !self.selected_mask_removed(),
                 |surface| {
+                    let inset = if self.editor.guides_hidden {
+                        gpui::Point::default()
+                    } else {
+                        gpui::point(
+                            gpui::px(super::surface::RULER_LEFT),
+                            gpui::px(super::surface::RULER_TOP),
+                        )
+                    };
                     surface.child(
                         div()
                             .absolute()
-                            .inset_0()
+                            .top(inset.y)
+                            .left(inset.x)
+                            .right_0()
+                            .bottom_0()
                             .debug_selector(|| "canvas-scrollbar-overlay".into())
-                            .child(self.scrollbars.render(self.view, cx)),
+                            .child(self.scrollbars.render(self.view, inset, cx)),
                     )
                 },
             )

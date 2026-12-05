@@ -12,12 +12,15 @@ use super::geometry::{CanvasView, Point as CanvasPoint};
 pub(super) struct CanvasScrollbars(Rc<Cell<Option<Point<Pixels>>>>);
 
 impl CanvasScrollbars {
-    pub fn render(&self, view: CanvasView, cx: &App) -> Scrollbar {
+    pub fn render(&self, view: CanvasView, inset: Point<Pixels>, cx: &App) -> Scrollbar {
         let metrics = cx.theme().metrics;
         let colors = cx.theme().colors;
         let limits = view.pan_limits();
         let handle = CanvasScrollHandle {
-            viewport: gpui::size(px(view.viewport.x), px(view.viewport.y)),
+            viewport: gpui::size(
+                (px(view.viewport.x) - inset.x).max(px(0.)),
+                (px(view.viewport.y) - inset.y).max(px(0.)),
+            ),
             limits: gpui::point(px(limits.x), px(limits.y)),
             pan: gpui::point(px(view.pan.x), px(view.pan.y)),
             pending_pan: self.0.clone(),

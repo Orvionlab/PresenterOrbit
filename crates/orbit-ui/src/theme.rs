@@ -348,8 +348,19 @@ fn drop_shadow(y: f32, blur: f32, color: Rgba) -> BoxShadow {
 
 /// `gpui-base` paints caret, selection, and placeholder from its own tokens.
 fn sync_base_theme(cx: &mut App) {
-    let colors = cx.global::<Theme>().colors;
-    let tokens = &mut gpui_base::Theme::global_mut(cx).tokens.colors;
+    let theme = *cx.global::<Theme>();
+    let colors = theme.colors;
+    let base = gpui_base::Theme::global_mut(cx);
+    let radius = theme.metrics.radius_pill;
+    let styles = base
+        .scrollbar
+        .styles()
+        .clone()
+        .thumb(|thumb| thumb.radius(radius))
+        .thumb_hover(|thumb| thumb.radius(radius))
+        .thumb_active(|thumb| thumb.radius(radius));
+    base.scrollbar = base.scrollbar.clone().with_styles(styles);
+    let tokens = &mut base.tokens.colors;
     tokens.background = colors.bg.into();
     tokens.foreground = colors.text.into();
     tokens.surface = colors.surface_bg.into();

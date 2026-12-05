@@ -507,6 +507,12 @@ impl MediaBin {
         cx.notify();
     }
 
+    pub(crate) fn open_marker_inspector(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_inspector(id, cx);
+        self.inspector_tab = 3;
+        cx.notify();
+    }
+
     fn select_asset(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.selected == id {
             return;

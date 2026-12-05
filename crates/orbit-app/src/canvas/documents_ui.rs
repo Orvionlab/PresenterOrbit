@@ -7,8 +7,8 @@ use crate::collections::song_metadata;
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Window};
 use orbit_ui::{
     controls::{
-        input_state, ActionButton, ButtonVariant, Field, IconButton, PanelHeader, Select,
-        SelectOption,
+        input_state, ActionButton, ButtonVariant, CollectionAction, CollectionOption,
+        CollectionPicker, Field, IconButton, PanelHeader, Select, SelectOption,
     },
     ActiveTheme, Translator,
 };
@@ -87,12 +87,8 @@ impl SlideCanvas {
         if self.kind == DocumentKind::Prop {
             let title = cx.global::<Translator>().t("props.new");
             let folder = self.selected_prop_collection(cx);
-            self.run_document_operation(
-                DocumentOperation {
-                    method: "mutateProps",
-                    mutation: json!({"type":"create","baseTitle":title,"folder":folder}),
-                    created: Some("createdPropId"),
-                },
+            self.save_prop_change(
+                json!({"type":"create","baseTitle":title,"folder":folder}),
                 cx,
             );
             return;
@@ -349,43 +345,41 @@ impl SlideCanvas {
                 } else {
                     folder.clone()
                 };
-                SelectOption::new(folder, label)
+                let mut option = CollectionOption::new(folder, label);
+                let custom = !option.id.is_empty();
+                option.rename = custom;
+                option.delete = custom;
+                option.movable = custom;
+                option
             })
             .collect();
         let owner = cx.weak_entity();
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(theme.metrics.space_xs)
-            .p(theme.metrics.space_xs)
-            .border_b_1()
-            .border_color(theme.colors.border)
-            .child(
+        let header = PanelHeader::new("")
+            .title_control(
                 div()
                     .debug_selector(|| "canvas-prop-collection-picker".into())
-                    .flex_1()
-                    .min_w_0()
                     .child(
-                        Select::new(
+                        CollectionPicker::new(
                             "canvas-prop-collection",
+                            t.t("props.collections.title"),
                             options,
                             self.selected_prop_collection(cx),
+                            t.t("props.collections.confirmDelete"),
                         )
-                        .compact()
-                        .label(t.t("props.collection"))
-                        .disabled(disabled)
-                        .on_change(move |folder, _, cx| {
-                            owner
-                                .update(cx, |view, cx| {
-                                    if folder != view.selected_prop_collection(cx) {
-                                        view.open_prop_collection(&folder, cx);
-                                    }
-                                })
-                                .ok();
+                        .management(
+                            t.t("props.collections.new"),
+                            t.t("props.collections.manage"),
+                        )
+                        .disabled(
+                            disabled || self.runtime.content.read(cx).workspace_path.is_empty(),
+                        )
+                        .on_action(move |action, _, cx| {
+                            let _ = owner
+                                .update(cx, |view, cx| view.prop_collection_action(action, cx));
                         }),
                     ),
             )
-            .child(
+            .action(
                 IconButton::new("new-editor-document", "plus", t.t("props.new"))
                     .disabled(disabled || self.runtime.content.read(cx).workspace_path.is_empty())
                     .on_click(cx.listener(|view, _, window, cx| view.new_document(window, cx))),
@@ -410,6 +404,112 @@ impl SlideCanvas {
             .child(self.sidebar_panels(upper, cx));
         self.track_rows(sidebar, cx).into_any_element()
     }
+    fn prop_collection_action(&mut self, action: CollectionAction, cx: &mut Context<Self>) {
+        let mutation = match action {
+            CollectionAction::Select(folder) => {
+                if folder != self.selected_prop_collection(cx) {
+                    self.open_prop_collection(&folder, cx);
+                }
+                return;
+            }
+            CollectionAction::Create => json!({
+                "type":"createFolder", "baseTitle":cx.global::<Translator>().t("props.collections.new")
+            }),
+            CollectionAction::Rename { id, title } => {
+                json!({"type":"renameFolder", "folder":id, "title":title.trim()})
+            }
+            CollectionAction::Duplicate(id) => json!({"type":"duplicateFolder", "folder":id}),
+            CollectionAction::Delete(id) => json!({"type":"deleteFolder", "folder":id}),
+            CollectionAction::Reorder {
+                source,
+                target,
+                after,
+            } => {
+                let mut folders = self.prop_collections(cx);
+                folders.retain(|id| !id.is_empty() && id != &source);
+                let Some(target) = folders.iter().position(|id| id == &target) else {
+                    return;
+                };
+                folders.insert(target + usize::from(after), source);
+                json!({"type":"reorderFolders", "folders":folders})
+            }
+        };
+        self.save_prop_change(mutation, cx);
+    }
+
+    fn save_prop_change(&mut self, mutation: Value, cx: &mut Context<Self>) {
+        self.flush_rich(cx);
+        if self.saving || self.editor.base.is_some() {
+            self.editor.pending_prop_change = Some(mutation);
+            if !self.saving {
+                self.save((*self.slide).clone(), History::Edit, cx);
+            }
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let workspace = runtime.content.read(cx).workspace.clone();
+        let plan = match orbit_host::plan_props_mutation(&workspace, &mutation) {
+            Ok(plan) if plan.changed => plan,
+            Ok(_) => return,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let current = self.selected_prop_collection(cx);
+        let target_folder = plan.created_folder.clone().or_else(|| {
+            if mutation["folder"] != current {
+                return None;
+            }
+            match mutation["type"].as_str() {
+                Some("deleteFolder") => Some(String::new()),
+                Some("renameFolder") if self.theme_id.is_empty() => {
+                    mutation["title"].as_str().map(str::to_owned)
+                }
+                _ => None,
+            }
+        });
+        let created = plan.created_prop_id.as_ref().and_then(|id| {
+            let prop = plan.workspace["props"]
+                .as_array()?
+                .iter()
+                .find(|prop| prop["id"] == *id)?;
+            Some((id.clone(), prop["slide"]["id"].as_str()?.to_owned()))
+        });
+        if let Err(error) = crate::automation::save::optimistic_content(
+            &runtime,
+            plan.workspace,
+            cx,
+            |view, outcome, cx| {
+                if let Err(error) = outcome {
+                    if view.kind == DocumentKind::Prop
+                        && !view.theme_id.is_empty()
+                        && !view
+                            .document_choices(cx)
+                            .iter()
+                            .any(|(id, _, _)| id == &view.theme_id)
+                    {
+                        let folder = view.selected_prop_collection(cx);
+                        view.open_prop_collection(&folder, cx);
+                    }
+                    view.status = error;
+                    view.report_background_save_error(cx);
+                } else {
+                    crate::cues::refresh_live(&view.runtime, cx);
+                }
+                cx.notify();
+            },
+        ) {
+            self.status = error;
+        } else if let Some((id, slide)) = created {
+            self.open_kind(DocumentKind::Prop, &id, &slide, cx);
+        } else if let Some(folder) = target_folder {
+            self.open_prop_collection(&folder, cx);
+        }
+        cx.notify();
+    }
+
     /// `data-slide-theme-select`: the theme layout the open slide uses.
     fn slide_theme_select(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
@@ -1772,6 +1872,9 @@ impl SlideCanvas {
         if let Some(operation) = self.editor.pending_operation.take() {
             self.save_document_operation(operation, cx);
             return;
+        }
+        if let Some(mutation) = self.editor.pending_prop_change.take() {
+            self.save_prop_change(mutation, cx);
         }
         self.finish_slide_action(cx);
         if let Some((kind, owner, slide)) = self.editor.navigate.take() {

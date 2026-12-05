@@ -5,12 +5,12 @@
 //! commands only; see the allow-list). The answer's state patch is applied to the operator's live state so the
 //! next scene does not undo a pause. The media position is read back from the output process while media plays.
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gpui::{div, prelude::*, AppContext, Context, SharedString, Window};
+use gpui::{div, prelude::*, AppContext, Bounds, Context, Entity, Pixels, SharedString, Window};
 use orbit_ui::controls::{
-    range_state, ActionButton, ButtonVariant, Field, IconButton, RangeInput, Select, SelectOption,
-    SliderEvent, SliderState,
+    data_color, range_state, ContextMenu, IconButton, MenuEntry, MenuItem, RangeInput, SliderEvent,
+    SliderState,
 };
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -24,13 +24,6 @@ pub fn command(layer: &str, action: &str) -> Value {
     json!({"layer": layer, "action": action})
 }
 
-/// A `seek` command to `seconds` of `duration`; `None` while the duration is unknown or the time is outside it.
-pub fn seek_command(layer: &str, seconds: f64, duration: Option<f64>) -> Option<Value> {
-    let duration = duration.filter(|duration| duration.is_finite() && *duration > 0.)?;
-    (seconds.is_finite() && (0. ..=duration).contains(&seconds))
-        .then(|| json!({"layer": layer, "action": "seek", "position": seconds / duration}))
-}
-
 /// `formatTimerValue` for the time row: `MM:SS`, or `H:MM:SS` from an hour.
 pub fn clock(seconds: f64) -> String {
     let total = seconds.max(0.).floor() as u64;
@@ -39,6 +32,11 @@ pub fn clock(seconds: f64) -> String {
     } else {
         format!("{:02}:{:02}", total / 60, total % 60)
     }
+}
+
+fn marker_clock(seconds: f64) -> String {
+    let centis = (seconds * 100.).round() as u64;
+    format!("{}.{:02}", clock((centis / 100) as f64), centis % 100)
 }
 
 /// The asset on air for a layer, and its title.
@@ -99,8 +97,22 @@ fn counts_down(scene: &Value) -> bool {
         .is_some_and(|action| action.ends_with("AFTER_TIME"))
 }
 
+pub struct EditMarkers(pub String);
+impl gpui::EventEmitter<EditMarkers> for Transport {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransportMenu {
+    Offsets,
+    Markers,
+}
+
+const END_OFFSETS: [u32; 9] = [0, 5, 10, 15, 20, 25, 30, 60, 90];
+
 pub struct Transport {
     runtime: Runtime,
+    media: Entity<crate::media::MediaBin>,
+    before_end: u32,
+    menu: Option<(TransportMenu, Bounds<Pixels>, Option<Value>)>,
     pub layer: &'static str,
     /// The last playback state read from the output process for the selected source.
     playback: Value,
@@ -113,7 +125,11 @@ pub struct Transport {
 }
 
 impl Transport {
-    pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        runtime: Runtime,
+        media: Entity<crate::media::MediaBin>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&runtime.output, |_, _, cx| cx.notify()).detach();
         cx.observe(&runtime.content, |_, _, cx| cx.notify())
             .detach();
@@ -127,6 +143,9 @@ impl Transport {
         .detach();
         Self {
             runtime,
+            media,
+            before_end: 10,
+            menu: None,
             progress,
             layer: "media",
             playback: Value::Null,
@@ -167,6 +186,164 @@ impl Transport {
         self.playback["duration"]
             .as_f64()
             .filter(|duration| duration.is_finite() && *duration > 0.)
+    }
+
+    fn playback_range(&self, cx: &gpui::App) -> Option<(f64, f64)> {
+        let duration = self.duration(cx)?;
+        let start = self.playback["inSeconds"].as_f64().unwrap_or(0.);
+        let end = self.playback["outSeconds"].as_f64().unwrap_or(duration);
+        (end > start).then_some((start, end))
+    }
+
+    fn jump_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        if let Some((start, end)) = self.playback_range(cx) {
+            self.seek(
+                "seek",
+                Some(((seconds - start) / (end - start)).clamp(0., 1.) as f32),
+                cx,
+            );
+        }
+    }
+
+    fn menu_button(
+        &self,
+        kind: TransportMenu,
+        id: &'static str,
+        icon: &'static str,
+        title: String,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let button = IconButton::new(id, icon, title)
+            .disabled(disabled)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = Some((kind, bounds.get(), this.playback_key(cx)));
+                cx.notify();
+            }));
+        div()
+            .relative()
+            .child(
+                gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(button)
+            .into_any_element()
+    }
+
+    fn transport_menu(
+        &self,
+        asset: Option<&Value>,
+        markers: &[Value],
+        t: Translator,
+        cx: &Context<Self>,
+    ) -> Option<ContextMenu> {
+        let (kind, bounds, key) = self.menu.as_ref()?;
+        if *key != self.playback_key(cx) {
+            return None;
+        }
+        let weak = cx.weak_entity();
+        let entries = match kind {
+            TransportMenu::Offsets => END_OFFSETS
+                .into_iter()
+                .map(|seconds| {
+                    let weak = weak.clone();
+                    MenuItem::new(format!("-{seconds}"))
+                        .checked(seconds == self.before_end)
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.before_end = seconds;
+                                if let Some((_, end)) = this.playback_range(cx) {
+                                    this.jump_to(end - f64::from(seconds), cx);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .into()
+                })
+                .collect(),
+            TransportMenu::Markers => {
+                let id = asset?["id"].as_str()?.to_owned();
+                let range = self.playback_range(cx);
+                let mut entries = markers
+                    .iter()
+                    .filter_map(|marker| {
+                        let seconds = marker["timeSeconds"].as_f64()?;
+                        let title = marker["title"].as_str()?;
+                        let weak = weak.clone();
+                        Some(
+                            MenuItem::new(format!("{title} · {}", marker_clock(seconds)))
+                                .icon("media-marker-tag")
+                                .disabled(
+                                    !range.is_some_and(|(start, end)| {
+                                        (start..=end).contains(&seconds)
+                                    }),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| this.jump_to(seconds, cx));
+                                })
+                                .into(),
+                        )
+                    })
+                    .collect::<Vec<MenuEntry>>();
+                if !entries.is_empty() {
+                    entries.push(MenuEntry::Separator);
+                }
+                let add = weak.clone();
+                let add_id = id.clone();
+                entries.extend([
+                    MenuItem::new(t.t("transport.markers.add"))
+                        .icon("plus")
+                        .disabled(
+                            range.is_none() || self.playback["currentTime"].as_f64().is_none(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = add.update(cx, |this, cx| {
+                                if let Some(seconds) = this.playback["currentTime"].as_f64() {
+                                    this.media.update(cx, |media, cx| {
+                                        media.add_playback_marker(&add_id, seconds, cx)
+                                    });
+                                }
+                            });
+                        })
+                        .into(),
+                    MenuItem::new(t.t("transport.markers.edit"))
+                        .icon("pencil")
+                        .on_click({
+                            let weak = weak.clone();
+                            move |_, _, cx| {
+                                let _ = weak.update(cx, |_, cx| cx.emit(EditMarkers(id.clone())));
+                            }
+                        })
+                        .into(),
+                ]);
+                entries
+            }
+        };
+        let bounds = *bounds;
+        let width = cx.theme().metrics.space_lg
+            * if *kind == TransportMenu::Offsets {
+                6.
+            } else {
+                14.
+            };
+        Some(
+            ContextMenu::new(
+                "transport-menu",
+                bounds.bottom_left(),
+                entries,
+                move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .attached_to(bounds)
+            .width(width),
+        )
     }
 
     fn seek(&mut self, action: &str, position: Option<f32>, cx: &mut Context<Self>) {
@@ -424,58 +601,10 @@ impl Render for Transport {
             .justify_center()
             .items_center()
             .gap(theme.metrics.space_lg);
-        let markers = asset
-            .filter(|_| layer != "announcements")
+        let marker_asset = asset.filter(|_| layer != "announcements" && has_playback);
+        let markers = marker_asset
             .and_then(|asset| asset["markers"].as_array())
-            .cloned()
-            .unwrap_or_default();
-        if !markers.is_empty() {
-            let weak = cx.weak_entity();
-            let options: Vec<SelectOption<String>> = markers
-                .iter()
-                .map(|marker| {
-                    SelectOption::new(
-                        marker["id"].as_str().unwrap_or("").to_string(),
-                        format!(
-                            "{} ({})",
-                            marker["title"].as_str().unwrap_or(""),
-                            clock(marker["timeSeconds"].as_f64().unwrap_or(0.))
-                        ),
-                    )
-                })
-                .collect();
-            let markers = markers.clone();
-            controls = controls.child(
-                Field::new(
-                    t.t("media.markers.tab"),
-                    Select::new(
-                        SharedString::from(format!("transport-marker-{layer}")),
-                        options,
-                        None::<String>,
-                    )
-                    .compact()
-                    .on_change(move |chosen: String, _, cx| {
-                        let seconds = markers
-                            .iter()
-                            .find(|marker| marker["id"] == chosen.as_str())
-                            .and_then(|marker| marker["timeSeconds"].as_f64());
-                        let _ = weak.update(cx, |this, cx| {
-                            let command = seconds.and_then(|seconds| {
-                                seek_command(layer, seconds, this.duration(cx))
-                            });
-                            match command {
-                                Some(command) => this.control(command, cx),
-                                None => {
-                                    this.status = "media.markers.jumpFailed".into();
-                                    cx.notify();
-                                }
-                            }
-                        });
-                    }),
-                )
-                .inline(),
-            );
-        }
+            .map_or(&[][..], Vec::as_slice);
         for (name, label, action) in [
             ("backward", t.t("transport.back10"), "backward"),
             (
@@ -520,21 +649,89 @@ impl Render for Transport {
                 }))
                 .into_any_element()
             } else {
-                ActionButton::new(
+                IconButton::new(
                     id,
                     if name == "backward" {
-                        "\u{21b6} 10"
+                        "media-rewind-10"
                     } else {
-                        "10 \u{21b7}"
+                        "media-forward-10"
                     },
+                    label,
                 )
-                .compact()
-                .variant(ButtonVariant::Ghost)
                 .disabled(duration.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| this.seek(action, None, cx)))
                 .into_any_element()
             });
         }
+        let offset = self.before_end.to_string();
+        controls = controls
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        IconButton::new(
+                            "transport-jump-before-end",
+                            "media-jump-end",
+                            t.format("transport.beforeEnd.jump", &[("seconds", &offset)]),
+                        )
+                        .disabled(duration.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some((_, end)) = this.playback_range(cx) {
+                                this.jump_to(end - f64::from(this.before_end), cx);
+                            }
+                        })),
+                    )
+                    .child(self.menu_button(
+                        TransportMenu::Offsets,
+                        "transport-end-offset",
+                        "chevron-down",
+                        t.t("transport.beforeEnd.offset"),
+                        false,
+                        cx,
+                    )),
+            )
+            .child(self.menu_button(
+                TransportMenu::Markers,
+                "transport-markers",
+                "media-marker-tag",
+                t.t("media.markers.tab"),
+                marker_asset.is_none(),
+                cx,
+            ));
+        let ticks = markers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, marker)| {
+                let seconds = marker["timeSeconds"].as_f64()?;
+                let (start, end) = self.playback_range(cx)?;
+                let label = format!("{} · {}", marker["title"].as_str()?, marker_clock(seconds));
+                ((start..=end).contains(&seconds)).then(|| {
+                    div()
+                        .id(("transport-marker", index))
+                        .debug_selector(move || format!("transport-marker-{index}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(label.clone())
+                        .tooltip(orbit_ui::controls::tooltip_text(label))
+                        .absolute()
+                        .top_0()
+                        .left(gpui::relative(((seconds - start) / (end - start)) as f32))
+                        .ml(-theme.metrics.space_xs)
+                        .size(theme.metrics.space_sm)
+                        .cursor_pointer()
+                        .child(
+                            icon("media-marker-tag")
+                                .size(theme.metrics.space_sm)
+                                .text_color(
+                                    marker["color"]
+                                        .as_str()
+                                        .map_or(theme.colors.accent, data_color),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.jump_to(seconds, cx)))
+                })
+            })
+            .collect::<Vec<_>>();
         let mut column = div()
             .flex()
             .flex_col()
@@ -561,6 +758,7 @@ impl Render for Transport {
             .child(
                 div()
                     .debug_selector(|| "transport-seek".into())
+                    .relative()
                     .w_full()
                     .max_w(theme.metrics.space_lg * 27.5)
                     .child(
@@ -578,7 +776,8 @@ impl Render for Transport {
                                 )],
                             ))
                             .disabled(duration.is_none()),
-                    ),
+                    )
+                    .children(ticks),
             );
         {
             column = column.child(
@@ -593,7 +792,9 @@ impl Render for Transport {
                     .child(format!("-{}", clock(end.map_or(0., |end| end - current)))),
             );
         }
-        column = column.child(controls);
+        column = column
+            .child(controls)
+            .children(self.transport_menu(marker_asset, markers, t, cx));
         if let Some(countdown) = self.countdown.as_ref().filter(|_| counting) {
             column = column.child(
                 div()

@@ -1,14 +1,14 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    div, prelude::*, App, Context, ElementId, Entity, FocusHandle, KeyDownEvent, MouseButton,
-    Pixels, Point, SharedString, Window,
+    div, prelude::*, App, Bounds, Context, ElementId, Entity, FocusHandle, KeyDownEvent,
+    MouseButton, Pixels, Point, SharedString, Window,
 };
 use gpui_base::Button;
 
 use super::{
     child_id, input_state, ActionButton, ButtonVariant, ContextMenu, Dialog, Handler, IconButton,
-    InputState, MenuItem, Popover, TextInput,
+    InputState, MenuEntry, MenuItem, Popover, Scrollbar, ScrollbarMode, TextInput,
 };
 use crate::{icon, ActiveTheme, Translator};
 
@@ -52,10 +52,14 @@ pub enum CollectionAction {
 
 struct PickerState {
     open: bool,
+    managing: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     highlighted: usize,
     menu: Option<(String, Point<Pixels>)>,
     rename: Option<(String, Entity<InputState>)>,
+    focus_rename: bool,
     delete: Option<(String, String)>,
     drop: Option<(String, bool)>,
     creating: Option<Vec<String>>,
@@ -90,6 +94,7 @@ pub struct CollectionPicker {
     selected: String,
     confirmation: SharedString,
     disabled: bool,
+    management: Option<(SharedString, SharedString)>,
     on_action: Option<Handler<CollectionAction>>,
 }
 
@@ -108,12 +113,22 @@ impl CollectionPicker {
             selected: selected.into(),
             confirmation: confirmation.into(),
             disabled: false,
+            management: None,
             on_action: None,
         }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn management(
+        mut self,
+        create: impl Into<SharedString>,
+        manage: impl Into<SharedString>,
+    ) -> Self {
+        self.management = Some((create.into(), manage.into()));
         self
     }
 
@@ -133,10 +148,14 @@ impl RenderOnce for CollectionPicker {
         let scope = self.id.to_string();
         let state = window.use_keyed_state(child_id(&self.id, "state"), cx, |_, cx| PickerState {
             open: false,
+            managing: false,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             highlighted: 0,
             menu: None,
             rename: None,
+            focus_rename: false,
             delete: None,
             drop: None,
             creating: None,
@@ -173,6 +192,93 @@ impl RenderOnce for CollectionPicker {
             || self.label.to_string(),
             |index| self.options[index].label.clone(),
         );
+        let management = self.management.clone();
+        let manages = management.is_some();
+        let managing = state.read(cx).managing;
+        if managing && state.read(cx).focus_rename {
+            let input = state.update(cx, |state, _| {
+                state.focus_rename = false;
+                state.rename.as_ref().map(|(_, input)| input.clone())
+            });
+            if let Some(input) = input {
+                window.defer(cx, move |window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.focus(window, cx);
+                        input.select_all(window, cx);
+                    });
+                });
+            }
+        }
+
+        let bounds = state.read(cx).bounds.clone();
+        let scroll = state.read(cx).scroll.clone();
+        let dropdown = if let Some((create, manage)) = management
+            .as_ref()
+            .filter(|_| state.read(cx).open && !managing)
+        {
+            let handler = self.on_action.clone();
+            let mut entries = self
+                .options
+                .iter()
+                .map(|option| {
+                    let handler = handler.clone();
+                    let id = option.id.clone();
+                    MenuItem::new(option.label.clone())
+                        .checked(option.id == self.selected)
+                        .on_click(move |_, window, cx| {
+                            if let Some(handler) = &handler {
+                                handler(CollectionAction::Select(id.clone()), window, cx);
+                            }
+                        })
+                        .into()
+                })
+                .collect::<Vec<MenuEntry>>();
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            entries.push(
+                MenuItem::new(create.clone())
+                    .icon("plus")
+                    .on_click(move |_, window, cx| {
+                        if let Some(handler) = &handler {
+                            handler(CollectionAction::Create, window, cx);
+                        }
+                    })
+                    .into(),
+            );
+            let mode = state.clone();
+            entries.push(
+                MenuItem::new(manage.clone())
+                    .icon("settings")
+                    .on_click(move |_, _, cx| {
+                        mode.update(cx, |state, cx| {
+                            state.managing = true;
+                            cx.notify();
+                        });
+                    })
+                    .into(),
+            );
+            let bounds = bounds.get();
+            let close = state.clone();
+            Some(
+                ContextMenu::new(
+                    child_id(&self.id, "choose"),
+                    bounds.bottom_left(),
+                    entries,
+                    move |_, _, cx| {
+                        close.update(cx, |state, cx| {
+                            state.open = false;
+                            cx.notify();
+                        });
+                    },
+                )
+                .attached_to(bounds)
+                .width(bounds.size.width.max(theme.metrics.space_lg * 12.)),
+            )
+        } else {
+            None
+        };
+        let editable = !manages || managing;
         let trigger_state = state.clone();
         let trigger = Button::new(child_id(&self.id, "trigger"))
             .debug_selector({
@@ -182,9 +288,13 @@ impl RenderOnce for CollectionPicker {
             .disabled(self.disabled)
             .accessibility_label(self.label.clone())
             .h(theme.metrics.control_height)
-            .w_auto()
-            .max_w(theme.metrics.space_lg * 11.)
-            .justify_start()
+            .when(manages, |trigger| trigger.w_full().justify_between())
+            .when(!manages, |trigger| {
+                trigger
+                    .w_auto()
+                    .max_w(theme.metrics.space_lg * 11.)
+                    .justify_start()
+            })
             .px(theme.metrics.space_sm)
             .min_w_0()
             .gap(theme.metrics.space_xs)
@@ -192,19 +302,31 @@ impl RenderOnce for CollectionPicker {
             .text_color(theme.colors.text)
             .hover(|style| style.bg(theme.colors.control_bg_hover))
             .focus_visible(|style| super::focus_ring(style, cx))
-            .child(div().min_w_0().truncate().child(label))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .text_color(theme.colors.text_muted)
-                    .child(icon("chevron-up").size(theme.metrics.space_sm))
-                    .child(icon("chevron-down").size(theme.metrics.space_sm)),
+                    .min_w_0()
+                    .truncate()
+                    .when(manages, |label| label.flex_1().text_left())
+                    .child(label),
             )
+            .when(manages, |button| {
+                button.child(icon("chevron-down").flex_none().size(theme.metrics.font_sm))
+            })
+            .when(!manages, |button| {
+                button.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .text_color(theme.colors.text_muted)
+                        .child(icon("chevron-up").size(theme.metrics.space_sm))
+                        .child(icon("chevron-down").size(theme.metrics.space_sm)),
+                )
+            })
             .on_click(move |_, window, cx| {
                 trigger_state.update(cx, |state, cx| {
                     state.open = !state.open;
+                    state.managing = false;
                     state.highlighted = selected.unwrap_or(0);
                     state.menu = None;
                     state.rename = None;
@@ -217,6 +339,14 @@ impl RenderOnce for CollectionPicker {
                 });
             });
         let dismiss = state.clone();
+        let trigger = div()
+            .relative()
+            .child(
+                gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(trigger);
         let mut popover =
             Popover::new(child_id(&self.id, "popover"), trigger).on_dismiss(move |_, _, cx| {
                 dismiss.update(cx, |state, cx| {
@@ -232,7 +362,8 @@ impl RenderOnce for CollectionPicker {
                     cx.notify();
                 })
             });
-        if state.read(cx).open {
+        let mut manager = None;
+        if managing && state.read(cx).delete.is_none() || !manages && state.read(cx).open {
             let add = self.on_action.clone();
             let add_state = state.clone();
             let before: Vec<_> = self
@@ -246,6 +377,7 @@ impl RenderOnce for CollectionPicker {
                 .aria_label(self.label.clone())
                 .max_h(theme.metrics.row_height * 12.)
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .flex()
                 .flex_col()
                 .on_drag_move::<CollectionDrag>({
@@ -258,7 +390,7 @@ impl RenderOnce for CollectionPicker {
                         })
                     }
                 });
-            for option in &self.options {
+            for (index, option) in self.options.iter().enumerate() {
                 let rename = state
                     .read(cx)
                     .rename
@@ -270,8 +402,32 @@ impl RenderOnce for CollectionPicker {
                     let edit_state = state.clone();
                     let handler = self.on_action.clone();
                     let id = option.id.clone();
+                    let finish = Rc::new(move |apply, window: &mut Window, cx: &mut App| {
+                        let title = edit_input.read(cx).value().to_string();
+                        edit_state.update(cx, |state, cx| {
+                            state.rename = None;
+                            window.focus(&state.focus, cx);
+                            cx.notify();
+                        });
+                        if apply {
+                            if let Some(handler) = &handler {
+                                handler(
+                                    CollectionAction::Rename {
+                                        id: id.clone(),
+                                        title,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                    });
+                    let confirm = finish.clone();
+                    let cancel = finish.clone();
                     rows = rows.child(
                         div()
+                            .id(child_id(&self.id, "rename-row"))
+                            .when(managing, |row| row.key_context("PopoverContent"))
                             .debug_selector({
                                 let scope = scope.clone();
                                 move || format!("collection-rename-{scope}")
@@ -279,25 +435,16 @@ impl RenderOnce for CollectionPicker {
                             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
                                     cx.stop_propagation();
-                                    let title = edit_input.read(cx).value().to_string();
-                                    edit_state.update(cx, |state, cx| {
-                                        state.rename = None;
-                                        window.focus(&state.focus, cx);
-                                        cx.notify();
-                                    });
-                                    if event.keystroke.key == "enter" {
-                                        if let Some(handler) = &handler {
-                                            handler(
-                                                CollectionAction::Rename {
-                                                    id: id.clone(),
-                                                    title,
-                                                },
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }
+                                    finish(event.keystroke.key == "enter", window, cx);
                                 }
+                            })
+                            .on_action(move |_: &gpui_base::actions::Confirm, window, cx| {
+                                cx.stop_propagation();
+                                confirm(true, window, cx);
+                            })
+                            .on_action(move |_: &gpui_base::actions::Cancel, window, cx| {
+                                cx.stop_propagation();
+                                cancel(false, window, cx);
                             })
                             .child(
                                 TextInput::new(child_id(&self.id, "rename"), &input)
@@ -325,7 +472,9 @@ impl RenderOnce for CollectionPicker {
                     .as_ref()
                     .filter(|(target, _)| target == &id && cx.has_active_drag())
                     .map(|(_, after)| *after);
-                let movable = option.movable;
+                let movable = option.movable && editable;
+                let rename_allowed = option.rename;
+                let rename_label = option.label.clone();
                 rows = rows.child(
                     Button::new(child_id(&self.id, id.clone()))
                         .debug_selector({
@@ -371,7 +520,23 @@ impl RenderOnce for CollectionPicker {
                                     .when(!after, |line| line.top_0()),
                             )
                         })
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |event, window, cx| {
+                            if managing {
+                                if rename_allowed && event.click_count() == 2 {
+                                    let input = input_state(rename_label.clone(), window, cx);
+                                    select_state.update(cx, |state, cx| {
+                                        state.rename = Some((id.clone(), input));
+                                        state.focus_rename = true;
+                                        cx.notify();
+                                    });
+                                } else {
+                                    select_state.update(cx, |state, cx| {
+                                        state.highlighted = index;
+                                        cx.notify();
+                                    });
+                                }
+                                return;
+                            }
                             select_state.update(cx, |state, cx| {
                                 state.open = false;
                                 state.menu = None;
@@ -381,12 +546,14 @@ impl RenderOnce for CollectionPicker {
                                 handler(CollectionAction::Select(id.clone()), window, cx);
                             }
                         })
-                        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                            cx.stop_propagation();
-                            menu_state.update(cx, |state, cx| {
-                                state.menu = Some((menu_id.clone(), event.position));
-                                cx.notify();
-                            });
+                        .when(editable, |row| {
+                            row.on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                                cx.stop_propagation();
+                                menu_state.update(cx, |state, cx| {
+                                    state.menu = Some((menu_id.clone(), event.position));
+                                    cx.notify();
+                                });
+                            })
                         })
                         .when(movable && !self.disabled, |row| {
                             row.on_drag(
@@ -456,10 +623,13 @@ impl RenderOnce for CollectionPicker {
                     move || format!("collection-popup-{scope}")
                 })
                 .track_focus(&state.read(cx).focus)
-                .w(theme.metrics.space_lg * 12.)
-                .border_1()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.popover_bg)
+                .when(managing, |body| body.w_full())
+                .when(!managing, |body| {
+                    body.w(theme.metrics.space_lg * 12.)
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .bg(theme.colors.popover_bg)
+                })
                 .text_color(theme.colors.text)
                 .flex()
                 .flex_col()
@@ -478,56 +648,67 @@ impl RenderOnce for CollectionPicker {
                                     state.highlighted =
                                         (state.highlighted + 1).min(options.len() - 1)
                                 }
-                                _ => state.open = false,
+                                _ if !managing => state.open = false,
+                                _ => {}
                             }
                             cx.notify();
                             options[state.highlighted].id.clone()
                         });
-                        if key == "enter" {
+                        if key == "enter" && !managing {
                             if let Some(handler) = &keyboard_handler {
                                 handler(CollectionAction::Select(chosen), window, cx);
                             }
                         }
                     }
                 })
-                .child(
-                    div()
-                        .debug_selector({
-                            let scope = scope.clone();
-                            move || format!("collection-header-{scope}")
-                        })
-                        .flex()
-                        .items_center()
-                        .px(theme.metrics.space_sm)
-                        .border_b_1()
-                        .border_color(theme.colors.border)
-                        .mb(theme.metrics.space_xs)
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(theme.metrics.font_sm)
-                                .child(self.label.clone()),
-                        )
-                        .child(
-                            IconButton::new(
-                                format!("collection-add-{scope}"),
-                                "plus",
-                                t.t("common.add"),
+                .when(!manages, |content| {
+                    content.child(
+                        div()
+                            .debug_selector({
+                                let scope = scope.clone();
+                                move || format!("collection-header-{scope}")
+                            })
+                            .flex()
+                            .items_center()
+                            .px(theme.metrics.space_sm)
+                            .border_b_1()
+                            .border_color(theme.colors.border)
+                            .mb(theme.metrics.space_xs)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(theme.metrics.font_sm)
+                                    .child(self.label.clone()),
                             )
-                            .disabled(self.disabled)
-                            .on_click(move |_, window, cx| {
-                                add_state.update(cx, |state, cx| {
-                                    state.creating = Some(before.clone());
-                                    state.menu = None;
-                                    cx.notify();
-                                });
-                                if let Some(handler) = &add {
-                                    handler(CollectionAction::Create, window, cx);
-                                }
-                            }),
+                            .child(
+                                IconButton::new(
+                                    format!("collection-add-{scope}"),
+                                    "plus",
+                                    t.t("common.add"),
+                                )
+                                .disabled(self.disabled)
+                                .on_click(move |_, window, cx| {
+                                    add_state.update(cx, |state, cx| {
+                                        state.creating = Some(before.clone());
+                                        state.menu = None;
+                                        cx.notify();
+                                    });
+                                    if let Some(handler) = &add {
+                                        handler(CollectionAction::Create, window, cx);
+                                    }
+                                }),
+                            ),
+                    )
+                })
+                .child(
+                    div().relative().child(rows).child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::vertical(&scroll)
+                                .mode(ScrollbarMode::Always)
+                                .viewport_from_layout(),
                         ),
-                )
-                .child(rows);
+                    ),
+                );
             if let Some((id, position)) = state.read(cx).menu.clone() {
                 if let Some(option) = self.options.iter().find(|entry| entry.id == id) {
                     let rename_state = state.clone();
@@ -548,12 +729,15 @@ impl RenderOnce for CollectionPicker {
                                 .disabled(!option.rename || self.disabled)
                                 .on_click(move |_, window, cx| {
                                     let input = input_state(label.clone(), window, cx);
-                                    input.update(cx, |input, cx| {
-                                        input.focus(window, cx);
-                                        input.select_all(window, cx);
-                                    });
+                                    if !managing {
+                                        input.update(cx, |input, cx| {
+                                            input.focus(window, cx);
+                                            input.select_all(window, cx);
+                                        });
+                                    }
                                     rename_state.update(cx, |state, cx| {
                                         state.rename = Some((rename_id.clone(), input));
+                                        state.focus_rename = managing;
                                         cx.notify();
                                     });
                                 })
@@ -595,7 +779,34 @@ impl RenderOnce for CollectionPicker {
                     ));
                 }
             }
-            popover = popover.content(content);
+            if let Some((_, title)) = management.as_ref() {
+                let close = state.clone();
+                manager = Some(
+                    Dialog::new(
+                        child_id(&self.id, "manage"),
+                        title.clone(),
+                        t.t("common.close"),
+                        move |_, _, cx| {
+                            close.update(cx, |state, cx| {
+                                state.managing = false;
+                                state.rename = None;
+                                state.menu = None;
+                                state.drop = None;
+                                cx.notify();
+                            });
+                        },
+                    )
+                    .compact_header()
+                    .close_on_enter(false)
+                    .close_on_backdrop(state.read(cx).menu.is_none())
+                    .width(theme.metrics.space_lg * 26.)
+                    .initial_focus(state.read(cx).focus.clone())
+                    .child(content)
+                    .into_any_element(),
+                );
+            } else {
+                popover = popover.content(content);
+            }
         }
         let dialog = state.read(cx).delete.clone().map(|(id, label)| {
             let cancel = state.clone();
@@ -649,7 +860,15 @@ impl RenderOnce for CollectionPicker {
             .flex()
             .items_start()
             .justify_start()
-            .child(div().flex_none().max_w_full().child(popover))
+            .child(
+                div()
+                    .max_w_full()
+                    .when(manages, |el| el.flex_1().min_w_0())
+                    .when(!manages, |el| el.flex_none())
+                    .child(popover),
+            )
+            .children(dropdown)
+            .children(manager)
             .children(dialog)
     }
 }

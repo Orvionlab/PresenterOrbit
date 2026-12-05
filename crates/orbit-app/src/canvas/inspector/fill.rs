@@ -35,7 +35,7 @@ impl SlideCanvas {
         let measured = anchor.clone();
         let id = layer_id.to_string();
         let button = ActionButton::new("canvas-fill-type", title)
-            .icon("chevron-down")
+            .menu_trigger()
             .compact()
             .variant(ButtonVariant::Secondary)
             .disabled(self.document_controls_disabled() || self.ccli_field_read_only(&spec))
@@ -84,7 +84,9 @@ impl SlideCanvas {
                             }) else {
                                 return;
                             };
-                            if value != "video-input"
+                            if value == "media" {
+                                view.choose_canvas_media("shape".into(), cx);
+                            } else if value != "video-input"
                                 || view.slide["layers"][index]["fillType"] != "ndi"
                             {
                                 view.patch_inspector(&spec, json!(value), cx);

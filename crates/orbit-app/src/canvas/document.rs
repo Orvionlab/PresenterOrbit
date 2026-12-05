@@ -209,6 +209,49 @@ impl ThemeDocument {
         })
     }
 
+    pub(super) fn reorder(
+        runtime: &Runtime,
+        movement: super::sidebar::ThemeSlideMove,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let runtime = runtime.clone();
+        let content = runtime.content.read(cx);
+        let workspace = content.workspace_path.clone();
+        let generation = content.load_generation;
+        let path = workspace.clone();
+        let host = runtime.host.clone();
+        let revisions = runtime.lanes.revisions().clone();
+        let answer = runtime.lanes.workspace(&workspace, move |revision| {
+            let current = host.invoke("readWorkspaceSnapshot", vec![json!(path)])?;
+            let mut themes = current["workspace"]["themes"]
+                .as_array()
+                .cloned()
+                .ok_or("The workspace has no theme list.")?;
+            movement.apply(&mut themes, |theme| theme["id"].as_str())?;
+            let saved = host.invoke(
+                "saveWorkspaceContent",
+                vec![json!(path), json!({"themes":themes}), json!(revision)],
+            )?;
+            revisions.remember(&path, &saved);
+            host.invoke("readWorkspaceSnapshot", vec![json!(path)])
+        });
+        cx.spawn(async move |cx| {
+            let response = answer
+                .await
+                .map_err(|_| "The theme order save worker stopped.")??;
+            let (revision, snapshot) = cx
+                .background_spawn(async move { Self::parse_snapshot(&response) })
+                .await?;
+            cx.update(|cx| {
+                let content = runtime.content.read(cx);
+                if content.workspace_path == workspace && content.load_generation == generation {
+                    Self::publish_snapshot(&runtime, revision, snapshot, cx);
+                }
+            });
+            Ok(())
+        })
+    }
+
     pub fn parse_snapshot(
         response: &Value,
     ) -> Result<(u64, crate::collections::model::Snapshot), String> {
