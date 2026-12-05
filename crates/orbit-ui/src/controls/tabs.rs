@@ -68,6 +68,7 @@ pub struct TabList<T: Clone + PartialEq + 'static> {
     active: T,
     on_change: Option<Handler<T>>,
     equal_width: bool,
+    centered_icons: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> TabList<T> {
@@ -84,12 +85,19 @@ impl<T: Clone + PartialEq + 'static> TabList<T> {
             active,
             on_change: None,
             equal_width: false,
+            centered_icons: false,
         }
     }
 
     /// Divide the available width equally among the tabs.
     pub fn equal_width(mut self) -> Self {
         self.equal_width = true;
+        self
+    }
+
+    /// Center the tabs and indicate selection with the icon color.
+    pub fn centered_icons(mut self) -> Self {
+        self.centered_icons = true;
         self
     }
 
@@ -145,15 +153,21 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                 .accessibility_label(tab.label.clone())
                 .gap(theme.metrics.space_xs)
                 .min_w_0()
-                .when(self.equal_width, |this| this.flex_1().justify_center())
+                .when(self.equal_width && !self.centered_icons, |this| {
+                    this.flex_1().justify_center()
+                })
                 .text_size(theme.metrics.font_sm)
                 .text_color(theme.colors.text_muted)
                 .styles(|styles| {
                     styles
                         .selected(|style| {
-                            style
-                                .bg(theme.colors.selected)
-                                .text_color(theme.colors.accent_text)
+                            if self.centered_icons {
+                                style.text_color(theme.colors.accent)
+                            } else {
+                                style
+                                    .bg(theme.colors.selected)
+                                    .text_color(theme.colors.accent_text)
+                            }
                         })
                         .disabled(|style| style.text_color(theme.colors.disabled_text))
                 })
@@ -187,15 +201,24 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                     }
                 });
             tabs.push(match tab.icon {
-                Some(name) if tab.show_label => button
-                    .min_w(
-                        theme.metrics.space_lg
-                            * if self.id == ElementId::from("transport-tabs") {
-                                6.
+                Some(name) if self.centered_icons => button
+                    .w(theme.metrics.control_height)
+                    .h(theme.metrics.tabbar_height)
+                    .tooltip(tooltip_text(tab.label))
+                    .child(
+                        icon(&name)
+                            .size(theme.metrics.tabbar_height - theme.metrics.space_snug)
+                            .text_color(if tab.disabled {
+                                theme.colors.disabled_text
+                            } else if active {
+                                theme.colors.accent
                             } else {
-                                5.
-                            },
+                                theme.colors.text_muted
+                            }),
                     )
+                    .into_any_element(),
+                Some(name) if tab.show_label => button
+                    .min_w(theme.metrics.space_lg * 5.)
                     .text_size(theme.metrics.font_xs)
                     .font_weight(gpui::FontWeight::BOLD)
                     .border_r_1()
@@ -244,9 +267,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
             .flex()
             .items_stretch()
             .min_w_0()
-            .bg(theme.colors.panel_bg_soft)
-            .when(self.id == ElementId::from("transport-tabs"), |list| {
-                list.justify_center()
+            .when(self.centered_icons, |list| list.justify_center())
+            .when(!self.centered_icons, |list| {
+                list.bg(theme.colors.panel_bg_soft)
             })
             .border_b_1()
             .border_color(theme.colors.border_strong)

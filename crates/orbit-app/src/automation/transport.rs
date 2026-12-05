@@ -131,6 +131,7 @@ impl Transport {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&runtime.output, |_, _, cx| cx.notify()).detach();
+        cx.observe(&media, |_, _, cx| cx.notify()).detach();
         cx.observe(&runtime.content, |_, _, cx| cx.notify())
             .detach();
         let progress = range_state(0., 1., 0.001, 0., cx);
@@ -205,21 +206,19 @@ impl Transport {
         }
     }
 
-    fn menu_button(
+    fn marker_button(
         &self,
-        kind: TransportMenu,
-        id: &'static str,
-        icon: &'static str,
         title: String,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
-        let button = IconButton::new(id, icon, title)
+        let button = IconButton::new("transport-markers", "media-marker-tag", title)
+            .large_icon()
             .disabled(disabled)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = Some((kind, bounds.get(), this.playback_key(cx)));
+                this.menu = Some((TransportMenu::Markers, bounds.get(), this.playback_key(cx)));
                 cx.notify();
             }));
         div()
@@ -560,9 +559,12 @@ impl Render for Transport {
         let t: Translator = Runtime::translator(cx);
         let layer = self.layer;
         let live = self.runtime.output.read(cx).live.clone();
-        let workspace = self.runtime.content.read(cx).workspace.clone();
+        let content = self.runtime.content.read(cx);
+        let workspace = content.workspace.clone();
+        let workspace_path = content.workspace_path.clone();
         let asset = on_air(&live, &workspace["media"], layer);
-        let has_playback = self.playback_key(cx).is_some();
+        let playback_key = self.playback_key(cx);
+        let has_playback = playback_key.is_some();
         if has_playback && self.runtime.output.read(cx).snapshot.is_some() {
             self.follow(cx);
         }
@@ -578,12 +580,15 @@ impl Render for Transport {
             self.count(cx);
         }
         let announcement = &live["announcements"];
-        let paused = if layer == "announcements" {
-            announcement["paused"] == true
-        } else {
-            live["transportPlaybackPaused"][layer] == true
-        };
         let duration = self.duration(cx);
+        let playing = if layer == "announcements" {
+            announcement["player"]["status"] == "playing"
+        } else {
+            has_playback
+                && playback_key.as_ref() == Some(&self.playback_key)
+                && self.playback["status"] == "playing"
+                && live["transportPlaybackPaused"][layer] != true
+        };
         let start = self.playback["inSeconds"].as_f64().unwrap_or(0.);
         let end = duration.map(|duration| self.playback["outSeconds"].as_f64().unwrap_or(duration));
         let current = end
@@ -599,20 +604,17 @@ impl Render for Transport {
         let mut controls = div()
             .flex()
             .justify_center()
-            .items_center()
-            .gap(theme.metrics.space_lg);
+            .items_end()
+            .gap(theme.metrics.space_xs);
         let marker_asset = asset.filter(|_| layer != "announcements" && has_playback);
-        let markers = marker_asset
-            .and_then(|asset| asset["markers"].as_array())
-            .map_or(&[][..], Vec::as_slice);
         for (name, label, action) in [
             ("backward", t.t("transport.back10"), "backward"),
             (
                 "toggle",
-                t.t(if paused {
-                    "transport.play"
-                } else {
+                t.t(if playing {
                     "transport.pause"
+                } else {
+                    "transport.play"
                 }),
                 "toggle",
             ),
@@ -620,34 +622,40 @@ impl Render for Transport {
         ] {
             let id = SharedString::from(format!("transport-{layer}-{name}"));
             controls = controls.child(if name == "toggle" {
-                IconButton::new(
-                    id,
-                    if paused {
-                        "player-play"
-                    } else {
-                        "player-pause"
-                    },
-                    label,
-                )
-                .disabled(if layer == "announcements" {
-                    !announcement.is_object()
+                let icon = if playing {
+                    "player-pause"
                 } else {
-                    !has_playback
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if layer == "announcements" {
-                        announcements::edit_player(
-                            &this.runtime,
-                            |player, now| {
-                                announcements::toggle(player, now, announcements::next_revision())
-                            },
-                            cx,
-                        );
-                    } else {
-                        this.control(command(layer, action), cx);
-                    }
-                }))
-                .into_any_element()
+                    "player-play"
+                };
+                div()
+                    .debug_selector(move || format!("transport-{icon}"))
+                    .child(
+                        IconButton::new(id, icon, label)
+                            .large_icon()
+                            .disabled(if layer == "announcements" {
+                                !announcement.is_object()
+                            } else {
+                                !has_playback
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if layer == "announcements" {
+                                    announcements::edit_player(
+                                        &this.runtime,
+                                        |player, now| {
+                                            announcements::toggle(
+                                                player,
+                                                now,
+                                                announcements::next_revision(),
+                                            )
+                                        },
+                                        cx,
+                                    );
+                                } else {
+                                    this.control(command(layer, action), cx);
+                                }
+                            })),
+                    )
+                    .into_any_element()
             } else {
                 IconButton::new(
                     id,
@@ -658,47 +666,63 @@ impl Render for Transport {
                     },
                     label,
                 )
+                .large_icon()
                 .disabled(duration.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| this.seek(action, None, cx)))
                 .into_any_element()
             });
         }
         let offset = self.before_end.to_string();
-        controls = controls
+        let jump_label = t.format("transport.beforeEnd.jump", &[("seconds", &offset)]);
+        let jump = div()
+            .id("transport-end-control")
+            .relative()
+            .pt(theme.metrics.space_snug)
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    let anchor = Bounds::new(event.position, gpui::Size::default());
+                    this.menu = Some((TransportMenu::Offsets, anchor, this.playback_key(cx)));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        IconButton::new(
-                            "transport-jump-before-end",
-                            "media-jump-end",
-                            t.format("transport.beforeEnd.jump", &[("seconds", &offset)]),
-                        )
-                        .disabled(duration.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some((_, end)) = this.playback_range(cx) {
-                                this.jump_to(end - f64::from(this.before_end), cx);
-                            }
-                        })),
-                    )
-                    .child(self.menu_button(
-                        TransportMenu::Offsets,
-                        "transport-end-offset",
-                        "chevron-down",
-                        t.t("transport.beforeEnd.offset"),
-                        false,
-                        cx,
-                    )),
+                    .debug_selector(move || format!("transport-end-offset-{offset}"))
+                    .absolute()
+                    .top(theme.metrics.space_2xs)
+                    .left(theme.metrics.space_xs)
+                    .text_size(theme.metrics.font_xs)
+                    .line_height(theme.metrics.font_xs)
+                    .text_color(theme.colors.text_muted)
+                    .child(format!("-{}", self.before_end)),
             )
-            .child(self.menu_button(
-                TransportMenu::Markers,
-                "transport-markers",
-                "media-marker-tag",
-                t.t("media.markers.tab"),
-                marker_asset.is_none(),
-                cx,
-            ));
+            .child(
+                IconButton::new(
+                    "transport-jump-before-end",
+                    "transport-jump-end",
+                    jump_label,
+                )
+                .disabled(duration.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some((_, end)) = this.playback_range(cx) {
+                        this.jump_to(end - f64::from(this.before_end), cx);
+                    }
+                })),
+            );
+        controls = controls.child(jump).child(self.marker_button(
+            t.t("media.markers.tab"),
+            marker_asset.is_none(),
+            cx,
+        ));
+        let markers = marker_asset.map_or(&[][..], |asset| {
+            asset["id"]
+                .as_str()
+                .and_then(|id| self.media.read(cx).playback_markers(&workspace_path, id))
+                .or_else(|| asset["markers"].as_array().map(Vec::as_slice))
+                .unwrap_or_default()
+        });
         let ticks = markers
             .iter()
             .enumerate()
@@ -716,12 +740,13 @@ impl Render for Transport {
                         .absolute()
                         .top_0()
                         .left(gpui::relative(((seconds - start) / (end - start)) as f32))
-                        .ml(-theme.metrics.space_xs)
-                        .size(theme.metrics.space_sm)
+                        .ml(-theme.metrics.space_md / 2.)
+                        .size(theme.metrics.space_md)
+                        .occlude()
                         .cursor_pointer()
                         .child(
                             icon("media-marker-tag")
-                                .size(theme.metrics.space_sm)
+                                .size(theme.metrics.space_md)
                                 .text_color(
                                     marker["color"]
                                         .as_str()
@@ -779,21 +804,34 @@ impl Render for Transport {
                     )
                     .children(ticks),
             );
-        {
-            column = column.child(
+        column = column
+            .child(
                 div()
-                    .h(theme.metrics.row_height)
                     .w_full()
                     .max_w(theme.metrics.space_lg * 27.5)
                     .flex()
-                    .justify_between()
-                    .when(duration.is_none(), |row| row.invisible())
-                    .child(clock(current))
-                    .child(format!("-{}", clock(end.map_or(0., |end| end - current)))),
-            );
-        }
-        column = column
-            .child(controls)
+                    .items_start()
+                    .gap(theme.metrics.space_xs)
+                    .text_size(theme.metrics.font_sm)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(duration.is_none(), |label| label.invisible())
+                            .child(clock(current)),
+                    )
+                    .child(controls)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .when(duration.is_none(), |label| label.invisible())
+                            .child(format!("-{}", clock(end.map_or(0., |end| end - current)))),
+                    ),
+            )
             .children(self.transport_menu(marker_asset, markers, t, cx));
         if let Some(countdown) = self.countdown.as_ref().filter(|_| counting) {
             column = column.child(

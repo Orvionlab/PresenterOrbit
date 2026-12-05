@@ -2588,8 +2588,10 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             .clone()
     };
     app.wait_animated(cx, |app, _| playback(app)["status"] == "paused");
-    click(&mut visual, "button-transport-end-offset");
+    assert!(visual.debug_bounds("transport-end-offset-10").is_some());
+    context(&mut visual, "button-transport-jump-before-end");
     click(&mut visual, "menu-item--5");
+    assert!(visual.debug_bounds("transport-end-offset-5").is_some());
     app.wait_animated(cx, |app, _| {
         let state = playback(app);
         state["duration"]
@@ -2597,20 +2599,62 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             .zip(state["currentTime"].as_f64())
             .is_some_and(|(duration, position)| (position - (duration - 5.).max(0.)).abs() < 0.1)
     });
+    let before_marker = playback(&app);
+    let release = support::hold_workspace_writes(&app, cx);
     click(&mut visual, "button-transport-markers");
     click(&mut visual, "menu-item-Add Marker at Playhead");
-    app.wait(cx, |app, cx| {
-        app.snapshot()["media"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|asset| {
-                asset["id"] == "audio-0"
-                    && asset["markers"]
-                        .as_array()
-                        .is_some_and(|markers| markers.len() == 1)
-            })
-            && app.visual(cx).debug_bounds("transport-marker-0").is_some()
+    assert!(visual.debug_bounds("transport-marker-0").is_some());
+    let saved_media = app.snapshot();
+    let audio = saved_media["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["id"] == "audio-0")
+        .unwrap();
+    assert!(audio["markers"].as_array().is_none_or(Vec::is_empty));
+    release.send(()).unwrap();
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["media"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|asset| {
+                    asset["id"] == "audio-0"
+                        && asset["markers"]
+                            .as_array()
+                            .is_some_and(|markers| markers.len() == 1)
+                })
+        })
+    });
+    assert!(visual.debug_bounds("transport-marker-0").is_some());
+    let after_marker = playback(&app);
+    for field in ["selectionId", "clockRevision", "currentTime", "status"] {
+        assert_eq!(after_marker[field], before_marker[field], "{field}");
+    }
+    let rail = visual.debug_bounds("scrub-track").unwrap();
+    let outside = gpui::point(rail.center().x, rail.top() - gpui::px(1.));
+    visual.simulate_click(outside, gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(
+        playback(&app)["clockRevision"],
+        after_marker["clockRevision"]
+    );
+    let saved_media = app.snapshot();
+    let audio = saved_media["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["id"] == "audio-0")
+        .unwrap();
+    let marker_time = audio["markers"][0]["timeSeconds"].as_f64().unwrap();
+    click(&mut visual, "scrub-track");
+    app.wait_animated(cx, |app, _| {
+        (playback(app)["currentTime"].as_f64().unwrap() - marker_time).abs() > 0.1
+    });
+    click(&mut visual, "transport-marker-0");
+    app.wait_animated(cx, |app, _| {
+        (playback(app)["currentTime"].as_f64().unwrap() - marker_time).abs() < 0.1
     });
     click(&mut visual, "button-transport-markers");
     click(&mut visual, "menu-item-Edit Markers…");

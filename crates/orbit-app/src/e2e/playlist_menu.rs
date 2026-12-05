@@ -77,6 +77,7 @@ fn transport_seeks_announcement_video_and_disables_scrubbing_for_still_content(
         click(&mut visual, tab);
         assert!(visual.debug_bounds("transport-seek").is_some());
         assert!(visual.debug_bounds("scrub-thumb").is_none());
+        assert!(visual.debug_bounds("transport-player-play").is_some());
     }
 
     let snapshot = app.snapshot();

@@ -472,7 +472,12 @@ impl RenderOnce for RangeInput {
                 .update(cx, |state, cx| state.set_value(value.end(), window, cx));
         }
         let percent = self.state.read(cx).percentage().end;
-        let (bar, thumb) = (theme.metrics.space_xs, theme.metrics.space_md);
+        let thumb = theme.metrics.space_md;
+        let bar = if self.scrub {
+            theme.metrics.space_snug
+        } else {
+            theme.metrics.space_xs
+        };
         let thumb_width = if self.scrub {
             theme.metrics.space_2xs
         } else {
@@ -482,6 +487,8 @@ impl RenderOnce for RangeInput {
             .when_some(self.label, |this, label| this.accessibility_label(label))
             .disabled(self.disabled)
             .when(self.disabled, |this| this.opacity(0.55))
+            .flex()
+            .items_center()
             .h(theme.metrics.row_height)
             .w_full()
             .child(
@@ -489,9 +496,17 @@ impl RenderOnce for RangeInput {
                     .disabled(self.disabled)
                     .flex()
                     .items_center()
-                    .size_full()
+                    .w_full()
+                    .h(if self.scrub {
+                        bar
+                    } else {
+                        theme.metrics.row_height
+                    })
                     .child(
                         SliderIndicator::new(&self.state)
+                            .when(self.scrub, |track| {
+                                track.debug_selector(|| "scrub-track".into())
+                            })
                             .relative()
                             .w_full()
                             .h(bar)

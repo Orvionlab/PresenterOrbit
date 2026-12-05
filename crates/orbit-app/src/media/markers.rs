@@ -180,6 +180,14 @@ impl MediaBin {
         self.save_markers(cx);
     }
 
+    pub(crate) fn playback_markers(&self, workspace: &str, id: &str) -> Option<&[Value]> {
+        if self.workspace != workspace {
+            return None;
+        }
+        let item = self.media.iter().find(|item| item["id"] == id)?;
+        Some(item["markers"].as_array().map_or(&[], Vec::as_slice))
+    }
+
     pub(crate) fn add_playback_marker(&mut self, id: &str, position: f64, cx: &mut Context<Self>) {
         if self.edits_blocked() || !position.is_finite() || position < 0. {
             return;

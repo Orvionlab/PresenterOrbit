@@ -589,14 +589,14 @@ impl ShowcaseView {
                     }),
             )
             .child(
-                TabList::new("icon-tabs", "Icon tabs", icon_tabs, self.tab).on_change(
-                    move |tab, _, cx| {
+                TabList::new("icon-tabs", "Icon tabs", icon_tabs, self.tab)
+                    .centered_icons()
+                    .on_change(move |tab, _, cx| {
                         icon_view.update(cx, |this, cx| {
                             this.tab = tab;
                             cx.notify();
                         })
-                    },
-                ),
+                    }),
             )
             .child(
                 Disclosure::new("section", t.t("errorBoundary.details"), self.open_section)

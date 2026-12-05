@@ -73,7 +73,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Name filter | `FilterInput` with `filter_state`, with a funnel icon and localized placeholder; keep its bar outside scrolling item lists |
 | Boolean | `CheckboxField` in forms (`.bare()` for compact grid cells with accessible names), `ToggleSwitch` for immediate on/off (its translated label sits beside the switch and both activate the same handler) |
 | Exclusive choice | `SegmentedControl` |
-| Tabs | `TabList` with `TabItem` (`TabItem::leading_icon` shows an icon beside the label) |
+| Tabs | `TabList` with `TabItem` (`.centered_icons()` centers icon tabs with color-only selection) (`TabItem::leading_icon` shows an icon beside the label) |
 | Collapsible section | `Disclosure` |
 | Panel header | `PanelHeader` (`.contrast()` for stronger separation between adjacent list sections) |
 | List row | `list_row`, or `list_row_without_hover` when only selection changes its background |

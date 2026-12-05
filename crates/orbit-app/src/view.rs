@@ -2522,7 +2522,7 @@ impl AppView {
                             |view, tab| view.transport_tab = tab,
                             t,
                         )
-                        .equal_width(),
+                        .centered_icons(),
                     )
                     .child({
                         let layer = self.transport_tab;
