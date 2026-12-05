@@ -270,7 +270,7 @@ fn media_assets(workspace: &Value) -> impl Iterator<Item = &Value> {
         .filter(|asset| matches!(asset["type"].as_str(), Some("image" | "video" | "audio")))
 }
 
-fn connected_media<'a>(
+pub(in crate::cues) fn connected_media<'a>(
     workspace: &'a Value,
     slide: &'a Value,
 ) -> impl Iterator<Item = (&'a Value, Option<&'a Value>)> {

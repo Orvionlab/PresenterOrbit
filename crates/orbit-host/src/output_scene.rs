@@ -1068,6 +1068,7 @@ fn layer_transition_context(
         input.slide_transition.as_ref(),
     )?;
     let media_defined = default("background").is_some()
+        || background.media_type == "video"
         || foreground
         || foreground_transition.is_some()
         || selection.is_some()

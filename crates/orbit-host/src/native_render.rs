@@ -89,6 +89,7 @@ pub struct NativeRenderRuntime {
     swash_cache: SwashCache,
     video_available: bool,
     video_decoders: HashMap<PathBuf, VideoDecoder>,
+    outgoing_video_decoders: HashMap<PathBuf, VideoDecoder>,
     video_failures: HashMap<PathBuf, VideoFailureState>,
     video_frame_revision: u64,
     pub(crate) prepare_video_start: bool,
@@ -206,6 +207,8 @@ struct DecodedVideoFrame {
     image: Arc<DynamicImage>,
     position: f64,
 }
+
+type PreparedVideo = (Vec<DecodedVideoFrame>, Option<VideoDecoder>);
 
 #[derive(Clone, Copy)]
 struct MarkerPosition {
@@ -525,6 +528,7 @@ impl NativeRenderRuntime {
             swash_cache: SwashCache::new(),
             video_available,
             video_decoders: HashMap::new(),
+            outgoing_video_decoders: HashMap::new(),
             video_failures: HashMap::new(),
             video_frame_revision: 0,
             prepare_video_start: false,
@@ -552,6 +556,7 @@ impl NativeRenderRuntime {
         }
         self.video_max_size = video_max_size;
         self.video_decoders.clear();
+        self.outgoing_video_decoders.clear();
     }
 
     pub fn video_error(&self) -> String {
@@ -567,14 +572,17 @@ impl NativeRenderRuntime {
     }
 
     pub(crate) fn video_frame_ready(&self, path: &Path) -> bool {
-        self.video_decoders
-            .get(path)
-            .is_some_and(|decoder| decoder.latest_position.is_some() || decoder.prepared_frame)
+        self.video_decoders.get(path).is_some_and(|decoder| {
+            decoder.last_used_frame == self.video_frame_revision
+                && (decoder.latest_position.is_some() || decoder.prepared_frame)
+        })
     }
 
     pub fn end_frame(&mut self) {
         let current_frame = self.video_frame_revision;
         self.video_decoders
+            .retain(|_, decoder| decoder.last_used_frame == current_frame);
+        self.outgoing_video_decoders
             .retain(|_, decoder| decoder.last_used_frame == current_frame);
         self.video_failures.retain(|path, _| path.is_file());
     }
@@ -681,6 +689,49 @@ impl NativeRenderRuntime {
         playback_state: Option<&Map<String, Value>>,
         hardware_disabled: bool,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
+        self.video_frame(path, playback_state, hardware_disabled, None)
+    }
+
+    pub(crate) fn outgoing_video_frame(
+        &mut self,
+        path: &Path,
+        playback_state: Option<&Map<String, Value>>,
+        hardware_disabled: bool,
+        elapsed: f64,
+    ) -> Result<Option<Arc<DynamicImage>>, String> {
+        let selection = playback_state.and_then(|state| state.get("selectionId"));
+        let parked = self
+            .outgoing_video_decoders
+            .get(path)
+            .is_some_and(|decoder| decoder.selection_id.as_ref() == selection);
+        if !parked {
+            return self.video_frame(path, playback_state, hardware_disabled, Some(elapsed));
+        }
+
+        // A take can use the same file at a different position. Advance the old decoder
+        // without changing the new selection's decoder or its transport.
+        let (key, outgoing) = self
+            .outgoing_video_decoders
+            .remove_entry(path)
+            .expect("outgoing decoder was checked");
+        let incoming = self.video_decoders.insert(key.clone(), outgoing);
+        let frame = self.video_frame(path, playback_state, hardware_disabled, Some(elapsed));
+        if let Some(outgoing) = self.video_decoders.remove(path) {
+            self.outgoing_video_decoders.insert(key.clone(), outgoing);
+        }
+        if let Some(incoming) = incoming {
+            self.video_decoders.insert(key, incoming);
+        }
+        frame
+    }
+
+    fn video_frame(
+        &mut self,
+        path: &Path,
+        playback_state: Option<&Map<String, Value>>,
+        hardware_disabled: bool,
+        outgoing_elapsed: Option<f64>,
+    ) -> Result<Option<Arc<DynamicImage>>, String> {
         if !self.video_available {
             return Err(
                 "Native video decoding requires FFmpeg beside Presenter Orbit or on PATH."
@@ -734,7 +785,11 @@ impl NativeRenderRuntime {
         {
             return Ok(None);
         }
-        if let Some(failure) = self.video_failures.get(path) {
+        if let Some(failure) = self
+            .video_failures
+            .get(path)
+            .filter(|_| outgoing_elapsed.is_none())
+        {
             if failure.attempts >= MAX_VIDEO_DECODE_ATTEMPTS {
                 return Err(
                     "Native video decoder retry limit was reached for this source.".to_string(),
@@ -752,7 +807,9 @@ impl NativeRenderRuntime {
         });
         if first_frame_timed_out {
             self.video_decoders.remove(path);
-            self.record_video_failure(path);
+            if outgoing_elapsed.is_none() {
+                self.record_video_failure(path);
+            }
             return Err("Native video decoder timed out before its first frame.".to_string());
         }
         let restart = self.video_decoders.get(path).is_some_and(|decoder| {
@@ -760,11 +817,26 @@ impl NativeRenderRuntime {
                 || decoder.selection_id != selection_id
                 || decoder.hardware_disabled != hardware_disabled
         });
+        if outgoing_elapsed.is_some() && (restart || !self.video_decoders.contains_key(path)) {
+            return Ok(None);
+        }
         let previous_frame = restart
             .then(|| {
                 self.video_decoders
-                    .remove(path)
-                    .and_then(|mut decoder| decoder.latest.take())
+                    .remove_entry(path)
+                    .and_then(|(key, decoder)| {
+                        let last = decoder.latest.clone();
+                        if last.is_some()
+                            && decoder.selection_id.is_some()
+                            && decoder.selection_id != selection_id
+                            && decoder.last_used_frame != self.video_frame_revision
+                            && playback_state
+                                .is_some_and(|state| state.contains_key("preparedStart"))
+                        {
+                            self.outgoing_video_decoders.insert(key, decoder);
+                        }
+                        last
+                    })
             })
             .flatten();
         if !self.video_decoders.contains_key(path) {
@@ -775,7 +847,9 @@ impl NativeRenderRuntime {
                     }
                 }
             }
-            if self.video_decoders.len() >= MAX_ACTIVE_VIDEO_DECODERS {
+            if self.video_decoders.len() + self.outgoing_video_decoders.len()
+                >= MAX_ACTIVE_VIDEO_DECODERS
+            {
                 let stale_path = self
                     .video_decoders
                     .iter()
@@ -784,14 +858,65 @@ impl NativeRenderRuntime {
                     .map(|(path, _)| path.clone());
                 if let Some(stale_path) = stale_path {
                     self.video_decoders.remove(&stale_path);
+                } else {
+                    let stale_path = self
+                        .outgoing_video_decoders
+                        .iter()
+                        .filter(|(_, decoder)| decoder.last_used_frame != self.video_frame_revision)
+                        .min_by_key(|(_, decoder)| decoder.last_used_frame)
+                        .map(|(path, _)| path.clone());
+                    if let Some(stale_path) = stale_path {
+                        self.outgoing_video_decoders.remove(&stale_path);
+                    }
                 }
             }
-            if self.video_decoders.len() >= MAX_ACTIVE_VIDEO_DECODERS {
+            if self.video_decoders.len() + self.outgoing_video_decoders.len()
+                >= MAX_ACTIVE_VIDEO_DECODERS
+            {
                 return Err(format!(
                     "Native video decoder limit of {MAX_ACTIVE_VIDEO_DECODERS} active layers was reached."
                 ));
             }
-            let decoder_result = if rate < 0.0 {
+            let prepare_start =
+                if playback_state.is_some_and(|state| state.contains_key("preparedStart")) {
+                    std::mem::take(&mut self.prepare_video_start)
+                } else {
+                    false
+                };
+            let prepared = if prepare_start
+                && rate > 0.0
+                && playback_state
+                    .is_some_and(|state| state.get("preparedStart") == Some(&Value::Bool(true)))
+            {
+                playback_state
+                    .and_then(|state| state.get("inSeconds"))
+                    .and_then(json_number)
+                    .map(|start| {
+                        media_preload::video(
+                            path,
+                            start,
+                            media_preload::StandbyOptions {
+                                loop_input,
+                                hardware_disabled,
+                            },
+                            self.video_max_size,
+                        )
+                    })
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
+            let (mut prepared, standby) = prepared.unwrap_or_default();
+            // A cached poster can serve a paused take. Playing needs frames from its own decoder.
+            if standby.is_none() && status != "paused" {
+                prepared.clear();
+            }
+            let decoder_result = if let Some(mut decoder) = standby {
+                decoder.clock_revision = clock_revision;
+                decoder.started_at = now;
+                Ok(decoder)
+            } else if rate < 0.0 {
                 spawn_reverse_video_decoder(
                     path.to_path_buf(),
                     current_time,
@@ -829,27 +954,7 @@ impl NativeRenderRuntime {
             decoder.selection_id = selection_id;
             decoder.loop_base = loop_base;
             decoder.hardware_disabled = hardware_disabled;
-            let prepare_start =
-                if playback_state.is_some_and(|state| state.contains_key("preparedStart")) {
-                    std::mem::take(&mut self.prepare_video_start)
-                } else {
-                    false
-                };
-            let prepared = if prepare_start
-                && rate > 0.0
-                && playback_state
-                    .is_some_and(|state| state.get("preparedStart") == Some(&Value::Bool(true)))
-            {
-                playback_state
-                    .and_then(|state| state.get("inSeconds"))
-                    .and_then(json_number)
-                    .map(|start| media_preload::video(path, start))
-                    .transpose()?
-                    .flatten()
-            } else {
-                None
-            };
-            decoder.prepared = prepared.unwrap_or_default().into();
+            decoder.prepared = prepared.into();
             decoder.prepared_frame = !decoder.prepared.is_empty();
             decoder.latest = decoder
                 .prepared
@@ -900,7 +1005,12 @@ impl NativeRenderRuntime {
                 received
             } else if status == "paused" {
                 if decoder.latest_position.is_none() {
-                    if let Ok(frame) = decoder.receiver.try_recv() {
+                    if let Some(frame) = decoder
+                        .prepared
+                        .front()
+                        .cloned()
+                        .or_else(|| decoder.receiver.try_recv().ok())
+                    {
                         decoder.decoded_frame = true;
                         decoder.latest_position = Some(frame.position);
                         decoder.latest = Some(frame.image);
@@ -912,6 +1022,23 @@ impl NativeRenderRuntime {
                     false
                 }
             } else {
+                if decoder.latest_position.is_none() && !decoder.prepared_frame {
+                    while decoder.prepared.len() < VIDEO_BUFFER_FRAMES {
+                        match decoder.receiver.try_recv() {
+                            Ok(frame) => decoder.prepared.push_back(frame),
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                            Err(mpsc::TryRecvError::Empty) => return Ok(decoder.latest.clone()),
+                        }
+                    }
+                    decoder.decoded_frame = !decoder.prepared.is_empty();
+                    if let Some(first) = decoder.prepared.front() {
+                        decoder.latest = Some(first.image.clone());
+                        decoder.prepared_frame = true;
+                    }
+                }
+                if let Some(first) = decoder.prepared.front() {
+                    decoder.local_clock.get_or_insert((now, first.position));
+                }
                 let mut received = false;
                 let target = if let Some(iteration) = playback_state
                     .and_then(|state| state.get("loopIteration"))
@@ -926,7 +1053,11 @@ impl NativeRenderRuntime {
                         .unwrap_or_else(|| {
                             f64::from_bits(decoder.duration.load(Ordering::Acquire))
                         });
-                    Some(current_time + elapsed_loops as f64 * duration)
+                    Some(
+                        current_time
+                            + elapsed_loops as f64 * duration
+                            + outgoing_elapsed.unwrap_or(0.0) * rate,
+                    )
                 } else {
                     decoder.local_clock.map(|(anchor, position)| {
                         position + now.saturating_duration_since(anchor).as_secs_f64() * rate
@@ -1005,7 +1136,7 @@ impl NativeRenderRuntime {
             // A decoder that runs ahead can reach EOF while the last frame is still on air.
             decoder.ended = forward_target.is_none_or(|target| target >= duration);
         }
-        if status != "paused" && playback_state.is_some() {
+        if outgoing_elapsed.is_none() && status != "paused" && playback_state.is_some() {
             if !decoder.completion_published
                 && (reached_trim_end || (decoder.ended && decoder.latest.is_some()))
             {
@@ -1021,8 +1152,10 @@ impl NativeRenderRuntime {
             if let Some(decoder) = self.video_decoders.get_mut(path) {
                 decoder.prepared_frame = false;
             }
-            self.mark_video_frame_ready(path);
-            if status == "playing" {
+            if outgoing_elapsed.is_none() {
+                self.mark_video_frame_ready(path);
+            }
+            if outgoing_elapsed.is_none() && status == "playing" {
                 if let Some(selection_id) =
                     playback_state.and_then(|state| state.get("selectionId"))
                 {
@@ -3535,17 +3668,21 @@ fn prepare_video_frames(
     path: &Path,
     start_time: f64,
     count: usize,
-) -> Result<Vec<DecodedVideoFrame>, String> {
-    let decoder = spawn_video_decoder(
+    standby: Option<media_preload::StandbyOptions>,
+    max_size: Option<(u32, u32)>,
+) -> Result<PreparedVideo, String> {
+    const STANDBY_BUFFER_SECONDS: f64 = 1.0;
+
+    let mut decoder = spawn_video_decoder(
         path.to_owned(),
         start_time,
-        false,
+        standby.is_some_and(|options| options.loop_input),
         0,
         0,
         Arc::new(Mutex::new(None)),
         VideoDecodeOptions {
-            max_size: None,
-            hardware_disabled: true,
+            max_size,
+            hardware_disabled: standby.is_none_or(|options| options.hardware_disabled),
         },
     )?;
     let deadline = Instant::now() + FIRST_VIDEO_FRAME_TIMEOUT;
@@ -3555,7 +3692,23 @@ fn prepare_video_frames(
             .receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
-            Ok(frame) => frames.push(frame),
+            Ok(frame) => {
+                let duration = f64::from_bits(decoder.duration.load(Ordering::Acquire));
+                if standby.is_some_and(|options| options.loop_input)
+                    && duration > 0.0
+                    && frame.position >= duration
+                {
+                    decoder.next_frame = Some(frame);
+                    break;
+                }
+                let buffered = frames.first().is_some_and(|first: &DecodedVideoFrame| {
+                    frame.position - first.position >= STANDBY_BUFFER_SECONDS
+                });
+                frames.push(frame);
+                if buffered {
+                    break;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(error) => return Err(format!("Video preparation could not read a frame: {error}")),
         }
@@ -3563,7 +3716,10 @@ fn prepare_video_frames(
     if frames.is_empty() {
         return Err("Video preparation did not produce a frame.".into());
     }
-    Ok(frames)
+    if standby.is_some() {
+        decoder.decoded_frame = true;
+    }
+    Ok((frames, standby.map(|_| decoder)))
 }
 
 fn spawn_video_decoder(
@@ -3611,9 +3767,9 @@ fn spawn_video_decoder(
         command.args(["-hwaccel", if software { "none" } else { "auto" }]);
         command.arg("-i").arg(&command_path);
         let filter = max_size.map_or_else(
-            || "showinfo".to_string(),
+            || "showinfo=checksum=0".to_string(),
             |(width, height)| {
-                format!("scale={width}:{height}:force_original_aspect_ratio=decrease,showinfo")
+                format!("scale={width}:{height}:force_original_aspect_ratio=decrease,showinfo=checksum=0")
             },
         );
         command.args(["-vf", &filter, "-fps_mode", "passthrough"]);

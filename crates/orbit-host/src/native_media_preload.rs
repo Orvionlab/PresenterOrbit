@@ -1,26 +1,60 @@
 //! Process-local, shared decoded media cache. Preparation never holds an output renderer lock.
 use super::{
     decode_native_image_asset, image_file_stamp, prepare_video_frames, DecodedVideoFrame,
-    ImageFileStamp, NativeImageAsset, VIDEO_BUFFER_FRAMES,
+    ImageFileStamp, NativeImageAsset, PreparedVideo, VideoDecoder, VIDEO_BUFFER_FRAMES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
+    },
 };
 
 const CACHE_BYTES: usize = 256 * 1024 * 1024;
 const ASSET_BYTES: usize = 128 * 1024 * 1024;
+const MAX_STANDBY_FRAMES: usize = 61;
 const CACHE_ENTRIES: usize = 128;
 const MAX_REQUESTS: usize = 4096;
 
-#[derive(Clone, Deserialize, PartialEq)]
+static STANDBY_OUTPUT_SIZE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_standby_output_size((width, height): (u32, u32)) {
+    STANDBY_OUTPUT_SIZE.store(
+        (u64::from(width) << 32) | u64::from(height),
+        Ordering::Relaxed,
+    );
+}
+
+fn standby_output_size() -> Option<(u32, u32)> {
+    let size = STANDBY_OUTPUT_SIZE.load(Ordering::Relaxed);
+    (size != 0).then_some(((size >> 32) as u32, size as u32))
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct StandbyOptions {
+    pub loop_input: bool,
+    pub hardware_disabled: bool,
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     path: PathBuf,
     kind: String,
     start_seconds: f64,
+    standby: Option<StandbyOptions>,
+}
+
+impl Request {
+    fn same_asset(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.kind == other.kind
+            && self.start_seconds == other.start_seconds
+    }
 }
 
 enum Asset {
@@ -47,16 +81,25 @@ struct Entry {
     used: u64,
 }
 
+struct Standby {
+    request: Request,
+    stamp: ImageFileStamp,
+    max_size: Option<(u32, u32)>,
+    decoder: VideoDecoder,
+}
+
 #[derive(Default)]
 struct State {
     generation: u64,
     requests: Vec<Request>,
     processed: usize,
     entries: Vec<Entry>,
+    standby: Option<Standby>,
     errors: Vec<Value>,
     skipped: usize,
     image_hits: u64,
     video_hits: u64,
+    standby_hits: u64,
     uses: u64,
 }
 
@@ -68,7 +111,8 @@ impl State {
         let (metadata_loads, metadata_hits) = crate::media_metadata::cache_counts();
         json!({"generation":self.generation,"pending":self.processed < self.requests.len(),
             "requested":self.requests.len(),"bytes":self.bytes(),"budgetBytes":CACHE_BYTES,
-            "imageHits":self.image_hits,"videoHits":self.video_hits,"skipped":self.skipped,
+            "imageHits":self.image_hits,"videoHits":self.video_hits,"standbyHits":self.standby_hits,"skipped":self.skipped,
+            "standbyPath":self.standby.as_ref().map(|standby| &standby.request.path),
             "metadataLoads":metadata_loads,"metadataHits":metadata_hits,
             "ready":self.entries.iter().map(|entry|json!({"path":entry.request.path,"kind":entry.request.kind,"startSeconds":entry.request.start_seconds})).collect::<Vec<_>>(),
             "errors":self.errors})
@@ -113,9 +157,21 @@ pub(crate) fn prepare(value: Value) -> Result<Value, String> {
             || !request.start_seconds.is_finite()
             || request.start_seconds < 0.
             || request.kind == "image" && request.start_seconds != 0.
+            || request.standby.is_some()
+                && (request.kind != "video"
+                    || request.standby.is_some_and(|options| options.loop_input)
+                        && request.start_seconds != 0.)
         {
             return Err("Media preparation requires an absolute path, image/video kind and a non-negative start point (zero for images).".into());
         }
+    }
+    if requests
+        .iter()
+        .filter(|request| request.standby.is_some())
+        .count()
+        > 1
+    {
+        return Err("Media preparation accepts only one standby video.".into());
     }
     let service = service()?;
     let mut state = service
@@ -123,6 +179,13 @@ pub(crate) fn prepare(value: Value) -> Result<Value, String> {
         .lock()
         .map_err(|_| "Media preparation state is unavailable.")?;
     state.generation = state.generation.wrapping_add(1);
+    if state.standby.as_ref().is_some_and(|standby| {
+        !requests.iter().any(|request| {
+            request.same_asset(&standby.request) && request.standby == standby.request.standby
+        })
+    }) {
+        state.standby = None;
+    }
     state.requests = requests;
     state.processed = 0;
     state.errors.clear();
@@ -171,19 +234,27 @@ fn run(service: Arc<Service>) {
             let cached = state
                 .entries
                 .iter()
-                .any(|entry| entry.request == request && entry.stamp == stamp);
+                .any(|entry| entry.request.same_asset(&request) && entry.stamp == stamp);
+            let standby_ready = request.standby.is_none()
+                || state.standby.as_ref().is_some_and(|standby| {
+                    standby.request.same_asset(&request)
+                        && standby.request.standby == request.standby
+                        && standby.stamp == stamp
+                });
             if !cached {
-                state.entries.retain(|entry| entry.request != request);
+                state
+                    .entries
+                    .retain(|entry| !entry.request.same_asset(&request));
             }
             drop(state);
-            if cached {
+            if cached && standby_ready {
                 return Ok((stamp, None));
             }
-            let asset = if request.kind == "image" {
+            let (asset, standby) = if request.kind == "image" {
                 let mut image =
                     decode_native_image_asset(&request.path, stamp, 0, Some(ASSET_BYTES))?;
                 image.prepare_reductions(ASSET_BYTES);
-                Asset::Image(image)
+                (Asset::Image(image), None)
             } else {
                 let metadata = crate::media_metadata::probe(&json!(request.path))?;
                 let width = metadata["width"]
@@ -192,7 +263,14 @@ fn run(service: Arc<Service>) {
                 let height = metadata["height"]
                     .as_f64()
                     .ok_or("Video height is unavailable.")?;
-                if width * height * 4. > ASSET_BYTES as f64 {
+                let max_size = request
+                    .standby
+                    .and(standby_output_size())
+                    .filter(|&(w, h)| width > f64::from(w) || height > f64::from(h));
+                let frame_pixels = max_size.map_or(width * height, |(w, h)| {
+                    (width * height).min(f64::from(w) * f64::from(h))
+                });
+                if frame_pixels * 4. > ASSET_BYTES as f64 {
                     return Err("Video exceeds the media preparation budget.".into());
                 }
                 if metadata["durationSeconds"]
@@ -201,18 +279,26 @@ fn run(service: Arc<Service>) {
                 {
                     return Err("Video preparation must start before the end of the video.".into());
                 }
-                let count =
-                    VIDEO_BUFFER_FRAMES.min((ASSET_BYTES as f64 / (width * height * 3.)) as usize);
-                Asset::Video(prepare_video_frames(
+                let count = request
+                    .standby
+                    .map_or(VIDEO_BUFFER_FRAMES, |_| MAX_STANDBY_FRAMES)
+                    .min((ASSET_BYTES as f64 / (frame_pixels * 3.)) as usize);
+                let (frames, standby) = prepare_video_frames(
                     &request.path,
                     request.start_seconds,
                     count,
-                )?)
+                    request.standby,
+                    max_size,
+                )?;
+                (
+                    Asset::Video(frames),
+                    standby.map(|decoder| (decoder, max_size)),
+                )
             };
             if image_file_stamp(&request.path)? != stamp {
                 return Err("Media changed during preparation.".into());
             }
-            Ok::<_, String>((stamp, Some(asset)))
+            Ok::<_, String>((stamp, Some((asset, standby))))
         })();
         let Ok(mut state) = service.state.lock() else {
             return;
@@ -222,8 +308,10 @@ fn run(service: Arc<Service>) {
         }
         state.processed += 1;
         match result {
-            Ok((stamp, Some(asset))) => {
-                state.entries.retain(|entry| entry.request != request);
+            Ok((stamp, Some((asset, standby)))) => {
+                state
+                    .entries
+                    .retain(|entry| !entry.request.same_asset(&request));
                 while state.bytes() + asset.bytes() > CACHE_BYTES
                     || state.entries.len() >= CACHE_ENTRIES
                 {
@@ -235,7 +323,7 @@ fn run(service: Arc<Service>) {
                             let priority = state
                                 .requests
                                 .iter()
-                                .position(|request| *request == entry.request)
+                                .position(|request| request.same_asset(&entry.request))
                                 .unwrap_or(usize::MAX);
                             (priority > index).then_some((entry_index, priority, entry.used))
                         })
@@ -249,6 +337,14 @@ fn run(service: Arc<Service>) {
                 if state.bytes() + asset.bytes() <= CACHE_BYTES
                     && state.entries.len() < CACHE_ENTRIES
                 {
+                    if let Some((decoder, max_size)) = standby {
+                        state.standby = Some(Standby {
+                            request: request.clone(),
+                            stamp,
+                            max_size,
+                            decoder,
+                        });
+                    }
                     state.uses += 1;
                     let used = state.uses;
                     state.entries.push(Entry {
@@ -298,7 +394,9 @@ pub(super) fn image(
 pub(super) fn video(
     path: &Path,
     start_seconds: f64,
-) -> Result<Option<Vec<DecodedVideoFrame>>, String> {
+    options: StandbyOptions,
+    max_size: Option<(u32, u32)>,
+) -> Result<Option<PreparedVideo>, String> {
     let Some(service) = SERVICE.get() else {
         return Ok(None);
     };
@@ -319,8 +417,28 @@ pub(super) fn video(
     state.uses += 1;
     state.entries[index].used = state.uses;
     state.video_hits += 1;
+    let fits_output = match &state.entries[index].asset {
+        Asset::Video(frames) => max_size.is_none_or(|(width, height)| {
+            frames
+                .first()
+                .is_some_and(|frame| frame.image.width() <= width && frame.image.height() <= height)
+        }),
+        Asset::Image(_) => false,
+    };
+    let standby = if state.standby.as_ref().is_some_and(|standby| {
+        standby.request.path == path
+            && standby.request.start_seconds == start_seconds
+            && standby.request.standby == Some(options)
+            && standby.stamp == stamp
+            && (standby.max_size == max_size || (standby.max_size.is_none() && fits_output))
+    }) {
+        state.standby_hits += 1;
+        state.standby.take().map(|standby| standby.decoder)
+    } else {
+        None
+    };
     Ok(match &state.entries[index].asset {
-        Asset::Video(image) => Some(image.clone()),
+        Asset::Video(image) => Some((image.clone(), standby)),
         Asset::Image(_) => None,
     })
 }

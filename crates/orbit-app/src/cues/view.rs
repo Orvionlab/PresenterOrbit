@@ -2,6 +2,7 @@ mod arrangement_manager;
 mod preview_text;
 mod slide_menu;
 mod view_options;
+pub(super) use slide_menu::connected_media;
 pub use slide_menu::SlideMenuRequest;
 
 use super::{
@@ -1814,6 +1815,23 @@ impl CueView {
             })
             .hover(|style| style.bg(theme.colors.control_bg_hover))
             .when(!dragging, |el| el.cursor_pointer())
+            .when(!disabled, |tile| {
+                let token = token.clone();
+                tile.on_hover(cx.listener(move |this, hovered, _, cx| {
+                    if *hovered
+                        && !this.loading
+                        && !cx.has_active_drag()
+                        && token.0 == this.key
+                        && token.1 == this.loaded_generation
+                    {
+                        actions::prepare_hovered_video(
+                            &this.runtime,
+                            &this.documents[document].cues[index],
+                            cx,
+                        );
+                    }
+                }))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener({

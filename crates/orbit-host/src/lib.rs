@@ -4381,6 +4381,11 @@ fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
     }
 }
 
+pub fn media_action_video_preparation(action: &Value) -> Option<(Option<Value>, bool)> {
+    let action = native_due_media_action(action)?;
+    Some((action.transport, action.playback == "loop"))
+}
+
 fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
     if action
         .get("details")
@@ -6585,6 +6590,13 @@ fn render_native_output_bgra_frame_impl(
     height: u32,
 ) -> Result<Arc<native_compositor::NativeFrame>, String> {
     validate_native_frame_request(source_screen_id, width, height)?;
+    if state
+        .native_output_surfaces
+        .try_lock()
+        .is_ok_and(|surfaces| surfaces.is_empty())
+    {
+        native_render::media_preload::set_standby_output_size((width, height));
+    }
     let source_screen_id = source_screen_id.trim();
     let key = NativeFrameCacheKey {
         source_screen_id: source_screen_id.to_string(),
@@ -8295,6 +8307,7 @@ fn present_native_output_for_generation(
             });
         (width, height, largest)
     };
+    native_render::media_preload::set_standby_output_size(video_decode_size);
     if generation.is_some() && state.output_render_worker_active.load(Ordering::Acquire) {
         let frame_key = NativeFrameCacheKey {
             source_screen_id: output.source_screen_id.clone(),

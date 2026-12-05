@@ -259,9 +259,17 @@ pub struct Clipboard {
     pub entry: Option<Entry>,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct HoveredCueMedia {
+    pub asset_id: String,
+    pub transport: Option<Value>,
+    pub looping: Option<bool>,
+}
+
 /// The transient selection, rename, menu, and clipboard state of the collection panels.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Ui {
+    pub hovered_cue_media: Option<HoveredCueMedia>,
     pub selected_library_id: String,
     pub selected_library_ids: Vec<String>,
     pub selected_library_item_id: String,
@@ -326,6 +334,7 @@ impl Ui {
 
     /// `getLoadedWorkspaceSelection`: the first library that has documents, and its first document.
     pub fn select_loaded(&mut self, content: &Content) {
+        self.hovered_cue_media = None;
         self.header_editor = None;
         self.playlist_reveal = None;
         let first = content

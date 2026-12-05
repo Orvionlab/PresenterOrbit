@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) struct MusicCrossfade {
+pub(super) struct AudioCrossfade {
     pub(super) native: Option<NativeAudioTrack>,
     pub(super) decoder: Option<NdiDecoderTrack>,
     routing: Option<Value>,
@@ -9,15 +9,16 @@ pub(super) struct MusicCrossfade {
     duration: Duration,
     last_tick: Instant,
     paused: bool,
+    waiting: bool,
 }
 
-impl MusicCrossfade {
+impl AudioCrossfade {
     pub(super) fn fraction(&self) -> f32 {
         (self.elapsed.as_secs_f64() / self.duration.as_secs_f64()).clamp(0., 1.) as f32
     }
     fn scale(&self, blocks: &mut VecDeque<NativePcmBlock>, outgoing: bool) {
         for block in blocks {
-            let delta = if self.paused {
+            let delta = if self.paused || self.waiting {
                 0.
             } else if block.timestamp >= self.last_tick {
                 block.timestamp.duration_since(self.last_tick).as_secs_f64()
@@ -28,7 +29,11 @@ impl MusicCrossfade {
             for (index, sample) in block.samples.iter_mut().enumerate() {
                 let time =
                     start + (index / block.channels.max(1)) as f64 / f64::from(block.sample_rate);
-                let ratio = (time / self.duration.as_secs_f64()).clamp(0., 1.) as f32;
+                let ratio = if self.waiting {
+                    0.0
+                } else {
+                    (time / self.duration.as_secs_f64()).clamp(0., 1.) as f32
+                };
                 *sample *= if outgoing {
                     (1. - ratio) * self.pcm_gain
                 } else {
@@ -37,33 +42,164 @@ impl MusicCrossfade {
             }
         }
     }
+
+    fn stage(&mut self, incoming: &VecDeque<NativePcmBlock>, now: Instant) -> FadePcm {
+        let outgoing_raw = if let Some(track) = &mut self.native {
+            fill_ndi_pending(track);
+            std::mem::take(&mut track.ndi_pending)
+        } else if let Some(track) = &mut self.decoder {
+            fill_ndi_decoder_pending(track, now);
+            std::mem::take(&mut track.pending)
+        } else {
+            VecDeque::new()
+        };
+        let mut incoming = incoming.clone();
+        let mut outgoing = outgoing_raw.clone();
+        self.scale(&mut incoming, false);
+        if let Some((routing, gain)) = self
+            .routing
+            .as_ref()
+            .filter(|value| !value.is_null())
+            .and_then(|value| asset_audio_routing(value).ok())
+        {
+            apply_asset_routing(&mut outgoing, &routing, gain);
+        }
+        self.scale(&mut outgoing, true);
+        FadePcm {
+            incoming,
+            outgoing,
+            outgoing_raw,
+        }
+    }
+
+    fn restore(&mut self, incoming: &mut VecDeque<NativePcmBlock>, mut pcm: FadePcm) {
+        restore_unscaled_queue(incoming, &pcm.incoming);
+        restore_unscaled_queue(&mut pcm.outgoing_raw, &pcm.outgoing);
+        if let Some(track) = &mut self.native {
+            track.ndi_pending = pcm.outgoing_raw;
+        } else if let Some(track) = &mut self.decoder {
+            track.pending = pcm.outgoing_raw;
+        }
+    }
+}
+
+struct FadePcm {
+    incoming: VecDeque<NativePcmBlock>,
+    outgoing: VecDeque<NativePcmBlock>,
+    outgoing_raw: VecDeque<NativePcmBlock>,
+}
+
+fn media_fade_seconds(previous: &Value, incoming: &Value) -> Option<f64> {
+    use crate::native_transitions::{resolve, TransitionKind};
+
+    if crate::test_pattern::plays_sync_beep(incoming) {
+        return None;
+    }
+    let before = &previous["layerTransitions"]["media"];
+    let after = &incoming["layerTransitions"]["media"];
+    let previous_slide = &previous["slideTransition"];
+    let next_slide = &incoming["slideTransition"];
+    let slide_takes_media = previous_slide["key"] != next_slide["key"]
+        && (next_slide["includesMedia"] == true
+            || (previous_slide["includesMedia"] == true && after["key"].is_null()));
+    let transition = if slide_takes_media {
+        next_slide
+            .get("transition")
+            .filter(|value| !value.is_null())
+            .or_else(|| {
+                next_slide["key"]
+                    .is_null()
+                    .then(|| &previous_slide["transition"])
+            })
+    } else if after.is_null() {
+        None
+    } else {
+        after
+            .get("transition")
+            .filter(|value| !value.is_null())
+            .or_else(|| after["key"].is_null().then(|| &before["transition"]))
+    }?;
+    let spec = resolve(transition).ok().flatten()?;
+    matches!(
+        spec.kind,
+        TransitionKind::Fade
+            | TransitionKind::Dissolve
+            | TransitionKind::FadeThrough(_)
+            | TransitionKind::FadeGray
+    )
+    .then_some(spec.duration_seconds)
 }
 
 impl NativeAudioRegistry {
     pub(crate) fn tick_crossfades(&mut self, now: Instant) {
-        let sources: Vec<_> = self.music_crossfades.keys().cloned().collect();
+        if self.crossfades.is_empty() {
+            return;
+        }
+        let sources: Vec<_> = self
+            .ndi_content
+            .keys()
+            .filter(|source| {
+                [PlaybackLayer::Media, PlaybackLayer::Music]
+                    .into_iter()
+                    .any(|layer| self.crossfades.contains_key(&track_key(source, layer)))
+            })
+            .cloned()
+            .collect();
         for source in sources {
             if let Some(content) = self.ndi_content.get(&source).cloned() {
-                self.update_music_crossfade(&source, &content, now);
+                self.update_crossfades(&source, &content, now);
             }
         }
     }
 
-    pub(super) fn prepare_music_crossfade(&mut self, source: &str, content: &Value, now: Instant) {
+    pub(super) fn prepare_crossfade(
+        &mut self,
+        source: &str,
+        layer: PlaybackLayer,
+        content: &Value,
+        now: Instant,
+    ) {
         let Some(previous) = self.ndi_content.get(source) else {
             return;
         };
-        let seconds = content["musicCrossfadeSeconds"].as_f64().unwrap_or(0.);
-        if local_music_path(content).is_none() || seconds <= 0. {
-            self.music_crossfades.remove(source);
+        let key = track_key(source, layer);
+        let seconds = match layer {
+            PlaybackLayer::Music => {
+                let seconds = content["musicCrossfadeSeconds"].as_f64().unwrap_or(0.);
+                if seconds <= 0. || local_music_path(content).is_none() {
+                    self.crossfades.remove(&key);
+                    return;
+                }
+                if previous["audioSelectionId"] == content["audioSelectionId"]
+                    && previous["audioId"] == content["audioId"]
+                {
+                    return;
+                }
+                seconds
+            }
+            PlaybackLayer::Media => {
+                if [
+                    "backgroundSelectionId",
+                    "backgroundMediaPath",
+                    "backgroundMediaUrl",
+                    "backgroundMediaType",
+                ]
+                .iter()
+                .all(|field| previous[*field] == content[*field])
+                {
+                    return;
+                }
+                let Some(seconds) = media_fade_seconds(previous, content) else {
+                    self.crossfades.remove(&key);
+                    return;
+                };
+                seconds
+            }
+        };
+        if playback_state(previous, layer).status == PlaybackStatus::Paused {
+            self.crossfades.remove(&key);
             return;
         }
-        if previous["audioSelectionId"] == content["audioSelectionId"]
-            && previous["audioId"] == content["audioId"]
-        {
-            return;
-        }
-        let key = track_key(source, PlaybackLayer::Music);
         let native = self.tracks.remove(&key);
         let decoder = self.ndi_decoders.remove(&key);
         if native.is_none() && decoder.is_none() {
@@ -97,41 +233,66 @@ impl NativeAudioRegistry {
             })
             .map(|(duration, position)| (duration - position).max(0.))
             .unwrap_or(seconds);
-        let duration = seconds.min(remaining);
-        if duration <= 0.
-            || playback_state(previous, PlaybackLayer::Music).status == PlaybackStatus::Paused
-        {
+        let duration = if layer == PlaybackLayer::Music {
+            seconds.min(remaining)
+        } else {
+            seconds
+        };
+        if duration <= 0. {
             return;
         }
         let pcm_gain = self
-            .music_crossfades
-            .get(source)
-            .map(MusicCrossfade::fraction)
+            .crossfades
+            .get(&key)
+            .map(AudioCrossfade::fraction)
             .unwrap_or(1.);
-        self.music_crossfades.insert(
-            source.into(),
-            MusicCrossfade {
+        self.crossfades.insert(
+            key,
+            AudioCrossfade {
                 native,
                 decoder,
-                routing: previous.get("musicAudioRouting").cloned(),
+                routing: previous
+                    .get(match layer {
+                        PlaybackLayer::Media => "backgroundAudioRouting",
+                        PlaybackLayer::Music => "musicAudioRouting",
+                    })
+                    .cloned(),
                 pcm_gain,
                 elapsed: Duration::ZERO,
                 duration: Duration::from_secs_f64(duration),
                 last_tick: now,
                 paused: false,
+                waiting: layer == PlaybackLayer::Media
+                    && content["backgroundPlaybackState"]["delayed"] == true,
             },
         );
     }
 
-    pub(super) fn update_music_crossfade(&mut self, source: &str, content: &Value, now: Instant) {
-        let Some(fade) = self.music_crossfades.get_mut(source) else {
+    pub(super) fn update_crossfades(&mut self, source: &str, content: &Value, now: Instant) {
+        for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
+            self.update_crossfade(source, layer, content, now);
+        }
+    }
+
+    fn update_crossfade(
+        &mut self,
+        source: &str,
+        layer: PlaybackLayer,
+        content: &Value,
+        now: Instant,
+    ) {
+        let key = track_key(source, layer);
+        let Some(fade) = self.crossfades.get_mut(&key) else {
             return;
         };
-        if !fade.paused {
+        if !fade.paused && !fade.waiting {
             fade.elapsed += now.saturating_duration_since(fade.last_tick);
         }
         fade.last_tick = now;
-        let paused = playback_state(content, PlaybackLayer::Music).status == PlaybackStatus::Paused;
+        fade.waiting =
+            layer == PlaybackLayer::Media && content["backgroundPlaybackState"]["delayed"] == true;
+        let paused = layer == PlaybackLayer::Music
+            && playback_state(content, layer).status == PlaybackStatus::Paused;
         let fraction = fade.fraction();
         let settings = normalize_audio_settings_value(&content["audioSettings"]);
         if let Some(track) = &mut fade.native {
@@ -155,16 +316,13 @@ impl NativeAudioRegistry {
             }
         }
         fade.paused = paused;
-        if let Some(track) = self
-            .tracks
-            .get_mut(&track_key(source, PlaybackLayer::Music))
-        {
+        if let Some(track) = self.tracks.get_mut(&key) {
             track
                 .player
                 .set_volume(gain_from_settings(&settings["main"]) * fraction);
         }
         if fade.elapsed >= fade.duration {
-            self.music_crossfades.remove(source);
+            self.crossfades.remove(&key);
         }
     }
 
@@ -175,42 +333,47 @@ impl NativeAudioRegistry {
         music: &mut VecDeque<NativePcmBlock>,
         now: Instant,
     ) -> Option<Vec<NativePcmBlock>> {
-        let fade = self.music_crossfades.get_mut(source)?;
-        let mut raw_outgoing = if let Some(track) = &mut fade.native {
-            fill_ndi_pending(track);
-            std::mem::take(&mut track.ndi_pending)
-        } else if let Some(track) = &mut fade.decoder {
-            fill_ndi_decoder_pending(track, now);
-            std::mem::take(&mut track.pending)
-        } else {
+        if self.crossfades.is_empty() {
             return None;
-        };
-        let mut incoming = music.clone();
-        let mut outgoing = raw_outgoing.clone();
-        fade.scale(&mut incoming, false);
-        if let Some((routing, gain)) = fade
-            .routing
-            .as_ref()
-            .filter(|value| !value.is_null())
-            .and_then(|value| asset_audio_routing(value).ok())
-        {
-            apply_asset_routing(&mut outgoing, &routing, gain);
         }
-        fade.scale(&mut outgoing, true);
+        let [media_key, music_key] =
+            [PlaybackLayer::Media, PlaybackLayer::Music].map(|layer| track_key(source, layer));
+        let mut media_pcm = self
+            .crossfades
+            .get_mut(&media_key)
+            .map(|fade| fade.stage(media, now));
+        let mut music_pcm = self
+            .crossfades
+            .get_mut(&music_key)
+            .map(|fade| fade.stage(music, now));
+        if media_pcm.is_none() && music_pcm.is_none() {
+            return None;
+        }
+        let mut empty_media = VecDeque::new();
+        let mut empty_music = VecDeque::new();
+        let (media_in, media_out) = match &mut media_pcm {
+            Some(pcm) => (&mut pcm.incoming, &mut pcm.outgoing),
+            None => (&mut *media, &mut empty_media),
+        };
+        let (music_in, music_out) = match &mut music_pcm {
+            Some(pcm) => (&mut pcm.incoming, &mut pcm.outgoing),
+            None => (&mut *music, &mut empty_music),
+        };
         let mut mixed = Vec::new();
         for _ in 0..NDI_MAX_BLOCKS_PER_DRAIN {
-            let Some(block) = mix_ndi_window_layers(&mut [media, &mut incoming, &mut outgoing])
+            let Some(block) =
+                mix_ndi_window_layers(&mut [media_in, music_in, media_out, music_out])
             else {
                 break;
             };
             mixed.push(block);
         }
-        restore_unscaled_queue(music, &incoming);
-        restore_unscaled_queue(&mut raw_outgoing, &outgoing);
-        if let Some(track) = &mut fade.native {
-            track.ndi_pending = raw_outgoing;
-        } else if let Some(track) = &mut fade.decoder {
-            track.pending = raw_outgoing;
+        for (key, incoming, pcm) in [(media_key, media, media_pcm), (music_key, music, music_pcm)] {
+            if let Some(pcm) = pcm {
+                if let Some(fade) = self.crossfades.get_mut(&key) {
+                    fade.restore(incoming, pcm);
+                }
+            }
         }
         Some(mixed)
     }

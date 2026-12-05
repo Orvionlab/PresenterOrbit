@@ -5960,6 +5960,52 @@ fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut T
     scene["backgroundPlaybackState"]["currentTime"] = json!(1.0);
     app.wait_animated(cx, |_, _| render_video(&scene) != first_pixels);
 
+    let item = app.snapshot()["library"][0].clone();
+    cx.update(|cx| {
+        crate::cues::actions::drop_media(
+            &runtime,
+            item["id"].as_str().unwrap(),
+            json!({"type":"setSlideMedia", "slideId":item["slides"][0]["id"], "mediaId":edited["id"]}),
+            cx,
+        );
+    });
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    visual.update(|window, cx| {
+        assert!(commands.run("view-grid", false, window, cx));
+        window.simulate_next_frame(cx);
+    });
+    app.wait_animated(cx, |app, cx| {
+        app.visual(cx)
+            .update(|window, cx| window.simulate_next_frame(cx));
+        app.snapshot()["library"][0]["slides"][0]["mediaBackgroundId"] == edited["id"]
+            && app
+                .visual(cx)
+                .debug_bounds("cue-media-background-0")
+                .is_some()
+    });
+    let other_cue = visual.debug_bounds("cue-thumbnail-1").unwrap().center();
+    let linked_cue = visual.debug_bounds("cue-thumbnail-0").unwrap().center();
+    visual.update(|window, cx| {
+        window.simulate_mouse_move(other_cue, cx);
+        window.simulate_next_frame(cx);
+        window.simulate_mouse_move(linked_cue, cx);
+    });
+    app.wait_animated(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime
+                .ui
+                .read(cx)
+                .hovered_cue_media
+                .as_ref()
+                .map(|cue| cue.asset_id.as_str())
+                == edited["id"].as_str()
+        })
+    });
+    app.wait_animated(cx, |app, _| {
+        crate::state::runtime::output_call(&app.host, "getMediaPreparationStatus", vec![])
+            .is_ok_and(|status| status["standbyPath"] == edited["sourcePath"])
+    });
+
     app.restart(cx);
     assert_eq!(app.snapshot()["media"][0], edited);
 }
@@ -6833,6 +6879,7 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
         json!([{"path":prepared_media[0]["sourcePath"],"kind":"audio","startSeconds":0}]),
         json!([{"path":prepared_media[0]["sourcePath"],"kind":"video","startSeconds":-1}]),
         json!([{"path":prepared_media[0]["sourcePath"],"kind":"image","startSeconds":0,"unexpected":true}]),
+        json!([{"path":prepared_media[0]["sourcePath"],"kind":"video","startSeconds":1,"standby":{"loopInput":true,"hardwareDisabled":false}}]),
     ] {
         assert!(
             crate::state::runtime::output_call(&app.host, "prepareMedia", vec![invalid]).is_err()
@@ -7017,6 +7064,164 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
             .invoke("getMediaPreparationStatus", vec![])
             .unwrap()
     );
+    let metadata_copy = source.0.join("metadata-cache.mp4");
+    std::fs::copy(clip["sourcePath"].as_str().unwrap(), &metadata_copy).unwrap();
+    let mut switch_compositor = orbit_host::native_compositor::NativeCompositor::new_preview();
+    switch_compositor.set_video_max_size(Some((640, 360)));
+    let mut switch_frame = |scene: &Value| {
+        switch_compositor
+            .try_render_layered_for("video-switch", scene, 64, 36)
+            .unwrap()
+            .flatten()
+            .pixels
+    };
+    let mut playing = scene(&app).unwrap();
+    playing["layerTransitions"]["media"]["transition"] = Value::Null;
+    let fade_scene = json!({
+        "backgroundMediaType":"video",
+        "backgroundMediaPath":clip["sourcePath"],
+        "backgroundMediaHardwareDecoding":"disabled",
+        "backgroundPlaybackState":{
+            "status":"playing", "selectionId":"outgoing", "clockRevision":1,
+            "currentTime":0.2, "loopIteration":0, "rate":1
+        },
+        "layerTransitions":{"media":{"key":"playing-video"}}
+    });
+    let black = json!({"layerTransitions":{"media":{"key":null}}});
+    let mut retake = fade_scene.clone();
+    retake["backgroundPlaybackState"]["selectionId"] = json!("incoming");
+    retake["backgroundPlaybackState"]["status"] = json!("paused");
+    retake["backgroundPlaybackState"]["preparedStart"] = json!(false);
+    retake["layerTransitions"]["media"] =
+        json!({"key":"same-file-take","transition":crate::transitions::fade(10.)});
+    for next in [black, retake] {
+        let mut fade_compositor = orbit_host::native_compositor::NativeCompositor::new_preview();
+        let mut fade_frame = |scene: &Value| {
+            fade_compositor
+                .try_render_layered_for("outgoing-motion", scene, 64, 36)
+                .unwrap()
+        };
+        let mut fade_scene = fade_scene.clone();
+        app.wait_animated(cx, |_, _| {
+            fade_frame(&fade_scene)
+                .layers
+                .iter()
+                .any(|layer| layer.id == "background-media" && layer.bounds.is_some())
+        });
+        fade_scene["layerTransitions"]["media"]["transition"] = crate::transitions::fade(10.);
+        fade_frame(&fade_scene);
+        let mut first_fade = None;
+        app.wait_animated(cx, |_, _| {
+            let frame = fade_frame(&next);
+            assert!(
+                frame.dynamic_media,
+                "The outgoing video must move during the fade"
+            );
+            let Some(plane) = frame
+                .layers
+                .iter()
+                .find(|layer| layer.id == "media-transition")
+            else {
+                return false;
+            };
+            let first = first_fade.get_or_insert_with(|| plane.pixels.clone());
+            plane
+                .pixels
+                .iter()
+                .zip(first.iter())
+                .any(|(&current, &first)| current > first.saturating_add(12))
+        });
+    }
+    let mut outgoing_video = Vec::new();
+    app.wait_animated(cx, |_, _| {
+        outgoing_video = switch_frame(&playing);
+        outgoing_video
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] != [0, 0, 0])
+    });
+    let mut incoming = playing.clone();
+    incoming["backgroundMediaPath"] = json!(metadata_copy);
+    incoming["backgroundSelectionId"] = json!(9000);
+    incoming["backgroundPlaybackState"]["selectionId"] = json!(9000);
+    incoming["backgroundPlaybackState"]["delayed"] = json!(true);
+    incoming["layerTransitions"]["media"]["key"] = json!([metadata_copy, 9000]);
+    app.wait_animated(cx, |_, _| {
+        let held = switch_frame(&incoming);
+        assert!(held
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[..3] != [0, 0, 0]));
+        held != outgoing_video
+    });
+    app.host
+        .render_output_bgra_frame(&screen, 640, 360)
+        .unwrap();
+    app.host
+        .invoke(
+            "prepareMedia",
+            vec![
+                json!([{"path":metadata_copy,"kind":"video","startSeconds":0.2,
+                "standby":{"loopInput":false,"hardwareDisabled":true}}]),
+            ],
+        )
+        .unwrap();
+    let preparation = || {
+        app.host
+            .invoke("getMediaPreparationStatus", vec![])
+            .unwrap()
+    };
+    let standby_hits = preparation()["standbyHits"].as_u64().unwrap();
+    app.wait_animated(cx, |app, _| {
+        app.host
+            .invoke("getMediaPreparationStatus", vec![])
+            .is_ok_and(|status| {
+                status["pending"] == false
+                    && status["ready"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry["path"] == json!(metadata_copy))
+            })
+    });
+    incoming["backgroundPlaybackState"]["delayed"] = json!(false);
+    incoming["backgroundPlaybackState"]["preparedStart"] = json!(true);
+    incoming["backgroundPlaybackState"]["currentTime"] = json!(0.2);
+    incoming["backgroundPlaybackState"]["status"] = json!("paused");
+    let first_incoming = switch_frame(&incoming);
+    assert_eq!(
+        app.host
+            .invoke("getMediaPreparationStatus", vec![])
+            .unwrap()["standbyHits"],
+        standby_hits + 1,
+        "Taking the prepared video must reuse its decoder"
+    );
+    let mut cold_scene = incoming.clone();
+    cold_scene["backgroundPlaybackState"]["preparedStart"] = json!(false);
+    let mut cold_compositor = orbit_host::native_compositor::NativeCompositor::new_preview();
+    app.wait_animated(cx, |_, _| {
+        let frame = cold_compositor
+            .try_render_layered_for("paused-video", &cold_scene, 64, 36)
+            .unwrap();
+        if !frame
+            .layers
+            .iter()
+            .any(|layer| layer.id == "background-media" && layer.bounds.is_some())
+        {
+            return false;
+        }
+        assert_eq!(
+            frame.flatten().pixels,
+            first_incoming,
+            "A paused take must show the in-point with or without a prepared decoder"
+        );
+        true
+    });
+    incoming["backgroundPlaybackState"]["status"] = json!("playing");
+    incoming["backgroundPlaybackState"]["currentTime"] = json!(0.8);
+    app.wait_animated(cx, |_, _| switch_frame(&incoming) != first_incoming);
     let selection = scene(&app).unwrap()["backgroundSelectionId"].clone();
     let video_hits = app
         .host
@@ -7055,8 +7260,6 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
         &[33, 22, 11, 255],
         "A changed source must not reuse stale cached pixels"
     );
-    let metadata_copy = source.0.join("metadata-cache.mp4");
-    std::fs::copy(clip["sourcePath"].as_str().unwrap(), &metadata_copy).unwrap();
     let counts = || {
         app.host
             .invoke("getMediaPreparationStatus", vec![])

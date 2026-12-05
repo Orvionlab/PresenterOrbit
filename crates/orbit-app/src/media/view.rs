@@ -210,6 +210,9 @@ impl MediaBin {
         let subscription = cx.observe(&runtime.content, |this, _, cx| {
             this.refresh(cx);
         });
+        let cue_media_subscription = cx.observe(&runtime.ui, |this, _, cx| {
+            this.prepare_media(cx);
+        });
         cx.on_release(|this, cx| {
             for (_, details) in this.details.drain() {
                 if let Some(image) = details.image {
@@ -385,7 +388,12 @@ impl MediaBin {
             rename: None,
             mutation_request: 0,
             busy: false,
-            _subscriptions: vec![subscription, output_subscription, grid_subscription],
+            _subscriptions: vec![
+                subscription,
+                output_subscription,
+                grid_subscription,
+                cue_media_subscription,
+            ],
         }
     }
     fn library_for(&self, audio: bool) -> &String {
@@ -1924,8 +1932,18 @@ impl MediaBin {
                 cx.new(|_| tree::DragLabel(label))
             })
             .on_hover(cx.listener(move |this, hovered, _, cx| {
-                if *hovered && !audio && this.preparation.hovered != hover_id {
+                if *hovered
+                    && !audio
+                    && (this.preparation.hovered != hover_id
+                        || this.runtime.ui.read(cx).hovered_cue_media.is_some())
+                {
                     this.preparation.hovered = hover_id.clone();
+                    if this.runtime.ui.read(cx).hovered_cue_media.is_some() {
+                        this.runtime.ui.update(cx, |ui, cx| {
+                            ui.hovered_cue_media = None;
+                            cx.notify();
+                        });
+                    }
                     this.prepare_media(cx);
                 }
             }))

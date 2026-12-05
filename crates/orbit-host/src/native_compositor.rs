@@ -462,10 +462,18 @@ struct LayerTransitionState {
     layers: Vec<NativeLayerFrame>,
     displayed: Option<Arc<Vec<u8>>>,
     active: Option<native_transitions::ActiveTransition>,
+    video: Option<(Value, Instant)>,
+    fading_video: Option<FadingVideo>,
     replace: bool,
     includes_media: bool,
     /// The highest stacking rank the layer last occupied.
     rank: u8,
+}
+
+struct FadingVideo {
+    source: (Value, Instant),
+    layers: Vec<NativeLayerFrame>,
+    interrupted: Option<(native_transitions::ActiveTransition, f64)>,
 }
 
 /// Per-output history of the whole frame, so an applied Audience Look can fade from the frame before it.
@@ -1003,7 +1011,7 @@ impl NativeCompositor {
         content: &Value,
         width: usize,
         height: usize,
-        transition_now: Instant,
+        frame_started: Instant,
     ) -> Result<NativeLayeredFrame, String> {
         if let Some(pattern) = content.get("testPattern").filter(|value| !value.is_null()) {
             self.object_build_transitions.reset_namespace(namespace);
@@ -1086,7 +1094,7 @@ impl NativeCompositor {
                     build_step,
                     false,
                     slide.layers.iter().map(|layer| &layer.source),
-                    transition_now,
+                    frame_started,
                     build_clock.as_ref(),
                 )?;
                 live_theme_slide = Some(slide);
@@ -1150,7 +1158,6 @@ impl NativeCompositor {
             build_visuals.as_deref(),
             live_theme_slide.as_ref(),
         );
-        self.renderer.end_frame();
         selection_state.1 = self.renderer.prepare_video_start;
         // Loading and composing the first incoming frame must not consume its transition.
         let transition_now = Instant::now();
@@ -1160,8 +1167,10 @@ impl NativeCompositor {
             &mut layers,
             width,
             height,
-            transition_now,
-        )?;
+            (frame_started, transition_now),
+        );
+        self.renderer.end_frame();
+        let transitioning = transitioning?;
         let transitioning = self.apply_look_transition(
             namespace,
             content,
@@ -1559,7 +1568,7 @@ impl NativeCompositor {
         layers: &mut Vec<NativeLayerFrame>,
         width: usize,
         height: usize,
-        now: Instant,
+        timing: (Instant, Instant),
     ) -> Result<bool, String> {
         let mut transitioning = false;
         let slide_context = TransitionLayer::Slide.context(content);
@@ -1604,7 +1613,7 @@ impl NativeCompositor {
         ] {
             let waiting_for_media = match layer {
                 TransitionLayer::Media if slide_waiting => continue,
-                TransitionLayer::Media => !slide_media_take && media_pending,
+                TransitionLayer::Media => media_pending,
                 TransitionLayer::Slide => slide_waiting,
                 _ => false,
             };
@@ -1614,7 +1623,7 @@ impl NativeCompositor {
                 content,
                 layers,
                 (width, height),
-                now,
+                timing,
                 waiting_for_media,
                 slide_media_take,
             )?;
@@ -1632,7 +1641,11 @@ impl NativeCompositor {
                     .get("backgroundMediaPath")
                     .or_else(|| content.get("backgroundMediaUrl"))
                     .and_then(local_media_path)
-                    .is_none_or(|path| kind == "video" && !self.renderer.video_frame_ready(&path))
+                    .is_none_or(|path| {
+                        kind == "video"
+                            && (content["backgroundPlaybackState"]["delayed"] == true
+                                || !self.renderer.video_frame_ready(&path))
+                    })
         })
     }
 
@@ -1739,7 +1752,7 @@ impl NativeCompositor {
         content: &Value,
         layers: &mut Vec<NativeLayerFrame>,
         (width, height): (usize, usize),
-        now: Instant,
+        (frame_started, now): (Instant, Instant),
         waiting_for_media: bool,
         slide_media_take: bool,
     ) -> Result<bool, String> {
@@ -1778,6 +1791,9 @@ impl NativeCompositor {
         };
         let blendable = slide || !group.iter().any(|frame| frame.replace);
         let plane = |layers: Vec<NativeLayerFrame>| {
+            if let [layer] = layers.as_slice() {
+                return layer.pixels.as_ref().clone();
+            }
             NativeLayeredFrame {
                 width,
                 height,
@@ -1844,8 +1860,47 @@ impl NativeCompositor {
                     .collect(),
             )
         };
+        let mut refresh_video =
+            |layers: &mut [NativeLayerFrame], (video, sampled_at): &(Value, Instant)| {
+                let Some(previous) = layers
+                    .iter_mut()
+                    .find(|frame| TransitionLayer::Media.contains(&frame.id))
+                else {
+                    return false;
+                };
+                let elapsed = now.saturating_duration_since(*sampled_at).as_secs_f64();
+                let frame = render_native_layer(
+                    namespace,
+                    previous.id.clone(),
+                    json!([previous.visual_key, elapsed]),
+                    true,
+                    width,
+                    height,
+                    native_output_elapsed_seconds(),
+                    &mut self.layer_cache,
+                    |target| {
+                        paint_background_media(
+                            target,
+                            video,
+                            &mut self.renderer,
+                            &mut self.background_image_cache,
+                            Some(elapsed),
+                        )
+                    },
+                );
+                if frame.bounds.is_none() {
+                    return false;
+                }
+                *previous = frame;
+                true
+            };
         if waiting_for_media {
-            // Keep the outgoing picture, including an interrupted fade, until decoding delivers a frame.
+            // Hold the outgoing layer until the incoming video is ready.
+            if state.active.is_none() {
+                if let Some(video) = &state.video {
+                    refresh_video(&mut state.layers, video);
+                }
+            }
             let indices = indices(layers, slide);
             let outgoing = if state.active.is_some() {
                 vec![transition_frame(Arc::new(outgoing(state, slide)), slide, 0)]
@@ -1868,6 +1923,7 @@ impl NativeCompositor {
             state.rank = rank;
         }
         if !first_frame && state.key != key {
+            state.fading_video = None;
             let change = match layer {
                 TransitionLayer::Media if slide_media_take => None,
                 TransitionLayer::Props => {
@@ -1890,6 +1946,27 @@ impl NativeCompositor {
                             || has_slide_backdrop(&state.layers)
                             || (state.active.is_some() && state.replace));
                     let from = outgoing(state, replace);
+                    if (state.active.is_none() || state.replace == replace)
+                        && (layer == TransitionLayer::Media || replace)
+                    {
+                        if let Some(source) = state.video.take() {
+                            let outgoing_layers = state
+                                .layers
+                                .iter()
+                                .filter(|frame| in_plane(frame, replace))
+                                .cloned()
+                                .collect();
+                            let interrupted = state.active.take().map(|previous| {
+                                let progress = previous.progress(now);
+                                (previous, progress)
+                            });
+                            state.fading_video = Some(FadingVideo {
+                                source,
+                                layers: outgoing_layers,
+                                interrupted,
+                            });
+                        }
+                    }
                     state.replace = replace;
                     Some(native_transitions::ActiveTransition {
                         spec,
@@ -1910,29 +1987,71 @@ impl NativeCompositor {
             .and_then(|context| context.get("transitions"))
             .cloned()
             .unwrap_or(Value::Null);
+        if layer == TransitionLayer::Media || slide {
+            state.video = (content["backgroundMediaType"] == "video"
+                && content["backgroundPlaybackState"]["status"] == "playing"
+                && content["backgroundPlaybackState"]["rate"]
+                    .as_f64()
+                    .is_some_and(|rate| rate > 0.0))
+            .then(|| {
+                (
+                    selected_content(content, BACKGROUND_VIDEO_FIELDS),
+                    frame_started,
+                )
+            });
+        }
         state.layers = group;
-        let Some(active) = state.active.as_ref() else {
+        let Some(active) = state.active.as_mut() else {
             state.displayed = None;
             return Ok(false);
         };
         let progress = active.progress(now);
         if progress >= 1.0 || active.from.len() != width * height * 4 || !blendable {
             state.active = None;
+            state.fading_video = None;
             state.displayed = None;
             return Ok(false);
         }
+        if let Some(fading) = &mut state.fading_video {
+            if refresh_video(&mut fading.layers, &fading.source) {
+                let picture = plane(fading.layers.clone());
+                if let Some((previous, progress)) = &fading.interrupted {
+                    native_transitions::blend(
+                        &previous.spec,
+                        *progress,
+                        &previous.from,
+                        &picture,
+                        &mut active.from,
+                        width,
+                        height,
+                    );
+                } else {
+                    active.from = picture;
+                }
+            }
+        }
         let indices = indices(layers, state.replace);
-        let to = plane(indices.iter().map(|index| layers[*index].clone()).collect());
-        let mut blended = vec![0; to.len()];
-        native_transitions::blend(
-            &active.spec,
-            progress,
-            &active.from,
-            &to,
-            &mut blended,
-            width,
-            height,
-        );
+        let blended = if progress == 0.0
+            && matches!(
+                active.spec.kind,
+                native_transitions::TransitionKind::Dissolve
+                    | native_transitions::TransitionKind::Fade
+            ) {
+            active.from.clone()
+        } else {
+            let to = plane(indices.iter().map(|index| layers[*index].clone()).collect());
+            let mut blended = vec![0; to.len()];
+            native_transitions::blend(
+                &active.spec,
+                progress,
+                &active.from,
+                &to,
+                &mut blended,
+                width,
+                height,
+            );
+            blended
+        };
         let blended = Arc::new(blended);
         state.displayed = Some(Arc::clone(&blended));
         let anchor_rank = match layer {
@@ -3468,7 +3587,7 @@ fn push_background_media_layer(
         height,
         scroll_elapsed_seconds,
         cache,
-        |target| paint_background_media(target, content, renderer, background_image_cache),
+        |target| paint_background_media(target, content, renderer, background_image_cache, None),
     ));
 }
 
@@ -3573,7 +3692,7 @@ fn compose_frame(
         .and_then(Value::as_str)
         .is_some_and(|value| value.eq_ignore_ascii_case("foreground"));
     if !media_is_foreground {
-        paint_background_media(output, content, renderer, background_image_cache);
+        paint_background_media(output, content, renderer, background_image_cache, None);
     }
 
     let text = content
@@ -3605,7 +3724,7 @@ fn compose_frame(
     // Foreground background media sits above the theme background but below
     // every normalized theme layer, matching ProgramThemeSlide's layer order.
     if media_is_foreground {
-        paint_background_media(output, content, renderer, background_image_cache);
+        paint_background_media(output, content, renderer, background_image_cache, None);
     }
 
     let rendered_theme_text = theme_slide
@@ -3969,11 +4088,27 @@ pub(crate) fn is_video_media_path(value: &str) -> bool {
         .any(|extension| path.ends_with(extension))
 }
 
+const BACKGROUND_VIDEO_FIELDS: &[&str] = &[
+    "backgroundMediaType",
+    "backgroundMediaPath",
+    "backgroundMediaUrl",
+    "backgroundPlaybackState",
+    "backgroundMediaHardwareDecoding",
+    "backgroundScale",
+    "backgroundEffects",
+    "backgroundDesaturate",
+    "backgroundBrightness",
+    "backgroundContrast",
+    "backgroundHue",
+    "backgroundSaturation",
+];
+
 fn paint_background_media(
     output: &mut RenderTarget,
     content: &Value,
     renderer: &mut NativeRenderRuntime,
     background_image_cache: &mut VecDeque<CachedBackgroundImage>,
+    outgoing_elapsed: Option<f64>,
 ) {
     let media_type = content
         .get("backgroundMediaType")
@@ -4006,7 +4141,14 @@ fn paint_background_media(
                 false,
             )
         }
-        None => background_media_image(output, content, renderer, media_type, &path),
+        None => background_media_image(
+            output,
+            content,
+            renderer,
+            media_type,
+            &path,
+            outgoing_elapsed,
+        ),
     };
     let Some(image) = image else {
         // The renderer is intentionally tolerant of media that is still
@@ -4067,21 +4209,18 @@ fn background_media_image(
     renderer: &mut NativeRenderRuntime,
     media_type: &str,
     path: &Path,
+    outgoing_elapsed: Option<f64>,
 ) -> (Option<Arc<DynamicImage>>, bool) {
     if media_type.eq_ignore_ascii_case("video") {
-        return (
-            renderer
-                .video_frame_with_clock(
-                    path,
-                    content
-                        .get("backgroundPlaybackState")
-                        .and_then(Value::as_object),
-                    content["backgroundMediaHardwareDecoding"] == "disabled",
-                )
-                .ok()
-                .flatten(),
-            false,
-        );
+        let playback = content
+            .get("backgroundPlaybackState")
+            .and_then(Value::as_object);
+        let software = content["backgroundMediaHardwareDecoding"] == "disabled";
+        let image = match outgoing_elapsed {
+            Some(elapsed) => renderer.outgoing_video_frame(path, playback, software, elapsed),
+            None => renderer.video_frame_with_clock(path, playback, software),
+        };
+        return (image.ok().flatten(), false);
     }
     let unadjusted_fit = content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
         && content

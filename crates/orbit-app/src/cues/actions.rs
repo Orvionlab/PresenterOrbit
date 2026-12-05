@@ -15,6 +15,36 @@ pub fn error(runtime: &Runtime, cx: &mut App, error: String) {
     });
 }
 
+pub(super) fn prepare_hovered_video(runtime: &Runtime, cue: &Value, cx: &mut App) {
+    let workspace = &runtime.content.read(cx).workspace;
+    let candidate = super::view::connected_media(workspace, cue)
+        .filter(|(asset, action)| {
+            asset["type"] == "video"
+                && asset["missing"] != true
+                && action.is_none_or(|action| action["enabled"] != false)
+        })
+        .find_map(|(asset, action)| {
+            let (transport, looping) = match action {
+                Some(action) => {
+                    let (transport, looping) = orbit_host::media_action_video_preparation(action)?;
+                    (transport, Some(looping))
+                }
+                None => (None, None),
+            };
+            Some(crate::state::slices::HoveredCueMedia {
+                asset_id: asset["id"].as_str()?.to_owned(),
+                transport,
+                looping,
+            })
+        });
+    if runtime.ui.read(cx).hovered_cue_media != candidate {
+        runtime.ui.update(cx, |ui, cx| {
+            ui.hovered_cue_media = candidate;
+            cx.notify();
+        });
+    }
+}
+
 pub fn take(
     runtime: &Runtime,
     document: &Document,

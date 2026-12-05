@@ -362,7 +362,7 @@ pub struct NativeAudioRegistry {
     ndi_decoders: HashMap<String, NdiDecoderTrack>,
     ndi_decoder_errors: HashMap<String, (String, String)>,
     music_ended_reported: HashMap<String, String>,
-    music_crossfades: HashMap<String, crossfade::MusicCrossfade>,
+    crossfades: HashMap<String, crossfade::AudioCrossfade>,
 }
 
 impl Default for NativeAudioRegistry {
@@ -378,7 +378,7 @@ impl Default for NativeAudioRegistry {
             ndi_decoders: HashMap::new(),
             ndi_decoder_errors: HashMap::new(),
             music_ended_reported: HashMap::new(),
-            music_crossfades: HashMap::new(),
+            crossfades: HashMap::new(),
         }
     }
 }
@@ -502,7 +502,7 @@ impl NativeAudioRegistry {
         now: Instant,
     ) -> NativeAudioStatus {
         let mut status = self.sync_playback(source_id, content, now);
-        self.update_music_crossfade(source_id, content, now);
+        self.update_crossfades(source_id, content, now);
         let mut input_content = content.clone();
         input_content["foregroundAudioActive"] = json!(self.foreground_input_audio(content));
         if let Err(error) = self.inputs.sync(
@@ -549,7 +549,9 @@ impl NativeAudioRegistry {
         content: &Value,
         now: std::time::Instant,
     ) -> NativeAudioStatus {
-        self.prepare_music_crossfade(source_id, content, now);
+        for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
+            self.prepare_crossfade(source_id, layer, content, now);
+        }
         self.ndi_content
             .insert(source_id.to_string(), content.clone());
         self.sync_ndi_settings(source_id, content);
@@ -703,7 +705,9 @@ impl NativeAudioRegistry {
 
     /// Drop players for a source that no longer has a native output window.
     pub fn clear_source(&mut self, source_id: &str) {
-        self.music_crossfades.remove(source_id);
+        for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
+            self.crossfades.remove(&track_key(source_id, layer));
+        }
         self.inputs.clear(source_id);
         self.clear_playback_layers(source_id);
         self.remove_ndi_decoder_source(source_id);
@@ -713,22 +717,23 @@ impl NativeAudioRegistry {
     }
 
     fn clear_playback_layers(&mut self, source_id: &str) {
-        if let Some(fade) = self.music_crossfades.get_mut(source_id) {
-            fade.native = None;
+        for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
+            if let Some(fade) = self.crossfades.get_mut(&track_key(source_id, layer)) {
+                fade.native = None;
+            }
+            self.remove_layer(source_id, layer);
         }
-        self.remove_layer(source_id, PlaybackLayer::Media);
-        self.remove_layer(source_id, PlaybackLayer::Music);
         // Keep the device stream open between media selections. Dropping a
         // DeviceSink synchronously can stall the output update that replaces
         // a video with a static image.
     }
 
     fn remove_ndi_decoder_source(&mut self, source_id: &str) {
-        if let Some(fade) = self.music_crossfades.get_mut(source_id) {
-            fade.decoder = None;
-        }
         for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
             let key = track_key(source_id, layer);
+            if let Some(fade) = self.crossfades.get_mut(&key) {
+                fade.decoder = None;
+            }
             self.ndi_decoders.remove(&key);
             self.ndi_decoder_errors.remove(&key);
         }
@@ -1034,15 +1039,13 @@ impl NativeAudioRegistry {
         rate: f32,
         selection_id: Option<&Value>,
     ) -> Result<Option<f64>, String> {
-        let gain = if layer == PlaybackLayer::Music {
-            gain * self
-                .music_crossfades
-                .get(source_id)
-                .map(crossfade::MusicCrossfade::fraction)
-                .unwrap_or(1.)
-        } else {
-            gain
-        };
+        let key = track_key(source_id, layer);
+        let gain = gain
+            * self
+                .crossfades
+                .get(&key)
+                .map(crossfade::AudioCrossfade::fraction)
+                .unwrap_or(1.);
         let estimated_music_end =
             layer == PlaybackLayer::Music && state.status == PlaybackStatus::Ended;
         let state = PlaybackState {
@@ -1057,7 +1060,6 @@ impl NativeAudioRegistry {
             Some(value) => asset_audio_routing(value)?,
             None => (audio_routing(&Value::Null), 1.0),
         };
-        let key = track_key(source_id, layer);
         let identity = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             path.to_string_lossy(),
@@ -1258,7 +1260,7 @@ impl NativeAudioRegistry {
         }
         self.sink = None;
         self.tracks.clear();
-        self.music_crossfades.clear();
+        self.crossfades.clear();
         let sink = open_sink(requested_device, output_channels)?;
         self.sink = Some(sink);
         self.device_key = device_key;

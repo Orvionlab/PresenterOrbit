@@ -301,6 +301,7 @@ pub fn present(
             .native_compositor
             .lock()
             .map_err(|_| "Native compositor is unavailable.")?;
+        crate::native_render::media_preload::set_standby_output_size(video_decode_size);
         compositor.set_video_max_size(Some(video_decode_size));
         compositor.try_render_key_fill_pair_for(
             &source_id,
