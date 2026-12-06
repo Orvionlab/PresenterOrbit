@@ -64,6 +64,33 @@ fn visible(libraries: &[Value], audio: bool) -> Vec<(Value, usize)> {
     rows
 }
 impl MediaBin {
+    fn mutate_library(&mut self, mutation: Value, audio: bool, cx: &mut Context<Self>) {
+        if !audio {
+            self.mutate("mutateMediaLibrary", vec![mutation], cx);
+            return;
+        }
+        if self.workspace.is_empty() {
+            return;
+        }
+        let current = json!({"media": self.media, "mediaLibraries": self.libraries});
+        match orbit_host::plan_media_library_mutation(&current, &mutation) {
+            Ok(plan) => {
+                if let Some(id) = plan.selected_library_id {
+                    self.audio_library = id;
+                }
+                self.stage_media_edit(
+                    plan.workspace["media"].as_array().cloned(),
+                    plan.workspace["mediaLibraries"].as_array().cloned(),
+                    cx,
+                );
+            }
+            Err(error) => self.runtime.status.update(cx, |status, cx| {
+                status.message = error;
+                cx.notify();
+            }),
+        }
+    }
+
     pub(super) fn file_unassigned(&mut self, cx: &mut Context<Self>) {
         if self.workspace.is_empty() {
             return;
@@ -154,6 +181,7 @@ impl MediaBin {
             placement,
             if audio { "audio" } else { "graphics" },
         ) {
+            Ok(libraries) if audio => self.stage_media_edit(None, Some(libraries), cx),
             Ok(libraries) => self.mutate("saveMediaLibraries", vec![json!(libraries)], cx),
             Err(error) => self.runtime.status.update(cx, |status, cx| {
                 status.message = error;
@@ -161,11 +189,15 @@ impl MediaBin {
             }),
         }
     }
-    fn toggle_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn toggle_folder(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
         let mut libraries = self.libraries.clone();
         if let Some(folder) = libraries.iter_mut().find(|library| library["id"] == id) {
             folder["collapsed"] = json!(folder["collapsed"] != true);
-            self.mutate("saveMediaLibraries", vec![json!(libraries)], cx);
+            if audio {
+                self.stage_media_edit(None, Some(libraries), cx);
+            } else {
+                self.mutate("saveMediaLibraries", vec![json!(libraries)], cx);
+            }
         }
     }
     fn create_library(
@@ -206,6 +238,7 @@ impl MediaBin {
         let Some(library) = self.libraries.iter().find(|item| item["id"] == id) else {
             return;
         };
+        let audio = library["mediaType"] == "audio";
         let input = input_state(text(library, "title").to_string(), window, cx);
         let owner = id.clone();
         let subscription = cx.subscribe_in(
@@ -226,7 +259,11 @@ impl MediaBin {
                             libraries.iter_mut().find(|library| library["id"] == owner)
                         {
                             library["title"] = json!(title);
-                            this.mutate("saveMediaLibraries", vec![json!(libraries)], cx);
+                            if audio {
+                                this.stage_media_edit(None, Some(libraries), cx);
+                            } else {
+                                this.mutate("saveMediaLibraries", vec![json!(libraries)], cx);
+                            }
                         }
                     }
                     cx.notify();
@@ -270,9 +307,9 @@ impl MediaBin {
             self.playlist.stop();
             self.audition(false, cx);
         }
-        self.mutate(
-            "mutateMediaLibrary",
-            vec![json!({"type":"deleteMany","libraryIds":ids})],
+        self.mutate_library(
+            json!({"type":"deleteMany","libraryIds":ids}),
+            self.audio,
             cx,
         );
         cx.notify();
@@ -336,7 +373,7 @@ impl MediaBin {
             .footer(
                 ActionButton::new("media-delete-ok", t.t("common.delete"))
                     .variant(ButtonVariant::Danger)
-                    .disabled(self.busy)
+                    .disabled(!self.audio && self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_confirmed(cx))),
             )
             .into_any_element(),
@@ -388,9 +425,9 @@ impl MediaBin {
                                     vec![library.clone()]
                                 };
                             } else {
-                                this.mutate(
-                                    "mutateMediaLibrary",
-                                    vec![json!({"type":action,"libraryId":library})],
+                                this.mutate_library(
+                                    json!({"type":action,"libraryId":library}),
+                                    this.audio,
                                     cx,
                                 );
                             }
@@ -487,7 +524,7 @@ impl MediaBin {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.toggle_folder(&collapse, cx);
+                        this.toggle_folder(&collapse, audio, cx);
                     }))
                     .into_any_element()
             } else {
@@ -549,7 +586,7 @@ impl MediaBin {
                         && matches!(event.keystroke.key.as_str(), "enter" | "space")
                     {
                         if folder {
-                            this.toggle_folder(&key_id, cx);
+                            this.toggle_folder(&key_id, audio, cx);
                         } else {
                             this.audio = audio;
                             this.library_menu_id = None;
@@ -614,7 +651,7 @@ impl MediaBin {
                         }
                     }
                     if folder {
-                        this.toggle_folder(&id, cx);
+                        this.toggle_folder(&id, audio, cx);
                         return;
                     }
                     this.audio = audio;
@@ -673,9 +710,9 @@ impl MediaBin {
                     this.move_library(&drag.id, &target, &placement, audio, cx);
                 }))
                 .on_drop::<AssetDrag>(cx.listener(move |this, drag: &AssetDrag, _, cx| {
-                    this.mutate(
-                        "mutateMediaLibrary",
-                        vec![json!({"type":"addAsset","mediaId":drag.id,"libraryId":add})],
+                    this.mutate_library(
+                        json!({"type":"addAsset","mediaId":drag.id,"libraryId":add}),
+                        audio,
                         cx,
                     )
                 }));

@@ -162,7 +162,7 @@ mod workspace;
 pub use workspace::{
     export_pro_presenter_workspace as export_pro_presenter_workspace_to,
     export_pro_presenter_workspace_with_settings, import_pro_presenter_workspace_media,
-    plan_media_library_move, plan_props_mutation,
+    plan_media_library_move, plan_media_library_mutation, plan_props_mutation,
     scan_pro_presenter_workspace as scan_pro_presenter_workspace_at, ImportSelection,
     PropsMutationResult,
 };

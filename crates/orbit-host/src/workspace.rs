@@ -7749,6 +7749,20 @@ pub fn mutate_media_library(
     path: &Path,
     mutation: &Value,
 ) -> Result<MediaLibraryMutationResult, String> {
+    let workspace = read_workspace(path)?;
+    let mut result = plan_media_library_mutation(&workspace, mutation)?;
+    result.workspace = if result.changed {
+        save_workspace(path, &result.workspace)?
+    } else {
+        workspace
+    };
+    Ok(result)
+}
+
+pub fn plan_media_library_mutation(
+    workspace: &Value,
+    mutation: &Value,
+) -> Result<MediaLibraryMutationResult, String> {
     let mutation = mutation
         .as_object()
         .ok_or_else(|| "Media library mutation must be an object.".to_string())?;
@@ -7774,7 +7788,6 @@ pub fn mutate_media_library(
         _ => return Err("Unsupported media library mutation type.".to_string()),
     };
     validate_mutation_keys(mutation, allowed, "media library mutation")?;
-    let workspace = read_workspace(path)?;
     let document = workspace
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -7827,7 +7840,7 @@ pub fn mutate_media_library(
                 "Media library mutation id is required.",
             )?;
             let (next_libraries, next_media, selected) =
-                duplicate_media_library(&workspace, library_id)?;
+                duplicate_media_library(workspace, library_id)?;
             media_libraries = next_libraries;
             media = next_media;
             selected_library_id = selected;
@@ -7941,7 +7954,7 @@ pub fn mutate_media_library(
                     "Media library ids are required.",
                 )?
             };
-            let (next_libraries, next_media, selected) = delete_media_library(&workspace, &ids)?;
+            let (next_libraries, next_media, selected) = delete_media_library(workspace, &ids)?;
             media_libraries = next_libraries;
             media = next_media;
             selected_library_id = selected;
@@ -7949,16 +7962,8 @@ pub fn mutate_media_library(
         _ => unreachable!("media library mutation operation was validated above"),
     }
     let changed = media_libraries != original_media_libraries || media != original_media;
-    let workspace = if changed {
-        save_workspace(
-            path,
-            &json!({ "mediaLibraries": media_libraries, "media": media }),
-        )?
-    } else {
-        workspace
-    };
     Ok(MediaLibraryMutationResult {
-        workspace,
+        workspace: json!({ "mediaLibraries": media_libraries, "media": media }),
         changed,
         selected_library_id,
     })

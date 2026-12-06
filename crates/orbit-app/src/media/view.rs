@@ -419,7 +419,8 @@ impl MediaBin {
             let content = self.runtime.content.read(cx);
             (content.workspace_path.clone(), content.workspace.clone())
         };
-        if self.workspace != path {
+        let switched_workspace = self.workspace != path;
+        if switched_workspace {
             self.mutation_request += 1;
             self.busy = false;
             self.reorder = None;
@@ -489,17 +490,14 @@ impl MediaBin {
             cx.notify();
             return;
         };
-        // An optimistic reorder is in flight: the host's lists become its baseline and the shown order stays.
-        if let Some(reorder) = self.reorder.as_mut() {
-            reorder.media = media.clone();
-            reorder.libraries = libraries.clone();
-            cx.notify();
-            return;
+        if self.reorder.is_none()
+            && (switched_workspace || &self.media != media || &self.libraries != libraries)
+        {
+            self.media = media.clone();
+            self.libraries = libraries.clone();
+            self.file_unassigned(cx);
+            self.rebuild();
         }
-        self.media = media.clone();
-        self.libraries = libraries.clone();
-        self.file_unassigned(cx);
-        self.rebuild();
         if self.library_rename.as_ref().is_some_and(|rename| {
             !self
                 .libraries
@@ -656,18 +654,11 @@ impl MediaBin {
                 return;
             }
             if let Some(values) = args.first().and_then(Value::as_array) {
-                self.reorder.get_or_insert_with(|| gesture::Reorder {
-                    media: self.media.clone(),
-                    libraries: self.libraries.clone(),
-                });
                 if method == "saveMediaSettings" {
-                    self.media = values.clone();
+                    self.stage_media_edit(Some(values.clone()), None, cx);
                 } else {
-                    self.libraries = values.clone();
+                    self.stage_media_edit(None, Some(values.clone()), cx);
                 }
-                self.rebuild();
-                self.flush_reorder(cx);
-                cx.notify();
                 return;
             }
         }
@@ -675,7 +666,7 @@ impl MediaBin {
     }
 
     pub(super) fn edits_blocked(&self) -> bool {
-        self.busy && self.reorder.is_none() && self.pending_thumbnail.is_none()
+        !self.audio && self.busy && self.reorder.is_none() && self.pending_thumbnail.is_none()
     }
 
     // The workspace lane owns revisions. Parse and merge the partial media response off the UI thread.
@@ -729,33 +720,38 @@ impl MediaBin {
         let request_audio = self.audio;
         let request_library = self.context_library().clone();
         let markers_save = self.marker_draft.as_ref().is_some_and(|draft| {
-            args.first().and_then(Value::as_array).is_some_and(|media| {
-                media
-                    .iter()
-                    .any(|item| item["id"] == owner && &item["markers"] == draft)
-            })
+            args.first()
+                .and_then(|value| value.as_array().or_else(|| value["media"].as_array()))
+                .is_some_and(|media| {
+                    media
+                        .iter()
+                        .any(|item| item["id"] == owner && &item["markers"] == draft)
+                })
         });
         let (runtime, path) = (self.runtime.clone(), self.workspace.clone());
         let (host, expected) = (runtime.host.clone(), path.clone());
-        let light = matches!(method, "saveMediaSettings" | "saveMediaLibraries");
-        let submitted = args.first().and_then(Value::as_array).cloned();
-        let original = if let Some(reorder) = self.reorder.as_ref().filter(|_| light) {
-            if method == "saveMediaLibraries" {
-                reorder.libraries.clone()
-            } else {
-                reorder.media.clone()
+        let lists = match method {
+            "saveMediaSettings" => Some(json!({"media": args[0]})),
+            "saveMediaLibraries" => Some(json!({"mediaLibraries": args[0]})),
+            "saveWorkspaceContent" if args[0].get("mediaLibraries").is_some() => {
+                Some(args[0].clone())
             }
-        } else if method == "saveWorkspaceContent" {
-            self.source["mediaEffectPresets"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        } else if method == "saveMediaLibraries" {
-            self.libraries.clone()
-        } else {
-            self.media.clone()
+            _ => None,
         };
-        let original_media = (method == "saveWorkspaceContent").then(|| self.media.clone());
+        let light = lists.is_some();
+        let submitted = lists.clone();
+        let original_media = self
+            .reorder
+            .as_ref()
+            .map_or_else(|| self.media.clone(), |reorder| reorder.media.clone());
+        let original_libraries = self
+            .reorder
+            .as_ref()
+            .map(|reorder| reorder.libraries.clone());
+        let original_presets = self.source["mediaEffectPresets"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let motion_progress = self
             .motion_editor
             .as_ref()
@@ -763,50 +759,36 @@ impl MediaBin {
             .map(|editor| editor.save_progress.clone());
         let answer = runtime.lanes.workspace(&path, move |_revision| {
             let mut args = args;
-            let revision = if method == "saveMediaSettings"
-                || method == "saveMediaLibraries"
-                || method == "saveWorkspaceContent"
+            let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(expected)])?;
+            let revision = snapshot["revision"]
+                .as_u64()
+                .ok_or("Workspace revision is required.")?;
+            if let Some(mut patch) =
+                lists.or_else(|| (method == "saveWorkspaceContent").then(|| args[0].clone()))
             {
-                let field = if method == "saveWorkspaceContent" {
-                    "mediaEffectPresets"
-                } else if method == "saveMediaSettings" {
-                    "media"
-                } else {
-                    "mediaLibraries"
-                };
-                let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(expected)])?;
-                let current = snapshot["workspace"][field]
-                    .as_array()
-                    .ok_or("Workspace media must be an array.")?;
-                let requested = if method == "saveWorkspaceContent" {
-                    args.first().and_then(|value| value[field].as_array())
-                } else {
-                    args.first().and_then(Value::as_array)
-                }
-                .ok_or("Media settings must be an array.")?;
-                let merged = json!(model::merge_media(&original, requested, current)?);
-                if let Some(original_media) = original_media {
-                    args[0][field] = merged;
-                    if let Some(media) = args[0].get("media") {
-                        let requested =
-                            media.as_array().ok_or("Media settings must be an array.")?;
-                        let current = snapshot["workspace"]["media"]
-                            .as_array()
-                            .ok_or("Workspace media must be an array.")?;
-                        args[0]["media"] =
-                            json!(model::merge_media(&original_media, requested, current)?);
+                for (field, original) in [
+                    ("media", Some(&original_media)),
+                    ("mediaLibraries", original_libraries.as_ref()),
+                    ("mediaEffectPresets", Some(&original_presets)),
+                ] {
+                    if let Some(requested) = patch.get(field) {
+                        patch[field] = json!(model::merge_media(
+                            original.ok_or("Media edit has no baseline.")?,
+                            requested
+                                .as_array()
+                                .ok_or("Media settings must be an array.")?,
+                            snapshot["workspace"][field]
+                                .as_array()
+                                .ok_or("Workspace media must be an array.")?,
+                        )?);
                     }
-                } else {
-                    args[0] = merged;
                 }
-                snapshot["revision"]
-                    .as_u64()
-                    .ok_or("Workspace revision is required.")?
-            } else {
-                host.invoke("readWorkspaceSnapshot", vec![json!(expected)])?["revision"]
-                    .as_u64()
-                    .ok_or("Workspace revision is required.")?
-            };
+                args[0] = match method {
+                    "saveMediaSettings" => patch["media"].take(),
+                    "saveMediaLibraries" => patch["mediaLibraries"].take(),
+                    _ => patch,
+                };
+            }
             args.insert(0, json!(expected));
             args.push(json!(revision));
             let mut response = if let Some(frame) = captured {
@@ -925,49 +907,43 @@ impl MediaBin {
                                 });
                             }
                         }
-                        if let Some(reorder) = this.reorder.as_mut().filter(|_| thumbnail) {
-                            let merged = response["workspace"]["media"]
-                                .as_array()
-                                .ok_or_else(|| "The thumbnail save returned no media.".to_string())
-                                .and_then(|accepted| {
-                                    let merged =
-                                        model::merge_media(&reorder.media, &this.media, accepted)?;
-                                    reorder.media.clone_from(accepted);
-                                    Ok(merged)
+                        if let Some(reorder) = this.reorder.as_mut() {
+                            let mut changed = false;
+                            let merged = [
+                                ("media", &mut reorder.media, &mut this.media),
+                                (
+                                    "mediaLibraries",
+                                    &mut reorder.libraries,
+                                    &mut this.libraries,
+                                ),
+                            ]
+                            .into_iter()
+                            .try_for_each(
+                                |(field, baseline, local)| {
+                                    let sent =
+                                        submitted.as_ref().and_then(|patch| patch.get(field));
+                                    if let Some(accepted) = response["workspace"][field].as_array()
+                                    {
+                                        let before =
+                                            sent.and_then(Value::as_array).unwrap_or(baseline);
+                                        let rebased = model::merge_media(before, local, accepted)?;
+                                        changed |= *local != rebased;
+                                        *local = rebased;
+                                        baseline.clone_from(accepted);
+                                    } else if sent.is_some() {
+                                        return Err("The media save returned no collection.".into());
+                                    }
+                                    Ok(())
+                                },
+                            );
+                            if let Err(error) = merged {
+                                this.reorder = None;
+                                runtime.status.update(cx, |status, cx| {
+                                    status.message = error;
+                                    cx.notify();
                                 });
-                            match merged {
-                                Ok(merged) => this.media = merged,
-                                Err(error) => {
-                                    this.reorder = None;
-                                    runtime.status.update(cx, |status, cx| {
-                                        status.message = error;
-                                        cx.notify();
-                                    });
-                                }
-                            }
-                        }
-                        if light && this.reorder.is_some() {
-                            let (field, local) = if method == "saveMediaSettings" {
-                                ("media", &mut this.media)
-                            } else {
-                                ("mediaLibraries", &mut this.libraries)
-                            };
-                            let merged = submitted
-                                .as_deref()
-                                .zip(response["workspace"][field].as_array())
-                                .ok_or_else(|| "The media save returned no collection.".to_string())
-                                .and_then(|(submitted, accepted)| {
-                                    model::merge_media(submitted, local, accepted)
-                                });
-                            match merged {
-                                Ok(merged) => *local = merged,
-                                Err(error) => {
-                                    this.reorder = None;
-                                    runtime.status.update(cx, |status, cx| {
-                                        status.message = error;
-                                        cx.notify();
-                                    });
-                                }
+                            } else if changed {
+                                this.rebuild();
                             }
                         }
                         if owner == this.selected
@@ -1044,7 +1020,7 @@ impl MediaBin {
                                 }
                             }
                         }
-                        if thumbnail {
+                        if !light {
                             this.flush_reorder(cx);
                         } else if this.reorder.take().is_some() {
                             this.source = Arc::new(Value::Null);
@@ -1246,6 +1222,7 @@ impl MediaBin {
                         this.drop_files(&ExternalPaths(paths.into()), cx);
                     }
                 }
+                this.flush_reorder(cx);
                 cx.notify();
             })
             .ok();

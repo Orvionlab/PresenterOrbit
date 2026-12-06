@@ -40,7 +40,7 @@ impl MediaBin {
         let mut libraries = self.libraries.clone();
         if let Some(library) = libraries.iter_mut().find(|library| library["id"] == id) {
             library[key] = value;
-            self.mutate("saveMediaLibraries", vec![json!(libraries)], cx);
+            self.stage_media_edit(None, Some(libraries), cx);
         }
     }
     pub(super) fn follow_audio_playlist(cx: &mut Context<Self>) {
@@ -506,7 +506,7 @@ impl MediaBin {
 
     /// `importAudioFiles`: pick audio files natively and add them to the playlist.
     fn import_audio(&mut self, library: &str, cx: &mut Context<Self>) {
-        if self.busy || self.workspace.is_empty() {
+        if self.workspace.is_empty() {
             return;
         }
         let (host, workspace, library) = (
@@ -524,6 +524,13 @@ impl MediaBin {
                 }
                 match result {
                     Ok(result) if result["canceled"] != true => {
+                        if !this.libraries.iter().any(|entry| entry["id"] == library) {
+                            this.runtime.status.update(cx, |status, cx| {
+                                status.message = cx.global::<Translator>().t("media.noPlaylist");
+                                cx.notify();
+                            });
+                            return;
+                        }
                         let mut media = this.media.clone();
                         media.extend(
                             result["media"]
@@ -536,7 +543,7 @@ impl MediaBin {
                                     item
                                 }),
                         );
-                        this.mutate("saveMediaSettings", vec![json!(media)], cx);
+                        this.stage_media_edit(Some(media), None, cx);
                     }
                     Err(error) => this.runtime.status.update(cx, |status, cx| {
                         status.message = error;

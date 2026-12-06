@@ -139,8 +139,9 @@ impl MediaBin {
             .chain(self.rows.iter())
             .find(|item| item["id"] == self.selected)?;
         let weak = cx.weak_entity();
+        let blocked = item["type"] != "audio" && self.busy;
         let rename = MenuItem::new(t.t("common.rename"))
-            .disabled(self.busy)
+            .disabled(blocked)
             .on_click(move |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     if let Some(item) = this
@@ -176,7 +177,7 @@ impl MediaBin {
             }
             entry
                 .disabled(
-                    self.busy
+                    blocked
                         || action == "paste" && self.paste_blocked()
                         || action == "open-location" && item["sourcePath"].is_null(),
                 )
@@ -288,7 +289,6 @@ impl MediaBin {
                 let weak = cx.weak_entity();
                 MenuItem::new(t.t(key))
                     .checked(current == value)
-                    .disabled(self.busy)
                     .on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.menu_position = None;
@@ -302,7 +302,7 @@ impl MediaBin {
                 location,
                 MenuEntry::Submenu {
                     label: t.t("media.playbackBehavior").into(),
-                    disabled: self.busy,
+                    disabled: false,
                     entries: choices,
                 },
                 inspector,

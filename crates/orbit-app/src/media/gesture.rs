@@ -28,7 +28,7 @@ impl MediaBin {
         audio: bool,
         cx: &mut Context<Self>,
     ) {
-        if (self.busy && self.reorder.is_none()) || self.workspace.is_empty() {
+        if (!audio && self.busy && self.reorder.is_none()) || self.workspace.is_empty() {
             return;
         }
         if active {
@@ -192,20 +192,34 @@ impl MediaBin {
                 after,
             ) {
                 if media != self.media || libraries != self.libraries {
-                    self.reorder.get_or_insert_with(|| Reorder {
-                        media: self.media.clone(),
-                        libraries: self.libraries.clone(),
-                    });
-                    self.media = media;
-                    self.libraries = libraries;
-                    self.rebuild();
-                    self.flush_reorder(cx);
+                    self.stage_media_edit(Some(media), Some(libraries), cx);
                 }
             }
         }
         cx.notify();
     }
-    /// Sends the next optimistic list that differs from the host's; with none left the host has caught up.
+    pub(super) fn stage_media_edit(
+        &mut self,
+        media: Option<Vec<Value>>,
+        libraries: Option<Vec<Value>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reorder.get_or_insert_with(|| Reorder {
+            media: self.media.clone(),
+            libraries: self.libraries.clone(),
+        });
+        if let Some(media) = media {
+            self.media = media;
+        }
+        if let Some(libraries) = libraries {
+            self.libraries = libraries;
+        }
+        self.rebuild();
+        self.flush_reorder(cx);
+        cx.notify();
+    }
+
+    /// Writes both lists together when a playlist edit changes its entries and its library.
     pub(super) fn flush_reorder(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -213,7 +227,10 @@ impl MediaBin {
         let Some(base) = self.reorder.as_ref() else {
             return;
         };
-        if self.media != base.media {
+        if self.media != base.media && self.libraries != base.libraries {
+            let patch = json!({"media": self.media, "mediaLibraries": self.libraries});
+            self.mutate_saved("saveWorkspaceContent", vec![patch], cx);
+        } else if self.media != base.media {
             let media = json!(self.media);
             self.mutate_saved("saveMediaSettings", vec![media], cx);
         } else if self.libraries != base.libraries {

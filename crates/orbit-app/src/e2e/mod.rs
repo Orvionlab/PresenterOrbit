@@ -2269,8 +2269,7 @@ fn timeline_records_cues_with_a_dropped_soundtrack_and_replays_them(cx: &mut Tes
     assert!(settings.debug_bounds(midi).is_some());
 }
 
-#[gpui::test]
-fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut TestAppContext) {
+fn audio_playlist_scenario(cx: &mut TestAppContext, output: bool) -> (Scenario, support::Folder) {
     let files = support::Folder::new();
     let paths: Vec<_> = (0..3)
         .map(|i| {
@@ -2279,7 +2278,7 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             path
         })
         .collect();
-    let mut app = Scenario::new(cx, true, |host| {
+    let app = Scenario::new(cx, output, |host| {
         seed(host);
         let settings = host.invoke("getSettings", vec![]).unwrap();
         let path = settings["presenterOrbitWorkspacePath"].clone();
@@ -2358,6 +2357,12 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
             "macroCollections": [{"id":"playlist-macros","title":"Playlist macros"}]
         }), saved["revision"].clone()]).unwrap();
     });
+    (app, files)
+}
+
+#[gpui::test]
+fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut TestAppContext) {
+    let (mut app, _files) = audio_playlist_scenario(cx, true);
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let mut visual = app.visual(cx);
     visual.update(|window, cx| {
@@ -2373,6 +2378,15 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
         false,
         "media-item-drop-line",
     );
+    context(&mut visual, "media-item-audio-0");
+    click(&mut visual, "menu-item-Playback Behavior");
+    click(&mut visual, "menu-item-Stop");
+    assert!(visual.debug_bounds("menu-item-Playback Behavior").is_none());
+    assert!(app.snapshot()["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| { item["id"] != "audio-0" || item["audioPlayback"] != "stop" }));
     release.send(()).unwrap();
     app.wait(cx, |app, _| {
         app.snapshot()["mediaLibraries"]
@@ -2409,8 +2423,7 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
         previous = Some(bounds.top());
     }
     assert!(visual.debug_bounds("menu-item-Copy").is_none());
-    click(&mut visual, "menu-item-Playback Behavior");
-    click(&mut visual, "menu-item-Stop");
+    visual.simulate_keystrokes("escape");
     app.wait(cx, |app, _| {
         app.snapshot()["media"]
             .as_array()
@@ -2730,7 +2743,11 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
         tracks.iter().find(|item| item["id"] == "audio-1").unwrap()["audioPlayback"],
         "stop"
     );
+}
 
+#[gpui::test]
+fn audio_playlist_actions_continue_while_workspace_writes_are_held(cx: &mut TestAppContext) {
+    let (mut app, _files) = audio_playlist_scenario(cx, false);
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let mut visual = app.visual(cx);
     visual.update(|window, cx| assert!(commands.run("view-audio", false, window, cx)));
@@ -2756,12 +2773,11 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
         },
     );
     context(&mut visual, "media-item-audio-1");
+    let release = support::hold_workspace_writes(&app, cx);
     click(&mut visual, "menu-item-Delete");
-    app.wait(cx, |app, _| {
-        let saved = app.snapshot();
-        let items = saved["media"].as_array().unwrap();
-        items.len() == 1 && items[0]["id"] == "audio-2"
-    });
+    assert!(visual.debug_bounds("media-item-audio-0").is_none());
+    assert!(visual.debug_bounds("media-item-audio-1").is_none());
+    assert!(visual.debug_bounds("media-item-audio-2").is_some());
 
     click(&mut visual, "media-library-row-default-audio");
     let other = visual
@@ -2777,12 +2793,22 @@ fn audio_shuffle_crossfade_controls_persist_and_advance_before_the_end(cx: &mut 
     context(&mut visual, "media-library-row-audio-playlist");
     click(&mut visual, "menu-item-Delete");
     click(&mut visual, "button-media-delete-ok");
+    assert!(visual
+        .debug_bounds("media-library-row-audio-playlist")
+        .is_none());
+    assert!(visual
+        .debug_bounds("media-library-row-default-audio")
+        .is_none());
+    assert_eq!(app.snapshot()["media"].as_array().unwrap().len(), 3);
+    release.send(()).unwrap();
     app.wait(cx, |app, _| {
-        app.snapshot()["mediaLibraries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|library| library["mediaType"] != "audio")
+        let saved = app.snapshot();
+        saved["media"].as_array().unwrap().is_empty()
+            && saved["mediaLibraries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|library| library["mediaType"] != "audio")
     });
 }
 

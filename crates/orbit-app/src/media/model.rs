@@ -213,6 +213,9 @@ pub fn merge_media(
             return Err("Media id is required.".into());
         }
         let original = before.iter().find(|item| item["id"] == id);
+        if original == Some(next) {
+            continue;
+        }
         let accepted = result.iter_mut().find(|item| item["id"] == id);
         match (original, accepted) {
             (None, None) => result.push(next.clone()),
