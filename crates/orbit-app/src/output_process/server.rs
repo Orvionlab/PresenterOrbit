@@ -2,7 +2,8 @@
 //! and takes its scene from one controller over loopback TCP. It outlives the controller for a grace period, so
 //! a UI crash leaves the last accepted picture on air.
 
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, Read};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,12 +128,44 @@ impl Lifecycle {
     }
 }
 
-type Sink = Arc<Mutex<TcpStream>>;
+struct Sink {
+    stream: TcpStream,
+    writing: Mutex<()>,
+    retired: AtomicBool,
+}
+
+impl Sink {
+    fn send(&self, message: &FromOutput) -> Result<(), String> {
+        let _writing = self.writing.locked();
+        write_message(&mut &self.stream, message)
+    }
+
+    fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+impl Read for &Sink {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        while !self.retired.load(Ordering::Acquire) {
+            match (&self.stream).read(bytes) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) => {}
+                result => return result,
+            }
+        }
+        Ok(0)
+    }
+}
 
 pub(super) struct Control {
     lifecycle: Lifecycle,
     controller: Option<u32>,
-    sink: Option<Sink>,
+    sink: Option<Arc<Sink>>,
     /// Events raised while nobody is attached, delivered at the next attach.
     pending: Vec<(String, Value)>,
 }
@@ -153,7 +186,7 @@ impl HostEvents for OutputEvents {
                     event: event.to_string(),
                     payload,
                 };
-                write_message(&mut *sink.locked(), &message)
+                sink.send(&message)
             }
             None => {
                 if control.pending.len() < MAX_PENDING_EVENTS {
@@ -384,20 +417,40 @@ impl Shared {
             },
             _ => return,
         };
-        let Ok(writer) = stream.try_clone() else {
+        let sink = Arc::new(Sink {
+            stream,
+            writing: Mutex::new(()),
+            retired: AtomicBool::new(false),
+        });
+        // A Windows shutdown can leave a blocking read waiting on the old socket.
+        // Retry timed reads inside Read so partial messages keep their framing.
+        if sink
+            .stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .is_err()
+            || sink.stream.set_write_timeout(Some(HELLO_TIMEOUT)).is_err()
+        {
             return;
-        };
-        let sink: Sink = Arc::new(Mutex::new(writer));
+        }
         // Publish the sink only while owning its writer, so events cannot overtake Welcome or pending events.
-        let mut hello_writer = sink.locked();
+        let hello_writer = sink.writing.locked();
         let pending = {
             let mut control = self.control.locked();
             if !control.lifecycle.attach() {
+                let previous = control
+                    .sink
+                    .clone()
+                    .filter(|_| control.controller == Some(controller_pid));
                 let busy = FromOutput::Busy {
                     controller_pid: control.controller.unwrap_or_default(),
                 };
                 drop(control);
-                let _ = write_message(&mut *hello_writer, &busy);
+                // The controller can lose its half of a socket while ours still blocks on it.
+                // Close that socket and let its handler finish before granting a new lease.
+                if let Some(previous) = previous {
+                    previous.retire();
+                }
+                let _ = write_message(&mut &sink.stream, &busy);
                 return;
             }
             control.controller = Some(controller_pid);
@@ -409,18 +462,18 @@ impl Shared {
             pid: std::process::id(),
             has_scene: self.scene_accepted.load(Ordering::Acquire),
         };
-        let mut live = write_message(&mut *hello_writer, &welcome).is_ok();
+        let mut live = write_message(&mut &sink.stream, &welcome).is_ok();
         for (event, payload) in pending {
             live = live
-                && write_message(&mut *hello_writer, &FromOutput::Event { event, payload }).is_ok();
+                && write_message(&mut &sink.stream, &FromOutput::Event { event, payload }).is_ok();
         }
         drop(hello_writer);
-        let _ = stream.set_read_timeout(None);
         let mut shutdown = false;
         if live {
             loop {
-                let message = match read_message::<ToOutput>(&mut stream) {
+                let message = match read_message::<ToOutput>(&mut sink.as_ref()) {
                     Ok(message) => message,
+                    Err(_) if sink.retired.load(Ordering::Acquire) => break,
                     Err(error) => {
                         orbit_host::record_diagnostic(
                             &self.host,
@@ -449,12 +502,12 @@ impl Shared {
                         reason: "The controller already said hello.".into(),
                     },
                 };
-                if write_message(&mut *sink.locked(), &reply).is_err() {
+                if sink.send(&reply).is_err() {
                     break;
                 }
             }
         }
-        let _ = stream.shutdown(std::net::Shutdown::Both);
+        let _ = sink.stream.shutdown(Shutdown::Both);
         let mut control = self.control.locked();
         control.controller = None;
         control.sink = None;
@@ -488,7 +541,7 @@ impl Started {
         main_loop(&self.listener, &self.shared, &self.queue);
         // A real process closes its sockets by exiting; a test stand-in must close the controller's.
         if let Some(sink) = self.shared.control.locked().sink.take() {
-            let _ = sink.locked().shutdown(std::net::Shutdown::Both);
+            let _ = sink.stream.shutdown(Shutdown::Both);
         }
         orbit_host::stop_output_host(&self.shared.host);
         self.outputs.shutdown();

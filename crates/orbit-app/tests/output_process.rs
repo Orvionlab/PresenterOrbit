@@ -362,7 +362,7 @@ fn a_hard_killed_controller_leaves_an_adoptable_output_process() {
 }
 
 #[test]
-fn a_reconnecting_controller_waits_for_its_old_socket_and_delivers_rapid_takes() {
+fn a_reconnecting_controller_releases_its_old_socket_and_delivers_rapid_takes() {
     struct ChildOutput {
         child: Box<dyn Spawned>,
         directory: PathBuf,
@@ -463,9 +463,9 @@ fn a_reconnecting_controller_waits_for_its_old_socket_and_delivers_rapid_takes()
             .any(|(_, payload)| payload["foreign"] == true),
         "The old socket belongs to this controller, not another application"
     );
-    previous.shutdown(std::net::Shutdown::Both).unwrap();
-    drop(previous);
+    // The failed controller socket can remain open from the server's perspective.
     wait_until("the same controller to reconnect", 20, || link.0.attached());
+    drop(previous);
     assert_eq!(
         read_endpoint(&directory).unwrap().unwrap().pid,
         endpoint.pid

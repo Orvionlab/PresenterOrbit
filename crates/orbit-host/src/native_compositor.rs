@@ -1895,18 +1895,11 @@ impl NativeCompositor {
                 true
             };
         if waiting_for_media {
-            // Hold the outgoing layer until the incoming video is ready.
-            if state.active.is_none() {
-                if let Some(video) = &state.video {
-                    refresh_video(&mut state.layers, video);
-                }
+            // Keep showing and advancing the existing scene, including any running fade.
+            if let Some(video) = &state.video {
+                refresh_video(&mut state.layers, video);
             }
             let indices = indices(layers, slide);
-            let outgoing = if state.active.is_some() {
-                vec![transition_frame(Arc::new(outgoing(state, slide)), slide, 0)]
-            } else {
-                state.layers.clone()
-            };
             let insert_at = indices.first().copied().unwrap_or_else(|| {
                 layers
                     .iter()
@@ -1916,101 +1909,104 @@ impl NativeCompositor {
             for index in indices.iter().rev() {
                 layers.remove(*index);
             }
-            layers.splice(insert_at..insert_at, outgoing);
-            return Ok(true);
-        }
-        if let Some(rank) = group.iter().map(|frame| layer_rank(&frame.id)).max() {
-            state.rank = rank;
-        }
-        if !first_frame && state.key != key {
-            state.fading_video = None;
-            let change = match layer {
-                TransitionLayer::Media if slide_media_take => None,
-                TransitionLayer::Props => {
-                    match context.and_then(|context| {
-                        props_change_transition(&state.key, &state.transitions, context)
-                    }) {
-                        Some(value) => native_transitions::resolve(value)?,
-                        None => None,
-                    }
-                }
-                // A cleared layer without its own transition leaves with the outgoing one's.
-                _ if key.is_null() => spec.clone().or_else(|| state.spec.clone()),
-                _ => spec.clone(),
-            };
-            state.active = match change.filter(|_| blendable) {
-                Some(spec) => {
-                    let replace = slide
-                        && (slide_media_take
-                            || has_slide_backdrop(&group)
-                            || has_slide_backdrop(&state.layers)
-                            || (state.active.is_some() && state.replace));
-                    let from = outgoing(state, replace);
-                    if (state.active.is_none() || state.replace == replace)
-                        && (layer == TransitionLayer::Media || replace)
-                    {
-                        if let Some(source) = state.video.take() {
-                            let outgoing_layers = state
-                                .layers
-                                .iter()
-                                .filter(|frame| in_plane(frame, replace))
-                                .cloned()
-                                .collect();
-                            let interrupted = state.active.take().map(|previous| {
-                                let progress = previous.progress(now);
-                                (previous, progress)
-                            });
-                            state.fading_video = Some(FadingVideo {
-                                source,
-                                layers: outgoing_layers,
-                                interrupted,
-                            });
+            layers.splice(insert_at..insert_at, state.layers.iter().cloned());
+        } else {
+            if let Some(rank) = group.iter().map(|frame| layer_rank(&frame.id)).max() {
+                state.rank = rank;
+            }
+            if !first_frame && state.key != key {
+                state.fading_video = None;
+                let change = match layer {
+                    TransitionLayer::Media if slide_media_take => None,
+                    TransitionLayer::Props => {
+                        match context.and_then(|context| {
+                            props_change_transition(&state.key, &state.transitions, context)
+                        }) {
+                            Some(value) => native_transitions::resolve(value)?,
+                            None => None,
                         }
                     }
-                    state.replace = replace;
-                    Some(native_transitions::ActiveTransition {
-                        spec,
-                        started: now,
-                        from,
-                    })
-                }
-                None => None,
-            };
+                    // A cleared layer without its own transition leaves with the outgoing one's.
+                    _ if key.is_null() => spec.clone().or_else(|| state.spec.clone()),
+                    _ => spec.clone(),
+                };
+                state.active = match change.filter(|_| blendable) {
+                    Some(spec) => {
+                        let replace = slide
+                            && (slide_media_take
+                                || has_slide_backdrop(&group)
+                                || has_slide_backdrop(&state.layers)
+                                || (state.active.is_some() && state.replace));
+                        let from = outgoing(state, replace);
+                        if (state.active.is_none() || state.replace == replace)
+                            && (layer == TransitionLayer::Media || replace)
+                        {
+                            if let Some(source) = state.video.take() {
+                                let outgoing_layers = state
+                                    .layers
+                                    .iter()
+                                    .filter(|frame| in_plane(frame, replace))
+                                    .cloned()
+                                    .collect();
+                                let interrupted = state.active.take().map(|previous| {
+                                    let progress = previous.progress(now);
+                                    (previous, progress)
+                                });
+                                state.fading_video = Some(FadingVideo {
+                                    source,
+                                    layers: outgoing_layers,
+                                    interrupted,
+                                });
+                            }
+                        }
+                        state.replace = replace;
+                        Some(native_transitions::ActiveTransition {
+                            spec,
+                            started: now,
+                            from,
+                        })
+                    }
+                    None => None,
+                };
+            }
+            state.key = key;
+            state.spec = spec;
+            state.includes_media = context
+                .and_then(|context| context.get("includesMedia"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            state.transitions = context
+                .and_then(|context| context.get("transitions"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if layer == TransitionLayer::Media || slide {
+                state.video = (content["backgroundMediaType"] == "video"
+                    && content["backgroundPlaybackState"]["status"] == "playing"
+                    && content["backgroundPlaybackState"]["rate"]
+                        .as_f64()
+                        .is_some_and(|rate| rate > 0.0))
+                .then(|| {
+                    (
+                        selected_content(content, BACKGROUND_VIDEO_FIELDS),
+                        frame_started,
+                    )
+                });
+            }
+            state.layers = group;
         }
-        state.key = key;
-        state.spec = spec;
-        state.includes_media = context
-            .and_then(|context| context.get("includesMedia"))
-            .and_then(Value::as_bool)
-            == Some(true);
-        state.transitions = context
-            .and_then(|context| context.get("transitions"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        if layer == TransitionLayer::Media || slide {
-            state.video = (content["backgroundMediaType"] == "video"
-                && content["backgroundPlaybackState"]["status"] == "playing"
-                && content["backgroundPlaybackState"]["rate"]
-                    .as_f64()
-                    .is_some_and(|rate| rate > 0.0))
-            .then(|| {
-                (
-                    selected_content(content, BACKGROUND_VIDEO_FIELDS),
-                    frame_started,
-                )
-            });
-        }
-        state.layers = group;
         let Some(active) = state.active.as_mut() else {
             state.displayed = None;
-            return Ok(false);
+            return Ok(waiting_for_media);
         };
         let progress = active.progress(now);
-        if progress >= 1.0 || active.from.len() != width * height * 4 || !blendable {
+        if progress >= 1.0
+            || active.from.len() != width * height * 4
+            || (!waiting_for_media && !blendable)
+        {
             state.active = None;
             state.fading_video = None;
             state.displayed = None;
-            return Ok(false);
+            return Ok(waiting_for_media);
         }
         if let Some(fading) = &mut state.fading_video {
             if refresh_video(&mut fading.layers, &fading.source) {

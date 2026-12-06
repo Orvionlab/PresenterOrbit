@@ -216,6 +216,16 @@ impl Preview {
         {
             return;
         }
+        if matches!((&self.source, &source), (Some(Source::Output(current)), Some(Source::Output(next))) if current == next)
+            && self.source_size == resolution
+        {
+            // A new scene on the same output can still present its in-flight frame.
+            self.revision = revision;
+            self.error = None;
+            self.failures = 0;
+            self.request(cx);
+            return;
+        }
         if self.source.is_none() || source.is_none() {
             self.visual = None;
         }
@@ -253,6 +263,7 @@ impl Preview {
             return;
         };
         let version = self.generation.load(Ordering::Relaxed);
+        let revision = self.revision;
         let cancellation = self.generation.clone();
         let (host, frames, previous) = (self.host.clone(), self.frames.clone(), self.visual);
         let started = Instant::now();
@@ -283,6 +294,7 @@ impl Preview {
                     view.request(cx);
                     return;
                 }
+                let changed = view.revision != revision;
                 match rendered {
                     Ok(Some(rendered)) => {
                         view.visual = Some(rendered.visual);
@@ -297,11 +309,12 @@ impl Preview {
                         }
                         view.error = None;
                         cx.notify();
-                        if rendered.dynamic {
-                            view.schedule(started + FRAME_INTERVAL, version, cx);
+                        if rendered.dynamic && !changed {
+                            view.schedule(started + FRAME_INTERVAL, version, revision, cx);
                         }
                     }
                     Ok(None) => {}
+                    Err(_) if changed => {}
                     Err(error) => {
                         view.failures += 1;
                         view.error = Some(error);
@@ -317,18 +330,22 @@ impl Preview {
                                         Duration::from_millis(100)
                                     },
                                 version,
+                                revision,
                                 cx,
                             );
                         }
                         cx.notify();
                     }
                 }
+                if changed {
+                    view.request(cx);
+                }
             });
         })
         .detach();
     }
 
-    fn schedule(&self, deadline: Instant, version: u64, cx: &mut Context<Self>) {
+    fn schedule(&self, deadline: Instant, version: u64, revision: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |owner, cx| {
             // Short waits avoid Windows' 33 ms timer rounding up to roughly 50 ms.
             while Instant::now() < deadline {
@@ -340,7 +357,7 @@ impl Preview {
                     .await;
             }
             let _ = owner.update(cx, |view, cx| {
-                if view.generation.load(Ordering::Relaxed) == version {
+                if view.generation.load(Ordering::Relaxed) == version && view.revision == revision {
                     view.frame.update(cx, |_, cx| cx.notify());
                     view.request(cx);
                 }

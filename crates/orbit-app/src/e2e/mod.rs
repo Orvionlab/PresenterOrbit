@@ -7107,7 +7107,16 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
     retake["backgroundPlaybackState"]["preparedStart"] = json!(false);
     retake["layerTransitions"]["media"] =
         json!({"key":"same-file-take","transition":crate::transitions::fade(10.)});
-    for next in [black, retake] {
+    let mut waiting_take = fade_scene.clone();
+    waiting_take["backgroundMediaPath"] = json!(metadata_copy);
+    waiting_take["backgroundPlaybackState"]["selectionId"] = json!("waiting");
+    waiting_take["backgroundPlaybackState"]["delayed"] = json!(true);
+    waiting_take["layerTransitions"]["media"]["key"] = json!("waiting-video");
+    for (next, waiting) in [
+        (&black, None),
+        (&retake, None),
+        (&black, Some(&waiting_take)),
+    ] {
         let mut fade_compositor = orbit_host::native_compositor::NativeCompositor::new_preview();
         let mut fade_frame = |scene: &Value| {
             fade_compositor
@@ -7125,7 +7134,11 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
         fade_frame(&fade_scene);
         let mut first_fade = None;
         app.wait_animated(cx, |_, _| {
-            let frame = fade_frame(&next);
+            let frame = fade_frame(if first_fade.is_some() {
+                waiting.unwrap_or(next)
+            } else {
+                next
+            });
             assert!(
                 frame.dynamic_media,
                 "The outgoing video must move during the fade"
