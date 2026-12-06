@@ -4896,6 +4896,7 @@ pub(crate) fn execute_native_remote_command(
             if command == "nextSlide" { 1 } else { -1 },
             payload["workspacePath"].as_str(),
             None,
+            None,
         );
     }
     if command != "clearAll" {
@@ -4967,6 +4968,7 @@ fn execute_native_remote_slide_navigation(
     direction: i8,
     expected_workspace: Option<&str>,
     presentation_preview: Option<&Value>,
+    slide_transition: Option<&Value>,
 ) -> Result<Value, String> {
     let rss_snapshot = state
         .rss_output
@@ -4999,7 +5001,7 @@ fn execute_native_remote_slide_navigation(
         }
         snapshot
     });
-    let Some((snapshot, mut renderer_patch)) = navigate_remote_slide_in_output_snapshot(
+    let Some((mut snapshot, mut renderer_patch)) = navigate_remote_slide_in_output_snapshot(
         visible.as_ref().unwrap_or(&cached_snapshot),
         direction,
     )?
@@ -5014,6 +5016,10 @@ fn execute_native_remote_slide_navigation(
     };
     if snapshot["liveItem"] != cached_snapshot["liveItem"] {
         renderer_patch["liveItem"] = snapshot["liveItem"].clone();
+    }
+    if let Some(transition) = slide_transition.filter(|_| renderer_patch.get("liveSlide").is_some())
+    {
+        snapshot["slideTransition"] = transition.clone();
     }
     let changed = snapshot != cached_snapshot;
     let (revision, pending_rss_urls) = commit_native_output_snapshot(

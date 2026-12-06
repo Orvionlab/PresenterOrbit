@@ -268,7 +268,11 @@ impl Host {
         payload: &Value,
         workspace_revision: u64,
         presentation_preview: Option<&Value>,
+        slide_transition: Option<&Value>,
     ) -> Result<Value, String> {
+        if let Some(transition) = slide_transition.filter(|transition| !transition.is_null()) {
+            native_transitions::validate(transition)?;
+        }
         let state = self.state::<AppState>();
         let mut response = if matches!(command, "nextSlide" | "previousSlide") {
             let path = active_workspace(state, payload["workspacePath"].clone())?;
@@ -278,6 +282,7 @@ impl Host {
                 if command == "nextSlide" { 1 } else { -1 },
                 path.to_str(),
                 presentation_preview,
+                slide_transition,
             )?
         } else {
             remote_controls::execute_operator_cue_before_save(
@@ -287,6 +292,7 @@ impl Host {
                 payload,
                 workspace_revision,
                 presentation_preview,
+                slide_transition,
             )?
         };
         finish_operator_cue(state, command, &mut response)?;

@@ -40,6 +40,7 @@ pub struct Content {
     /// Counts replacements of `items`, so the search index and derived rows know when to rebuild.
     pub items_generation: u64,
     pub load_generation: u64,
+    pub pending_slide_transition: Option<Arc<Value>>,
     /// Stage assignment saves still running; an earlier answer must not overwrite a newer optimistic pick.
     pub pending_stage_assignments: usize,
     sorted: RefCell<Option<SortedCache>>,
@@ -50,6 +51,9 @@ impl Content {
     /// optimistic ones. The theme list is not part of a collection mutation response.
     pub fn apply_canonical(&mut self, snapshot: Snapshot) {
         self.workspace = snapshot.raw;
+        if let Some(transition) = &self.pending_slide_transition {
+            Arc::make_mut(&mut self.workspace)["slideTransition"] = (**transition).clone();
+        }
         self.last_used_theme = snapshot.last_used_theme;
         self.recent_themes = snapshot.recent_themes;
         self.libraries = snapshot.libraries;
@@ -74,6 +78,7 @@ impl Content {
         self.load_generation += 1;
         self.theme_revision = 0;
         self.content_previews.clear();
+        self.pending_slide_transition = None;
         self.apply_document(snapshot);
     }
 

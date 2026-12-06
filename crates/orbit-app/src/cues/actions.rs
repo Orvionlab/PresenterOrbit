@@ -186,7 +186,9 @@ pub(crate) fn run_native(
         (edits_pending || current.value["slides"] != committed.value["slides"])
             .then(|| current.value.clone())
     });
-    let before_save = timing == CueTiming::Reordering
+    let slide_transition = content.pending_slide_transition.clone();
+    let before_save = slide_transition.is_some()
+        || timing == CueTiming::Reordering
         || presentation_preview.is_some()
         || (timing == CueTiming::Latest
             && target_item.is_some_and(|item| content.cue_flags_pending(item)))
@@ -223,6 +225,7 @@ pub(crate) fn run_native(
                 &payload,
                 workspace_revision,
                 presentation_preview.as_deref(),
+                slide_transition.as_deref(),
             )?
         } else {
             host.execute_cue_command(command, &payload)?
@@ -247,6 +250,7 @@ pub(crate) fn run_native(
                         &payload,
                         workspace_revision,
                         Some(document.item.value.as_ref()),
+                        slide_transition.as_deref(),
                     )
                 } else {
                     host.execute_cue_command(command, &payload)

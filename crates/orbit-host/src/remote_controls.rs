@@ -285,9 +285,15 @@ pub(crate) fn execute(
         let mut workspace = (*workspace).clone();
         workspace["audioInputs"] =
             crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
-        return execute_resolved(app, state, command, payload, &workspace, None, None);
+        return execute_resolved(app, state, command, payload, &workspace, None);
     }
-    execute_resolved(app, state, command, payload, &workspace, None, None)
+    execute_resolved(app, state, command, payload, &workspace, None)
+}
+
+struct OperatorCuePreview<'a> {
+    workspace: &'a std::path::Path,
+    presentation: Option<&'a Value>,
+    slide_transition: Option<&'a Value>,
 }
 
 pub(crate) fn execute_operator_cue_before_save(
@@ -297,6 +303,7 @@ pub(crate) fn execute_operator_cue_before_save(
     payload: &Value,
     revision: u64,
     presentation_preview: Option<&Value>,
+    slide_transition: Option<&Value>,
 ) -> Result<Value, String> {
     let command = match command {
         "playlistCue" => "operatorPlaylistCue",
@@ -317,8 +324,11 @@ pub(crate) fn execute_operator_cue_before_save(
         command,
         payload,
         &workspace,
-        path.to_str(),
-        presentation_preview,
+        Some(OperatorCuePreview {
+            workspace: &path,
+            presentation: presentation_preview,
+            slide_transition,
+        }),
     )
 }
 
@@ -328,8 +338,7 @@ fn execute_resolved(
     command: &str,
     payload: &Value,
     workspace: &Value,
-    expected_workspace: Option<&str>,
-    presentation_preview: Option<&Value>,
+    operator: Option<OperatorCuePreview<'_>>,
 ) -> Result<Value, String> {
     let rss = state
         .rss_output
@@ -342,7 +351,9 @@ fn execute_resolved(
             json!({"ok": false, "status": "not-ready", "changed": false, "error": "Native output has not accepted a snapshot yet."}),
         );
     };
-    if expected_workspace.is_some_and(|path| cached["playbackWorkspacePath"].as_str() != Some(path))
+    if operator
+        .as_ref()
+        .is_some_and(|cue| cached["playbackWorkspacePath"].as_str() != cue.workspace.to_str())
     {
         return Err("The output is switching workspaces.".into());
     }
@@ -357,8 +368,8 @@ fn execute_resolved(
         &mut staged,
         command,
         payload,
-        expected_workspace.is_some(),
-        presentation_preview,
+        operator.is_some(),
+        operator.as_ref().and_then(|cue| cue.presentation),
     ) {
         Ok(value) => value,
         Err(error) => {
@@ -367,6 +378,9 @@ fn execute_resolved(
             )
         }
     };
+    if let Some(transition) = operator.and_then(|cue| cue.slide_transition) {
+        next["slideTransition"] = transition.clone();
+    }
     let prop_auto_clear = if command == "prop" && payload["action"] == "show" {
         let prop = workspace["props"]
             .as_array()

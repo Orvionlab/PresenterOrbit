@@ -4,6 +4,7 @@
 
 use gpui::{App, AsyncApp, Context};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 use crate::state::runtime::Runtime;
 use gpui::AppContext;
@@ -29,6 +30,12 @@ pub fn optimistic_content<T: 'static>(
         .keys()
         .cloned()
         .collect();
+    let slide_transition = patch.get("slideTransition").cloned().map(Arc::new);
+    if let Some(transition) = &slide_transition {
+        runtime.content.update(cx, |content, _| {
+            content.pending_slide_transition = Some(transition.clone());
+        });
+    }
     merge(runtime, &patch, cx);
     let (host, scope, submitted) = (runtime.host.clone(), path.clone(), patch.clone());
     let answer = runtime.lanes.workspace(&path, move |revision| {
@@ -55,17 +62,26 @@ pub fn optimistic_content<T: 'static>(
             if content.workspace_path != path || content.load_generation != generation {
                 return false;
             }
-            if let Some(canonical) = canonical {
-                runtime.content.update(cx, |content, cx| {
-                    let workspace = std::sync::Arc::make_mut(&mut content.workspace);
+            runtime.content.update(cx, |content, cx| {
+                let owns_transition = slide_transition
+                    .as_ref()
+                    .zip(content.pending_slide_transition.as_ref())
+                    .is_some_and(|(submitted, pending)| Arc::ptr_eq(submitted, pending));
+                if owns_transition {
+                    content.pending_slide_transition = None;
+                }
+                if let Some(canonical) = canonical {
+                    let workspace = Arc::make_mut(&mut content.workspace);
                     for key in &keys {
-                        if workspace.get(key) == patch.get(key) {
+                        if (key != "slideTransition" || owns_transition)
+                            && workspace.get(key) == patch.get(key)
+                        {
                             workspace[key.as_str()] = canonical[key].clone();
                         }
                     }
                     cx.notify();
-                });
-            }
+                }
+            });
             true
         });
         if current {

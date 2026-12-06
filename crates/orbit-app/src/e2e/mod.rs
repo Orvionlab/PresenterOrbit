@@ -7751,6 +7751,7 @@ fn slide_and_media_takes_follow_their_layer_transitions(cx: &mut TestAppContext)
     assert!(visual.debug_bounds("cue-media-background-2").is_some());
     assert!(visual.debug_bounds("cue-media-background-0").is_none());
     assert!(visual.debug_bounds("cue-media-foreground-0").is_none());
+    let release_fade = support::hold_workspace_writes(&app, cx);
     let controls = visual.debug_bounds("transition-mode-slide").unwrap();
     visual.simulate_click(controls.center(), Default::default());
     click(&mut visual, "cue-thumbnail-0");
@@ -7800,7 +7801,13 @@ fn slide_and_media_takes_follow_their_layer_transitions(cx: &mut TestAppContext)
         render(&app).pixels == text_frame.pixels,
         "The return fade must finish on the text slide"
     );
+    assert!(app.snapshot()["slideTransition"].is_null());
+    release_fade.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        app.snapshot()["slideTransition"] == crate::transitions::fade(0.6)
+    });
 
+    let release_cut = support::hold_workspace_writes(&app, cx);
     visual.simulate_click(
         gpui::point(controls.left() + gpui::px(12.), controls.center().y),
         Default::default(),
@@ -7818,6 +7825,11 @@ fn slide_and_media_takes_follow_their_layer_transitions(cx: &mut TestAppContext)
         cut.pixels == media_frame.pixels,
         "A cut must immediately show the slide and foreground media"
     );
+    assert_eq!(
+        app.snapshot()["slideTransition"],
+        crate::transitions::fade(0.6)
+    );
+    release_cut.send(()).unwrap();
 
     let foreground = scene(&app).unwrap();
     let item = app.snapshot()["library"][0].clone();
