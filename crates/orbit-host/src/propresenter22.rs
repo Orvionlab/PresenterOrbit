@@ -411,14 +411,21 @@ fn document_path(
     extension: Option<&str>,
 ) -> Result<PathBuf, String> {
     let core = core
-        .and_then(relative_path)
+        .and_then(|core| {
+            let Some(extension) = extension else {
+                return relative_path(core);
+            };
+            let (folder, stem) = core.rsplit_once('/')?;
+            if matches!(stem, "" | "." | "..") {
+                return None;
+            }
+            // ProPresenter stores presentation paths without the extension. A space or dot
+            // at the end of the stem is valid once it is followed by the extension.
+            relative_path(&format!("{folder}/{stem}.{extension}"))
+        })
         .filter(|path| path.components().count() >= 2)
         .ok_or_else(|| format!("ProPresenter {base} document has an invalid core path."))?;
-    let mut file = Path::new(base).join(core);
-    if let Some(extension) = extension {
-        file.as_mut_os_string().push(format!(".{extension}"));
-    }
-    Ok(file)
+    Ok(Path::new(base).join(core))
 }
 
 fn merge(value: &mut Value, fields: &Value) {
@@ -478,15 +485,28 @@ fn list(value: &Value) -> Result<&[Value], String> {
 }
 
 fn playlist_document(data: &Value, local: &Value, kind: &str) -> Result<Value, String> {
-    let children = list(&data["playlists"])?
+    let (category, root_id) = match kind {
+        "PlaylistLibrary" => (1, "93DB59CF-FECE-5A79-A81C-1E408059AC7A"),
+        "PlaylistMedia" => (2, "2539CE3F-3888-5FF0-9951-E15E34091759"),
+        _ => (3, "D13ABFDA-8F24-50EB-A457-55974BAB2AF6"),
+    };
+    let mut nodes = list(&data["playlists"])?;
+    if let [node] = nodes {
+        let meta = &node["meta"];
+        // The category group is hidden in ProPresenter. Migrated workspaces can use an unnamed root.
+        if meta["Kind"]["__tag"] == "group"
+            && (meta["name"] == ""
+                || meta["uuid"]
+                    .as_str()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(root_id)))
+        {
+            nodes = list(&node["children"])?;
+        }
+    }
+    let children = nodes
         .iter()
         .map(|node| playlist_node(node, &local["node_states"], 0))
         .collect::<Result<Vec<_>, _>>()?;
-    let category = match kind {
-        "PlaylistLibrary" => 1,
-        "PlaylistMedia" => 2,
-        _ => 3,
-    };
     Ok(json!({"type": category, "root_node": {"type": 4, "children": children}}))
 }
 

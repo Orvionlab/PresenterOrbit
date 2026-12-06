@@ -4228,9 +4228,9 @@
   "@status.import.scanning": {
     "description": "Status shown while the chosen ProPresenter folder is read to list what can be imported."
   },
-  "status.import.reading": "Reading ProPresenter workspace and saving it as Presenter Orbit JSON...",
+  "status.import.reading": "Saving the ProPresenter workspace in Presenter Orbit...",
   "@status.import.reading": {
-    "description": "User-facing reading text in the status interface."
+    "description": "Status shown while the ProPresenter workspace is imported and saved."
   },
   "status.import.canceled": "Import canceled.",
   "@status.import.canceled": {

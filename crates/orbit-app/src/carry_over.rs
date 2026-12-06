@@ -1,60 +1,100 @@
-//! The data directory of the application and the one-time import of the Tauri app's settings.
-//!
-//! A release build uses the Tauri identifier as its data directory, so an installation that was updated from
-//! the Tauri build keeps its settings, workspaces registry and downloaded Bible packages without any copying.
-//! A debug build keeps its own directory (`com.presenterorbit.gpui`) so development never writes to the settings
-//! an installed release reads; on its first start it copies the Tauri `settings.json` once (workspace path,
-//! screens, devices, general settings). The Tauri file is only read.
+//! Application data paths and the one-time transfer from the former app data folders.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-const TAURI_IDENTIFIER: &str = "com.presenterorbit.desktop";
-const DEVELOPMENT_IDENTIFIER: &str = "com.presenterorbit.gpui";
-const SETTINGS_FILE: &str = "settings.json";
+fn platform_data_directory() -> Result<PathBuf, String> {
+    dirs::data_dir().ok_or_else(|| "The application data directory is unavailable.".to_string())
+}
 
-pub fn data_directory_name() -> &'static str {
-    if cfg!(debug_assertions) {
-        DEVELOPMENT_IDENTIFIER
+fn profile_directory(base: &Path, development: bool) -> PathBuf {
+    base.join("Orvionlab").join(if development {
+        "OrbitPresenterDev"
     } else {
-        TAURI_IDENTIFIER
-    }
+        "OrbitPresenter"
+    })
 }
 
 pub fn data_directory() -> Result<PathBuf, String> {
-    dirs::data_dir()
-        .map(|directory| directory.join(data_directory_name()))
-        .ok_or_else(|| "The application data directory is unavailable.".to_string())
+    Ok(profile_directory(
+        &platform_data_directory()?,
+        cfg!(debug_assertions),
+    ))
 }
 
-/// Copies `settings.json` from the Tauri data directory when this one has none. Returns whether it copied.
-pub fn import_tauri_settings(
-    data_directory: &Path,
-    tauri_directory: &Path,
-) -> Result<bool, String> {
-    if data_directory == tauri_directory {
-        return Ok(false);
-    }
-    let own = data_directory.join(SETTINGS_FILE);
-    if own.exists() {
-        return Ok(false);
-    }
-    let source = tauri_directory.join(SETTINGS_FILE);
-    if !source.is_file() {
-        return Ok(false);
-    }
-    std::fs::create_dir_all(data_directory).map_err(|error| error.to_string())?;
-    std::fs::copy(&source, &own).map_err(|error| {
-        format!(
-            "Importing the settings of the previous version from {} failed: {error}",
-            source.display()
-        )
-    })?;
-    Ok(true)
-}
-
-/// The import for a normal start: from the Tauri directory next to this one in the user's data folder.
 pub fn import_for_first_start() -> Result<bool, String> {
-    let own = data_directory()?;
-    let tauri = own.with_file_name(TAURI_IDENTIFIER);
-    import_tauri_settings(&own, &tauri)
+    import_previous_profile(&platform_data_directory()?, cfg!(debug_assertions))
+}
+
+pub(crate) fn import_previous_profile(base: &Path, development: bool) -> Result<bool, String> {
+    let target = profile_directory(base, development);
+    let source = base.join(if development {
+        "com.presenterorbit.gpui"
+    } else {
+        "com.presenterorbit.desktop"
+    });
+    if target.try_exists().map_err(|error| error.to_string())?
+        || !source.try_exists().map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
+
+    let parent = base.join("Orvionlab");
+    let staging = parent.join(format!(".orbit-profile-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&parent)
+        .and_then(|()| fs::create_dir(&staging))
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        // Workspace paths in settings still point to their original locations.
+        for entry in [
+            "Bibles",
+            "layout.json",
+            "network-link.json",
+            "settings.json",
+            "timecode-input.json",
+            "workspace-selection.json",
+        ] {
+            copy_profile_entry(&source.join(entry), &staging.join(entry))?;
+        }
+        match fs::rename(&staging, &target) {
+            Ok(()) => Ok(true),
+            Err(_) if target.try_exists()? => Ok(false),
+            Err(error) => Err(error),
+        }
+    })();
+    if !matches!(result, Ok(true)) {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result.map_err(|error| {
+        format!(
+            "Could not transfer application data from {} to {}: {error}",
+            source.display(),
+            target.display(),
+        )
+    })
+}
+
+fn copy_profile_entry(source: &Path, target: &Path) -> io::Result<()> {
+    let kind = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata.file_type(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if kind.is_dir() {
+        fs::create_dir(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_profile_entry(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else if kind.is_file() {
+        fs::copy(source, target)?;
+    } else {
+        return Err(io::Error::other(format!(
+            "Unsupported profile entry: {}",
+            source.display(),
+        )));
+    }
+    Ok(())
 }

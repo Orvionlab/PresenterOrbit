@@ -17,6 +17,7 @@ SetCompressor /SOLID lzma
 !define PRODUCTNAME "Presenter Orbit"
 !define MAINBINARY "Presenter Orbit.exe"
 !define DEFAULTDIR "Orvionlab\PresenterOrbit"
+!define DATADIR "Orvionlab\OrbitPresenter"
 !define BUNDLEID "com.presenterorbit.desktop"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUPRODUCTKEY "Software\${MANUFACTURER}\${PRODUCTNAME}"
@@ -74,8 +75,8 @@ LangString createDesktop ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString createDesktop ${LANG_DUTCH} "Een snelkoppeling op het bureaublad maken"
 LangString appRunning ${LANG_ENGLISH} "Presenter Orbit is running. Click OK to close it and continue."
 LangString appRunning ${LANG_DUTCH} "Presenter Orbit is geopend. Klik op OK om het te sluiten en door te gaan."
-LangString deleteData ${LANG_ENGLISH} "Also delete the application settings and data of the current user? Workspaces outside the application data folder are kept."
-LangString deleteData ${LANG_DUTCH} "Ook de instellingen en gegevens van de applicatie van de huidige gebruiker verwijderen? Werkruimtes buiten de gegevensmap blijven behouden."
+LangString deleteData ${LANG_ENGLISH} "Also delete the current user's application settings and data? Workspaces are kept."
+LangString deleteData ${LANG_DUTCH} "Ook de instellingen en applicatiegegevens van de huidige gebruiker verwijderen? Werkruimtes blijven behouden."
 LangString webview2Failed ${LANG_ENGLISH} "The Microsoft Edge WebView2 runtime could not be installed. Web backgrounds need it; the rest of the application works without."
 LangString webview2Failed ${LANG_DUTCH} "De Microsoft Edge WebView2-runtime kon niet worden geinstalleerd. Webachtergronden hebben die nodig; de rest van de applicatie werkt zonder."
 
@@ -271,10 +272,17 @@ Section "Uninstall"
     ; The data folder holds the settings; it goes only when the user says so in an interactive uninstall.
     ${If} $PassiveMode <> 1
     ${AndIfNot} ${Silent}
-      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(deleteData)" IDNO +4
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(deleteData)" IDNO keepData
       SetShellVarContext current
+      Delete "$APPDATA\${DATADIR}\*.json"
+      RMDir /r "$APPDATA\${DATADIR}\Bibles"
+      RMDir /r "$APPDATA\${DATADIR}\logs"
+      RMDir /r "$APPDATA\${DATADIR}\output-process"
+      RMDir /r "$APPDATA\${DATADIR}\web-fills"
+      RMDir "$APPDATA\${DATADIR}"
       RMDir /r "$APPDATA\${BUNDLEID}"
       RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
+      keepData:
     ${EndIf}
   ${EndIf}
   ${If} $PassiveMode = 1

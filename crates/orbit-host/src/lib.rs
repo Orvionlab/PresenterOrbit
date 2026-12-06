@@ -618,7 +618,12 @@ fn settings_path(app: &Host) -> Result<PathBuf, String> {
 fn read_settings(app: &Host) -> Result<Value, String> {
     let path = settings_path(app)?;
     match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents).map_err(|error| error.to_string()),
+        Ok(contents) => {
+            let mut settings =
+                serde_json::from_str(&contents).map_err(|error| error.to_string())?;
+            workspace_routing::repair_saved_screen_canvases(&mut settings);
+            Ok(settings)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(error) => Err(error.to_string()),
     }
@@ -740,21 +745,22 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
         .is_none();
     if nothing_active && !workspace_override {
         let mut workspace_io = lock_workspace_io(state)?;
-        let requested = match stored_path.as_deref() {
-            Some(path) => PathBuf::from(path),
-            None => default_workspaces_folder(app)?.join(DEFAULT_WORKSPACE_NAME),
-        };
-        let legacy = legacy_workspace_file(&requested);
-        let workspace_path = if let Some(legacy) = legacy.as_ref() {
-            let path = create_replacement_workspace(app)?;
-            settings["replacedLegacyWorkspace"] = json!(legacy);
-            path
-        } else if stored_path.is_none() {
-            let path = workspace::workspace_path(&requested);
-            workspace::ensure_workspace(&path)?;
-            path
-        } else {
-            existing_workspace_path(&requested)?
+        let (workspace_path, name) = match stored_path.as_deref().map(Path::new) {
+            Some(requested) => match legacy_workspace_file(requested) {
+                Some(legacy) => {
+                    settings["replacedLegacyWorkspace"] = json!(legacy);
+                    (create_managed_workspace(app)?, "New Workspace".to_string())
+                }
+                None => {
+                    let path = existing_workspace_path(requested)?;
+                    let name = workspace_folder_name(&path);
+                    (path, name)
+                }
+            },
+            None => (
+                create_managed_workspace(app)?,
+                DEFAULT_WORKSPACE_NAME.to_string(),
+            ),
         };
         let workspace_path = workspace_path
             .canonicalize()
@@ -767,11 +773,7 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
             workspace_routing::recover(app, &workspace_path, &workspace, &mut settings)?;
         }
         settings["presenterOrbitWorkspacePath"] = json!(workspace_path);
-        workspace_registry::register(
-            &mut registry,
-            &workspace_path.to_string_lossy(),
-            &workspace_folder_name(&workspace_path),
-        );
+        workspace_registry::register(&mut registry, &workspace_path.to_string_lossy(), &name);
         if stored_path.as_deref() != workspace_path.to_str() || registry != registry_before {
             let saved = save_settings_locked(
                 app,
@@ -815,7 +817,7 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
 }
 
 fn migrate_legacy_settings(app: &Host, current: Value) -> Result<Value, String> {
-    if app.try_state::<WorkspacesFolder>().is_some() || settings::has_workspace_path(&current) {
+    if app.try_state::<SkipLegacySettings>().is_some() || settings::has_workspace_path(&current) {
         return Ok(current);
     }
 
@@ -2682,7 +2684,7 @@ fn select_orbit_workspace_folder(app: &Host, state: &AppState) -> Result<Value, 
         app,
         state,
         workspace::workspace_path(&folder),
-        false,
+        None,
         |registry, path| {
             workspace_registry::register(registry, path, &workspace_folder_name(Path::new(path)));
             Ok(())
@@ -9083,19 +9085,11 @@ fn manage_media_setting(app: &Host) -> Result<bool, String> {
     )
 }
 
-/// Where new and duplicated workspaces go instead of the user's data folder. A shell that runs against a
-/// private data directory (its tests) registers this so it never writes to the real one.
-pub struct WorkspacesFolder(pub PathBuf);
+/// Keeps isolated profiles from importing settings from the older shared app data directory.
+pub struct SkipLegacySettings;
 
 fn default_workspaces_folder(app: &Host) -> Result<PathBuf, String> {
-    if let Some(folder) = app.try_state::<WorkspacesFolder>() {
-        return Ok(folder.0.clone());
-    }
-    #[cfg(test)]
-    let root = app.path().app_data_dir()?;
-    #[cfg(not(test))]
-    let root = dirs::data_dir().ok_or("Application data directory is unavailable.")?;
-    Ok(root.join("PresenterOrbit").join("Workspaces"))
+    Ok(app.path().app_data_dir()?.join("Workspaces"))
 }
 
 fn legacy_workspace_file(path: &Path) -> Option<PathBuf> {
@@ -9138,30 +9132,23 @@ fn existing_workspace_path(path: &Path) -> Result<PathBuf, String> {
     database.canonicalize().map_err(|error| error.to_string())
 }
 
-fn create_replacement_workspace(app: &Host) -> Result<PathBuf, String> {
+fn reserve_managed_workspace(app: &Host, id: uuid::Uuid) -> Result<PathBuf, String> {
     let root = default_workspaces_folder(app)?;
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let mut index = 1;
-    loop {
-        let name = if index == 1 {
-            "New Workspace".to_string()
-        } else {
-            format!("New Workspace {index}")
-        };
-        let folder = root.join(name);
-        match fs::create_dir(&folder) {
-            Ok(()) => {
-                let path = workspace::workspace_path(&folder);
-                if let Err(error) = workspace::ensure_workspace(&path) {
-                    let _ = fs::remove_dir_all(&folder);
-                    return Err(error);
-                }
-                return Ok(path);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => index += 1,
-            Err(error) => return Err(error.to_string()),
-        }
+    let folder = root.join(id.to_string());
+    fs::create_dir(&folder).map_err(|error| error.to_string())?;
+    Ok(folder)
+}
+
+fn create_managed_workspace(app: &Host) -> Result<PathBuf, String> {
+    let id = uuid::Uuid::new_v4();
+    let folder = reserve_managed_workspace(app, id)?;
+    let path = workspace::workspace_path(&folder);
+    if let Err(error) = workspace::ensure_workspace_with_id(&path, id) {
+        let _ = fs::remove_dir_all(&folder);
+        return Err(error);
     }
+    Ok(path)
 }
 
 fn workspace_folder_name(database: &Path) -> String {
@@ -9208,18 +9195,13 @@ fn list_orbit_workspaces(app: &Host, state: &AppState) -> Result<Value, String> 
 
 fn create_orbit_workspace(app: &Host, state: &AppState, name: String) -> Result<Value, String> {
     let name = workspace_registry::validate_name(&name)?;
-    let root = default_workspaces_folder(app)?;
-    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let folder = root.join(&name);
-    if folder.exists() {
-        return Err(format!("A folder named \"{name}\" already exists."));
-    }
-    fs::create_dir(&folder).map_err(|error| error.to_string())?;
+    let id = uuid::Uuid::new_v4();
+    let folder = reserve_managed_workspace(app, id)?;
     let result = activate_orbit_workspace(
         app,
         state,
         workspace::workspace_path(&folder),
-        true,
+        Some(id),
         |registry, path| workspace_registry::add(registry, &name, path),
     );
     if result.is_err() {
@@ -9249,7 +9231,7 @@ fn switch_orbit_workspace(app: &Host, state: &AppState, path: String) -> Result<
     if !path.is_file() {
         return Err("Workspace no longer exists on disk.".to_string());
     }
-    activate_orbit_workspace(app, state, path, false, |_, _| Ok(()))
+    activate_orbit_workspace(app, state, path, None, |_, _| Ok(()))
 }
 
 fn rename_orbit_workspace(
@@ -9271,10 +9253,8 @@ fn duplicate_orbit_workspace(
     name: String,
 ) -> Result<Value, String> {
     let name = workspace_registry::validate_name(&name)?;
-    let target = default_workspaces_folder(app)?.join(&name);
-    if target.exists() {
-        return Err(format!("A folder named \"{name}\" already exists."));
-    }
+    let id = uuid::Uuid::new_v4();
+    let target = default_workspaces_folder(app)?.join(id.to_string());
     let source = existing_workspace_path(Path::new(&path))?;
     let target_database = workspace::workspace_path(&target);
     let _settings_operation = state
@@ -9290,7 +9270,7 @@ fn duplicate_orbit_workspace(
     let _workspace_io = lock_workspace_io(state)?;
     let source_workspace = workspace::read_workspace(&source)?;
     workspace_routing::recover(app, &source, &source_workspace, &mut settings)?;
-    workspace::duplicate_workspace(&source, &target_database)?;
+    workspace::duplicate_workspace(&source, &target_database, id)?;
     let target_database = target_database
         .canonicalize()
         .map_err(|error| error.to_string())?;
@@ -9369,7 +9349,7 @@ fn activate_orbit_workspace(
     app: &Host,
     state: &AppState,
     path: PathBuf,
-    create: bool,
+    create_id: Option<uuid::Uuid>,
     update_registry: impl FnOnce(&mut Vec<workspace_registry::Entry>, &str) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut inputs = communication_input_commands::lock(state)?;
@@ -9381,8 +9361,8 @@ fn activate_orbit_workspace(
     let mut settings = read_settings(app)?;
     normalize_native_settings(&mut settings)?;
     let mut workspace_io = lock_workspace_io(state)?;
-    if create {
-        workspace::ensure_workspace(&path)?;
+    if let Some(id) = create_id {
+        workspace::ensure_workspace_with_id(&path, id)?;
     }
     let path = existing_workspace_path(&path)?;
     let mut registry = workspace_registry::parse(

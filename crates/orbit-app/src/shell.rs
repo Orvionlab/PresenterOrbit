@@ -203,9 +203,8 @@ pub fn build_host_with(
     } else {
         orbit_host::host_states(main_thread)
     };
-    // A private data directory (the tests) keeps new workspaces out of the user's real workspaces folder.
-    if let Some(directory) = &data_directory_override {
-        states.insert(orbit_host::WorkspacesFolder(directory.join("Workspaces")));
+    if cfg!(debug_assertions) || data_directory_override.is_some() {
+        states.insert(orbit_host::SkipLegacySettings);
     }
     let quit_sender = sender.clone();
     let host = Host::new(HostParts {

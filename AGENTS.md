@@ -29,7 +29,7 @@ npm run gpui:smoke -- --dir <unpacked package>      # start a packaged build on 
 
 - `npm run check` runs, in order: the toolchain and workflow-pin checks, the orbit-app color-literal check (`scripts/check-architecture-boundaries.mts`), locale consistency (`scripts/check-i18n.mts`), version agreement, workspace compatibility, Prettier on scripts, syntax of the scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts` (clippy over the workspace: no findings in `orbit-app` and `orbit-ui`, `orbit-host` within its baseline in `scripts/maintenance-baseline.json`).
 - `npm run verify` adds `npm run test:e2e`: complete operator workflows through GPUI's test platform, real workspace files, and real output child processes. The internal unit/component/timing and Node unit suites were removed by product request. Do not reintroduce them; extend the small E2E suite for critical user flows.
-- A release-profile run of `orbit-app` without `--data-dir` uses the real `com.presenterorbit.desktop` data folder. Always pass `--data-dir <scratch>` for tests and smoke runs; debug builds use `com.presenterorbit.gpui` and import the release settings once.
+- A release-profile run of `orbit-app` without `--data-dir` uses `Orvionlab/OrbitPresenter` under the platform application data folder. Debug builds use `Orvionlab/OrbitPresenterDev`. Always pass `--data-dir <scratch>` for tests and smoke runs.
 
 ## Architecture Map
 
@@ -67,6 +67,7 @@ Presenter Orbit writes its own workspace format. A workspace folder contains `wo
 
 - The workspace schema version lives in `crates/orbit-host/src/workspace.rs`.
 - The current workspace path and app settings live in the application data folder.
+- New managed workspaces live under `Workspaces/<workspace UUID>` inside the application data folder. The workspace register stores the display name independently of the path.
 - Physical screen and audio output bindings live in settings shared by all workspaces on the computer. Workspaces retain their logical screen and input IDs. Audio capture bindings are local to the workspace on that computer.
 - ProPresenter files are read during explicit import only. After import the app runs from the Orbit database.
 - Media assets use workspace-relative paths in the database.
@@ -142,7 +143,7 @@ Do not leave known failing checks unexplained. If a check cannot be run because 
 
 - `vendor/ProPresenter7-Proto/` is downloaded external reference material. Use `npm run proto:prepare` for the pinned reference and `npm run proto:prepare -- --latest` for the latest upstream snapshot. Update the pin through `scripts/prepare-propresenter-proto.mts`, rather than editing cached schemas.
 - `dist/` and `node_modules/` are generated and should normally be ignored.
-- The app may have user data outside the repo. Do not assume a clean first-run state during manual testing, and never point a test at `com.presenterorbit.desktop` or `com.presenterorbit.gpui`.
+- The app may have user data outside the repo. Do not assume a clean first-run state during manual testing, and never point a test at the real release or development data folders.
 - Some NDI behavior depends on whether the NDI runtime is installed on the host machine.
 - The packaged Windows build needs NSIS (`makensis.exe` on `PATH`, `PRESENTER_ORBIT_MAKENSIS`, or `--makensis`).
 - This repo may have a dirty working tree; do not revert unrelated user changes.

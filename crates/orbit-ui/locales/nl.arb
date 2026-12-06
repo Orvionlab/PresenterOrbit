@@ -1319,7 +1319,7 @@
   "status.import.unavailable": "Import is niet beschikbaar in deze omgeving.",
   "status.import.chooseWorkspace": "Kies eerst een Presenter Orbit-werkruimtemap.",
   "status.import.scanning": "De ProPresenter-map wordt gelezen...",
-  "status.import.reading": "De ProPresenter-werkruimte wordt gelezen en opgeslagen als Presenter Orbit-JSON...",
+  "status.import.reading": "De ProPresenter-werkruimte wordt opgeslagen in Presenter Orbit...",
   "status.import.canceled": "Import geannuleerd.",
   "status.import.failed": "Import mislukt: {error}",
   "status.import.clipboardEmpty": "Het klembord bevat geen tekst om in een presentatie om te zetten.",

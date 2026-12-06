@@ -128,6 +128,10 @@ pub fn workspace_path(folder: &Path) -> PathBuf {
 }
 
 pub fn ensure_workspace(path: &Path) -> Result<(), String> {
+    ensure_workspace_with_id(path, Uuid::new_v4())
+}
+
+pub(crate) fn ensure_workspace_with_id(path: &Path, id: Uuid) -> Result<(), String> {
     let folder = workspace_folder(path)?;
     if path.try_exists().map_err(|error| error.to_string())? {
         storage::open(path, false)?;
@@ -141,7 +145,7 @@ pub fn ensure_workspace(path: &Path) -> Result<(), String> {
     sync_directory_chain(&assets, folder)?;
 
     let mut workspace = json!({
-        "schema": "presenter-orbit.workspace", "version": WORKSPACE_VERSION, "id": Uuid::new_v4().to_string(),
+        "schema": "presenter-orbit.workspace", "version": WORKSPACE_VERSION, "id": id.to_string(),
         "title": "Presenter Orbit Workspace", "createdAt": "1970-01-01T00:00:00.000Z",
         "updatedAt": "1970-01-01T00:00:00.000Z", "importedFrom": null,
         "storage": { "layout": "sqlite" },
@@ -197,7 +201,7 @@ fn publish_database(staged: &Path, path: &Path) -> Result<(), String> {
     sync_parent_directory(path)
 }
 
-pub(crate) fn duplicate_workspace(source: &Path, target: &Path) -> Result<(), String> {
+pub(crate) fn duplicate_workspace(source: &Path, target: &Path, id: Uuid) -> Result<(), String> {
     let source_folder = workspace_folder(source)?;
     let target_folder = workspace_folder(target)?;
     fs::create_dir_all(
@@ -212,7 +216,7 @@ pub(crate) fn duplicate_workspace(source: &Path, target: &Path) -> Result<(), St
         let source_media = workspace_target_path(source_folder, Path::new("Media"))?;
         let target_media = target_folder.join("Media");
         copy_workspace_assets(&source_media, &target_media, target_folder)?;
-        storage::duplicate(source, &staged, &Uuid::new_v4().to_string())?;
+        storage::duplicate(source, &staged, &id.to_string())?;
         read_workspace_from(&staged, target)?;
         publish_database(&staged, target)
     })();
@@ -10693,6 +10697,12 @@ fn read_pro_presenter_content(
     let mut libraries = Vec::new();
     let mut items = Vec::new();
     let mut import_stats = ImportStats::default();
+    let wants_settings = selection.wants("settings");
+    let communication_devices = if wants_settings {
+        import_native_communications(source, &mut import_stats)?
+    } else {
+        Vec::new()
+    };
     let mut known_presentations = HashSet::new();
     let mut library_entries = fs::read_dir(&libraries_root)
         .map_err(|error| {
@@ -10743,28 +10753,18 @@ fn read_pro_presenter_content(
     } else {
         Vec::new()
     };
-    let (mut media_libraries, mut media) = if selection.wants("media") {
-        import_native_media(original, &mut import_stats)?
+    let (media_libraries, mut media) = if selection.wants("media") {
+        let (mut libraries, mut media) =
+            import_native_media(source, original, manage_media, &mut import_stats)?;
+        let (smart_libraries, smart_media) =
+            import_native_smart_folders(source, &mut import_stats)?;
+        libraries.extend(smart_libraries);
+        media.extend(smart_media);
+        selection.retain_items("media", &mut [&mut media])?;
+        (libraries, media)
     } else {
         (Vec::new(), Vec::new())
     };
-    for item in media.iter_mut().filter_map(Value::as_object_mut) {
-        crate::general_settings_options::apply(item);
-    }
-    if !manage_media {
-        for item in media.iter_mut().filter_map(Value::as_object_mut) {
-            item.insert("externalSource".into(), json!(true));
-        }
-    }
-    if selection.wants("media") {
-        let (smart_libraries, smart_media) =
-            import_native_smart_folders(source, &mut import_stats)?;
-        media_libraries.extend(smart_libraries);
-        import_native_media_bin_settings(source, original, &mut media, &mut import_stats)?;
-        media.extend(smart_media);
-        import_native_media_bin_audio(source, &mut media, &mut import_stats);
-        selection.retain_items("media", &mut [&mut media])?;
-    }
     let (media_effect_presets, transition_presets) = if selection.wants("presets") {
         let mut effects = import_native_effect_presets(source, &mut import_stats)?;
         let mut transitions = import_native_transition_presets(source, &mut import_stats)?;
@@ -10773,14 +10773,8 @@ fn read_pro_presenter_content(
     } else {
         (Vec::new(), Vec::new())
     };
-    let wants_settings = selection.wants("settings");
     let mut trigger_bindings = if wants_settings {
         import_native_key_mappings(source, &mut import_stats)?
-    } else {
-        Vec::new()
-    };
-    let communication_devices = if wants_settings {
-        import_native_communications(source, &mut import_stats)?
     } else {
         Vec::new()
     };
@@ -11493,144 +11487,6 @@ fn import_native_timers(source: &Path, stats: &mut ImportStats) -> Result<Vec<Va
         .collect())
 }
 
-/// Applies the effects and transport of ProPresenter's media bin cues (`Playlists/Media`)
-/// to the imported assets with the same file.
-fn import_native_media_bin_settings(
-    source: &Path,
-    original: &Path,
-    media: &mut Vec<Value>,
-    stats: &mut ImportStats,
-) -> Result<(), String> {
-    let file = source.join("Playlists").join("Media");
-    if !file.is_file() {
-        return Ok(());
-    }
-    stats.scanned();
-    let Ok(bytes) = fs::read(&file) else {
-        stats.skipped(&file, "file could not be read");
-        return Ok(());
-    };
-    let mut applied = HashSet::new();
-    for (path, chain, unsupported) in propresenter_proto::decode_media_bin_effects(&bytes) {
-        let Some(asset) = media_bin_asset(original, media, &path, stats, &file) else {
-            stats.findings(&file, &json!({ "unsupportedMediaEffectSource": path }));
-            continue;
-        };
-        if !unsupported.is_empty() {
-            stats.findings(&file, &json!({ "unsupportedMediaEffects": unsupported }));
-        }
-        if chain.is_empty() {
-            continue;
-        }
-        let id = asset["id"].as_str().unwrap_or_default().to_string();
-        if !applied.insert(id) {
-            stats.findings(&file, &json!({ "duplicateMediaEffectSource": path }));
-            continue;
-        }
-        asset["mediaEffects"] = Value::Array(chain);
-    }
-    for (path, seconds) in propresenter_proto::decode_media_bin_thumbnails(&bytes) {
-        match media_bin_asset(original, media, &path, stats, &file) {
-            Some(asset) if asset["type"] == "video" => {
-                asset["thumbnailTimeSeconds"] = json!(seconds)
-            }
-            _ => stats.findings(&file, &json!({ "unsupportedMediaThumbnailSource": path })),
-        }
-    }
-    let mut applied: HashMap<String, Vec<Value>> = HashMap::new();
-    for (path, settings) in propresenter_proto::decode_media_bin_transports(&bytes) {
-        let settings = settings
-            .map_err(|error| format!("Invalid ProPresenter media transport for {path}: {error}"))?;
-        let Some(asset) = media_bin_asset(original, media, &path, stats, &file) else {
-            stats.findings(&file, &json!({"unsupportedMediaTransportSource":path}));
-            continue;
-        };
-        if asset.get("type").and_then(Value::as_str) != Some("video") {
-            return Err(format!(
-                "ProPresenter video transport requires a video asset: {path}"
-            ));
-        }
-        let id = asset["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or("Imported media asset id is required.")?
-            .to_string();
-        let previous = applied.entry(id).or_default();
-        if previous.contains(&settings) {
-            continue;
-        }
-        let duplicate = !previous.is_empty();
-        previous.push(settings.clone());
-        if duplicate {
-            let mut cue = asset.clone();
-            cue["id"] = json!(Uuid::new_v4().to_string());
-            cue["mediaTransport"] = settings["mediaTransport"].clone();
-            cue["backgroundBehavior"] = settings["backgroundBehavior"].clone();
-            cue["backgroundPlayback"] = settings["backgroundPlayback"].clone();
-            media.push(cue);
-        } else {
-            asset["mediaTransport"] = settings["mediaTransport"].clone();
-            asset["backgroundBehavior"] = settings["backgroundBehavior"].clone();
-            asset["backgroundPlayback"] = settings["backgroundPlayback"].clone();
-        }
-    }
-    Ok(())
-}
-
-/// The asset of a media bin cue. A cue whose file is not in the folder keeps its settings on an
-/// asset listed as missing media, so they apply once the file is relinked.
-fn media_bin_asset<'a>(
-    source: &Path,
-    media: &'a mut Vec<Value>,
-    path: &str,
-    stats: &mut ImportStats,
-    file: &Path,
-) -> Option<&'a mut Value> {
-    if let Some(index) = imported_media_bin_index(source, media, path) {
-        return media.get_mut(index);
-    }
-    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
-    let media_type = propresenter_media_type(&extension)?;
-    let mut absolute = source.to_path_buf();
-    absolute.extend(path.split(['/', '\\']).filter(|part| !part.is_empty()));
-    let url = file_url(&absolute).ok()?;
-    let mut item = Map::new();
-    item.insert(
-        "id".into(),
-        json!(format!("media-{}-{}", media_slug(path), media.len() + 1)),
-    );
-    item.insert(
-        "title".into(),
-        json!(absolute.file_stem()?.to_str().unwrap_or("Media")),
-    );
-    item.insert("sourcePath".into(), json!(absolute));
-    item.insert("sourceUrl".into(), json!(&url));
-    item.insert("sourceId".into(), json!(url));
-    item.insert("type".into(), json!(media_type));
-    item.insert("externalSource".into(), json!(true));
-    crate::general_settings_options::apply(&mut item);
-    media.push(Value::Object(item));
-    stats.warn(
-        file,
-        &format!("media {path} is unavailable on this system; the original reference was retained"),
-    );
-    media.last_mut()
-}
-
-fn imported_media_bin_index(source: &Path, media: &[Value], path: &str) -> Option<usize> {
-    let normalize = |path: &str| path.replace('\\', "/").to_lowercase();
-    let key = normalize(path);
-    media.iter().position(|asset| {
-        let Some(path) = asset.get("sourcePath").and_then(Value::as_str) else {
-            return false;
-        };
-        let relative = Path::new(path)
-            .strip_prefix(source)
-            .map(|relative| normalize(&relative.to_string_lossy()));
-        relative.is_ok_and(|relative| relative == key) || normalize(path) == key
-    })
-}
-
 /// Imports `Presets/Effect` presets; each file holds one `Effect.Preset`.
 fn import_native_effect_presets(
     source: &Path,
@@ -12135,55 +11991,139 @@ fn import_native_clear_groups(
 }
 
 fn import_native_media(
+    documents: &Path,
     source: &Path,
+    manage_media: bool,
     stats: &mut ImportStats,
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let root = source.join("Media");
-    if !root.is_dir() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-
-    let mut files = Vec::new();
-    collect_native_media_paths(&root, &mut files)?;
-
-    let media = files
-        .iter()
-        .enumerate()
-        .filter_map(|(index, path)| {
-            let extension = path
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let media_type = propresenter_media_type(&extension)?;
-            stats.scanned();
-            let relative = path.strip_prefix(&root).unwrap_or(path).to_string_lossy();
-            let title = path
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .unwrap_or("Media");
-            let source_url = match file_url(path) {
-                Ok(value) => value,
-                Err(_) => {
-                    stats.skipped(path, "media path could not be converted to a URL");
-                    return None;
+    let mut libraries = Vec::new();
+    let mut media = Vec::new();
+    for (name, category, default) in [
+        ("Media", "graphics", default_graphics_playlist()),
+        ("Audio", "audio", default_audio_playlist()),
+    ] {
+        let file = documents.join("Playlists").join(name);
+        let bins = match fs::read(&file) {
+            Ok(bytes) => {
+                stats.scanned();
+                propresenter_proto::decode_media_bins(&bytes, category)
+                    .map_err(|error| format!("Could not import {}: {error}", file.display()))?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(format!("Could not read {}: {error}", file.display())),
+        };
+        if !bins.iter().any(|bin| default["id"] == bin.id) {
+            libraries.push(default);
+        }
+        for bin in bins {
+            libraries.push(json!({
+                "id": bin.id,
+                "title": bin.title,
+                "type": if bin.folder { "folder" } else { "playlist" },
+                "mediaType": category,
+                "parentId": bin.parent,
+                "itemFiles": [],
+            }));
+            for cue in bin.cues {
+                let Some(path) = media_bin_path(source, &cue) else {
+                    stats.warn(
+                        &file,
+                        &format!(
+                            "Playlist {} has a cue without a supported file path",
+                            bin.title
+                        ),
+                    );
+                    continue;
+                };
+                let media_type = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .and_then(|extension| propresenter_media_type(&extension.to_ascii_lowercase()));
+                let Some(media_type) =
+                    media_type.filter(|kind| (*kind == "audio") == (category == "audio"))
+                else {
+                    stats.warn(
+                        &file,
+                        &format!(
+                            "Playlist {} contains unsupported media: {}",
+                            bin.title,
+                            path.display()
+                        ),
+                    );
+                    continue;
+                };
+                for warning in cue.warnings {
+                    stats.warn(&file, &format!("{}: {warning}", path.display()));
                 }
-            };
-            let mut item = Map::new();
-            item.insert(
-                "id".to_string(),
-                json!(format!("media-{}-{}", media_slug(&relative), index + 1)),
-            );
-            item.insert("title".to_string(), json!(title));
-            item.insert("sourcePath".to_string(), json!(path));
-            item.insert("sourceUrl".to_string(), json!(&source_url));
-            item.insert("sourceId".to_string(), json!(source_url));
-            item.insert("type".to_string(), json!(media_type));
-            Some(Value::Object(item))
-        })
-        .collect::<Vec<_>>();
+                let exists = path.is_file();
+                if !exists {
+                    stats.warn(
+                        &file,
+                        &format!(
+                            "Media {} is unavailable; its playlist entry was retained",
+                            path.display()
+                        ),
+                    );
+                }
+                let url = file_url(&path)?;
+                let title = cue
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.is_empty())
+                    .or_else(|| path.file_stem().and_then(|name| name.to_str()))
+                    .unwrap_or("Media");
+                let mut item = Map::from_iter([
+                    (
+                        "id".into(),
+                        json!(format!("media-{}-{}", media_slug(title), media.len() + 1)),
+                    ),
+                    ("libraryId".into(), json!(bin.id)),
+                    ("title".into(), json!(title)),
+                    ("sourcePath".into(), json!(path)),
+                    ("sourceUrl".into(), json!(&url)),
+                    ("sourceId".into(), json!(url)),
+                    ("type".into(), json!(media_type)),
+                    ("externalSource".into(), json!(!manage_media || !exists)),
+                ]);
+                item.extend(cue.settings);
+                crate::general_settings_options::apply(&mut item);
+                media.push(Value::Object(item));
+            }
+        }
+    }
+    Ok((libraries, media))
+}
 
-    Ok((Vec::new(), media))
+fn media_bin_path(source_root: &Path, cue: &propresenter_proto::MediaBinCue) -> Option<PathBuf> {
+    let relative_path = |reference: &str| {
+        let reference = reference.replace('\\', "/");
+        if reference.contains(':') {
+            return None;
+        }
+        validated_workspace_relative_path(&reference)
+            .ok()
+            .map(|path| source_root.join(path))
+    };
+    let relative = cue.relative_path.as_deref().and_then(relative_path);
+    let absolute = cue.source.as_deref().and_then(|reference| {
+        if reference.starts_with("file:") {
+            return url::Url::parse(reference).ok()?.to_file_path().ok();
+        }
+        let path = Path::new(reference);
+        if path.is_absolute() {
+            Some(path.to_path_buf())
+        } else {
+            relative_path(reference)
+        }
+    });
+    match relative {
+        Some(relative)
+            if relative.is_file() || absolute.as_ref().is_none_or(|path| !path.is_file()) =>
+        {
+            Some(relative)
+        }
+        _ => absolute,
+    }
 }
 
 /// ProPresenter's smart media playlists become smart libraries linked to the same folder.
@@ -12269,6 +12209,25 @@ fn import_native_smart_folders(
             if let Some(effects) = item.get("unsupportedMediaEffects") {
                 stats.findings(&file, &json!({ "unsupportedMediaEffects": effects }));
             }
+            if let Some(audio) = item["audio"].as_object() {
+                object.extend(
+                    audio
+                        .iter()
+                        .filter(|(key, _)| {
+                            media_type == "audio"
+                                || (media_type == "video" && *key == "audioRouting")
+                        })
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+            }
+            for warning in item["audioWarnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                stats.warn(&file, &format!("{}: {warning}", path.display()));
+            }
             if !path.is_file() {
                 object.insert("missing".into(), json!(true));
                 missing += 1;
@@ -12283,6 +12242,7 @@ fn import_native_smart_folders(
             "id": id,
             "title": title,
             "type": "smart",
+            "mediaType": "graphics",
             "sourcePath": root,
             "sourceId": folder["sourceId"],
             "backgroundBehavior": folder["backgroundBehavior"],
@@ -12290,108 +12250,6 @@ fn import_native_smart_folders(
         }));
     }
     Ok((libraries, media))
-}
-
-/// Applies the per-asset audio routes and audio looping of ProPresenter's media and audio
-/// bin cues to the imported assets with the same file.
-fn import_native_media_bin_audio(source: &Path, media: &mut [Value], stats: &mut ImportStats) {
-    // Imported assets carry canonical (verbatim) paths; ProPresenter writes plain ones.
-    let normalize = |path: &str| {
-        let path = path.replace('\\', "/").to_lowercase();
-        path.strip_prefix("//?/")
-            .map(str::to_string)
-            .unwrap_or(path)
-    };
-    let mut applied: HashMap<(String, String), Value> = HashMap::new();
-    for file in [
-        source.join("Playlists").join("Media"),
-        source.join("Playlists").join("Audio"),
-    ] {
-        let Ok(bytes) = fs::read(&file) else {
-            continue;
-        };
-        for (path, settings, unsupported) in propresenter_proto::decode_media_bin_audio(&bytes) {
-            if !unsupported.is_empty() {
-                stats.warn(
-                    &file,
-                    &format!("{path}: {} are not imported", unsupported.join(", ")),
-                );
-            }
-            if settings.is_empty() {
-                continue;
-            }
-            let key = normalize(&path);
-            let Some(asset) = media.iter_mut().find(|asset| {
-                let asset_path = asset
-                    .get("sourcePath")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let relative = Path::new(asset_path)
-                    .strip_prefix(source)
-                    .map(|relative| normalize(&relative.to_string_lossy()))
-                    .unwrap_or_default();
-                relative == key || normalize(asset_path) == key
-            }) else {
-                stats.warn(
-                    &file,
-                    &format!("audio settings of {path} have no imported asset"),
-                );
-                continue;
-            };
-            let kind = asset
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let id = asset["id"].as_str().unwrap_or_default().to_string();
-            for (field, value) in settings {
-                // Looping applies to audio assets; routes to audio and video.
-                if !(kind == "audio" || (kind == "video" && field == "audioRouting")) {
-                    continue;
-                }
-                match applied.get(&(id.clone(), field.clone())) {
-                    Some(previous) if previous != &value => {
-                        stats.warn(&file, &format!("{path} has different {field} settings in ProPresenter; the first was imported"));
-                    }
-                    Some(_) => {}
-                    None => {
-                        asset[field.as_str()] = value.clone();
-                        applied.insert((id.clone(), field), value);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn collect_native_media_paths(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(folder)
-        .map_err(|error| {
-            format!(
-                "Could not scan ProPresenter media folder '{}': {error}",
-                folder.display()
-            )
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("Could not read an entry in '{}': {error}", folder.display()))?;
-    for entry in entries {
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            collect_native_media_paths(&path, files)?;
-        } else if path.is_file()
-            && path
-                .extension()
-                .and_then(|value| value.to_str())
-                .map(|value| propresenter_media_type(&value.to_ascii_lowercase()).is_some())
-                .unwrap_or(false)
-        {
-            files.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn propresenter_media_type(extension: &str) -> Option<&'static str> {
@@ -12500,14 +12358,25 @@ fn import_native_communications(
             return Ok(Vec::new());
         }
     };
-    let Some(values) = propresenter_proto::decode_communications(&bytes) else {
+    let Some(mut devices) = propresenter_proto::decode_communications(&bytes) else {
         stats.skipped(
             &source_file,
             "file is not a supported ProPresenter communications document",
         );
         return Ok(Vec::new());
     };
-    Ok(values)
+    devices.retain(|device| match crate::communication::validate(device) {
+        Ok(()) => true,
+        Err(error) => {
+            let name = device["title"].as_str().unwrap_or("Communication device");
+            stats.warn(
+                &source_file,
+                &format!("Device {name:?} was not imported: {error}"),
+            );
+            false
+        }
+    });
+    Ok(devices)
 }
 
 fn collect_all_files(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {

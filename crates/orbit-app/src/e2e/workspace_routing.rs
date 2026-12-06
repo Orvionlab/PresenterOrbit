@@ -1,6 +1,7 @@
 use gpui::TestAppContext;
 use orbit_host::Host;
 use serde_json::{json, Value};
+use std::path::Path;
 
 use super::support::{Folder, Scenario};
 
@@ -11,6 +12,15 @@ fn settings(host: &Host) -> Value {
 fn snapshot(host: &Host, path: &Value) -> Value {
     host.invoke("readWorkspaceSnapshot", vec![path.clone()])
         .unwrap()
+}
+
+fn assert_managed_folder(host: &Host, path: &Value) {
+    let path_on_disk = Path::new(path.as_str().unwrap());
+    let folder = path_on_disk.parent().unwrap();
+    let id = uuid::Uuid::parse_str(folder.file_name().unwrap().to_str().unwrap()).unwrap();
+    assert_eq!(snapshot(host, path)["workspace"]["id"], id.to_string());
+    let root = host.path().app_data_dir().unwrap().join("Workspaces");
+    assert_eq!(folder.parent().unwrap(), root.canonicalize().unwrap());
 }
 
 fn set_screen(host: &Host, path: &Value, name: &str) {
@@ -33,6 +43,7 @@ fn hardware_outputs_are_shared_by_workspaces_on_the_same_computer(cx: &mut TestA
     let app = Scenario::new(cx, false, |_| {});
     let host = &app.host;
     let source = settings(host)["presenterOrbitWorkspacePath"].clone();
+    assert_managed_folder(host, &source);
     set_screen(host, &source, "Rehearsal NDI");
     let audio =
         json!({"main":{"enabled":true,"device":"Rehearsal Speakers"},"sdiNdi":{"enabled":false}});
@@ -70,6 +81,21 @@ fn hardware_outputs_are_shared_by_workspaces_on_the_same_computer(cx: &mut TestA
         .invoke("createOrbitWorkspace", vec![json!("Other show")])
         .unwrap();
     let other = &other["workspace"]["workspacePath"];
+    assert_managed_folder(host, other);
+    let renamed = host
+        .invoke(
+            "renameOrbitWorkspace",
+            vec![other.clone(), json!("Rehearsal")],
+        )
+        .unwrap();
+    assert!(renamed["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| {
+            entry["path"] == *other && entry["name"] == "Rehearsal" && entry["active"] == true
+        }));
+    assert_eq!(settings(host)["presenterOrbitWorkspacePath"], *other);
     let unrelated = snapshot(host, other);
     assert_eq!(
         unrelated["workspace"]["screenConfig"]["audience-1"]["ndiName"],
@@ -111,6 +137,7 @@ fn hardware_outputs_are_shared_by_workspaces_on_the_same_computer(cx: &mut TestA
         .unwrap()["path"];
     host.invoke("switchOrbitWorkspace", vec![duplicate.clone()])
         .unwrap();
+    assert_managed_folder(host, duplicate);
     assert_eq!(
         snapshot(host, duplicate)["workspace"]["screenConfig"]["audience-1"]["ndiName"],
         "Rehearsal NDI"

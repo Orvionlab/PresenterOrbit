@@ -60,6 +60,9 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     assert_eq!(inventory["libraries"][0]["title"], "Empty");
     assert_eq!(inventory["libraries"][1]["title"], "Fixture");
     let presentation = &inventory["libraries"][1]["presentations"][0]["id"];
+
+    let workspace_path = seed_stale_grouped_canvas(&app);
+
     let result = app
         .host
         .invoke(
@@ -75,6 +78,16 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
             ],
         )
         .unwrap();
+    let reopened = app
+        .host
+        .invoke("loadWorkspace", vec![workspace_path])
+        .unwrap();
+    let machine_screen = &reopened["settings"]["screenConfig"]["audience-1"];
+    assert_eq!(machine_screen["outputLayout"]["mode"], "grouped");
+    assert_eq!(
+        machine_screen["canvasSize"],
+        json!({"width":3840,"height":1080})
+    );
     let workspace = &result["workspace"];
     let item = &workspace["library"][0];
     assert_eq!(item["title"], "Fixture presentation");
@@ -108,7 +121,14 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
         std::fs::read(copied).unwrap(),
         std::fs::read(assets.join("orbit-int12-image.png")).unwrap(),
     );
+    assert_eq!(workspace["media"], json!([]));
     assert_eq!(workspace["playlist"][1]["items"][0]["itemId"], item["id"]);
+    assert_eq!(workspace["playlist"][0]["title"], "Services");
+    assert_eq!(workspace["playlist"][0]["parentId"], "");
+    assert_eq!(
+        workspace["playlist"][1]["parentId"],
+        workspace["playlist"][0]["id"]
+    );
     assert_eq!(
         workspace["countdownTimers"][0]["durationSeconds"].as_f64(),
         Some(300.0)
@@ -165,6 +185,96 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     assert!(orbit_host::scan_pro_presenter_workspace_at(&sunday)
         .unwrap_err()
         .contains("Unsupported ProPresenter workspace storage version"));
+
+    let set_core_path = |path| {
+        let db = rusqlite::Connection::open(rehearsal_store.join("workspace-v1.sqlite3")).unwrap();
+        assert_eq!(db.execute("UPDATE workspace_streams SET core_path = ?1 WHERE kind = 'Presentation' AND scope = 0", [path]).unwrap(), 1);
+    };
+    for (core, expected_id) in [
+        (
+            "Fixture/Ending in a space ",
+            "Fixture/Ending in a space .pro",
+        ),
+        ("Fixture/Ending in a dot.", "Fixture/Ending in a dot..pro"),
+    ] {
+        set_core_path(core);
+        let scan = app
+            .host
+            .invoke("scanProPresenterWorkspace", vec![json!(rehearsal)])
+            .unwrap();
+        let selected = &scan["inventory"]["libraries"][1]["presentations"][0]["id"];
+        assert_eq!(selected, expected_id);
+        let result = app.host.invoke("selectProPresenterWorkspace", vec![
+            scan["path"].clone(),
+            json!({"libraries":["Fixture"],"categories":[],"items":{"presentations":[selected]}}),
+        ]).unwrap();
+        assert_eq!(
+            result["workspace"]["library"][0]["title"],
+            "Fixture presentation"
+        );
+    }
+    set_core_path("Fixture/..");
+    assert!(orbit_host::scan_pro_presenter_workspace_at(&rehearsal)
+        .unwrap_err()
+        .contains("invalid core path"));
+}
+
+fn seed_stale_grouped_canvas(app: &Scenario) -> Value {
+    // An older machine profile can still have the single-tile canvas after a layout change.
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    let workspace_path = settings["presenterOrbitWorkspacePath"].clone();
+    let initial_canvas = json!({"width":1920,"height":1080});
+    let mut machine_screens = settings["screenConfig"].clone();
+    let mut layout = orbit_host::output_layout::OutputLayout::from_screen(
+        "audience-1",
+        &machine_screens["audience-1"],
+    )
+    .unwrap();
+    machine_screens["audience-1"]["outputLayout"] = json!(layout);
+    machine_screens["audience-1"]["canvasSize"] = initial_canvas.clone();
+    let saved = app
+        .host
+        .invoke(
+            "saveSettings",
+            vec![
+                json!({"screenConfig":machine_screens}),
+                settings["settingsRevision"].clone(),
+            ],
+        )
+        .unwrap();
+    layout
+        .resize(orbit_host::output_layout::LayoutMode::Grouped, 1, 2, 2)
+        .unwrap();
+    let snapshot = app
+        .host
+        .invoke("readWorkspaceSnapshot", vec![workspace_path.clone()])
+        .unwrap();
+    app.host
+        .invoke(
+            "mutateScreenConfig",
+            vec![
+                workspace_path.clone(),
+                json!({"type":"update","screenId":"audience-1","patch":{"outputLayout":layout}}),
+                saved["settingsRevision"].clone(),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    let settings_file = app
+        .host
+        .path()
+        .app_data_dir()
+        .unwrap()
+        .join("settings.json");
+    let mut stored: Value =
+        serde_json::from_slice(&std::fs::read(&settings_file).unwrap()).unwrap();
+    assert_eq!(
+        stored["screenConfig"]["audience-1"]["canvasSize"],
+        json!({"width":3840,"height":1080})
+    );
+    stored["screenConfig"]["audience-1"]["canvasSize"] = initial_canvas;
+    std::fs::write(&settings_file, serde_json::to_vec(&stored).unwrap()).unwrap();
+    workspace_path
 }
 
 fn assert_imported_text_reveals(slides: &[Value]) {
@@ -250,6 +360,7 @@ fn propresenter22_imports_a_local_sample_when_supplied(cx: &mut TestAppContext) 
     };
     let source = std::path::PathBuf::from(source);
     let app = Scenario::new(cx, false, |_| {});
+    let destination = seed_stale_grouped_canvas(&app);
     let inventory = orbit_host::scan_pro_presenter_workspace_at(&source).unwrap();
     let libraries = inventory["libraries"]
         .as_array()
@@ -270,6 +381,7 @@ fn propresenter22_imports_a_local_sample_when_supplied(cx: &mut TestAppContext) 
             ],
         )
         .unwrap();
+    app.host.invoke("loadWorkspace", vec![destination]).unwrap();
     let workspace = &result["workspace"];
     let count = |category: &str| workspace[category].as_array().unwrap().len();
     let slides: usize = workspace["library"]
@@ -288,6 +400,29 @@ fn propresenter22_imports_a_local_sample_when_supplied(cx: &mut TestAppContext) 
             .as_str()
             .is_some_and(|text| !text.trim().is_empty())));
     assert_eq!(workspace["stats"]["proPresenterStorage"], "sqlite-v1");
+    assert!(workspace["mediaLibraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|library| matches!(library["mediaType"].as_str(), Some("graphics" | "audio"))));
+    let default_media = workspace["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["libraryId"] == "default-graphics")
+        .filter_map(|item| item["title"].as_str())
+        .collect::<Vec<_>>();
+    eprintln!("ProPresenter 22 sample Media > Default: {default_media:?}");
+    for collection in ["playlist", "mediaLibraries"] {
+        let root_titles = workspace[collection]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["parentId"] == "" || item["parentId"].is_null())
+            .filter_map(|item| item["title"].as_str())
+            .collect::<Vec<_>>();
+        eprintln!("ProPresenter 22 sample top-level {collection}: {root_titles:?}");
+    }
     eprintln!(
         "ProPresenter 22 sample imported: {} presentations, {slides} slides, {} playlists/folders, {} themes, {} stage layouts, {} timers, {} media items, {} diagnostics.",
         count("library"), count("playlist"), workspace["stats"]["importedThemeCount"],
@@ -467,11 +602,83 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
     }
     std::fs::write(library.join("Media.pro"), presentation).unwrap();
 
-    // Workspace.screen -> single arrangement -> device -> subscreen_unit_rect.
     fn message(field: u8, bytes: &[u8]) -> Vec<u8> {
-        assert!(bytes.len() < 128);
-        [vec![(field << 3) | 2, bytes.len() as u8], bytes.to_vec()].concat()
+        fn varint(mut value: usize, output: &mut Vec<u8>) {
+            while value >= 128 {
+                output.push((value as u8 & 127) | 128);
+                value >>= 7;
+            }
+            output.push(value as u8);
+        }
+        let mut output = Vec::new();
+        varint(usize::from(field) * 8 + 2, &mut output);
+        varint(bytes.len(), &mut output);
+        output.extend(bytes);
+        output
     }
+    let image = include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-image.png");
+    for file in ["listed.png", "other.png", "theme.png", "stray.png"] {
+        std::fs::write(source.0.join("Media/Assets").join(file), image).unwrap();
+    }
+    let media_element = |path| [message(2, &message(2, path)), message(5, &[])].concat();
+    let playlist_cue = |title, path| {
+        let action = message(20, &message(5, &media_element(path)));
+        let cue = [message(2, title), message(10, &action)].concat();
+        message(1, &message(5, &cue))
+    };
+    let playlist = |name, cues| {
+        message(
+            1,
+            &[message(2, name), vec![0x18, 1], message(13, cues)].concat(),
+        )
+    };
+    let smart_folder = source.0.join("Smart graphics");
+    std::fs::create_dir(&smart_folder).unwrap();
+    let smart_playlist = [
+        message(2, b"2"),
+        vec![0x18, 3],
+        message(
+            14,
+            &message(1, &message(1, smart_folder.to_str().unwrap().as_bytes())),
+        ),
+    ]
+    .concat();
+    let folder = [
+        message(2, b"Media Playlists"),
+        vec![0x18, 2],
+        message(
+            12,
+            &[
+                playlist(
+                    b"Playlist",
+                    &playlist_cue(b"Listed cue", b"Media/Assets/listed.png"),
+                ),
+                playlist(
+                    b"Other",
+                    &playlist_cue(b"Other cue", b"Media/Assets/other.png"),
+                ),
+                message(1, &smart_playlist),
+            ]
+            .concat(),
+        ),
+    ]
+    .concat();
+    let root = [vec![0x18, 4], message(12, &message(1, &folder))].concat();
+    std::fs::create_dir(source.0.join("Playlists")).unwrap();
+    std::fs::write(source.0.join("Playlists/Media"), message(3, &root)).unwrap();
+    let fill = [
+        message(3, &media_element(b"Media/Assets/theme.png")),
+        vec![0x20, 1],
+    ]
+    .concat();
+    let slide = message(1, &message(1, &message(9, &fill)));
+    std::fs::create_dir(source.0.join("Themes")).unwrap();
+    std::fs::write(
+        source.0.join("Themes/Media theme.protheme"),
+        message(3, &message(1, &slide)),
+    )
+    .unwrap();
+
     let first_cue = b"cue-one";
     let second_cue = b"cue-two";
     let third_cue = b"cue-three";
@@ -530,6 +737,23 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
         [message(1, &verse), message(1, &unused_group)].concat(),
     )
     .unwrap();
+    let unconfigured = [
+        message(1, &message(1, b"11111111-2222-4333-8444-555555555555")),
+        message(2, b"Unconfigured MIDI"),
+        vec![0x18, 1],
+    ]
+    .concat();
+    let configured = [
+        message(1, &message(1, b"11111111-2222-4333-8444-666666666666")),
+        message(2, b"Loopback device"),
+        message(8, &[message(3, b"127.0.0.1"), vec![0x20, 127]].concat()),
+    ]
+    .concat();
+    std::fs::write(
+        source.0.join("Configuration/Communications"),
+        [message(1, &unconfigured), message(1, &configured)].concat(),
+    )
+    .unwrap();
     let size = [
         vec![9],
         0.5_f64.to_le_bytes().to_vec(),
@@ -552,11 +776,50 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
             "selectProPresenterWorkspace",
             vec![
                 json!(source.0),
-                json!({"libraries":["Imported"], "categories":["settings","groups"]}),
+                json!({"libraries":["Imported"], "categories":["settings","groups","themes","media"]}),
             ],
         )
         .unwrap();
     let workspace = &result["workspace"];
+    let media = workspace["media"].as_array().unwrap();
+    assert_eq!(media.len(), 2);
+    assert_eq!(media[0]["title"], "Listed cue");
+    assert_eq!(media[0]["libraryId"], "default-graphics");
+    assert_eq!(media[1]["title"], "Other cue");
+    let other_bin = workspace["mediaLibraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bin| bin["title"] == "Other")
+        .unwrap();
+    assert_eq!(media[1]["libraryId"], other_bin["id"]);
+    let smart = workspace["mediaLibraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bin| bin["title"] == "2")
+        .unwrap();
+    assert_eq!(smart["type"], "smart");
+    assert_eq!(smart["mediaType"], "graphics");
+    let theme = workspace["themes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|theme| theme["title"] == "Media theme")
+        .unwrap();
+    let theme_asset = url::Url::parse(
+        theme["slides"][0]["layers"][0]["mediaUrl"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+    .to_file_path()
+    .unwrap();
+    assert!(theme_asset
+        .canonicalize()
+        .unwrap()
+        .starts_with(app.workspace.0.canonicalize().unwrap()));
+    assert_eq!(std::fs::read(theme_asset).unwrap(), image);
     assert_eq!(
         workspace["stats"]["proPresenterVersions"],
         json!(["21.4.2", "22.0.1"])
@@ -599,7 +862,16 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
         assert!(!groups.contains_key(id), "unexpected group {id}");
     }
     assert_eq!(workspace["screenConfig"]["audience-1"]["enabled"], false);
+    let devices = workspace["communicationDevices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0]["title"], "Loopback device");
     let warnings = workspace["importWarnings"].as_array().unwrap();
+    assert!(warnings
+        .iter()
+        .filter_map(Value::as_str)
+        .any(
+            |warning| warning.contains("Unconfigured MIDI") && warning.contains("was not imported")
+        ));
     assert!(!warnings.iter().any(|warning| warning
         .as_str()
         .unwrap()

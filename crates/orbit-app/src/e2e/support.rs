@@ -309,6 +309,61 @@ impl Drop for Scenario {
 }
 
 #[gpui::test]
+fn upgrading_app_data_reopens_the_workspace_and_keeps_profiles_separate(cx: &mut TestAppContext) {
+    let app = Scenario::new(cx, false, |_| {});
+    let base = Folder::new();
+    let workspace_path = json!(app.workspace.0.join("workspace.sqlite3"));
+    let mut profiles = Vec::new();
+    for (development, previous, current) in [
+        (false, "com.presenterorbit.desktop", "OrbitPresenter"),
+        (true, "com.presenterorbit.gpui", "OrbitPresenterDev"),
+    ] {
+        let previous = base.0.join(previous);
+        std::fs::create_dir(&previous).unwrap();
+        std::fs::copy(
+            app.data.0.join("settings.json"),
+            previous.join("settings.json"),
+        )
+        .unwrap();
+        let original_settings = std::fs::read(previous.join("settings.json")).unwrap();
+        std::fs::write(previous.join("layout.json"), current).unwrap();
+        assert!(crate::carry_over::import_previous_profile(&base.0, development).unwrap());
+
+        let profile = Folder(base.0.join("Orvionlab").join(current));
+        let (host, _events, _services) = Scenario::host(&profile, false);
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        assert_eq!(settings["presenterOrbitWorkspacePath"], workspace_path);
+        let workspaces = host.invoke("listOrbitWorkspaces", vec![]).unwrap();
+        assert_eq!(
+            workspaces["defaultFolder"],
+            json!(profile.0.join("Workspaces"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(profile.0.join("layout.json")).unwrap(),
+            current
+        );
+        host.invoke(
+            "renameOrbitWorkspace",
+            vec![workspace_path.clone(), json!(current)],
+        )
+        .unwrap();
+        assert!(!crate::carry_over::import_previous_profile(&base.0, development).unwrap());
+        assert_eq!(
+            std::fs::read(previous.join("settings.json")).unwrap(),
+            original_settings
+        );
+        profiles.push((profile, current));
+    }
+    for (profile, name) in profiles {
+        let (host, _events, _services) = Scenario::host(&profile, false);
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        assert_eq!(settings["presenterOrbitWorkspacePath"], workspace_path);
+        let workspaces = host.invoke("listOrbitWorkspaces", vec![]).unwrap();
+        assert_eq!(workspaces["workspaces"][0]["name"], name);
+    }
+}
+
+#[gpui::test]
 fn legacy_workspace_replacement_keeps_the_source_and_reuses_the_new_database(
     cx: &mut TestAppContext,
 ) {

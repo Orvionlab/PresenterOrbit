@@ -271,28 +271,41 @@ fn main() {
     };
     let (sender, mut receiver) = unbounded::<ForegroundMessage>();
     let import = if arguments.data_dir.is_none() {
-        carry_over::import_for_first_start()
+        match carry_over::import_for_first_start() {
+            Ok(imported) => imported,
+            Err(error) => {
+                eprintln!("{error}");
+                #[cfg(windows)]
+                {
+                    use ::windows::{
+                        core::{w, HSTRING},
+                        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+                    };
+                    unsafe {
+                        MessageBoxW(
+                            None,
+                            &HSTRING::from(error),
+                            w!("Presenter Orbit"),
+                            MB_OK | MB_ICONERROR,
+                        );
+                    }
+                }
+                std::process::exit(1);
+            }
+        }
     } else {
-        Ok(false)
+        false
     };
     let (host, host_services) =
         shell::build_controller_host(sender.clone(), arguments.data_dir.clone());
-    match import {
-        Ok(true) => orbit_host::record_diagnostic(
+    if import {
+        orbit_host::record_diagnostic(
             &host,
             "settings-imported",
             orbit_host::diagnostics::LogLevel::Info,
             "startup",
-            Some("Imported the settings of the Tauri version."),
-        ),
-        Ok(false) => {}
-        Err(error) => orbit_host::record_diagnostic(
-            &host,
-            "settings-import-failed",
-            orbit_host::diagnostics::LogLevel::Error,
-            "startup",
-            Some(&error),
-        ),
+            Some("Transferred application data from the previous profile directory."),
+        );
     }
     panic_hook::install(host.clone());
     let shutdown_host = host.clone();

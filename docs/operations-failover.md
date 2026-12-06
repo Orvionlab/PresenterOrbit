@@ -9,7 +9,7 @@ Nothing below was rehearsed on two machines. Each step says whether it rests on 
 | Need | What Orbit provides | Source |
 | --- | --- | --- |
 | Do not lose edits | SQLite commits workspace edits in one transaction. Managed media is published before its references are committed. The host rejects stale workspace revisions. | `workspace.rs`, `workspace_storage.rs` |
-| Restart reopens the show file | The workspace path is saved in `settings.json` in the application data folder (`%APPDATA%\com.presenterorbit.desktop\` on Windows) and reopened at launch. | `main.rs` `get_settings`, `runtime-loaders.ts` |
+| Restart reopens the show file | The workspace path is saved in `settings.json` in the application data folder (`%APPDATA%\Orvionlab\OrbitPresenter\` on Windows) and reopened at launch. | `crates/orbit-host/src/lib.rs` |
 | Outputs return after a restart | At launch the renderer re-applies the saved activation of every screen (monitor and NDI) after the workspace has loaded. | `runtime-loaders.ts` `restoreStartupOutputs` |
 | Start without an operator | Launch-at-login, start-minimized and minimize-to-tray settings exist. | `desktop_lifecycle.rs` |
 | Monitoring | `GET /api/v1/status` (HTTP Basic, default port 49321) reports the accepted output state. | [remote-api.md](remote-api.md) |

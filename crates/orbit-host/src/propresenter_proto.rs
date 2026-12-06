@@ -6652,113 +6652,61 @@ pub fn encode_effect_preset(preset: &Value) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Per-asset audio settings of the media cues in a ProPresenter media or audio bin document
-/// (`Playlists/Media`, `Playlists/Audio`), keyed like [`decode_media_bin_effects`]:
-/// `audioRouting` unless `Media.AudioProperties` is ProPresenter's default (unity volume,
-/// identity mapping, nothing muted or limited), and `audioPlayback` from an audio cue's
-/// playback behavior. Returns per cue the path, the settings and what could not be imported.
-pub fn decode_media_bin_audio(bytes: &[u8]) -> Vec<(String, Map<String, Value>, Vec<String>)> {
-    let mut routes = Vec::new();
-    if let Some(root) = decode_message(bytes)
-        .ok()
-        .and_then(|fields| nested_field(&fields, 3))
+fn media_bin_audio(element: &[Field], media: &[Field]) -> (Map<String, Value>, Vec<String>) {
+    let mut settings = Map::new();
+    let mut unsupported = Vec::new();
+    // `Media.AudioTypeProperties.audio` (field 4.1) or `VideoTypeProperties.audio` (6.2).
+    if let Some(properties) = nested_field(element, 4)
+        .and_then(|audio| nested_field(&audio, 1))
+        .or_else(|| nested_field(element, 6).and_then(|video| nested_field(&video, 2)))
     {
-        collect_media_bin_audio(&root, &mut routes);
+        if let Some(route) = decode_audio_properties(&properties, &mut unsupported) {
+            settings.insert("audioRouting".into(), route);
+        }
     }
-    routes
-}
-
-fn collect_media_bin_audio(
-    playlist: &[Field],
-    routes: &mut Vec<(String, Map<String, Value>, Vec<String>)>,
-) {
-    for entry in nested_field(playlist, 13)
-        .map(|children| nested_fields(&children, 1).collect::<Vec<_>>())
-        .unwrap_or_default()
-    {
-        let Some(cue) = nested_field(&entry, 5) else {
-            continue;
-        };
-        for media in nested_fields(&cue, 10).filter_map(|action| nested_field(&action, 20)) {
-            let Some(element) = nested_field(&media, 5) else {
-                continue;
-            };
-            let url = nested_field(&element, 2).unwrap_or_default();
-            let path = nested_field(&url, 4)
-                .and_then(|local| string_field(&local, 2))
-                .or_else(|| string_field(&url, 1))
-                .unwrap_or_default();
-            if path.is_empty() {
-                continue;
+    // `Action.MediaType.Audio.playback_behavior` (field 8.1).
+    if let Some(audio) = nested_field(media, 8) {
+        if audio.iter().any(|field| field.number == 3) {
+            match varint_field(&audio, 3).filter(|value| *value <= u32::MAX as u64) {
+                Some(count) => {
+                    settings.insert("audioLoopCount".into(), json!(count));
+                }
+                None => unsupported.push("audio loop count is invalid".into()),
             }
-            let mut settings = Map::new();
-            let mut unsupported = Vec::new();
-            // `Media.AudioTypeProperties.audio` (field 4.1) or `VideoTypeProperties.audio` (6.2).
-            if let Some(properties) = nested_field(&element, 4)
-                .and_then(|audio| nested_field(&audio, 1))
-                .or_else(|| nested_field(&element, 6).and_then(|video| nested_field(&video, 2)))
+        }
+        if audio.iter().any(|field| field.number == 2) {
+            match f64_field(&audio, 2).filter(|value| value.is_finite() && *value >= 0.0) {
+                Some(time) => {
+                    settings.insert("audioLoopTime".into(), json!(time));
+                }
+                None => unsupported.push("audio loop time is invalid".into()),
+            }
+        }
+        match varint_field(&audio, 1).unwrap_or(0) {
+            0 => {}
+            1 => {
+                settings.insert("audioPlayback".into(), json!("loop"));
+            }
+            2 => match varint_field(&audio, 3)
+                .filter(|value| *value > 0 && *value <= u32::MAX as u64)
             {
-                if let Some(route) = decode_audio_properties(&properties, &mut unsupported) {
-                    settings.insert("audioRouting".into(), route);
+                Some(count) => {
+                    settings.insert("audioPlayback".into(), json!("loop-count"));
+                    settings.insert("audioLoopCount".into(), json!(count));
                 }
-            }
-            // `Action.MediaType.Audio.playback_behavior` (field 8.1).
-            if let Some(audio) = nested_field(&media, 8) {
-                if audio.iter().any(|field| field.number == 3) {
-                    match varint_field(&audio, 3).filter(|value| *value <= u32::MAX as u64) {
-                        Some(count) => {
-                            settings.insert("audioLoopCount".into(), json!(count));
-                        }
-                        None => unsupported.push("audio loop count is invalid".into()),
-                    }
+                None => unsupported.push("audio loop count is missing or invalid".into()),
+            },
+            3 => match f64_field(&audio, 2).filter(|value| value.is_finite() && *value > 0.0) {
+                Some(time) => {
+                    settings.insert("audioPlayback".into(), json!("loop-time"));
+                    settings.insert("audioLoopTime".into(), json!(time));
                 }
-                if audio.iter().any(|field| field.number == 2) {
-                    match f64_field(&audio, 2).filter(|value| value.is_finite() && *value >= 0.0) {
-                        Some(time) => {
-                            settings.insert("audioLoopTime".into(), json!(time));
-                        }
-                        None => unsupported.push("audio loop time is invalid".into()),
-                    }
-                }
-                match varint_field(&audio, 1).unwrap_or(0) {
-                    0 => {}
-                    1 => {
-                        settings.insert("audioPlayback".into(), json!("loop"));
-                    }
-                    2 => match varint_field(&audio, 3)
-                        .filter(|value| *value > 0 && *value <= u32::MAX as u64)
-                    {
-                        Some(count) => {
-                            settings.insert("audioPlayback".into(), json!("loop-count"));
-                            settings.insert("audioLoopCount".into(), json!(count));
-                        }
-                        None => unsupported.push("audio loop count is missing or invalid".into()),
-                    },
-                    3 => match f64_field(&audio, 2)
-                        .filter(|value| value.is_finite() && *value > 0.0)
-                    {
-                        Some(time) => {
-                            settings.insert("audioPlayback".into(), json!("loop-time"));
-                            settings.insert("audioLoopTime".into(), json!(time));
-                        }
-                        None => unsupported.push("audio loop time is missing or invalid".into()),
-                    },
-                    other => unsupported.push(format!("audio playback behavior {other}")),
-                }
-            }
-            if !settings.is_empty() || !unsupported.is_empty() {
-                routes.push((path, settings, unsupported));
-            }
+                None => unsupported.push("audio loop time is missing or invalid".into()),
+            },
+            other => unsupported.push(format!("audio playback behavior {other}")),
         }
     }
-    for child in nested_fields(playlist, 9) {
-        collect_media_bin_audio(&child, routes);
-    }
-    if let Some(playlists) = nested_field(playlist, 12) {
-        for child in nested_fields(&playlists, 1) {
-            collect_media_bin_audio(&child, routes);
-        }
-    }
+    (settings, unsupported)
 }
 
 /// Orbit's per-asset route from `Media.AudioProperties`. The master volume is linear (1.0 is
@@ -6873,10 +6821,13 @@ fn collect_media_smart_folders(playlist: &[Field], folders: &mut Vec<Value>) {
                 let mut unsupported = Vec::new();
                 let chain =
                     decode_media_effect_chain(effects.iter().map(Vec::as_slice), &mut unsupported);
+                let (audio, audio_warnings) = media_bin_audio(&element, &media);
                 let mut item = json!({
                     "sourceId": uuid(&cue, 1).unwrap_or_default(),
                     "title": string_field(&cue, 2).unwrap_or_default(),
                     "sourcePath": path,
+                    "audio": audio,
+                    "audioWarnings": audio_warnings,
                 });
                 if !chain.is_empty() {
                     item["mediaEffects"] = Value::Array(chain);
@@ -6905,140 +6856,177 @@ fn collect_media_smart_folders(playlist: &[Field], folders: &mut Vec<Value>) {
     }
 }
 
-/// Effect chains of the media cues in a ProPresenter media bin document
-/// (`Playlists/Media`), keyed by the media path relative to the ProPresenter
-/// folder when known, otherwise by its absolute path.
-pub fn decode_media_bin_effects(bytes: &[u8]) -> Vec<(String, Vec<Value>, Vec<String>)> {
-    let Ok(fields) = decode_message(bytes) else {
-        return Vec::new();
-    };
-    let mut chains = Vec::new();
-    if let Some(root) = nested_field(&fields, 3) {
-        collect_media_bin_effects(&root, &mut chains);
+pub(super) struct MediaBin {
+    pub id: String,
+    pub title: String,
+    pub parent: String,
+    pub folder: bool,
+    pub cues: Vec<MediaBinCue>,
+}
+
+pub(super) struct MediaBinCue {
+    pub title: Option<String>,
+    pub relative_path: Option<String>,
+    pub source: Option<String>,
+    pub settings: Map<String, Value>,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn decode_media_bins(bytes: &[u8], category: &str) -> Result<Vec<MediaBin>, String> {
+    let root = nested_field(&decode_message(bytes)?, 3).ok_or("Media playlist root is missing.")?;
+    let mut bins = Vec::new();
+    collect_media_bins(&root, category, "", &mut bins)?;
+    let default = bins
+        .iter()
+        .position(|bin| !bin.folder && bin.title.eq_ignore_ascii_case("Default"))
+        .or_else(|| bins.iter().position(|bin| !bin.folder));
+    if let Some(index) = default {
+        bins[index].id = format!("default-{category}");
+        bins[index].title = "Default".into();
     }
-    chains
+    Ok(bins)
 }
 
-fn media_bin_action_path(media: &[Field]) -> Option<String> {
-    let element = nested_field(media, 5)?;
-    let url = nested_field(&element, 2)?;
-    nested_field(&url, 4)
-        .and_then(|local| string_field(&local, 2))
-        .or_else(|| string_field(&url, 1))
-}
-
-fn collect_media_bin_effects(
+fn collect_media_bins(
     playlist: &[Field],
-    chains: &mut Vec<(String, Vec<Value>, Vec<String>)>,
-) {
-    collect_media_bin_actions(playlist, &mut |action| {
-        let Some(media) = nested_field(action, 20) else {
-            return;
-        };
-        let Some(path) = media_bin_action_path(&media).filter(|path| !path.is_empty()) else {
-            return;
+    category: &str,
+    parent: &str,
+    bins: &mut Vec<MediaBin>,
+) -> Result<(), String> {
+    let kind = varint_field(playlist, 3).unwrap_or_default();
+    let items = nested_field(playlist, 13);
+    let mut child_parent = parent.to_string();
+    if nested_field(playlist, 14).is_none()
+        && (matches!(kind, 1 | 2) || kind == 0 && items.is_some())
+    {
+        let title = string_field(playlist, 2).unwrap_or_else(|| "Playlist".to_string());
+        let folder = kind == 2;
+        let id = format!("propresenter-{category}-{}", bins.len() + 1);
+        let mut cues = Vec::new();
+        if !folder {
+            for entry in items.iter().flat_map(|items| nested_fields(items, 1)) {
+                if bool_field(&entry, 9) == Some(true) {
+                    continue;
+                }
+                if let Some(cue) = nested_field(&entry, 5) {
+                    collect_media_bin_cue(&cue, string_field(&entry, 2), &mut cues)?;
+                }
+            }
+            for cue in nested_fields(playlist, 8) {
+                collect_media_bin_cue(&cue, None, &mut cues)?;
+            }
+        }
+        if folder {
+            child_parent.clone_from(&id);
+        }
+        bins.push(MediaBin {
+            id,
+            title,
+            parent: parent.to_string(),
+            folder,
+            cues,
+        });
+    }
+    for child in nested_fields(playlist, 9) {
+        collect_media_bins(&child, category, &child_parent, bins)?;
+    }
+    if let Some(children) = nested_field(playlist, 12) {
+        for child in nested_fields(&children, 1) {
+            collect_media_bins(&child, category, &child_parent, bins)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_media_bin_cue(
+    cue: &[Field],
+    title: Option<String>,
+    cues: &mut Vec<MediaBinCue>,
+) -> Result<(), String> {
+    let title = title
+        .filter(|title| !title.is_empty())
+        .or_else(|| string_field(cue, 2));
+    for action in nested_fields(cue, 10) {
+        let Some(media) = nested_field(&action, 20) else {
+            continue;
         };
         let Some(element) = nested_field(&media, 5) else {
-            return;
+            continue;
         };
+        let Some(url) = nested_field(&element, 2) else {
+            continue;
+        };
+        let relative_path = nested_field(&url, 4)
+            .filter(|local| matches!(varint_field(local, 1), None | Some(0 | 10)))
+            .and_then(|local| string_field(&local, 2))
+            .or_else(|| string_field(&url, 2));
+        let source = string_field(&url, 1);
+        let (mut settings, mut warnings) = media_bin_audio(&element, &media);
         let effects = media_element_effects(&element)
             .into_iter()
             .chain(nested_fields(&media, 4))
             .collect::<Vec<_>>();
-        if effects.is_empty() {
-            return;
+        let chain = decode_media_effect_chain(effects.iter().map(Vec::as_slice), &mut warnings);
+        if !chain.is_empty() {
+            settings.insert("mediaEffects".into(), Value::Array(chain));
         }
-        let mut unsupported = Vec::new();
-        let chain = decode_media_effect_chain(effects.iter().map(Vec::as_slice), &mut unsupported);
-        chains.push((path, chain, unsupported));
-    });
-}
-
-/// Custom video thumbnail times from a media bin. ProPresenter stores
-/// `Media.VideoProperties.thumbnail_position` in seconds and -1 when the thumbnail is unset.
-pub fn decode_media_bin_thumbnails(bytes: &[u8]) -> Vec<(String, f64)> {
-    let mut thumbnails = Vec::new();
-    if let Some(root) = decode_message(bytes)
-        .ok()
-        .and_then(|fields| nested_field(&fields, 3))
-    {
-        collect_media_bin_actions(&root, &mut |action| {
-            let Some(media) = nested_field(action, 20) else {
-                return;
-            };
-            let Some(path) = media_bin_action_path(&media).filter(|path| !path.is_empty()) else {
-                return;
-            };
-            let seconds = nested_field(&media, 5)
-                .and_then(|element| nested_field(&element, 6))
-                .and_then(|video| nested_field(&video, 4))
-                .and_then(|properties| f64_field(&properties, 3))
-                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
-            if let Some(seconds) = seconds {
-                thumbnails.push((path, seconds));
-            }
+        if let Some(seconds) = nested_field(&element, 6)
+            .and_then(|video| nested_field(&video, 4))
+            .and_then(|properties| f64_field(&properties, 3))
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        {
+            settings.insert("thumbnailTimeSeconds".into(), json!(seconds));
+        }
+        if let Some(transport) = media_bin_transport(&action, &media, &element) {
+            settings.extend(transport.map_err(|error| {
+                format!(
+                    "Invalid ProPresenter media transport for {}: {error}",
+                    title.as_deref().unwrap_or("media cue")
+                )
+            })?);
+        }
+        cues.push(MediaBinCue {
+            title: title.clone(),
+            relative_path,
+            source,
+            settings,
+            warnings,
         });
     }
-    thumbnails
+    Ok(())
 }
 
-pub fn decode_media_bin_transports(bytes: &[u8]) -> Vec<(String, Result<Value, String>)> {
-    let mut transports = Vec::new();
-    if let Some(root) = decode_message(bytes)
-        .ok()
-        .and_then(|fields| nested_field(&fields, 3))
-    {
-        collect_media_bin_actions(&root, &mut |action| {
-            let Some(media) = nested_field(action, 20) else {
-                return;
+fn media_bin_transport(
+    action: &[Field],
+    media: &[Field],
+    element: &[Field],
+) -> Option<Result<Map<String, Value>, String>> {
+    let transport = decode_video_transport(media)?;
+    Some(transport.and_then(|mut transport| {
+        let delay = match f64_field(action, 4) {
+            Some(value) => value,
+            None if !action.iter().any(|field| field.number == 4) => 0.0,
+            None => return Err("ProPresenter media delay requires a number.".to_string()),
+        };
+        transport["delaySeconds"] = json!(delay);
+        crate::output_playback::validate_media_transport(&transport)?;
+        let behavior = match varint_field(media, 10).unwrap_or(0) {
+            0 => "background",
+            1 => "foreground",
+            value => return Err(format!("Unsupported ProPresenter video layer: {value}")),
+        };
+        let playback =
+            if media_element_playback(element).is_some_and(|value| value.contains("LOOP")) {
+                "loop"
+            } else {
+                "stop"
             };
-            let Some(path) = media_bin_action_path(&media).filter(|path| !path.is_empty()) else {
-                return;
-            };
-            let Some(transport) = decode_video_transport(&media) else {
-                return;
-            };
-            let transport = transport.and_then(|mut transport| {
-                let delay = match f64_field(action, 4) {
-                    Some(value) => value,
-                    None if !action.iter().any(|field| field.number == 4) => 0.0,
-                    None => return Err("ProPresenter media delay requires a number.".to_string()),
-                };
-                transport["delaySeconds"] = json!(delay);
-                crate::output_playback::validate_media_transport(&transport)?;
-                let behavior = match varint_field(&media, 10).unwrap_or(0) {
-                    0 => "background",
-                    1 => "foreground",
-                    value => return Err(format!("Unsupported ProPresenter video layer: {value}")),
-                };
-                let playback = nested_field(&media, 5).and_then(|element| media_element_playback(&element));
-                let playback = if playback.is_some_and(|value| value.contains("LOOP")) {"loop"} else {"stop"};
-                Ok(json!({"mediaTransport":transport,"backgroundBehavior":behavior,"backgroundPlayback":playback}))
-            });
-            transports.push((path, transport));
-        });
-    }
-    transports
-}
-
-fn collect_media_bin_actions(playlist: &[Field], visit: &mut dyn FnMut(&[Field])) {
-    if let Some(children) = nested_field(playlist, 13) {
-        for entry in nested_fields(&children, 1) {
-            if let Some(cue) = nested_field(&entry, 5) {
-                for action in nested_fields(&cue, 10) {
-                    visit(&action);
-                }
-            }
-        }
-    }
-    for child in nested_fields(playlist, 9) {
-        collect_media_bin_actions(&child, visit);
-    }
-    if let Some(playlists) = nested_field(playlist, 12) {
-        for child in nested_fields(&playlists, 1) {
-            collect_media_bin_actions(&child, visit);
-        }
-    }
+        Ok(Map::from_iter([
+            ("mediaTransport".into(), transport),
+            ("backgroundBehavior".into(), json!(behavior)),
+            ("backgroundPlayback".into(), json!(playback)),
+        ]))
+    }))
 }
 
 fn decode_effect(fields: &[Field]) -> Map<String, Value> {

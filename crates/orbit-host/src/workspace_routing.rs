@@ -22,6 +22,42 @@ const SCREEN_BINDINGS: &[&str] = &[
 ];
 const DEVICE_BINDINGS: &[&str] = &["target", "color", "cornerPin", "alpha"];
 
+pub(crate) fn repair_saved_screen_canvases(settings: &mut Value) {
+    if let Some(screens) = settings.get_mut("screenConfig") {
+        repair_layout_canvases(screens);
+    }
+    // Compare and promote routing journal entries in the same form as the saved screen map.
+    if let Some(pending) = settings.get_mut(PENDING).and_then(Value::as_object_mut) {
+        for update in pending.values_mut() {
+            for key in ["previousScreens", "screens"] {
+                if let Some(screens) = update.get_mut(key) {
+                    repair_layout_canvases(screens);
+                }
+            }
+        }
+    }
+}
+
+fn repair_layout_canvases(screens: &mut Value) {
+    for (id, screen) in screens.as_object_mut().into_iter().flatten() {
+        // Older routing writes could leave a valid canvas size from the previous layout.
+        let valid_canvas = screen
+            .get("canvasSize")
+            .and_then(|size| {
+                serde_json::from_value::<crate::output_canvas::CanvasSize>(size.clone()).ok()
+            })
+            .is_some_and(|size| size.validate().is_ok());
+        if !valid_canvas || screen.get("outputLayout").is_none_or(Value::is_null) {
+            continue;
+        }
+        if let Ok(size) = crate::output_layout::OutputLayout::from_screen(id, screen)
+            .and_then(|layout| layout.canvas())
+        {
+            screen["canvasSize"] = json!(size);
+        }
+    }
+}
+
 pub(crate) fn workspace_id(workspace: &Value) -> Result<&str, String> {
     workspace["id"]
         .as_str()
@@ -285,10 +321,12 @@ pub(crate) fn update_machine_screens(
             }
         }
         if old_bindings[id]["devices"] != new_bindings[id]["devices"] {
-            if let Some(layout) = screen.get("outputLayout") {
-                local.insert("outputLayout".into(), layout.clone());
-            } else {
-                local.remove("outputLayout");
+            for key in ["outputLayout", "canvasSize"] {
+                if let Some(value) = screen.get(key) {
+                    local.insert(key.into(), value.clone());
+                } else {
+                    local.remove(key);
+                }
             }
         }
     }
