@@ -5040,6 +5040,7 @@
   "workspace.duplicate": "Dupliceren",
   "workspace.revealMenu": "Openen in Verkenner",
   "status.workspace.createFailed": "Werkruimte aanmaken mislukt: {error}",
+  "status.workspace.legacyReplaced": "Nieuwe werkruimte geopend. Je vorige werkruimte staat nog op {path}.",
   "status.workspace.switchFailed": "Wisselen van werkruimte mislukt: {error}",
   "theme.option.smallCaps": "Kleinkapitalen",
   "portableBundle.duplicate.message": "De doelbibliotheek bevat al: {titles}. Gebruik de bestaande presentaties, behoud beide, of vervang ze door de geïmporteerde versies.",

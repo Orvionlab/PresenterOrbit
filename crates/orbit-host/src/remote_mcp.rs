@@ -477,10 +477,7 @@ fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, St
         let settings = app.invoke("getSettings", vec![])?;
         result["settingsRevision"] = settings["settingsRevision"].clone();
         if action == "screen.list" {
-            result["screens"] = crate::effective_screen_config_for_mutation(
-                workspace,
-                &crate::native_screen_config_for_mutation(&settings),
-            );
+            result["screens"] = crate::effective_workspace_screens(workspace, &settings);
         } else {
             result["audioSettings"] = settings["audioSettings"].clone();
         }

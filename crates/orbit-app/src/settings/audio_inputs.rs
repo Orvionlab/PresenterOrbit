@@ -131,7 +131,7 @@ impl SettingsView {
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |_| {
             let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            let current = snapshot["workspace"]["audioInputs"]
+            let current = snapshot["effectiveAudioInputs"]
                 .as_array()
                 .ok_or("audioInputs.invalid")?
                 .clone();
@@ -334,10 +334,20 @@ impl SettingsView {
     /// `select`: the saved input becomes the draft.
     pub(super) fn audio_input_select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.audio_inputs.error = None;
-        self.audio_inputs.draft = self.runtime.content.read(cx).workspace["audioInputs"]
+        let workspace = &self.runtime.content.read(cx).workspace;
+        let settings = &self.runtime.output.read(cx).settings;
+        self.audio_inputs.draft = orbit_host::effective_workspace_audio_inputs(workspace, settings)
             .as_array()
             .and_then(|inputs| inputs.iter().find(|input| input["id"] == id))
             .cloned();
+        if let Some(draft) = self
+            .audio_inputs
+            .draft
+            .as_mut()
+            .filter(|draft| draft.get("capture").is_none())
+        {
+            draft["capture"] = new_input()["capture"].clone();
+        }
         cx.notify();
     }
 

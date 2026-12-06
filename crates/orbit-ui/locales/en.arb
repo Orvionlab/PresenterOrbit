@@ -11137,6 +11137,13 @@
     "description": "Menu item that opens the selected workspace folder in the file manager."
   },
   "status.workspace.createFailed": "Creating the workspace failed: {error}",
+  "status.workspace.legacyReplaced": "Started a new workspace. Your previous workspace is still at {path}.",
+  "@status.workspace.legacyReplaced": {
+    "description": "Startup status when an old-format workspace is replaced by a new empty workspace.",
+    "placeholders": {
+      "path": {}
+    }
+  },
   "@status.workspace.createFailed": {
     "description": "Status shown when creating a workspace fails."
   },

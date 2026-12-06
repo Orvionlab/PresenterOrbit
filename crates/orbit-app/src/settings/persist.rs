@@ -11,12 +11,20 @@ const STALE: &str = "changed since revision";
 pub fn shown(runtime: &Runtime, cx: &App) -> Value {
     let content = runtime.content.read(cx);
     let output = runtime.output.read(cx);
-    let mut shown = output.settings_drafts.shown(&output.settings);
+    let mut settings = (*output.settings).clone();
+    if !content.workspace_path.is_empty() {
+        settings["screenConfig"] =
+            orbit_host::effective_workspace_screens(&content.workspace, &settings);
+    }
+    let mut shown = output.settings_drafts.shown(&settings);
     for section in ["screenConfig", "groupSettings", "keyMappings"] {
         let base = content
             .workspace
             .get(section)
-            .filter(|value| value.as_object().is_some_and(|fields| !fields.is_empty()))
+            .filter(|value| {
+                matches!(section, "groupSettings" | "keyMappings")
+                    && value.as_object().is_some_and(|fields| !fields.is_empty())
+            })
             .unwrap_or(&shown[section]);
         shown[section] = output
             .settings_drafts
@@ -116,7 +124,6 @@ pub fn save_payload(settings: &Value, overrides: &[(&str, Value)]) -> Value {
     for key in [
         "presenterOrbitWorkspacePath",
         "generalSettings",
-        "audioSettings",
         "remoteSettings",
     ] {
         if let Some(value) = settings.get(key) {
@@ -216,6 +223,7 @@ fn save_preview(
     payload: Value,
     method: &'static str,
 ) -> Task<Result<Value, String>> {
+    let path = runtime.content.read(cx).workspace_path.clone();
     let (request, patch, shown) = runtime.output.update(cx, |output, cx| {
         let canonical = output.settings.clone();
         let (request, patch) = output.settings_drafts.begin(&canonical, &payload);
@@ -232,6 +240,7 @@ fn save_preview(
     }
     let task = run(runtime, cx, true, move |host, revision| {
         let current = host.invoke("getSettings", vec![])?;
+        let scope = (!path.is_empty()).then_some(path.as_str());
         let mut payload = json!({});
         for key in patch.as_object().into_iter().flatten().map(|(key, _)| key) {
             if let Some(value) = current.get(key) {
@@ -244,7 +253,7 @@ fn save_preview(
                 .get("audioSettings")
                 .cloned()
                 .unwrap_or_else(|| current["audioSettings"].clone());
-            host.invoke(method, vec![audio, json!(revision)])?;
+            host.invoke(method, vec![audio, json!(revision), json!(scope)])?;
             host.invoke("getSettings", vec![])
         } else {
             host.invoke(method, vec![payload, json!(revision)])

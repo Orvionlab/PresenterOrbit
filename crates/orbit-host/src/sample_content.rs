@@ -64,12 +64,6 @@ pub fn themes(workspace: &Path) -> Result<Vec<Value>, String> {
         .collect()
 }
 
-pub fn install(workspace: &Path) -> Result<Vec<Value>, String> {
-    let themes = themes(workspace)?;
-    crate::workspace_registry::copy_folder(&root()?.join("Themes"), &workspace.join("Themes"), "")?;
-    Ok(themes)
-}
-
 pub fn stage_layouts() -> Result<Vec<Value>, String> {
     let index: Value = serde_json::from_slice(
         &fs::read(root()?.join("Stage Layouts/index.json"))

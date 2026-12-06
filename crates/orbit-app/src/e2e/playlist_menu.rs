@@ -423,7 +423,7 @@ fn theme_previews_assign_to_collections_and_undo_a_whole_presentation(cx: &mut T
             .clone()
     };
     let before = slides(&app);
-    let workspace = json!(app.workspace.0.join("workspace.json"));
+    let workspace = json!(app.workspace.0.join("workspace.sqlite3"));
     let revision = app
         .host
         .invoke("readWorkspaceSnapshot", vec![workspace.clone()])
@@ -974,7 +974,7 @@ fn single_presentation_mode_shows_playlist_markers_and_links_placeholder(cx: &mu
             })
     });
 
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let snapshot = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -1188,7 +1188,7 @@ fn selected_slides_move_and_use_the_context_menu_in_a_continuous_playlist(cx: &m
     assert_ne!(slides[2]["id"], ids[0]);
     assert_ne!(slides[3]["id"], ids[2]);
 
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let loaded = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -1585,7 +1585,7 @@ fn continuous_playlist_follows_settings_menu_and_restart(cx: &mut TestAppContext
             .flat_map(|playlist| playlist["items"].as_array().into_iter().flatten())
             .any(|entry| entry["id"] == second_entry && entry["arrangementId"] == arrangement_id)
     });
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let revision = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -2072,7 +2072,7 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     assert!(app.snapshot()["library"][0]["slides"][0]["shortcut"].is_null());
     click(&mut shortcut, "button-cue-shortcut-cancel");
 
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let stored = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -2262,7 +2262,7 @@ fn playlist_item_menu_edits_hides_restores_and_preserves_library_documents(
     click(&mut visual, "menu-item-Delete");
     app.wait(cx, |app, _| entries(app).as_array().unwrap().len() == 3);
     assert_eq!(app.snapshot()["library"].as_array().unwrap().len(), 2);
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let revision = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -2403,7 +2403,7 @@ fn playlist_header_settings_trigger_and_round_trip(cx: &mut TestAppContext) {
         app.snapshot()["countdownTimers"][0],
         snapshot["countdownTimers"][0]
     );
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let revision = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -2530,7 +2530,7 @@ fn playlist_header_settings_trigger_and_round_trip(cx: &mut TestAppContext) {
     let transfer = support::Folder::new();
     let exported = transfer.0.join("exported");
     orbit_host::export_pro_presenter_workspace_to(
-        &app.workspace.0.join("workspace.json"),
+        &app.workspace.0.join("workspace.sqlite3"),
         &exported,
     )
     .unwrap();
@@ -2544,7 +2544,7 @@ fn playlist_header_settings_trigger_and_round_trip(cx: &mut TestAppContext) {
     .unwrap();
     let imported = orbit_host::import_pro_presenter_workspace_media(
         &exported,
-        &transfer.0.join("imported/workspace.json"),
+        &transfer.0.join("imported/workspace.sqlite3"),
         &json!({}),
         None,
         true,

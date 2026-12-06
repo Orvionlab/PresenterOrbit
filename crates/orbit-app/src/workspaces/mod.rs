@@ -26,7 +26,7 @@ impl Item {
     /// The folder that holds the manifest, as `workspaceFolder` shows it.
     pub fn folder(&self) -> String {
         let path = crate::settings::path_for_display(&self.path);
-        path.trim_end_matches("workspace.json")
+        path.trim_end_matches("workspace.sqlite3")
             .trim_end_matches(['\\', '/'])
             .to_string()
     }

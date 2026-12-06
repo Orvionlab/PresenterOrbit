@@ -261,6 +261,9 @@ pub fn mutate_config_with(
             }
             match result {
                 Ok((response, snapshot)) => {
+                    if let Some(settings) = response.get("settings") {
+                        crate::settings::persist::apply(&runtime, settings.clone(), cx);
+                    }
                     // A newer pick is still saving and its answer carries this one too.
                     let stale = response["revision"].as_u64().is_some_and(|revision| {
                         revision < runtime.lanes.revisions().workspace(&path)

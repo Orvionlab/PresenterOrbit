@@ -183,15 +183,7 @@ impl ScreenCanvas {
         }
     }
     fn configs(&self, cx: &gpui::App) -> Value {
-        let output = self.runtime.output.read(cx);
-        let mut configs = output.settings["screenConfig"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        if let Some(local) = self.runtime.content.read(cx).workspace["screenConfig"].as_object() {
-            configs.extend(local.clone());
-        }
-        Value::Object(configs)
+        crate::settings::persist::shown(&self.runtime, cx)["screenConfig"].clone()
     }
     fn load(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let configs = self.configs(cx);
@@ -268,8 +260,8 @@ impl ScreenCanvas {
         let patch = self.draft.patch();
         let expected = self.original.clone();
         let answer=runtime.lanes.workspace(&path,move|revision|{
-            let current=host.invoke("getSettings",vec![])?;let workspace=host.invoke("readWorkspaceSnapshot",vec![json!(scope)])?;
-            let actual=workspace["workspace"]["screenConfig"].get(&screen).or_else(||current["screenConfig"].get(&screen)).ok_or("The screen was removed.")?;
+            let workspace=host.invoke("readWorkspaceSnapshot",vec![json!(scope)])?;
+            let actual=workspace["effectiveScreenConfig"].get(&screen).ok_or("The screen was removed.")?;
             if actual!=&expected{return Err("The screen configuration changed while editing.".into());}
             let result=host.invoke("mutateScreenConfig",vec![json!(scope),json!({"type":"update","screenId":screen,"patch":patch}),json!(revisions.settings()),json!(revision)])?;
             revisions.remember(&scope,&result);revisions.remember_settings(&result);

@@ -386,15 +386,7 @@ impl Announcements {
 
     /// `updateScreenOutput` for the routing: a screen shows announcements or the main presentation.
     fn route(&mut self, screen_id: &str, on: bool, cx: &mut Context<Self>) {
-        let screens = self.runtime.content.read(cx).workspace["screenConfig"].clone();
-        let screens = if screens
-            .as_object()
-            .is_some_and(|screens| !screens.is_empty())
-        {
-            screens
-        } else {
-            self.runtime.output.read(cx).settings["screenConfig"].clone()
-        };
+        let screens = crate::settings::persist::shown(&self.runtime, cx)["screenConfig"].clone();
         let Some(current) = screens.get(screen_id) else {
             return;
         };
@@ -422,14 +414,7 @@ impl Render for Announcements {
             .collect();
         library.sort_by_key(|a| a.1.to_lowercase());
         let player = self.runtime.output.read(cx).live["announcements"].clone();
-        let screens = {
-            let local = content.workspace["screenConfig"].clone();
-            if local.as_object().is_some_and(|screens| !screens.is_empty()) {
-                local
-            } else {
-                self.runtime.output.read(cx).settings["screenConfig"].clone()
-            }
-        };
+        let screens = crate::settings::persist::shown(&self.runtime, cx)["screenConfig"].clone();
         let mut choices = vec![(String::new(), t.t("common.none"))];
         choices.extend(library);
         let specs = [

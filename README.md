@@ -17,7 +17,7 @@ Presenter Orbit is built in Rust with GPUI. Program output runs in a separate pr
 
 Open Settings from the **Presenter Orbit** button in the top-left corner and choose an Orbit workspace folder. A new workspace starts with a Default library and editable sample themes and stage layouts.
 
-An Orbit workspace has a `workspace.json` manifest and folders for libraries, playlists, media, and themes. Orbit copies imported assets into the workspace so saved presentations can use them there. The current workspace format is version 1.
+An Orbit workspace stores show data in `workspace.sqlite3` and managed media under `Media/Assets/`. Physical screen and audio output settings are shared by all workspaces on the same computer. Close Orbit before copying a workspace folder to another computer, where it uses that computer's output settings.
 
 ## ProPresenter compatibility
 
@@ -44,11 +44,11 @@ Orbit's **Import ProPresenter Workspace** accepts both a legacy folder with `Lib
 Run the app against a copy of a workspace:
 
 ```bash
-cargo run -p orbit-app -- --workspace <folder with workspace.json>
+cargo run -p orbit-app -- --workspace <folder with workspace.sqlite3>
 cargo run -p orbit-app -- --showcase
 ```
 
-`npm start` and `npm run dev` run the same development app. On Windows they build into `target/dev-build` and launch a separate copy from `target/dev-run`, so a running app or MCP bridge cannot lock the next build. Pass app arguments with `npm run dev -- --workspace "<folder with workspace.json>"`.
+`npm start` and `npm run dev` run the same development app. On Windows they build into `target/dev-build` and launch a separate copy from `target/dev-run`, so a running app or MCP bridge cannot lock the next build. Pass app arguments with `npm run dev -- --workspace "<folder with workspace.sqlite3>"`.
 
 Debug builds keep their data in `com.presenterorbit.gpui` and import the release settings once; release builds use `com.presenterorbit.desktop`; `--data-dir <folder>` overrides both and should be used for any test run.
 

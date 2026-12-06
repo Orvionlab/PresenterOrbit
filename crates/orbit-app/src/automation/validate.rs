@@ -81,7 +81,7 @@ pub fn target_options(workspace: &Value, kind: &str, excluded_macro: &str) -> Ve
         "stage" => list("stageLayouts"),
         "audience-look" => list("audienceLooks"),
         "mask" => list("masks"),
-        "audio-input" => keep("audioInputs", |input| !input["capture"].is_null()),
+        "audio-input" => list("audioInputs"),
         "video-input" => keep("videoInputs", |input| {
             !input["ndiSource"].is_null() || !input["cameraSource"].is_null()
         }),

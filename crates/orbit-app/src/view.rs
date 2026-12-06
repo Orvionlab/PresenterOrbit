@@ -1421,12 +1421,16 @@ impl AppView {
             });
         }
         cx.set_global(Translator::for_setting(startup.language.as_deref()));
+        let legacy_workspace = startup
+            .output_settings
+            .as_ref()
+            .and_then(|settings| settings["replacedLegacyWorkspace"].as_str());
         if let Some(appearance) = startup.appearance {
             set_appearance_settings(cx, appearance);
         }
         self.mappings = startup.mappings;
         // A window that failed to start is always shown, so the failure is visible.
-        let mode = if startup.workspace.is_err() {
+        let mode = if startup.workspace.is_err() || legacy_workspace.is_some() {
             crate::desktop::StartMode::Shown
         } else {
             startup.desktop.start()
@@ -1448,6 +1452,16 @@ impl AppView {
             Ok(None) => Status::NoWorkspace,
             Err(error) => Status::Failed(error),
         };
+        if let Some(path) = legacy_workspace {
+            let path = crate::settings::path_for_display(path);
+            let message = cx
+                .global::<Translator>()
+                .format("status.workspace.legacyReplaced", &[("path", &path)]);
+            self.runtime.status.update(cx, |status, cx| {
+                status.message = message;
+                cx.notify();
+            });
+        }
         if let Some(error) = &self.host_error {
             self.status = Status::Failed(error.clone());
         }

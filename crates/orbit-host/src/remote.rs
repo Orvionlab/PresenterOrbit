@@ -1300,9 +1300,12 @@ fn execute_command(
             Ok(guard) => guard,
             Err(error) => return (Failed, json!({"ok":false,"error":error})),
         };
-        if let Err(error) =
-            crate::remote_controls::validate_workspace_command(&state, &mut workspace_io, &payload)
-        {
+        if let Err(error) = crate::remote_controls::validate_workspace_command(
+            app,
+            &state,
+            &mut workspace_io,
+            &payload,
+        ) {
             return (
                 Invalid,
                 json!({"ok":false,"status":"invalid-target","error":error}),

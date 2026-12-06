@@ -569,6 +569,7 @@ pub fn import_archive(
             .as_array_mut()
             .ok_or("Import warnings are required.")?
             .extend(warnings.iter().map(|warning| json!(warning)));
+        propresenter_assets::sync_imported_media(workspace_path, &root)?;
         Ok((
             save_read_workspace(workspace_path, workspace, &patch, &[])?,
             warnings,

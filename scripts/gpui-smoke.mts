@@ -1,6 +1,6 @@
 // Starts a packaged GPUI application (an unpacked portable folder, or any folder with the executable) against a
 // private data directory and checks that it stays up, with its bundled files next to it.
-// Usage: node scripts/gpui-smoke.mts --dir <folder with "Presenter Orbit[.exe]"> [--workspace <workspace.json>] [--seconds 15]
+// Usage: node scripts/gpui-smoke.mts --dir <folder with "Presenter Orbit[.exe]"> [--workspace <workspace.sqlite3>] [--seconds 15]
 // The data directory is a new temporary folder, so the user's settings are never read or written.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -10,7 +10,8 @@ import { join, resolve } from "node:path";
 const args = process.argv.slice(2);
 const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const directory = option("--dir");
-if (!directory) throw new Error("Usage: gpui-smoke.mts --dir <folder> [--workspace <workspace.json>] [--seconds 15]");
+if (!directory)
+  throw new Error("Usage: gpui-smoke.mts --dir <folder> [--workspace <workspace.sqlite3>] [--seconds 15]");
 const seconds = Number(option("--seconds") ?? 15);
 const windows = process.platform === "win32";
 const executable = resolve(directory, windows ? "Presenter Orbit.exe" : "presenter-orbit");

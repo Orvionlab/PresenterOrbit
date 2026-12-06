@@ -138,7 +138,7 @@ pub(super) fn media_directory(workspace_path: &Path, name: &str) -> Result<PathB
         .canonicalize()
         .map_err(|error| error.to_string())?;
     let media = folder
-        .join("Media")
+        .join("Media/Assets")
         .canonicalize()
         .map_err(|error| error.to_string())?;
     if !media.starts_with(&folder) {
@@ -155,10 +155,29 @@ pub(super) fn media_directory(workspace_path: &Path, name: &str) -> Result<PathB
     Ok(container)
 }
 
+pub(super) fn sync_imported_media(workspace_path: &Path, directory: &Path) -> Result<(), String> {
+    if !directory.try_exists().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let workspace = super::workspace_folder(workspace_path)?;
+    let mut files = Vec::new();
+    super::collect_transaction_files(directory, directory, &mut files)?;
+    for file in files {
+        let file = directory.join(file);
+        super::sync_file(&file)?;
+        super::sync_directory_chain(
+            file.parent().ok_or("Imported media has no parent.")?,
+            workspace,
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn save(
     workspace_path: &Path,
     source_root: &Path,
     patch: &Value,
+    persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let container = media_directory(workspace_path, "ProPresenter Imports")?;
     let folder = workspace_path
@@ -196,7 +215,8 @@ pub(super) fn save(
                 .ok_or("Imported themes must be an array.")?;
             themes.extend(crate::authoring::reusable_themes(&workspace["themes"]).cloned());
         }
-        super::save_read_workspace(workspace_path, workspace, &patch, &[])
+        sync_imported_media(workspace_path, &capture.root)?;
+        persist(workspace, &patch)
     })();
     if result.is_err() {
         for directory in charts {

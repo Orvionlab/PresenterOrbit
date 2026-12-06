@@ -311,9 +311,9 @@ Controller
        └── Host command validation
             └── workspace store
                  ├── normalize version 1 data
-                 ├── stage the complete JSON and asset generation
-                 ├── journal and replace workspace files in commit order
-                 ├── recover an unfinished generation on the next read
+                 ├── verify and publish newly managed assets
+                 ├── commit changed records in a SQLite transaction
+                 ├── resolve relative asset paths on read
                  └── read the persisted workspace back
 ```
 
@@ -329,6 +329,11 @@ Rust rejects stale callers before writing or touching native runtime state, and
 advances the revision only after a successful settings write. UI queues
 preserve invocation order inside each window, while the Rust revision remains
 the correctness boundary across windows.
+
+Physical screen destinations and program audio outputs belong to the computer's
+settings. Workspace records keep logical screen IDs, stage-layout assignments,
+and Looks. The host combines them when producing effective routing. Physical
+audio capture bindings are scoped by workspace ID in the computer's settings.
 
 Group add, rename, color/key updates, and delete use the typed
 `mutateGroupSettings` semantic intent. Its UI queue waits for both the
@@ -368,11 +373,10 @@ save from overwriting a newer Rust-owned mutation.
   logged by the panic hook and not swallowed.
 - Host commands reject malformed requests before they reach storage or output
   services.
-- Workspace saves stage every JSON file and copied asset before touching live
-  data. A validated relative-path journal and per-file backups allow an
-  interrupted uncommitted generation to roll back; a durable commit marker
-  makes recovery retain the new generation. Indexes and `workspace.json` are
-  committed after their referenced data.
+- SQLite makes each workspace save visible as one transaction. Newly managed
+  files are published before their references commit. If a save stops before
+  commit, the previous records still resolve and media cleanup can remove
+  unreferenced files.
 - Hardware-dependent display, audio, media, and NDI behavior remains part of
   the operator release checklist.
 

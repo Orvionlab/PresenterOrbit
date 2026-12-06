@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs;
-use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,28 +103,6 @@ pub fn forget(
     entries.retain(|entry| entry.path != path);
     if entries.len() == before {
         return Err("Workspace is not registered.".to_string());
-    }
-    Ok(())
-}
-
-/// Copies a workspace folder, skipping an interrupted write transaction.
-pub fn copy_folder(source: &Path, target: &Path, skip: &str) -> Result<(), String> {
-    fs::create_dir_all(target).map_err(|error| error.to_string())?;
-    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        if entry.file_name() == skip {
-            continue;
-        }
-        let destination = target.join(entry.file_name());
-        if entry
-            .file_type()
-            .map_err(|error| error.to_string())?
-            .is_dir()
-        {
-            copy_folder(&entry.path(), &destination, skip)?;
-        } else {
-            fs::copy(entry.path(), destination).map_err(|error| error.to_string())?;
-        }
     }
     Ok(())
 }

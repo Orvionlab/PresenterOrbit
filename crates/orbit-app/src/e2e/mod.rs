@@ -6,6 +6,7 @@ mod stage_import;
 mod support;
 mod theme_import;
 mod video_outputs;
+mod workspace_routing;
 use gpui::{AppContext, TestAppContext};
 use serde_json::{json, Value};
 use support::{click, context, Scenario};
@@ -2793,6 +2794,231 @@ fn seed(host: &orbit_host::Host) {
 }
 
 #[gpui::test]
+fn workspace_save_only_updates_the_edited_presentation(cx: &mut TestAppContext) {
+    let app = Scenario::new(cx, false, seed);
+    let path = app.workspace.0.join("workspace.sqlite3");
+    let load = || {
+        app.host
+            .invoke("readWorkspaceSnapshot", vec![json!(path)])
+            .unwrap()
+    };
+    let original = load();
+    let template = &original["workspace"]["library"][0];
+    let mut libraries = original["workspace"]["libraries"].clone();
+    let mut presentations = vec![template.clone()];
+    let order = libraries[0]["itemIds"].as_array_mut().unwrap();
+    for index in 1..500 {
+        let mut presentation = template.clone();
+        let id = format!("presentation-{index}");
+        for (number, slide) in presentation["slides"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            slide["id"] = json!(format!("{id}-slide-{number}"));
+        }
+        order.push(json!(id));
+        presentation["id"] = json!(id);
+        presentation["title"] = json!(id);
+        presentations.push(presentation);
+    }
+    app.host
+        .invoke(
+            "saveWorkspaceContent",
+            vec![
+                json!(path),
+                json!({"libraries": libraries, "library": presentations}),
+                original["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    let database = rusqlite::Connection::open(&path).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE write_audit (id TEXT);
+             CREATE TRIGGER count_updated_presentation AFTER UPDATE ON presentations
+                 BEGIN INSERT INTO write_audit VALUES (new.id); END;
+             CREATE TRIGGER count_inserted_presentation AFTER INSERT ON presentations
+                 BEGIN INSERT INTO write_audit VALUES (new.id); END;
+             CREATE TRIGGER count_deleted_presentation AFTER DELETE ON presentations
+                 BEGIN INSERT INTO write_audit VALUES (old.id); END;",
+        )
+        .unwrap();
+    let start = std::time::Instant::now();
+    let loaded = load();
+    let read = start.elapsed();
+    assert_eq!(
+        loaded["workspace"]["library"].as_array().unwrap().len(),
+        500
+    );
+    let id = &template["id"];
+    let start = std::time::Instant::now();
+    app.host
+        .invoke(
+            "mutatePresentationLibrary",
+            vec![
+                json!(path),
+                json!({"type":"mutateItem","itemId":id,"operation":{
+                    "type":"setSlideName","slideId":template["slides"][0]["id"],"name":"Opening"
+                }}),
+                loaded["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    eprintln!(
+        "500 presentations: read {:?}, save {:?}",
+        read,
+        start.elapsed()
+    );
+    let mut audit = database.prepare("SELECT id FROM write_audit").unwrap();
+    let updated = audit
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(updated, [id.as_str().unwrap()]);
+}
+
+#[gpui::test]
+fn sqlite_workspace_copy_keeps_media_and_a_failed_save_keeps_committed_content(
+    cx: &mut TestAppContext,
+) {
+    let app = Scenario::new(cx, false, seed);
+    let source = support::Folder::new();
+    let image = source.0.join("asset.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+        .save(&image)
+        .unwrap();
+    let path = app.workspace.0.join("workspace.sqlite3");
+    let read = || {
+        app.host
+            .invoke("readWorkspaceSnapshot", vec![json!(path)])
+            .unwrap()
+    };
+    let original = read();
+    let asset =
+        json!({"id":"portable-image","type":"image","title":"Portable image","sourcePath":image});
+    app.host
+        .invoke(
+            "saveWorkspaceContent",
+            vec![
+                json!(path),
+                json!({"media":[asset]}),
+                original["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    let saved = read();
+    assert_eq!(saved["workspace"]["media"][0]["id"], "portable-image");
+    let missing = json!({
+        "id":"missing-image",
+        "type":"image",
+        "title":"Missing image",
+        "sourcePath":source.0.join("missing.png"),
+    });
+    assert!(app
+        .host
+        .invoke(
+            "saveWorkspaceContent",
+            vec![
+                json!(path),
+                json!({"media":[missing]}),
+                saved["revision"].clone()
+            ],
+        )
+        .is_err());
+    assert_eq!(read(), saved);
+
+    let mut invalid_library = saved["workspace"]["library"].clone();
+    invalid_library[0]["backgroundMediaPath"] = json!("orbit-workspace-path:Media/../invalid.png");
+    let error = app
+        .host
+        .invoke(
+            "saveWorkspaceContent",
+            vec![
+                json!(path),
+                json!({"library":invalid_library}),
+                saved["revision"].clone(),
+            ],
+        )
+        .unwrap_err();
+    assert!(error.contains("Reserved managed media reference"));
+    assert_eq!(read(), saved);
+
+    let catalog = app
+        .host
+        .invoke(
+            "duplicateOrbitWorkspace",
+            vec![json!(path), json!("Duplicate")],
+        )
+        .unwrap();
+    let duplicate = catalog["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Duplicate")
+        .unwrap();
+    let duplicate_path = std::path::Path::new(duplicate["path"].as_str().unwrap());
+    let moved = support::Folder::new();
+    let relocated = moved.0.join("relocated");
+    std::fs::rename(duplicate_path.parent().unwrap(), &relocated).unwrap();
+    let opened = app
+        .host
+        .invoke("loadWorkspace", vec![json!(relocated)])
+        .unwrap();
+    assert_ne!(opened["workspace"]["id"], saved["workspace"]["id"]);
+    assert_eq!(
+        opened["workspace"]["library"],
+        saved["workspace"]["library"]
+    );
+    let media = &opened["workspace"]["media"][0];
+    let managed = std::path::Path::new(media["sourcePath"].as_str().unwrap());
+    assert_eq!(media["id"], "portable-image");
+    assert!(managed.starts_with(relocated.canonicalize().unwrap().join("Media/Assets")));
+    assert_eq!(
+        std::fs::read(managed).unwrap(),
+        std::fs::read(&image).unwrap()
+    );
+
+    let repository = support::Folder::new();
+    let sync = |path: Value, direction| {
+        let request = json!({
+            "repository":repository.0, "direction":direction, "replace":true,
+            "scopes":["libraries","playlists","media","themes"],
+        });
+        let plan = app
+            .host
+            .invoke("previewWorkspaceSync", vec![path.clone(), request.clone()])
+            .unwrap();
+        app.host
+            .invoke(
+                "applyWorkspaceSync",
+                vec![path, request, plan["token"].clone()],
+            )
+            .unwrap()
+    };
+    sync(opened["workspace"]["workspacePath"].clone(), "upload");
+    let other = app
+        .host
+        .invoke("createOrbitWorkspace", vec![json!("Synced show")])
+        .unwrap();
+    let synced = sync(other["workspace"]["workspacePath"].clone(), "download");
+    assert_eq!(
+        synced["workspace"]["library"],
+        saved["workspace"]["library"]
+    );
+    assert_eq!(synced["workspace"]["media"][0]["id"], "portable-image");
+    let synced_asset = synced["workspace"]["media"][0]["sourcePath"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(synced_asset).unwrap(),
+        std::fs::read(&image).unwrap()
+    );
+}
+
+#[gpui::test]
 fn new_presentation_saves_the_chosen_theme_and_size(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, false, seed);
     let runtime = app.runtime(cx);
@@ -2875,7 +3101,7 @@ fn new_presentation_saves_the_chosen_theme_and_size(cx: &mut TestAppContext) {
     assert_eq!(created["slides"][0]["height"], 768);
     assert_eq!(created["slides"][0]["presentationThemeId"], assignment);
 
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let loaded = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -2976,7 +3202,7 @@ fn clipboard_import_edits_slide_breaks_and_saves_to_the_chosen_playlist(cx: &mut
         .iter()
         .any(|entry| entry["itemId"] == item["id"]));
 
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let loaded = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -3467,7 +3693,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let edited = app.snapshot()["library"].clone();
     app.restart(cx);
     assert_eq!(app.snapshot()["library"], edited);
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let snapshot = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -3519,7 +3745,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let transfer = support::Folder::new();
     let exported = transfer.0.join("exported");
     orbit_host::export_pro_presenter_workspace_to(
-        &app.workspace.0.join("workspace.json"),
+        &app.workspace.0.join("workspace.sqlite3"),
         &exported,
     )
     .unwrap();
@@ -3533,7 +3759,7 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     .unwrap();
     let imported = orbit_host::import_pro_presenter_workspace_media(
         &exported,
-        &transfer.0.join("imported/workspace.json"),
+        &transfer.0.join("imported/workspace.sqlite3"),
         &json!({}),
         None,
         true,
@@ -5766,7 +5992,7 @@ fn media_inspector_adds_edits_and_manages_linked_effect_presets(cx: &mut TestApp
 #[gpui::test]
 fn orbit_content_creates_and_edits_a_loop_that_stays_live_over_slides(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, true, seed);
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let snapshot = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -6284,7 +6510,7 @@ fn dropping_media_copies_assets_filters_the_bin_and_survives_restart(cx: &mut Te
     );
     assert_eq!(std::fs::read(&managed).unwrap(), original);
     assert!(app.visual(cx).debug_bounds(selector).is_some());
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let snapshot = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -6453,7 +6679,7 @@ fn dropping_media_copies_assets_filters_the_bin_and_survives_restart(cx: &mut Te
         .host
         .invoke(
             "readWorkspaceSnapshot",
-            vec![json!(app.workspace.0.join("workspace.json"))],
+            vec![json!(app.workspace.0.join("workspace.sqlite3"))],
         )
         .unwrap();
     assert!(app
@@ -6461,7 +6687,7 @@ fn dropping_media_copies_assets_filters_the_bin_and_survives_restart(cx: &mut Te
         .invoke(
             "mutatePresentationLibrary",
             vec![
-                json!(app.workspace.0.join("workspace.json")),
+                json!(app.workspace.0.join("workspace.sqlite3")),
                 json!({
                     "type":"mutateItem","itemId":workspace["library"][0]["id"],"operation":{
                         "type":"insertMediaSlides","slideId":expected[0]["id"],"placement":"before",
@@ -6688,7 +6914,7 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
                 .is_some_and(|media| media.len() == 4)
         })
     });
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let snapshot = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -6729,7 +6955,7 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
     let preview = app
         .host
         .render_media_thumbnail(
-            app.workspace.0.join("workspace.json").to_str().unwrap(),
+            app.workspace.0.join("workspace.sqlite3").to_str().unwrap(),
             stored,
         )
         .unwrap();
@@ -6737,7 +6963,7 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
     assert!(app
         .host
         .render_media_thumbnail(
-            app.workspace.0.join("workspace.json").to_str().unwrap(),
+            app.workspace.0.join("workspace.sqlite3").to_str().unwrap(),
             &json!({"type":"video"})
         )
         .is_err());
@@ -6772,7 +6998,7 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
     let thumbnail = app
         .host
         .render_media_thumbnail(
-            app.workspace.0.join("workspace.json").to_str().unwrap(),
+            app.workspace.0.join("workspace.sqlite3").to_str().unwrap(),
             transparent_item,
         )
         .unwrap();
@@ -6791,7 +7017,7 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
     let opaque_thumbnail = app
         .host
         .render_media_thumbnail(
-            app.workspace.0.join("workspace.json").to_str().unwrap(),
+            app.workspace.0.join("workspace.sqlite3").to_str().unwrap(),
             opaque_item,
         )
         .unwrap();

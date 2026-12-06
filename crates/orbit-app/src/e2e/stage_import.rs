@@ -323,7 +323,7 @@ Second paragraph",
     )
     .unwrap();
 
-    let path = json!(app.workspace.0.join("workspace.json"));
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
     let snapshot = app
         .host
         .invoke("readWorkspaceSnapshot", vec![path.clone()])
@@ -627,8 +627,11 @@ fn propresenter_import_preserves_masks_and_opens_imported_masks(cx: &mut TestApp
     let original = app.snapshot()["masks"][0].clone();
     let transfer = Folder::new();
     let source = transfer.0.join("exported");
-    orbit_host::export_pro_presenter_workspace_to(&app.workspace.0.join("workspace.json"), &source)
-        .unwrap();
+    orbit_host::export_pro_presenter_workspace_to(
+        &app.workspace.0.join("workspace.sqlite3"),
+        &source,
+    )
+    .unwrap();
     let import = |categories: Value| {
         app.host
             .invoke(
@@ -652,15 +655,19 @@ fn propresenter_import_preserves_masks_and_opens_imported_masks(cx: &mut TestApp
     let id = mask["id"].as_str().unwrap();
     assert_eq!(mask["slide"]["id"], format!("{id}-slide"));
     assert!(mask["slide"]["layers"].is_array());
-    let folder = app.workspace.0.join("Masks");
-    let index: Value =
-        serde_json::from_slice(&std::fs::read(folder.join("index.json")).unwrap()).unwrap();
-    let mask_path = folder.join(index["masks"][1]["file"].as_str().unwrap());
-    let mut old_mask: Value = serde_json::from_slice(&std::fs::read(&mask_path).unwrap()).unwrap();
-    let slide = old_mask["slide"].as_object_mut().unwrap();
-    slide.remove("id");
-    slide.remove("layers");
-    std::fs::write(mask_path, serde_json::to_vec(&old_mask).unwrap()).unwrap();
+    let database = rusqlite::Connection::open(app.workspace.0.join("workspace.sqlite3")).unwrap();
+    assert_eq!(
+        database
+            .execute(
+                "UPDATE workspace_metadata
+                 SET payload = json_remove(payload, '$.masks[1].slide.id', '$.masks[1].slide.layers')
+                 WHERE id = 1",
+                [],
+            )
+            .unwrap(),
+        1,
+    );
+    drop(database);
     app.restart(cx);
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let mut visual = app.visual(cx);
@@ -744,13 +751,17 @@ fn propresenter_import_keeps_unselected_stage_layouts_visible_in_the_editor(
         assert_eq!(imported["stats"]["importedStageLayoutCount"], 1);
     }
     // Older imports kept the embedded slide but did not give it an Orbit editing ID.
-    let stage_path = app.workspace.0.join("Configuration/Stage/Stage.json");
-    let mut stage: Value = serde_json::from_slice(&std::fs::read(&stage_path).unwrap()).unwrap();
-    stage["stageLayouts"][existing.len()]["slide"]
-        .as_object_mut()
-        .unwrap()
-        .remove("id");
-    std::fs::write(stage_path, serde_json::to_vec(&stage).unwrap()).unwrap();
+    let database = rusqlite::Connection::open(app.workspace.0.join("workspace.sqlite3")).unwrap();
+    assert_eq!(
+        database
+            .execute(
+                "UPDATE stage_layouts SET payload = json_remove(payload, '$.slide.id') WHERE id = ?1",
+                [stage_id],
+            )
+            .unwrap(),
+        1,
+    );
+    drop(database);
     app.restart(cx);
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let mut visual = app.visual(cx);

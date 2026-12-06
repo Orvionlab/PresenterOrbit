@@ -166,6 +166,7 @@ fn workspace_catalog(path: &std::path::Path, workspace: &Value) -> Result<Value,
 }
 
 pub(crate) fn validate_workspace_command(
+    app: &Host,
     state: &AppState,
     workspace_io: &mut crate::WorkspaceIoState,
     payload: &Value,
@@ -182,6 +183,11 @@ pub(crate) fn validate_workspace_command(
     workspace_io.require_active(&path)?;
     // The revision-keyed cache avoids re-parsing the whole workspace for every remote trigger.
     let workspace = cached_workspace(&path, workspace_io.revision(&path))?;
+    if payload["command"] == "audioInput" {
+        let inputs =
+            crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
+        return validate_target(&json!({"audioInputs": inputs}), payload);
+    }
     validate_target(&workspace, payload)
 }
 
@@ -274,6 +280,12 @@ pub(crate) fn execute(
         return Ok(
             json!({"ok":false,"status":"invalid-target","changed":false,"error":"The remote command belongs to a different workspace."}),
         );
+    }
+    if command == "audioInput" || payload["command"] == "audioInput" {
+        let mut workspace = (*workspace).clone();
+        workspace["audioInputs"] =
+            crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
+        return execute_resolved(app, state, command, payload, &workspace, None, None);
     }
     execute_resolved(app, state, command, payload, &workspace, None, None)
 }

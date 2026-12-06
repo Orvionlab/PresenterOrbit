@@ -90,12 +90,8 @@ pub fn import(
     let mut package = Package::open(source)?;
     let (parts, width, height) = presentation(&mut package)?;
     let deck = Deck::new(width, height);
-    let container = workspace_path
-        .parent()
-        .ok_or("Workspace folder is required.")?
-        .join("Media")
-        .join("PowerPoint Imports");
-    fs::create_dir_all(&container).map_err(|error| error.to_string())?;
+    let container =
+        super::propresenter_assets::media_directory(workspace_path, "PowerPoint Imports")?;
     let root = container.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&root).map_err(|error| error.to_string())?;
     let mut media = Media::new(root.clone());
@@ -136,6 +132,7 @@ pub fn import(
                 warnings.push(json!(format!("library/{id}: {message}")));
             }
         }
+        super::propresenter_assets::sync_imported_media(workspace_path, &root)?;
         Ok((save_workspace(workspace_path, &patch)?, report.0))
     })();
     let empty = fs::read_dir(&root)

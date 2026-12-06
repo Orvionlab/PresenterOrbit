@@ -19,7 +19,7 @@ The desktop app is Rust: GPUI views in `crates/orbit-app`, primitives in `crates
 
 ## Workspace compatibility
 
-`workspace.json` currently uses a strict development version 1 schema. There are no manifest migrations, legacy aliases, or missing-index fallbacks. Until a public release requires compatibility, incompatible experimental workspaces are recreated.
+`workspace.sqlite3` uses a strict development version 1 schema. The old folder-based Orbit format can be kept for reference. On startup, an active legacy workspace is replaced in settings by a newly created SQLite workspace in a separate folder.
 
 `npm run maintenance:check` enforces that release boundary (`scripts/check-workspace-compatibility.mts`). Raising `WORKSPACE_VERSION` above 1 is rejected unless the migration module, a fixture for every earlier version under `tests/fixtures/workspaces/`, and named backup/full-fixture/idempotency tests exist.
 

@@ -244,7 +244,6 @@ impl SceneInput {
             "backgrounds",
             "countdownTimers",
             "videoInputs",
-            "audioInputs",
             "slideTransition",
             "layerTransitions",
         ] {
@@ -254,6 +253,10 @@ impl SceneInput {
                 }
             }
         }
+        scene.insert(
+            "audioInputs".into(),
+            orbit_host::effective_workspace_audio_inputs(&self.workspace, &self.settings),
+        );
         if let Some(inputs) = scene.get_mut("audioInputs").and_then(Value::as_array_mut) {
             for input in inputs {
                 if let Some(overrides) = input["id"]
@@ -387,26 +390,18 @@ impl SceneInput {
             ),
         );
         if !scene.contains_key("screenConfig") {
-            let configured = self.settings["screenConfig"]
-                .as_object()
-                .ok_or("Output settings have no screen configuration.")?
-                .clone();
-            let local = self.workspace["screenConfig"]
-                .as_object()
-                .ok_or("The workspace has no screen configuration.")?;
-            // `mergeImportedScreenConfig`: a non-empty workspace map replaces the application map.
-            let mut config = if local.is_empty() {
-                configured
-            } else {
-                local.clone()
-            };
+            let mut effective =
+                orbit_host::effective_workspace_screens(&self.workspace, &self.settings);
+            let config = effective
+                .as_object_mut()
+                .ok_or("Output screen configuration must be an object.")?;
             for screen in config.values_mut() {
                 if let Some(screen) = screen.as_object_mut() {
                     screen.remove("settingsExpanded");
                     screen.remove("settingsTab");
                 }
             }
-            scene.insert("screenConfig".into(), Value::Object(config));
+            scene.insert("screenConfig".into(), effective);
         }
         let screens = scene
             .get_mut("screenConfig")

@@ -62,15 +62,6 @@ if (args[0] === "--setup") {
   const data = join(root, "target", "hot-reload", "data");
   if (!args.includes("--data-dir")) {
     mkdirSync(data, { recursive: true });
-    const settings = join(data, "settings.json");
-    if (!existsSync(settings))
-      writeFileSync(
-        settings,
-        JSON.stringify({
-          presenterOrbitWorkspacePath: join(root, "target", "hot-reload", "workspace", "workspace.json"),
-        }),
-        { flag: "wx" },
-      );
     args.unshift("--data-dir", data);
   }
   console.log(`Starting GPUI hot reload; app arguments: ${JSON.stringify(args)}`);

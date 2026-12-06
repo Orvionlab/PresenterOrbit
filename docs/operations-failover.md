@@ -8,7 +8,7 @@ Nothing below was rehearsed on two machines. Each step says whether it rests on 
 
 | Need | What Orbit provides | Source |
 | --- | --- | --- |
-| Do not lose edits | Workspace mutations are staged, journaled and committed as one transaction in `.presenter-orbit-write` inside the workspace folder. The next open finalizes a committed transaction or rolls an interrupted one back to the previous generation. Stale writers are rejected by revision. | `workspace.rs` (`recover_pending_workspace_write`), recovery tests |
+| Do not lose edits | SQLite commits workspace edits in one transaction. Managed media is published before its references are committed. The host rejects stale workspace revisions. | `workspace.rs`, `workspace_storage.rs` |
 | Restart reopens the show file | The workspace path is saved in `settings.json` in the application data folder (`%APPDATA%\com.presenterorbit.desktop\` on Windows) and reopened at launch. | `main.rs` `get_settings`, `runtime-loaders.ts` |
 | Outputs return after a restart | At launch the renderer re-applies the saved activation of every screen (monitor and NDI) after the workspace has loaded. | `runtime-loaders.ts` `restoreStartupOutputs` |
 | Start without an operator | Launch-at-login, start-minimized and minimize-to-tray settings exist. | `desktop_lifecycle.rs` |
@@ -44,11 +44,11 @@ cargo test --release -p orbit-host capacity_benchmark_1080p -- --ignored --nocap
 
 ## Keeping the backup in step
 
-Orbit has no sync. The supported mechanism is a folder copy:
+For a complete point-in-time backup, use a folder copy.
 
-1. Stop editing on the primary. Check that `.presenter-orbit-write` does not exist in the workspace folder; its presence means a write is in flight or was interrupted. Copying during a write is not corrupting: the next open on the backup rolls the interrupted generation back, but you then copy an older state.
+1. Close Orbit on the primary to finish writes to the database and media.
 2. Close Orbit on the backup, or at least leave its workspace.
-3. Mirror the folder: `robocopy D:\Shows\Sunday \\BACKUP\Shows\Sunday /MIR /XD .presenter-orbit-write`. `/MIR` deletes files on the backup that no longer exist on the primary, which is what keeps media identical.
+3. Mirror the folder with `robocopy D:\Shows\Sunday \\BACKUP\Shows\Sunday /MIR`. `/MIR` deletes files on the backup that no longer exist on the primary.
 4. Start Orbit on the backup so it opens the copied workspace. Orbit does not watch the folder, so a copy made under a running Orbit is not seen until the workspace is reopened.
 5. Compare the primary's and the backup's status: `workspacePath`, `presentation.id`, the number of slides.
 

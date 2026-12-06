@@ -248,8 +248,10 @@ fn request(
     let workspace_path = workspace_path
         .canonicalize()
         .map_err(|error| format!("Workspace path is unavailable: {error}"))?;
-    if workspace_path.file_name().and_then(|name| name.to_str()) != Some("workspace.json") {
-        return Err("Workspace path must point to workspace.json.".into());
+    if workspace_path.file_name().and_then(|name| name.to_str())
+        != Some(crate::workspace::WORKSPACE_FILE_NAME)
+    {
+        return Err("Workspace path must point to workspace.sqlite3.".into());
     }
     let workspace_root = workspace_path
         .parent()

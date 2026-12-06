@@ -66,22 +66,12 @@ mod screen_preview_import;
 #[path = "timeline_soundtrack_import.rs"]
 mod timeline_soundtrack_import;
 
-const WORKSPACE_FILE_NAME: &str = "workspace.json";
+#[path = "workspace_storage.rs"]
+mod storage;
+
+pub(crate) const WORKSPACE_FILE_NAME: &str = "workspace.sqlite3";
 pub(crate) const WORKSPACE_TRANSACTION_DIRECTORY: &str = ".presenter-orbit-write";
-const WORKSPACE_TRANSACTION_JOURNAL: &str = "journal.json";
-const WORKSPACE_TRANSACTION_COMMITTED: &str = "committed";
 const MAX_IMPORT_WARNINGS: usize = 64;
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct WorkspaceTransactionJournal {
-    entries: Vec<WorkspaceTransactionEntry>,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct WorkspaceTransactionEntry {
-    path: String,
-    existed: bool,
-}
 
 #[derive(Default)]
 struct ImportStats {
@@ -138,87 +128,116 @@ pub fn workspace_path(folder: &Path) -> PathBuf {
 }
 
 pub fn ensure_workspace(path: &Path) -> Result<(), String> {
-    recover_pending_workspace_write(path)?;
-    if path.exists() {
-        ensure_workspace_settings(path)?;
+    let folder = workspace_folder(path)?;
+    if path.try_exists().map_err(|error| error.to_string())? {
+        storage::open(path, false)?;
         return Ok(());
     }
 
-    let folder = path
-        .parent()
-        .ok_or_else(|| "Workspace path has no parent folder.".to_string())?;
-    for name in [
-        "Libraries",
-        "Playlists",
-        "Media",
-        "Themes",
-        "Masks",
-        "Configuration",
-    ] {
-        fs::create_dir_all(folder.join(name)).map_err(|error| error.to_string())?;
-    }
-    fs::create_dir_all(folder.join("Media").join("Assets")).map_err(|error| error.to_string())?;
-    fs::create_dir_all(folder.join("Libraries").join("Default"))
-        .map_err(|error| error.to_string())?;
-    fs::create_dir_all(folder.join("Configuration").join("Props"))
-        .map_err(|error| error.to_string())?;
-    fs::create_dir_all(folder.join("Configuration").join("Stage"))
-        .map_err(|error| error.to_string())?;
+    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let assets = Path::new("Media/Assets");
+    let assets = workspace_target_path(folder, assets)?;
+    fs::create_dir_all(&assets).map_err(|error| error.to_string())?;
+    sync_directory_chain(&assets, folder)?;
 
-    write_json(
-        &folder.join("Libraries/index.json"),
-        json!({
-            "libraries": [{ "id": "default", "title": "Default", "folder": "Default" }]
-        }),
-    )?;
-    write_json(
-        &folder.join("Libraries/Default/library.json"),
-        json!({
-            "id": "default", "title": "Default", "itemIds": [], "items": []
-        }),
-    )?;
-    write_indexed(
-        folder,
-        "Playlists",
-        "playlists",
-        vec![json!({ "id": "default", "title": "Default", "itemIds": [], "items": [] })],
-    )?;
-    write_json(
-        &folder.join("Media/index.json"),
-        json!({ "libraries": [default_audio_playlist(), default_graphics_playlist()], "media": [] }),
-    )?;
-    write_themes(folder, crate::sample_content::install(folder)?)?;
-    write_masks(folder, vec![new_mask_document("mask", "Mask")])?;
-    write_json(
-        &folder.join("Configuration/Props/Props"),
-        json!({
-            "schemaVersion": 1, "props": [], "propFolders": [], "countdownTimers": crate::sample_content::countdown_timers()?,
-            "macros": [], "macroCollections": [], "messages": [], "plans": [], "scheduledEvents": []
-        }),
-    )?;
-    write_json(
-        &folder.join("Configuration/Stage/Stage.json"),
-        json!({
-            "schemaVersion": 1, "stageLayouts": crate::sample_content::stage_layouts()?, "stageScreenAssignments": [],
-            "stageMessage": { "text": "", "state": "cleared" },
-            "audienceLooks": [{ "id": "default-look", "title": "Default", "screenLooks": [] }],
-            "videoInputs": [], "audioInputs": [], "recordingPresets": [], "tickers": []
-        }),
-    )?;
-    ensure_workspace_settings(path)?;
-    write_json(
-        path,
-        json!({
-            "schema": "presenter-orbit.workspace", "version": 1, "id": Uuid::new_v4().to_string(),
-            "title": "Presenter Orbit Workspace", "workspacePath": path, "createdAt": "1970-01-01T00:00:00.000Z",
-            "updatedAt": "1970-01-01T00:00:00.000Z", "importedFrom": null,
-            "storage": { "layout": "folders", "libraryFolder": "Libraries", "playlistsFolder": "Playlists", "mediaFolder": "Media", "themesFolder": "Themes", "masksFolder": "Masks", "propsFolder": "Configuration/Props" },
-            "stats": { "scannedFileCount": 0, "skippedFileCount": 0 },
-            "importWarnings": [], "mediaEffectPresets": [], "transitionPresets": [], "triggerBindings": [], "communicationDevices": [], "clearGroups": [crate::clear_groups::default_group()]
-            , "lastUsedPresentationThemeId": "basic-black::general-text-slide",
-            "ccliTemplate": crate::ccli_template::default_slide()
-        }),
+    let mut workspace = json!({
+        "schema": "presenter-orbit.workspace", "version": WORKSPACE_VERSION, "id": Uuid::new_v4().to_string(),
+        "title": "Presenter Orbit Workspace", "createdAt": "1970-01-01T00:00:00.000Z",
+        "updatedAt": "1970-01-01T00:00:00.000Z", "importedFrom": null,
+        "storage": { "layout": "sqlite" },
+        "stats": { "scannedFileCount": 0, "skippedFileCount": 0 },
+        "importWarnings": [], "mediaEffectPresets": [], "transitionPresets": [],
+        "triggerBindings": [], "communicationDevices": [], "clearGroups": [crate::clear_groups::default_group()],
+        "lastUsedPresentationThemeId": "basic-black::general-text-slide", "ccliTemplate": crate::ccli_template::default_slide(),
+        "libraries": [{ "id": "default", "title": "Default", "itemIds": [] }], "library": [],
+        "playlist": [{ "id": "default", "title": "Default", "itemIds": [], "items": [] }],
+        "mediaIndex": { "libraries": [default_audio_playlist(), default_graphics_playlist()], "media": [], "settings": {} },
+        "themes": crate::sample_content::themes(folder)?,
+        "masks": [new_mask_document("mask", "Mask")],
+    });
+    let content = json!({
+        "props": [], "propFolders": [], "countdownTimers": crate::sample_content::countdown_timers()?,
+        "macros": [], "macroCollections": [], "messages": [], "plans": [], "scheduledEvents": [],
+        "stageLayouts": crate::sample_content::stage_layouts()?, "stageScreenAssignments": [],
+        "stageMessage": { "text": "", "state": "cleared" },
+        "audienceLooks": [{ "id": "default-look", "title": "Default", "screenLooks": [] }],
+        "videoInputs": [], "audioInputs": [], "recordingPresets": [], "tickers": [],
+        "screenConfig": {}, "groupSettings": {}, "groups": [], "keyMappings": {}
+    });
+    workspace
+        .as_object_mut()
+        .ok_or("Workspace must be an object.")?
+        .append(&mut serde_json::from_value(content).map_err(|error| error.to_string())?);
+    let staged = folder.join(format!(".workspace-{}.sqlite3", Uuid::new_v4()));
+    let result =
+        storage::create(&staged, &workspace).and_then(|()| publish_database(&staged, path));
+    if result.is_err() {
+        let _ = fs::remove_file(staged);
+    }
+    result
+}
+
+fn workspace_folder(path: &Path) -> Result<&Path, String> {
+    if path.file_name().and_then(|name| name.to_str()) != Some(WORKSPACE_FILE_NAME) {
+        return Err(format!(
+            "Workspace path must point to {WORKSPACE_FILE_NAME}."
+        ));
+    }
+    path.parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or_else(|| "Workspace path has no parent folder.".to_string())
+}
+
+fn publish_database(staged: &Path, path: &Path) -> Result<(), String> {
+    sync_file(staged)?;
+    if path.try_exists().map_err(|error| error.to_string())? {
+        return Err("Workspace database already exists.".into());
+    }
+    crate::workspace_sync::replace_file_atomically(staged, path)?;
+    sync_parent_directory(path)
+}
+
+pub(crate) fn duplicate_workspace(source: &Path, target: &Path) -> Result<(), String> {
+    let source_folder = workspace_folder(source)?;
+    let target_folder = workspace_folder(target)?;
+    fs::create_dir_all(
+        target_folder
+            .parent()
+            .ok_or("Workspace destination has no parent.")?,
     )
+    .map_err(|error| error.to_string())?;
+    fs::create_dir(target_folder).map_err(|error| error.to_string())?;
+    let staged = target_folder.join(format!(".workspace-{}.sqlite3", Uuid::new_v4()));
+    let result = (|| {
+        let source_media = workspace_target_path(source_folder, Path::new("Media"))?;
+        let target_media = target_folder.join("Media");
+        copy_workspace_assets(&source_media, &target_media, target_folder)?;
+        storage::duplicate(source, &staged, &Uuid::new_v4().to_string())?;
+        read_workspace_from(&staged, target)?;
+        publish_database(&staged, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(target_folder);
+    }
+    result
+}
+
+fn copy_workspace_assets(source: &Path, target: &Path, root: &Path) -> Result<(), String> {
+    fs::create_dir(target).map_err(|error| error.to_string())?;
+    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        let destination = target.join(entry.file_name());
+        if kind.is_dir() {
+            copy_workspace_assets(&entry.path(), &destination, root)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &destination).map_err(|error| error.to_string())?;
+            sync_file(&destination)?;
+        } else {
+            return Err("Workspace media must be regular files or directories.".into());
+        }
+    }
+    sync_directory_chain(target, root)
 }
 
 fn default_audio_playlist() -> Value {
@@ -229,99 +248,59 @@ fn default_graphics_playlist() -> Value {
     json!({ "id": "default-graphics", "title": "Default", "type": "playlist", "mediaType": "graphics", "itemFiles": [] })
 }
 
-fn ensure_workspace_settings(path: &Path) -> Result<(), String> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| "Workspace path has no parent folder.".to_string())?;
-    let settings_path = folder.join("Configuration/Settings.json");
-
-    if settings_path.exists() {
-        return Ok(());
-    }
-
-    write_json(
-        &settings_path,
-        json!({
-            "schemaVersion": 1, "screenConfig": {}, "countdownTimers": crate::sample_content::countdown_timers()?, "groupSettings": {}, "groups": [], "keyMappings": {}
-        }),
-    )
+pub fn read_workspace(path: &Path) -> Result<Value, String> {
+    read_workspace_from(path, path)
 }
 
-pub fn read_workspace(path: &Path) -> Result<Value, String> {
-    recover_pending_workspace_write(path)?;
-    let mut workspace = read_json(path)?;
-    let folder = path
-        .parent()
-        .ok_or_else(|| "Workspace path has no parent folder.".to_string())?;
+fn read_workspace_from(database: &Path, path: &Path) -> Result<Value, String> {
+    let folder = workspace_folder(path)?;
+    let mut workspace = storage::read(database)?;
     let root = workspace
         .as_object_mut()
-        .ok_or_else(|| "Workspace manifest must be an object.".to_string())?;
+        .ok_or("Workspace metadata must be an object.")?;
     validate_manifest(root)?;
     validate_clear_groups(root.get("clearGroups"))?;
     if let Some(template) = root.get("ccliTemplate") {
         crate::ccli_template::validate(template)?;
     }
-    root.insert("workspacePath".to_string(), json!(path));
-
-    let (libraries, library) = read_libraries(folder)?;
-    root.insert("libraries".to_string(), Value::Array(libraries));
-    root.insert("library".to_string(), Value::Array(library));
-    let playlists = normalize_playlists_value(&read_indexed(folder, "Playlists", "playlists")?);
-    root.insert("playlist".to_string(), playlists);
-    let (media_libraries, media) = read_media(folder)?;
-    root.insert("mediaLibraries".to_string(), Value::Array(media_libraries));
-    root.insert("media".to_string(), Value::Array(media));
-    root.insert("themes".to_string(), read_themes(folder)?);
-    root.insert("masks".to_string(), read_masks(folder)?);
-    merge_document(
-        root,
-        &read_json(&folder.join("Configuration/Props/Props"))?,
-        &[
-            "props",
-            "propFolders",
-            "countdownTimers",
-            "macros",
-            "macroCollections",
-            "messages",
-            "plans",
-            "scheduledEvents",
-        ],
-    )?;
-    if let Some(collections) = root.get("macroCollections") {
-        if !collections.is_array() {
-            return Err("macroCollections must be an array.".to_string());
-        }
-    }
-    merge_document(
-        root,
-        &read_json(&folder.join("Configuration/Stage/Stage.json"))?,
-        &[
-            "stageLayouts",
-            "stageScreenAssignments",
-            "stageMessage",
-            "audienceLooks",
-            "videoInputs",
-            "audioInputs",
-            "recordingPresets",
-            "tickers",
-        ],
-    )?;
-    let stage_layouts = root
-        .get_mut("stageLayouts")
+    root.insert("workspacePath".into(), json!(path));
+    let media_index = root
+        .remove("mediaIndex")
+        .ok_or("Workspace media index is required.")?;
+    let media_index = resolve_media_index_paths(folder, media_index)?;
+    let (media_libraries, media) = read_media(folder, &media_index)?;
+    root.insert("mediaLibraries".into(), Value::Array(media_libraries));
+    root.insert("media".into(), Value::Array(media));
+    let playlists = normalize_playlists_value(
+        root.get("playlist")
+            .ok_or("Workspace playlists are required.")?,
+    );
+    root.insert("playlist".into(), playlists);
+    validate_library_membership(root)?;
+    for theme in root
+        .get_mut("themes")
         .and_then(Value::as_array_mut)
-        .ok_or("Workspace Stage layouts must be an array.")?;
-    normalize_imported_canvas_documents(stage_layouts)?;
-    merge_document(
-        root,
-        &read_json(&folder.join("Configuration/Settings.json"))?,
-        &[
-            "screenConfig",
-            "countdownTimers",
-            "groupSettings",
-            "groups",
-            "keyMappings",
-        ],
-    )?;
+        .ok_or("Workspace themes must be an array.")?
+    {
+        normalize_propresentation_theme_opacity(theme);
+    }
+    for (field, label) in [("stageLayouts", "Stage layouts"), ("masks", "masks")] {
+        let documents = root
+            .get_mut(field)
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| format!("Workspace {label} must be an array."))?;
+        normalize_imported_canvas_documents(documents)?;
+    }
+    if root
+        .get("macroCollections")
+        .is_some_and(|values| !values.is_array())
+    {
+        return Err("macroCollections must be an array.".into());
+    }
+    resolve_managed_references(folder, &mut workspace)?;
+    let root = workspace
+        .as_object_mut()
+        .ok_or("Workspace metadata must be an object.")?;
     let screen_config = settings::normalize_workspace_screen_config_value(
         root.get("screenConfig").unwrap_or(&Value::Null),
     );
@@ -779,9 +758,32 @@ pub(crate) fn save_workspace_with_assets(
 /// Saves `patch` over `workspace`, which the caller has just read from `path` under the workspace I/O lock.
 fn save_read_workspace(
     path: &Path,
+    workspace: Value,
+    patch: &Value,
+    additional_assets: &[SyncWorkspaceAsset],
+) -> Result<Value, String> {
+    save_read_workspace_with_routing(path, workspace, patch, additional_assets, None)
+}
+
+pub(crate) fn save_workspace_with_routing(
+    path: &Path,
+    workspace: Value,
+    patch: &Value,
+    token: &str,
+) -> Result<Value, String> {
+    save_read_workspace_with_routing(path, workspace, patch, &[], Some(token))
+}
+
+pub(crate) fn has_routing_commit(path: &Path, token: &str) -> Result<bool, String> {
+    storage::has_routing_commit(path, token)
+}
+
+fn save_read_workspace_with_routing(
+    path: &Path,
     mut workspace: Value,
     patch: &Value,
     additional_assets: &[SyncWorkspaceAsset],
+    routing_token: Option<&str>,
 ) -> Result<Value, String> {
     let previous = workspace.clone();
     let patch = patch
@@ -879,7 +881,13 @@ fn save_read_workspace(
             }
         }
     }
-    write_workspace_files_with_assets(path, &workspace, additional_assets, Some(&previous))?;
+    write_workspace_files_with_assets(
+        path,
+        &workspace,
+        additional_assets,
+        Some(&previous),
+        routing_token,
+    )?;
     read_workspace(path)
 }
 
@@ -8521,7 +8529,7 @@ pub fn save_named_collection(
 }
 
 fn write_workspace_files(path: &Path, workspace: &Value) -> Result<(), String> {
-    write_workspace_files_with_assets(path, workspace, &[], None)
+    write_workspace_files_with_assets(path, workspace, &[], None, None)
 }
 
 fn write_workspace_files_with_assets(
@@ -8529,56 +8537,87 @@ fn write_workspace_files_with_assets(
     workspace: &Value,
     additional_assets: &[SyncWorkspaceAsset],
     previous: Option<&Value>,
+    routing_token: Option<&str>,
 ) -> Result<(), String> {
     crate::native_compositor::validate_object_links(workspace)?;
     crate::native_compositor::validate_stage_preview_fields(workspace)?;
     crate::macro_collections::validate_orders(workspace)?;
-    recover_pending_workspace_write(path)?;
-    let folder = path
-        .parent()
-        .ok_or_else(|| "Workspace path has no parent folder.".to_string())?;
-    let transaction = folder.join(WORKSPACE_TRANSACTION_DIRECTORY);
-    let staged_folder = transaction.join("staged");
-    if transaction.exists() {
-        return Err("A workspace write transaction is already pending.".to_string());
+    let folder = workspace_folder(path)?;
+    let mut connection = storage::open(path, true)?;
+    let transaction = storage::begin(&mut connection)?;
+    let pending = workspace_target_path(folder, Path::new(WORKSPACE_TRANSACTION_DIRECTORY))?;
+    if pending.exists() {
+        // Only temporary copies are stored here. Published assets are immutable.
+        fs::remove_dir_all(&pending).map_err(|error| error.to_string())?;
     }
-    fs::create_dir_all(&staged_folder).map_err(|error| error.to_string())?;
-    validate_existing_workspace_path(folder, &transaction)?;
-    validate_existing_workspace_path(folder, &staged_folder)?;
-    let staged_result = (|| {
-        stage_additional_workspace_assets(&staged_folder, additional_assets)?;
-        validate_staged_workspace_charts(folder, &staged_folder, workspace, additional_assets)?;
-        write_workspace_files_to(path, folder, &staged_folder, workspace, previous)?;
+    fs::create_dir(&pending).map_err(|error| error.to_string())?;
+    let result = (|| {
+        stage_additional_workspace_assets(&pending, additional_assets)?;
+        validate_staged_workspace_charts(folder, &pending, workspace, additional_assets)?;
+        let mut persisted = workspace
+            .as_object()
+            .cloned()
+            .ok_or("Workspace must be an object.")?;
+        validate_library_membership(&persisted)?;
+        let existing = resolve_media_index_paths(folder, storage::media_index(&transaction)?)?;
+        let media_unchanged = previous.is_some_and(|previous| {
+            ["media", "mediaLibraries"]
+                .iter()
+                .all(|key| previous.get(key) == persisted.get(*key))
+        });
+        let media_index = if media_unchanged {
+            existing
+        } else {
+            write_media(folder, &pending, &persisted, &existing)?
+        };
+        persisted.remove("workspacePath");
+        persisted.remove("mediaLibraries");
+        persisted.remove("media");
+        persisted.insert("storage".into(), json!({"layout": "sqlite"}));
+        let mut persisted = Value::Object(persisted);
+        crate::workspace_routing::strip(&mut persisted)?;
+        store_managed_references(folder, &mut persisted)?;
+        persisted["mediaIndex"] = store_media_index_paths(folder, media_index)?;
+        storage::write(&transaction, &persisted)?;
+        if let Some(token) = routing_token {
+            storage::write_routing_commit(&transaction, token)?;
+        }
         for asset in additional_assets {
             crate::workspace_sync::verify_asset(
-                &staged_folder.join(&asset.relative_path),
+                &pending.join(&asset.relative_path),
                 &asset.expected_fingerprint,
             )?;
         }
-        Ok::<(), String>(())
+        publish_workspace_assets(folder, &pending)
     })();
-    if let Err(error) = staged_result {
-        let _ = fs::remove_dir_all(&transaction);
-        return Err(error);
-    }
-    let journal = prepare_workspace_transaction(folder, &transaction)?;
-    let cleanup_is_durable = match commit_workspace_transaction(folder, &transaction, &journal) {
-        Ok(cleanup_is_durable) => cleanup_is_durable,
-        Err(error) => {
-            if transaction_committed_path(&transaction).exists() {
-                return Ok(());
+    let _ = fs::remove_dir_all(pending);
+    result?;
+    storage::commit(transaction)
+}
+
+fn publish_workspace_assets(folder: &Path, staged: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_transaction_files(staged, staged, &mut files)?;
+    for relative in files {
+        let source = staged.join(&relative);
+        let target = workspace_target_path(folder, &relative)?;
+        if target.exists() {
+            if target.is_file() && files_have_equal_contents(&source, &target)? {
+                continue;
             }
-            let rollback = rollback_workspace_transaction(folder, &transaction, &journal);
-            return match rollback {
-                Ok(()) => Err(error),
-                Err(rollback_error) => Err(format!(
-                    "{error} Workspace rollback also failed: {rollback_error}"
-                )),
-            };
+            return Err(format!(
+                "Workspace asset already exists: {}",
+                target.display()
+            ));
         }
-    };
-    if cleanup_is_durable {
-        let _ = finalize_committed_workspace_transaction(&transaction);
+        let parent = target
+            .parent()
+            .ok_or("Workspace asset has no parent folder.")?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let target = workspace_target_path(folder, &relative)?;
+        sync_file(&source)?;
+        crate::workspace_sync::replace_file_atomically(&source, &target)?;
+        sync_directory_chain(parent, folder)?;
     }
     Ok(())
 }
@@ -8698,293 +8737,67 @@ fn validate_workspace_charts(path: &Path, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn write_workspace_files_to(
-    manifest_path: &Path,
-    source_folder: &Path,
-    output_folder: &Path,
-    workspace: &Value,
-    previous: Option<&Value>,
-) -> Result<(), String> {
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    if let Some(collections) = document.get("macroCollections") {
-        if !collections.is_array() {
-            return Err("macroCollections must be an array.".to_string());
+fn validate_library_membership(document: &Map<String, Value>) -> Result<(), String> {
+    let items = document
+        .get("library")
+        .and_then(Value::as_array)
+        .ok_or("Workspace presentations must be an array.")?;
+    let mut ids = HashSet::new();
+    for item in items {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("Presentation ID is required.")?;
+        if !ids.insert(id) {
+            return Err(format!("Duplicate presentation ID '{id}'."));
         }
     }
-    // Unstaged files are left untouched by the commit, so collections equal to the document just read
-    // from disk need not be regenerated; this keeps small edits from rewriting every presentation.
-    let unchanged = |keys: &[&str]| {
-        previous.is_some_and(|previous| {
-            keys.iter()
-                .all(|key| previous.get(*key) == document.get(*key))
-        })
-    };
-    if !unchanged(&["library", "libraries"]) {
-        write_libraries(output_folder, document)?;
-    }
-    if !unchanged(&["playlist"]) {
-        write_indexed(
-            output_folder,
-            "Playlists",
-            "playlists",
-            value_array(document, "playlist")?,
-        )?;
-    }
-    if !unchanged(&["media", "mediaLibraries"]) {
-        write_media(source_folder, output_folder, document)?;
-    }
-    if !unchanged(&["themes"]) {
-        write_themes(output_folder, value_array(document, "themes")?)?;
-    }
-    if !unchanged(&["masks"]) {
-        write_masks(output_folder, value_array(document, "masks")?)?;
-    }
-    if !unchanged(&[
-        "props",
-        "propFolders",
-        "countdownTimers",
-        "macros",
-        "macroCollections",
-        "messages",
-        "plans",
-        "scheduledEvents",
-    ]) {
-        write_json(
-            &output_folder.join("Configuration/Props/Props"),
-            json!({
-                "schemaVersion": 1,
-                "props": value_array(document, "props")?,
-                "propFolders": document.get("propFolders").cloned().unwrap_or_else(|| json!([])),
-                "countdownTimers": value_array(document, "countdownTimers")?,
-                "macros": value_array(document, "macros")?,
-                "macroCollections": value_array(document, "macroCollections")?,
-                "messages": value_array(document, "messages")?,
-                "plans": value_array(document, "plans")?,
-                "scheduledEvents": value_array(document, "scheduledEvents")?
-            }),
-        )?;
-    }
-    if !unchanged(&[
-        "stageLayouts",
-        "stageScreenAssignments",
-        "stageMessage",
-        "audienceLooks",
-        "videoInputs",
-        "audioInputs",
-        "tickers",
-        "recordingPresets",
-    ]) {
-        write_json(
-            &output_folder.join("Configuration/Stage/Stage.json"),
-            json!({
-                "schemaVersion": 1,
-                "stageLayouts": value_array(document, "stageLayouts")?,
-                "stageScreenAssignments": value_array(document, "stageScreenAssignments")?,
-                "stageMessage": document.get("stageMessage").cloned().unwrap_or_else(|| json!({ "text": "", "state": "cleared" })),
-                "audienceLooks": value_array(document, "audienceLooks")?,
-                "videoInputs": value_array(document, "videoInputs")?,
-                "audioInputs": value_array(document, "audioInputs")?,
-                "tickers": document.get("tickers").ok_or("Workspace tickers are required.")?,
-                "recordingPresets": value_array(document, "recordingPresets")?
-            }),
-        )?;
-    }
-    write_json(
-        &output_folder.join("Configuration/Settings.json"),
-        json!({
-            "schemaVersion": 1,
-            "screenConfig": document.get("screenConfig").cloned().unwrap_or_else(|| json!({})),
-            "countdownTimers": value_array(document, "countdownTimers")?,
-            "groupSettings": document.get("groupSettings").cloned().unwrap_or_else(|| json!({})),
-            "groups": value_array(document, "groups")?,
-            "keyMappings": document.get("keyMappings").cloned().unwrap_or_else(|| json!({}))
-        }),
-    )?;
-    write_manifest(
-        &output_folder.join(WORKSPACE_FILE_NAME),
-        manifest_path,
-        document,
-    )
-}
-
-fn write_manifest(
-    output_path: &Path,
-    manifest_path: &Path,
-    workspace: &Map<String, Value>,
-) -> Result<(), String> {
-    let mut manifest = json!({
-        "schema": workspace.get("schema").cloned().unwrap_or_else(|| json!("presenter-orbit.workspace")),
-        "version": workspace.get("version").cloned().unwrap_or_else(|| json!(1)),
-        "id": workspace.get("id").cloned().unwrap_or_else(|| json!(Uuid::new_v4().to_string())),
-        "title": workspace.get("title").cloned().unwrap_or_else(|| json!("Presenter Orbit Workspace")),
-        "workspacePath": manifest_path,
-        "createdAt": workspace.get("createdAt").cloned().unwrap_or_else(|| json!(Utc::now().to_rfc3339())),
-        "updatedAt": workspace.get("updatedAt").cloned().unwrap_or_else(|| json!(Utc::now().to_rfc3339())),
-        "storage": workspace.get("storage").cloned().unwrap_or_else(|| json!({ "layout": "folders" })),
-        "importedFrom": workspace.get("importedFrom").cloned().unwrap_or(Value::Null),
-        "stats": workspace.get("stats").cloned().unwrap_or_else(|| json!({ "scannedFileCount": 0, "skippedFileCount": 0 })),
-        "importWarnings": workspace.get("importWarnings").cloned().unwrap_or_else(|| json!([])),
-        "clearGroups": value_array(workspace, "clearGroups")?,
-        "triggerBindings": workspace.get("triggerBindings").cloned().unwrap_or_else(|| json!([])),
-        "communicationDevices": workspace.get("communicationDevices").cloned().unwrap_or_else(|| json!([]))
-        , "lastUsedPresentationThemeId": workspace.get("lastUsedPresentationThemeId").cloned().unwrap_or(Value::Null)
-    });
-    if let Some(recents) = workspace.get("recentPresentationThemeIds") {
-        manifest["recentPresentationThemeIds"] = recents.clone();
-    }
-    if let Some(template) = workspace.get("ccliTemplate") {
-        manifest["ccliTemplate"] = template.clone();
-    }
-    if let Some(recents) = workspace.get("recentTransitionEffectIds") {
-        manifest["recentTransitionEffectIds"] = recents.clone();
-    }
-    if let Some(presets) = workspace.get("mediaEffectPresets") {
-        manifest["mediaEffectPresets"] = presets.clone();
-    }
-    if let Some(transition) = workspace
-        .get("slideTransition")
-        .filter(|value| !value.is_null())
-    {
-        manifest["slideTransition"] = transition.clone();
-    }
-    if let Some(presets) = workspace.get("transitionPresets") {
-        manifest["transitionPresets"] = presets.clone();
-    }
-    if let Some(layers) = workspace
-        .get("layerTransitions")
-        .filter(|value| value.as_object().is_some_and(|layers| !layers.is_empty()))
-    {
-        manifest["layerTransitions"] = layers.clone();
-    }
-    write_json(output_path, manifest)
-}
-
-fn write_libraries(folder: &Path, workspace: &Map<String, Value>) -> Result<(), String> {
-    let root = folder.join("Libraries");
-    let items = value_array(workspace, "library")?;
-    let mut entries = Vec::new();
-    let mut storage_folders = HashSet::new();
-    for library in value_array(workspace, "libraries")? {
-        let library = library
-            .as_object()
-            .ok_or_else(|| "Library must be an object.".to_string())?;
+    let libraries = document
+        .get("libraries")
+        .and_then(Value::as_array)
+        .ok_or("Workspace libraries must be an array.")?;
+    let mut library_ids = HashSet::new();
+    let mut listed = HashSet::new();
+    for library in libraries {
         let id = library
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| "Library id is required.".to_string())?;
-        let title = library.get("title").and_then(Value::as_str).unwrap_or(id);
-        let folder_name = safe_name(title, id);
-        if !storage_folders.insert(folder_name.to_ascii_lowercase()) {
-            return Err(format!(
-                "Presentation library title '{title}' resolves to an existing storage folder."
-            ));
+            .ok_or("Library ID is required.")?;
+        if !library_ids.insert(id) {
+            return Err(format!("Duplicate library ID '{id}'."));
         }
-        let library_folder = root.join(&folder_name);
-        fs::create_dir_all(&library_folder).map_err(|error| error.to_string())?;
         let item_ids = library
             .get("itemIds")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut files = Vec::new();
-        let mut item_names = crate::workspace_export::Names::default();
-        for item_id in &item_ids {
-            let item_id = item_id
+            .ok_or("Library presentation IDs must be an array.")?;
+        for item in item_ids {
+            let item_id = item
                 .as_str()
-                .ok_or_else(|| "Library item id must be a string.".to_string())?;
-            let item = items
-                .iter()
-                .find(|item| item.get("id").and_then(Value::as_str) == Some(item_id))
-                .ok_or_else(|| format!("Library item {item_id} is missing."))?;
-            let file = format!(
-                "{}.json",
-                item_names.reserve(
-                    item.get("title").and_then(Value::as_str).unwrap_or(item_id),
-                    "Presentation"
-                )
-            );
-            write_json(&library_folder.join(&file), item.clone())?;
-            files.push(Value::String(file));
+                .ok_or("Library presentation ID is required.")?;
+            if !ids.contains(item_id) {
+                return Err(format!(
+                    "Library '{id}' references missing presentation '{item_id}'."
+                ));
+            }
+            listed.insert(item_id);
         }
-        let mut library_document = json!({
-            "id": id,
-            "title": title,
-            "itemIds": item_ids,
-            "items": files,
-        });
-        if let Some(presentation_theme_id) = library.get("presentationThemeId") {
-            library_document["presentationThemeId"] = presentation_theme_id.clone();
-        }
-        write_json(&library_folder.join("library.json"), library_document)?;
-        entries.push(json!({ "id": id, "title": title, "folder": folder_name }));
     }
-    write_json(&root.join("index.json"), json!({ "libraries": entries }))
-}
-
-fn write_indexed(
-    folder: &Path,
-    directory: &str,
-    key: &str,
-    values: Vec<Value>,
-) -> Result<(), String> {
-    let root = folder.join(directory);
-    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let mut entries = Vec::new();
-    for value in values {
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("{key} id is required."))?
-            .to_string();
-        let title = value
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_string();
-        let file = unique_indexed_file_name(&title, &id, &entries);
-        write_json(&root.join(&file), value)?;
-        entries.push(json!({ "id": id, "title": title, "file": file }));
+    if let Some(id) = ids.difference(&listed).next() {
+        return Err(format!("Presentation '{id}' belongs to no library."));
     }
-    let mut index = Map::new();
-    index.insert(key.to_string(), Value::Array(entries));
-    write_json(&root.join("index.json"), Value::Object(index))
-}
-
-fn unique_indexed_file_name(title: &str, id: &str, entries: &[Value]) -> String {
-    let base = safe_name(title, id);
-    let mut suffix = 1;
-    loop {
-        let name = if suffix == 1 {
-            format!("{base}.json")
-        } else {
-            format!("{base}-{suffix}.json")
-        };
-        if !entries
-            .iter()
-            .any(|entry| entry.get("file").and_then(Value::as_str) == Some(name.as_str()))
-        {
-            return name;
-        }
-        suffix += 1;
-    }
+    Ok(())
 }
 
 fn write_media(
     source_folder: &Path,
     output_folder: &Path,
     workspace: &Map<String, Value>,
-) -> Result<(), String> {
+    existing: &Value,
+) -> Result<Value, String> {
     let source_root = source_folder.join("Media");
     let output_root = output_folder.join("Media");
     let assets = output_root.join("Assets");
     fs::create_dir_all(&assets).map_err(|error| error.to_string())?;
-    let existing = if source_root.join("index.json").exists() {
-        read_json(&source_root.join("index.json"))?
-    } else {
-        json!({ "libraries": [], "media": [], "settings": {} })
-    };
     let mut settings = existing
         .get("settings")
         .and_then(Value::as_object)
@@ -9216,14 +9029,11 @@ fn write_media(
             }
         }
     }
-    write_json(
-        &output_root.join("index.json"),
-        json!({
-            "libraries": media_libraries,
-            "media": media_entries,
-            "settings": Value::Object(settings)
-        }),
-    )
+    Ok(json!({
+        "libraries": media_libraries,
+        "media": media_entries,
+        "settings": Value::Object(settings)
+    }))
 }
 
 fn store_media_background_settings(
@@ -9327,57 +9137,6 @@ fn unique_asset_name(base: &str, extension: &str, existing: &[String]) -> String
         index += 1;
     }
     name
-}
-
-fn write_themes(folder: &Path, themes: Vec<Value>) -> Result<(), String> {
-    let root = folder.join("Themes");
-    let mut entries = Vec::new();
-    for theme in themes {
-        let id = theme
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Theme id is required.".to_string())?
-            .to_string();
-        let title = theme
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_string();
-        let name = safe_name(&title, &id);
-        fs::create_dir_all(root.join(&name)).map_err(|error| error.to_string())?;
-        write_json(&root.join(&name).join("theme.json"), theme)?;
-        entries.push(json!({ "id": id, "title": title, "folder": name }));
-    }
-    write_json(&root.join("index.json"), json!({ "themes": entries }))
-}
-
-fn write_masks(folder: &Path, masks: Vec<Value>) -> Result<(), String> {
-    let root = folder.join("Masks");
-    let mut entries = Vec::new();
-    let mut used_files = HashSet::new();
-    for mask in masks {
-        let id = mask
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Mask id is required.".to_string())?
-            .to_string();
-        let title = mask
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or(&id)
-            .to_string();
-        let base = safe_name(&title, &id);
-        let mut file = format!("{base}.json");
-        let mut suffix = 2;
-        while used_files.contains(&file.to_ascii_lowercase()) {
-            file = format!("{base}-{suffix}.json");
-            suffix += 1;
-        }
-        used_files.insert(file.to_ascii_lowercase());
-        write_json(&root.join(&file), mask)?;
-        entries.push(json!({ "id": id, "title": title, "file": file }));
-    }
-    write_json(&root.join("index.json"), json!({ "masks": entries }))
 }
 
 fn value_array(document: &Map<String, Value>, key: &str) -> Result<Vec<Value>, String> {
@@ -9530,69 +9289,10 @@ fn validate_manifest(manifest: &Map<String, Value>) -> Result<(), String> {
         || manifest.get("version").and_then(Value::as_u64) != Some(WORKSPACE_VERSION)
     {
         return Err(
-            "Workspace manifest must use schema presenter-orbit.workspace version 1.".to_string(),
+            "Workspace database must use schema presenter-orbit.workspace version 1.".to_string(),
         );
     }
     Ok(())
-}
-
-fn read_libraries(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let index = read_json(&folder.join("Libraries/index.json"))?;
-    let mut libraries = Vec::new();
-    let mut items = Vec::new();
-    for entry in array_field(&index, "libraries")? {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| "Library index entry must be an object.".to_string())?;
-        let library_folder = entry
-            .get("folder")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Library folder is required.".to_string())?;
-        let document = read_json(
-            &folder
-                .join("Libraries")
-                .join(library_folder)
-                .join("library.json"),
-        )?;
-        let item_files = array_field(&document, "items")?;
-        let mut item_ids = Vec::new();
-        for file in item_files {
-            let file = file
-                .as_str()
-                .ok_or_else(|| "Library item file must be a string.".to_string())?;
-            let item = read_json(&folder.join("Libraries").join(library_folder).join(file))?;
-            item_ids.push(
-                item.get("id")
-                    .cloned()
-                    .ok_or_else(|| "Library item id is required.".to_string())?,
-            );
-            items.push(item);
-        }
-        let mut library = document
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "Library document must be an object.".to_string())?;
-        library.insert("itemIds".to_string(), Value::Array(item_ids));
-        library.remove("items");
-        libraries.push(Value::Object(library));
-    }
-    Ok((libraries, items))
-}
-
-fn read_indexed(folder: &Path, directory: &str, key: &str) -> Result<Value, String> {
-    let index = read_json(&folder.join(directory).join("index.json"))?;
-    let mut values = Vec::new();
-    for entry in array_field(&index, key)? {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| format!("{key} index entry must be an object."))?;
-        let file = entry
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("{key} file is required."))?;
-        values.push(read_json(&folder.join(directory).join(file))?);
-    }
-    Ok(Value::Array(values))
 }
 
 fn normalize_playlists_value(value: &Value) -> Value {
@@ -9694,11 +9394,10 @@ fn playlist_slug(value: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
-fn read_media(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let media_index = read_json(&folder.join("Media/index.json"))?;
-    let libraries = array_field(&media_index, "libraries")?;
+fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let libraries = array_field(media_index, "libraries")?;
     let mut media = Vec::new();
-    for entry in array_field(&media_index, "media")? {
+    for entry in array_field(media_index, "media")? {
         let entry = entry
             .as_object()
             .ok_or_else(|| "Media index entry must be an object.".to_string())?;
@@ -9772,7 +9471,7 @@ fn read_media(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
         item.insert("sourcePath".to_string(), json!(path));
         item.insert("sourceUrl".to_string(), json!(file_url(&path)?));
         item.insert("missing".into(), json!(!path.is_file()));
-        apply_media_background_settings(&mut item, &path, &media_index);
+        apply_media_background_settings(&mut item, &path, media_index);
         apply_media_thumbnail_url(&mut item, folder)?;
         validate_media_runtime_settings(&Value::Object(item.clone()))?;
         media.push(Value::Object(item));
@@ -9834,7 +9533,7 @@ fn read_media(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
                 else {
                     continue;
                 };
-                apply_media_background_settings(item, &path, &media_index);
+                apply_media_background_settings(item, &path, media_index);
                 apply_media_thumbnail_url(item, folder)?;
                 validate_media_runtime_settings(&Value::Object(item.clone()))?;
             }
@@ -9870,7 +9569,7 @@ fn read_media(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
                 if let Some(behavior) = behavior {
                     item.insert("backgroundBehavior".into(), json!(behavior));
                 }
-                apply_media_background_settings(item, &path, &media_index);
+                apply_media_background_settings(item, &path, media_index);
                 apply_media_thumbnail_url(item, folder)?;
                 validate_media_runtime_settings(&entry)?;
                 scanned.push(entry);
@@ -10425,55 +10124,15 @@ fn file_url(path: &Path) -> Result<String, String> {
 }
 
 pub fn library_item_location(path: &Path, item_id: &str) -> Result<String, String> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| "Workspace path has no parent folder.".to_string())?;
-    let index = read_json(&folder.join("Libraries/index.json"))?;
-    for entry in array_field(&index, "libraries")? {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| "Library index entry must be an object.".to_string())?;
-        let library_folder = entry
-            .get("folder")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Library folder is required.".to_string())?;
-        let library_path = folder.join("Libraries").join(library_folder);
-        let document = read_json(&library_path.join("library.json"))?;
-        for file in array_field(&document, "items")? {
-            let file = file
-                .as_str()
-                .ok_or_else(|| "Library item file must be a string.".to_string())?;
-            let file_path = library_path.join(file);
-            if read_json(&file_path)
-                .ok()
-                .and_then(|value| value.get("id").cloned())
-                .and_then(|value| value.as_str().map(str::to_string))
-                .as_deref()
-                == Some(item_id)
-            {
-                return Ok(file_path.to_string_lossy().to_string());
-            }
-        }
+    let document = read_workspace(path)?;
+    if array_field(&document, "library")?
+        .iter()
+        .any(|item| item["id"] == item_id)
+    {
+        Ok(path.to_string_lossy().into_owned())
+    } else {
+        Ok(String::new())
     }
-    Ok(String::new())
-}
-
-fn read_themes(folder: &Path) -> Result<Value, String> {
-    let index = read_json(&folder.join("Themes/index.json"))?;
-    let mut values = Vec::new();
-    for entry in array_field(&index, "themes")? {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| "Theme index entry must be an object.".to_string())?;
-        let theme_folder = entry
-            .get("folder")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Theme folder is required.".to_string())?;
-        let mut theme = read_json(&folder.join("Themes").join(theme_folder).join("theme.json"))?;
-        normalize_propresentation_theme_opacity(&mut theme);
-        values.push(theme);
-    }
-    Ok(Value::Array(values))
 }
 
 fn normalize_propresentation_theme_opacity(theme: &mut Value) {
@@ -10508,39 +10167,6 @@ fn normalize_fractional_opacity(layer: &mut Map<String, Value>, key: &str) {
     }
 }
 
-fn read_masks(folder: &Path) -> Result<Value, String> {
-    let index = read_json(&folder.join("Masks/index.json"))?;
-    let mut values = Vec::new();
-    for entry in array_field(&index, "masks")? {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| "Mask index entry must be an object.".to_string())?;
-        let file = entry
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Mask file is required.".to_string())?;
-        values.push(read_json(&folder.join("Masks").join(file))?);
-    }
-    normalize_imported_canvas_documents(&mut values)?;
-    Ok(Value::Array(values))
-}
-
-fn merge_document(
-    target: &mut Map<String, Value>,
-    source: &Value,
-    keys: &[&str],
-) -> Result<(), String> {
-    let source = source
-        .as_object()
-        .ok_or_else(|| "Workspace configuration must be an object.".to_string())?;
-    for key in keys {
-        if let Some(value) = source.get(*key) {
-            target.insert((*key).to_string(), value.clone());
-        }
-    }
-    Ok(())
-}
-
 fn array_field(document: &Value, key: &str) -> Result<Vec<Value>, String> {
     document
         .get(key)
@@ -10559,6 +10185,175 @@ fn validated_workspace_relative_path(value: &str) -> Result<PathBuf, String> {
         return Err("Workspace file path must stay inside the workspace.".to_string());
     }
     Ok(path)
+}
+
+const MANAGED_PATH_PREFIX: &str = "orbit-workspace-path:";
+const MANAGED_URL_PREFIX: &str = "orbit-workspace-url:";
+
+fn store_managed_references(folder: &Path, value: &mut Value) -> Result<(), String> {
+    map_managed_references(value, None, &mut |value| {
+        store_managed_reference(folder, value)
+    })
+}
+
+fn resolve_managed_references(folder: &Path, value: &mut Value) -> Result<(), String> {
+    map_managed_references(value, None, &mut |value| {
+        resolve_managed_reference(folder, value)
+    })
+}
+
+fn map_managed_references(
+    value: &mut Value,
+    key: Option<&str>,
+    map: &mut impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    match value {
+        Value::Object(object) => {
+            let imported = object.get("sourceType").is_some() && object.contains_key("slides");
+            let smart = object.get("type").and_then(Value::as_str) == Some("smart");
+            for (key, value) in object {
+                if key != "sourcePath" || !(imported || smart) {
+                    map_managed_references(value, Some(key), map)?;
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                map_managed_references(value, key, map)?;
+            }
+        }
+        Value::String(value)
+            if matches!(
+                key,
+                Some(
+                    "sourcePath"
+                        | "sourceUrl"
+                        | "thumbnailPath"
+                        | "thumbnailUrl"
+                        | "mediaFillSourcePath"
+                        | "mediaFillUrl"
+                        | "mediaUrl"
+                        | "mediaSourcePath"
+                        | "mediaPath"
+                        | "backgroundMediaPath"
+                        | "backgroundMediaUrl"
+                        | "audioPath"
+                        | "audioUrl"
+                        | "logoImagePath"
+                        | "logoImageUrl"
+                        | "foregroundPath"
+                        | "chordChartPath"
+                        | "chordChartUrl"
+                        | "artwork"
+                        | "pagePaths"
+                )
+            ) =>
+        {
+            if let Some(mapped) = map(value)? {
+                *value = mapped;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn store_managed_reference(folder: &Path, value: &str) -> Result<Option<String>, String> {
+    if value.starts_with(MANAGED_PATH_PREFIX) || value.starts_with(MANAGED_URL_PREFIX) {
+        return Err("Reserved managed media reference in workspace content.".into());
+    }
+    let (path, prefix) = if value.starts_with("file:") {
+        let Some(path) = url::Url::parse(value)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+        else {
+            return Ok(None);
+        };
+        (path, MANAGED_URL_PREFIX)
+    } else {
+        (PathBuf::from(value), MANAGED_PATH_PREFIX)
+    };
+    if !path.is_absolute() {
+        return Ok(None);
+    }
+    let relative = match path.strip_prefix(folder) {
+        Ok(relative) => relative.to_path_buf(),
+        // A Windows file URL may omit the workspace path's verbatim prefix.
+        #[cfg(windows)]
+        Err(_) => {
+            let strip_prefix = |path: &Path| {
+                let path = path.to_string_lossy().replace('\\', "/");
+                if let Some(path) = path.strip_prefix("//?/UNC/") {
+                    format!("//{path}")
+                } else {
+                    path.strip_prefix("//?/").unwrap_or(&path).to_string()
+                }
+            };
+            let path = strip_prefix(&path);
+            let folder = format!("{}/", strip_prefix(folder).trim_end_matches('/'));
+            if !path
+                .to_ascii_lowercase()
+                .starts_with(&folder.to_ascii_lowercase())
+            {
+                return Ok(None);
+            }
+            PathBuf::from(&path[folder.len()..])
+        }
+        #[cfg(not(windows))]
+        Err(_) => return Ok(None),
+    };
+    if !relative.starts_with("Media") {
+        return Ok(None);
+    }
+    let relative = validated_workspace_relative_path(&relative.to_string_lossy())?;
+    workspace_target_path(folder, &relative)?;
+    Ok(Some(format!(
+        "{prefix}{}",
+        relative.to_string_lossy().replace('\\', "/")
+    )))
+}
+
+fn resolve_managed_reference(folder: &Path, value: &str) -> Result<Option<String>, String> {
+    let (relative, url) = if let Some(relative) = value.strip_prefix(MANAGED_PATH_PREFIX) {
+        (relative, false)
+    } else if let Some(relative) = value.strip_prefix(MANAGED_URL_PREFIX) {
+        (relative, true)
+    } else {
+        return Ok(None);
+    };
+    let relative = validated_workspace_relative_path(relative)?;
+    if !relative.starts_with("Media") {
+        return Err("Workspace asset must be under Media.".into());
+    }
+    let path = workspace_target_path(folder, &relative)?;
+    if url {
+        file_url(&path).map(Some)
+    } else {
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }
+}
+
+fn store_media_index_paths(folder: &Path, index: Value) -> Result<Value, String> {
+    map_media_index_settings(index, |key| store_managed_reference(folder, key))
+}
+
+fn resolve_media_index_paths(folder: &Path, index: Value) -> Result<Value, String> {
+    map_media_index_settings(index, |key| resolve_managed_reference(folder, key))
+}
+
+fn map_media_index_settings(
+    mut index: Value,
+    map: impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Value, String> {
+    let settings = index
+        .get_mut("settings")
+        .and_then(Value::as_object_mut)
+        .ok_or("Workspace media settings must be an object.")?;
+    *settings = std::mem::take(settings)
+        .into_iter()
+        .map(|(key, value)| Ok((map(&key)?.unwrap_or(key), value)))
+        .collect::<Result<_, String>>()?;
+    Ok(index)
 }
 
 fn workspace_target_path(folder: &Path, relative: &Path) -> Result<PathBuf, String> {
@@ -10598,14 +10393,6 @@ fn validate_existing_workspace_path(root: &Path, path: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn transaction_journal_path(transaction: &Path) -> PathBuf {
-    transaction.join(WORKSPACE_TRANSACTION_JOURNAL)
-}
-
-fn transaction_committed_path(transaction: &Path) -> PathBuf {
-    transaction.with_extension(WORKSPACE_TRANSACTION_COMMITTED)
-}
-
 fn collect_transaction_files(
     root: &Path,
     current: &Path,
@@ -10630,20 +10417,6 @@ fn collect_transaction_files(
         }
     }
     Ok(())
-}
-
-fn transaction_commit_priority(path: &Path) -> u8 {
-    if path == Path::new(WORKSPACE_FILE_NAME) {
-        3
-    } else if path.file_name().and_then(|value| value.to_str()) == Some("index.json")
-        || path.file_name().and_then(|value| value.to_str()) == Some("library.json")
-    {
-        2
-    } else if path.starts_with("Configuration") {
-        1
-    } else {
-        0
-    }
 }
 
 fn sync_file(path: &Path) -> Result<(), String> {
@@ -10730,266 +10503,6 @@ fn sync_directory_chain(path: &Path, root: &Path) -> Result<(), String> {
 #[cfg(not(unix))]
 fn sync_directory_chain(_path: &Path, _root: &Path) -> Result<(), String> {
     Ok(())
-}
-
-fn prepare_workspace_transaction(
-    folder: &Path,
-    transaction: &Path,
-) -> Result<WorkspaceTransactionJournal, String> {
-    let staged = transaction.join("staged");
-    let mut files = Vec::new();
-    collect_transaction_files(&staged, &staged, &mut files)?;
-    files.sort_by(|left, right| {
-        transaction_commit_priority(left)
-            .cmp(&transaction_commit_priority(right))
-            .then_with(|| left.cmp(right))
-    });
-    let mut entries = Vec::new();
-    for path in files {
-        let value = path.to_string_lossy().to_string();
-        validated_workspace_relative_path(&value)?;
-        let staged_path = staged.join(&path);
-        let target = workspace_target_path(folder, &path)?;
-        if target.is_file() && files_have_equal_contents(&staged_path, &target)? {
-            fs::remove_file(staged_path).map_err(|error| error.to_string())?;
-            continue;
-        }
-        entries.push(WorkspaceTransactionEntry {
-            existed: target.is_file(),
-            path: value,
-        });
-    }
-    for entry in &entries {
-        sync_file(&staged.join(validated_workspace_relative_path(&entry.path)?))?;
-    }
-    for entry in entries.iter().filter(|entry| entry.existed) {
-        let relative = validated_workspace_relative_path(&entry.path)?;
-        let backup_parent = transaction
-            .join("backup")
-            .join(relative)
-            .parent()
-            .ok_or_else(|| "Workspace backup path has no parent.".to_string())?
-            .to_path_buf();
-        fs::create_dir_all(&backup_parent).map_err(|error| error.to_string())?;
-        sync_directory_chain(&backup_parent, transaction)?;
-    }
-    let journal = WorkspaceTransactionJournal { entries };
-    let journal_path = transaction_journal_path(transaction);
-    write_json(
-        &journal_path,
-        serde_json::to_value(&journal).map_err(|error| error.to_string())?,
-    )?;
-    sync_file(&journal_path)?;
-    sync_parent_directory(&journal_path)?;
-    Ok(journal)
-}
-
-fn apply_workspace_transaction_entries(
-    folder: &Path,
-    transaction: &Path,
-    journal: &WorkspaceTransactionJournal,
-    entry_limit: usize,
-) -> Result<bool, String> {
-    let staged = transaction.join("staged");
-    let backup = transaction.join("backup");
-    for (index, entry) in journal.entries.iter().enumerate() {
-        if index == entry_limit {
-            return Ok(false);
-        }
-        let relative = validated_workspace_relative_path(&entry.path)?;
-        let source = staged.join(&relative);
-        let target = workspace_target_path(folder, &relative)?;
-        let previous = backup.join(&relative);
-        if !source.is_file() {
-            return Err(format!(
-                "Workspace transaction payload is missing '{}'.",
-                entry.path
-            ));
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        if entry.existed {
-            if !target.is_file() {
-                return Err(format!(
-                    "Workspace transaction target changed before commit: '{}'.",
-                    entry.path
-                ));
-            }
-            if let Some(parent) = previous.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            fs::rename(&target, &previous).map_err(|error| {
-                format!("Could not back up workspace file '{}': {error}", entry.path)
-            })?;
-            sync_parent_directory(&previous)?;
-        } else if target.exists() {
-            return Err(format!(
-                "Workspace transaction target was created concurrently: '{}'.",
-                entry.path
-            ));
-        }
-        fs::rename(&source, &target).map_err(|error| {
-            format!("Could not commit workspace file '{}': {error}", entry.path)
-        })?;
-        sync_parent_directory(&target)?;
-    }
-    Ok(true)
-}
-
-fn commit_workspace_transaction(
-    folder: &Path,
-    transaction: &Path,
-    journal: &WorkspaceTransactionJournal,
-) -> Result<bool, String> {
-    if !apply_workspace_transaction_entries(folder, transaction, journal, usize::MAX)? {
-        return Err("Workspace transaction stopped before commit.".to_string());
-    }
-    let committed = transaction_committed_path(transaction);
-    let temporary = transaction.join(format!("committed-{}.tmp", Uuid::new_v4()));
-    fs::write(&temporary, b"committed").map_err(|error| error.to_string())?;
-    sync_file(&temporary)?;
-    if let Err(error) = fs::rename(&temporary, &committed) {
-        let _ = fs::remove_file(&temporary);
-        if committed.exists() {
-            return Ok(false);
-        }
-        return Err(error.to_string());
-    }
-    Ok(sync_parent_directory(&committed).is_ok())
-}
-
-fn finalize_committed_workspace_transaction(transaction: &Path) -> Result<(), String> {
-    let committed = transaction_committed_path(transaction);
-    if transaction.exists() {
-        fs::remove_dir_all(transaction).map_err(|error| error.to_string())?;
-    }
-    if committed.exists() {
-        fs::remove_file(&committed).map_err(|error| error.to_string())?;
-        sync_parent_directory(&committed)?;
-    }
-    Ok(())
-}
-
-fn rollback_workspace_transaction(
-    folder: &Path,
-    transaction: &Path,
-    journal: &WorkspaceTransactionJournal,
-) -> Result<(), String> {
-    let staged = transaction.join("staged");
-    let backup = transaction.join("backup");
-    for entry in journal.entries.iter().rev() {
-        let relative = validated_workspace_relative_path(&entry.path)?;
-        let source = staged.join(&relative);
-        let target = workspace_target_path(folder, &relative)?;
-        let previous = backup.join(&relative);
-        if previous.is_file() {
-            if target.exists() {
-                if !target.is_file() {
-                    return Err(format!(
-                        "Workspace rollback target is not a file: '{}'.",
-                        entry.path
-                    ));
-                }
-                fs::remove_file(&target).map_err(|error| error.to_string())?;
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            fs::rename(&previous, &target).map_err(|error| error.to_string())?;
-            sync_parent_directory(&target)?;
-        } else if !entry.existed && !source.exists() && target.is_file() {
-            fs::remove_file(&target).map_err(|error| error.to_string())?;
-            sync_parent_directory(&target)?;
-        }
-    }
-    fs::remove_dir_all(transaction).map_err(|error| error.to_string())
-}
-
-fn transaction_backup_contains_files(path: &Path) -> Result<bool, String> {
-    if !path.exists() {
-        return Ok(false);
-    }
-    let mut files = Vec::new();
-    collect_transaction_files(path, path, &mut files)?;
-    Ok(!files.is_empty())
-}
-
-fn recover_pending_workspace_write(path: &Path) -> Result<(), String> {
-    let folder = path
-        .parent()
-        .ok_or_else(|| "Workspace path has no parent folder.".to_string())?;
-    let transaction = folder.join(WORKSPACE_TRANSACTION_DIRECTORY);
-    let committed = transaction_committed_path(&transaction);
-    if committed.exists() {
-        return finalize_committed_workspace_transaction(&transaction);
-    }
-    if !transaction.exists() {
-        return Ok(());
-    }
-    let journal_path = transaction_journal_path(&transaction);
-    let journal = match read_json(&journal_path)
-        .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
-    {
-        Ok(journal) => journal,
-        Err(error) => {
-            if transaction_backup_contains_files(&transaction.join("backup"))? {
-                return Err(format!(
-                    "Workspace transaction journal is unreadable after commit started: {error}"
-                ));
-            }
-            fs::remove_dir_all(&transaction).map_err(|remove_error| remove_error.to_string())?;
-            return Ok(());
-        }
-    };
-    rollback_workspace_transaction(folder, &transaction, &journal)
-}
-
-pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
-    let contents = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    serde_json::from_str(&contents).map_err(|error| error.to_string())
-}
-
-fn write_json(path: &Path, value: Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let contents = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
-    let file_name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| "JSON path must have a file name.".to_string())?;
-    let temporary = path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
-    fs::write(&temporary, contents).map_err(|error| error.to_string())?;
-    // Staged transaction files are synced by prepare_workspace_transaction only when they differ from the
-    // committed file; syncing every staged file here made each save fsync the whole workspace.
-    let staged = path
-        .components()
-        .any(|part| part.as_os_str() == WORKSPACE_TRANSACTION_DIRECTORY);
-    if !staged {
-        if let Err(error) = sync_file(&temporary) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-    }
-    if !path.exists() {
-        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
-        return if staged {
-            Ok(())
-        } else {
-            sync_parent_directory(path)
-        };
-    }
-
-    let backup = path.with_file_name(format!(".{file_name}.{}.previous", Uuid::new_v4()));
-    fs::rename(path, &backup).map_err(|error| error.to_string())?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::rename(&backup, path);
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    let _ = fs::remove_file(backup);
-    sync_parent_directory(path)
 }
 
 /// ProPresenter's application preferences on this computer, which hold its global layer
@@ -11097,6 +10610,33 @@ pub fn import_pro_presenter_workspace_media(
     manage_media: bool,
     selection: &ImportSelection,
 ) -> Result<Value, String> {
+    import_pro_presenter_workspace_using(
+        source,
+        destination,
+        current_group_settings,
+        preferences,
+        manage_media,
+        selection,
+        |workspace, patch| {
+            let mut imported = save_read_workspace(destination, workspace, patch, &[])?;
+            if selection.wants("settings") {
+                imported["screenConfig"] = patch["screenConfig"].clone();
+                imported["audioInputs"] = patch["audioInputs"].clone();
+            }
+            Ok(imported)
+        },
+    )
+}
+
+pub(crate) fn import_pro_presenter_workspace_using(
+    source: &Path,
+    destination: &Path,
+    current_group_settings: &Value,
+    preferences: Option<&Path>,
+    manage_media: bool,
+    selection: &ImportSelection,
+    persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
+) -> Result<Value, String> {
     let source = canonical_source(source)?;
     crate::workspace_import::validate_destination(&source, destination)?;
     let projection = propresenter22::Projection::open(&source, Some(selection))?;
@@ -11130,7 +10670,7 @@ pub fn import_pro_presenter_workspace_media(
     screen_preview_import::resolve_sources(&mut imported_content)?;
     let import_destination = crate::workspace_import::Destination::reserve(destination)?;
     ensure_workspace(destination)?;
-    let imported = propresenter_assets::save(destination, &source, &imported_content)?;
+    let imported = propresenter_assets::save(destination, &source, &imported_content, persist)?;
     import_destination.commit();
     Ok(imported)
 }
@@ -13028,10 +12568,27 @@ pub fn pro_presenter_export_losses(path: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn export_pro_presenter_workspace(path: &Path, destination: &Path) -> Result<Value, String> {
+    export_pro_presenter_workspace_document(read_workspace(path)?, destination)
+}
+
+pub fn export_pro_presenter_workspace_with_settings(
+    path: &Path,
+    destination: &Path,
+    settings: &Value,
+) -> Result<Value, String> {
+    let mut workspace = read_workspace(path)?;
+    workspace["screenConfig"] = crate::effective_workspace_screens(&workspace, settings);
+    workspace["audioInputs"] = crate::effective_workspace_audio_inputs(&workspace, settings);
+    export_pro_presenter_workspace_document(workspace, destination)
+}
+
+fn export_pro_presenter_workspace_document(
+    workspace: Value,
+    destination: &Path,
+) -> Result<Value, String> {
     if destination.exists() {
         return Err("The ProPresenter export destination already exists.".to_string());
     }
-    let workspace = read_workspace(path)?;
     crate::workspace_export::file_url(destination)?;
     crate::workspace_export::validate_references(&workspace)?;
     let playlist_roots = crate::workspace_export::playlist_roots(

@@ -41,9 +41,21 @@ fn workspace_path(override_path: Option<&Path>, settings: &Value) -> Option<Stri
         })
 }
 
-fn load_workspace(host: &Host, path: &str, revisions: &Revisions) -> Result<Snapshot, String> {
+fn load_workspace(
+    host: &Host,
+    path: &str,
+    revisions: &Revisions,
+    settings: &mut Value,
+) -> Result<Snapshot, String> {
     let loaded = host.invoke("loadWorkspace", vec![json!(path)])?;
     revisions.remember(path, &loaded);
+    if let Some(resolved) = loaded.get("settings") {
+        let notice = settings.get("replacedLegacyWorkspace").cloned();
+        *settings = resolved.clone();
+        if let Some(notice) = notice {
+            settings["replacedLegacyWorkspace"] = notice;
+        }
+    }
     Snapshot::parse(&loaded["workspace"])
 }
 
@@ -61,13 +73,13 @@ fn start_tray(host: &Host, settings: &Value) -> Result<(), String> {
 
 /// Blocks on host calls, so it runs on a background thread.
 pub fn load(host: &Host, override_path: Option<&Path>, revisions: &Revisions) -> Startup {
-    let startup = match host.invoke("getSettings", Vec::new()) {
-        Ok(settings) => match AppearanceSettings::from_settings(&settings) {
+    let startup = match host.invoke("getSettings", vec![json!(override_path.is_some())]) {
+        Ok(mut settings) => match AppearanceSettings::from_settings(&settings) {
             Ok(appearance) => {
                 revisions.remember_settings(&settings);
                 let workspace = start_tray(host, &settings).and_then(|_| {
                     workspace_path(override_path, &settings)
-                        .map(|path| load_workspace(host, &path, revisions))
+                        .map(|path| load_workspace(host, &path, revisions, &mut settings))
                         .transpose()
                 });
                 Startup {

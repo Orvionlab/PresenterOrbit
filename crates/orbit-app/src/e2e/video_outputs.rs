@@ -447,9 +447,10 @@ fn video_output_layouts_calibrate_deliver_and_round_trip(cx: &mut TestAppContext
 
     let transfer = support::Folder::new();
     let exported = transfer.0.join("exported");
-    orbit_host::export_pro_presenter_workspace_to(
-        &app.workspace.0.join("workspace.json"),
+    orbit_host::export_pro_presenter_workspace_with_settings(
+        &app.workspace.0.join("workspace.sqlite3"),
         &exported,
+        &app.host.invoke("getSettings", vec![]).unwrap(),
     )
     .unwrap();
     let selection =
@@ -457,7 +458,7 @@ fn video_output_layouts_calibrate_deliver_and_round_trip(cx: &mut TestAppContext
             .unwrap();
     let imported = orbit_host::import_pro_presenter_workspace_media(
         &exported,
-        &transfer.0.join("imported/workspace.json"),
+        &transfer.0.join("imported/workspace.sqlite3"),
         &json!({}),
         None,
         true,

@@ -88,7 +88,7 @@ pub(super) fn run(app: &Host, name: &str, input: &Value) -> Result<Value, String
                 vec![path.clone(), mutation.clone(), revision.clone()],
             )?
         }
-        "audio_output.save" => return save_audio_output(app, input),
+        "audio_output.save" => return save_audio_output(app, input, &path),
         "screen.edit" => {
             let mutation = &input["mutation"];
             validate_screen_edit(mutation)?;
@@ -213,7 +213,7 @@ fn validate_screen_edit(mutation: &Value) -> Result<(), String> {
     }
 }
 
-fn save_audio_output(app: &Host, input: &Value) -> Result<Value, String> {
+fn save_audio_output(app: &Host, input: &Value, path: &Value) -> Result<Value, String> {
     let settings = app.invoke("getSettings", vec![])?;
     if settings["settingsRevision"] != input["settingsRevision"] {
         return Err(
@@ -256,7 +256,7 @@ fn save_audio_output(app: &Host, input: &Value) -> Result<Value, String> {
     }
     app.invoke(
         "applyAudioSettings",
-        vec![normalized, input["settingsRevision"].clone()],
+        vec![normalized, input["settingsRevision"].clone(), path.clone()],
     )
 }
 
@@ -363,7 +363,12 @@ fn edit_preset(
     }
     let mut changes = json!({field:presets});
     if field == "videoInputs" && operation == "delete" {
-        let mut inputs = entries(workspace, "audioInputs")?.to_vec();
+        let settings = app.invoke("getSettings", vec![])?;
+        let effective = crate::effective_workspace_audio_inputs(workspace, &settings);
+        let mut inputs = effective
+            .as_array()
+            .cloned()
+            .ok_or("Workspace audio inputs are unavailable.")?;
         let mut changed = false;
         for input in &mut inputs {
             if let Some(links) = input
@@ -387,10 +392,7 @@ fn edit_preset(
 }
 
 fn validate_look(look: &Value, workspace: &Value, settings: &Value) -> Result<(), String> {
-    let screens = crate::effective_screen_config_for_mutation(
-        workspace,
-        &crate::native_screen_config_for_mutation(settings),
-    );
+    let screens = crate::effective_workspace_screens(workspace, settings);
     let entries_in_look = entries(look, "screenLooks")?;
     if !entries_in_look.is_empty()
         || screens

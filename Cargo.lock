@@ -6248,6 +6248,7 @@ dependencies = [
  "orbit-ui",
  "raw-window-handle",
  "ring",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",

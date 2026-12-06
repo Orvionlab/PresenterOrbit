@@ -84,13 +84,17 @@ impl Scenario {
         });
         cx.executor().allow_parking();
         let data = Folder::new();
-        let workspace = Folder::new();
         std::fs::write(
             data.0.join("settings.json"),
-            json!({"presenterOrbitWorkspacePath": workspace.0.join("workspace.json"),"audioSettings":{"main":{"enabled":false},"sdiNdi":{"enabled":false}}}).to_string(),
+            json!({"audioSettings":{"main":{"enabled":false},"sdiNdi":{"enabled":false}}})
+                .to_string(),
         )
         .unwrap();
         let (host, events, services) = Self::host(&data, controller);
+        let settings = host.invoke("getSettings", Vec::new()).unwrap();
+        let path = PathBuf::from(settings["presenterOrbitWorkspacePath"].as_str().unwrap());
+        assert!(path.starts_with(data.0.canonicalize().unwrap()));
+        let workspace = Folder(path.parent().unwrap().to_path_buf());
         seed(&host);
         let main = Self::window(cx, &host, &services);
         let mut app = Self {
@@ -264,7 +268,7 @@ impl Scenario {
         self.host
             .invoke(
                 "readWorkspaceSnapshot",
-                vec![json!(self.workspace.0.join("workspace.json"))],
+                vec![json!(self.workspace.0.join("workspace.sqlite3"))],
             )
             .unwrap()["workspace"]
             .clone()
@@ -302,6 +306,47 @@ impl Drop for Scenario {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+#[gpui::test]
+fn legacy_workspace_replacement_keeps_the_source_and_reuses_the_new_database(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Scenario::new(cx, false, |_| {});
+    let legacy = Folder::new();
+    let manifest = legacy.0.join("workspace.json");
+    let original = include_bytes!("../../../../tests/fixtures/workspaces/v1/workspace.json");
+    std::fs::write(&manifest, original).unwrap();
+    assert!(app
+        .host
+        .invoke("loadWorkspace", vec![json!(manifest)])
+        .unwrap_err()
+        .contains("older Orbit format"));
+    let settings_path = app.data.0.join("settings.json");
+    let mut settings: Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    settings["presenterOrbitWorkspacePath"] = json!(manifest);
+    std::fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    app.restart(cx);
+
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    let replacement = settings["presenterOrbitWorkspacePath"].clone();
+    let replacement_path = std::path::Path::new(replacement.as_str().unwrap());
+    assert_eq!(replacement_path.file_name().unwrap(), "workspace.sqlite3");
+    assert!(replacement_path.is_file());
+    assert!(!replacement_path.starts_with(&legacy.0));
+    assert_eq!(std::fs::read(&manifest).unwrap(), original);
+    let snapshot = app
+        .host
+        .invoke("readWorkspaceSnapshot", vec![replacement.clone()])
+        .unwrap();
+    assert_eq!(snapshot["workspace"]["library"], json!([]));
+    assert!(settings["replacedLegacyWorkspace"].is_null());
+
+    app.restart(cx);
+    let reopened = app.host.invoke("getSettings", vec![]).unwrap();
+    assert_eq!(reopened["presenterOrbitWorkspacePath"], replacement);
+    assert_eq!(std::fs::read(manifest).unwrap(), original);
 }
 
 pub fn primary_shortcut(visual: &mut VisualTestContext, keys: &str) {

@@ -147,22 +147,15 @@ impl SlideCanvas {
                             .collect(),
                     ),
                     "screen-preview" => {
-                        let settings = &self.runtime.output.read(cx).settings;
-                        let workspace = &self.runtime.content.read(cx).workspace;
-                        let mut screens = settings["screenConfig"]
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_default();
-                        if let Some(local) = workspace["screenConfig"].as_object() {
-                            screens.extend(local.clone());
-                        }
+                        let settings = crate::settings::persist::shown(&self.runtime, cx);
+                        let screens = settings["screenConfig"].as_object().into_iter().flatten();
                         let mut audience = Vec::new();
                         let mut stage = Vec::new();
                         for (id, screen) in screens {
                             let entry = make_item(
-                                screen["label"].as_str().unwrap_or(&id).to_string(),
+                                screen["label"].as_str().unwrap_or(id).to_string(),
                                 format!("screen-preview:{id}"),
-                                checked && layer["previewScreenId"] == id,
+                                checked && layer["previewScreenId"] == id.as_str(),
                             );
                             if screen["type"] == "stage" || id.starts_with("stage-") {
                                 stage.push(entry);

@@ -63,14 +63,15 @@ docs/                     Design system, architecture, development and release g
 
 ## Data and Storage
 
-Presenter Orbit writes its own workspace format, separate from ProPresenter files. A workspace folder contains `workspace.json` plus folders such as `Libraries/`, `Playlists/`, `Media/`, and `Themes/`.
+Presenter Orbit writes its own workspace format. A workspace folder contains `workspace.sqlite3` and managed media under `Media/Assets/`.
 
 - The workspace schema version lives in `crates/orbit-host/src/workspace.rs`.
 - The current workspace path and app settings live in the application data folder.
-- ProPresenter files are read during explicit import only; after import the app runs from Presenter Orbit JSON.
-- Media assets are copied into workspace-controlled asset folders and referenced from JSON indexes.
+- Physical screen and audio output bindings live in settings shared by all workspaces on the computer. Workspaces retain their logical screen and input IDs. Audio capture bindings are local to the workspace on that computer.
+- ProPresenter files are read during explicit import only. After import the app runs from the Orbit database.
+- Media assets use workspace-relative paths in the database.
 
-The development workspace format is currently strict version 1. Do not add migrations, legacy field aliases, or missing-file fallbacks unless backward compatibility is explicitly reintroduced as a product requirement. Older experimental workspaces may be recreated manually.
+The development workspace format is strict SQLite version 1. Do not add migrations, legacy field aliases, or missing-file fallbacks unless backward compatibility is explicitly reintroduced. When startup encounters an active workspace in the old JSON format, it opens a new workspace in a separate folder.
 
 ## Host Boundary and Security
 

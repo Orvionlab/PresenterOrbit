@@ -161,7 +161,8 @@ pub mod web_capture;
 mod workspace;
 pub use workspace::{
     export_pro_presenter_workspace as export_pro_presenter_workspace_to,
-    import_pro_presenter_workspace_media, plan_media_library_move, plan_props_mutation,
+    export_pro_presenter_workspace_with_settings, import_pro_presenter_workspace_media,
+    plan_media_library_move, plan_props_mutation,
     scan_pro_presenter_workspace as scan_pro_presenter_workspace_at, ImportSelection,
     PropsMutationResult,
 };
@@ -169,6 +170,8 @@ mod workspace_export;
 mod workspace_import;
 mod workspace_import_selection;
 mod workspace_registry;
+mod workspace_routing;
+pub use workspace_routing::{effective_workspace_audio_inputs, effective_workspace_screens};
 mod workspace_sync;
 mod workspace_sync_commands;
 
@@ -186,7 +189,7 @@ fn bridge_invoke_inner(
         "replaceLibrarySearchIndex" => replace_library_search_index(&state, &args),
         "searchLibraryIndex" => search_library_index(&state, &args),
         "getRemoteNetworkAddress" => remote::network_address().map(Value::String),
-        "getSettings" => get_settings(&app, &state),
+        "getSettings" => get_settings(&app, &state, args.first() == Some(&Value::Bool(true))),
         "saveSettings" => save_settings(
             &app,
             &state,
@@ -248,6 +251,7 @@ fn bridge_invoke_inner(
             &state,
             argument(&args, 0)?,
             Some(expected_settings_revision(&args)?),
+            args.get(2).cloned().unwrap_or(Value::Null),
         ),
         "applyScreenConfig" => apply_screen_config(
             &app,
@@ -333,7 +337,7 @@ fn bridge_invoke_inner(
         "focusWindowedOutput" => focus_windowed_output(&app, &state, argument(&args, 0)?),
         "getOutputOptions" => get_output_options(&app, &state),
         "loadWorkspace" => load_workspace(&app, &state, argument(&args, 0)?),
-        "readWorkspaceSnapshot" => read_workspace_snapshot(&state, argument(&args, 0)?),
+        "readWorkspaceSnapshot" => read_workspace_snapshot(app, &state, argument(&args, 0)?),
         "selectSyncRepository" => workspace_sync_commands::select_repository(),
         "previewWorkspaceSync" => workspace_sync_commands::run(&app, &state, &args, false),
         "applyWorkspaceSync" => workspace_sync_commands::run(&app, &state, &args, true),
@@ -364,7 +368,7 @@ fn bridge_invoke_inner(
             export_presentation(&state, argument(&args, 0)?, argument(&args, 1)?)
         }
         "exportProPresenterWorkspace" => {
-            export_pro_presenter_workspace(&state, argument(&args, 0)?)
+            export_pro_presenter_workspace(app, &state, argument(&args, 0)?)
         }
         "selectPresentationTextFile" => select_presentation_text_file(),
         "selectPresentationImportFiles" => portable_bundle_commands::select_files(
@@ -628,9 +632,26 @@ fn snapshot_settings_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+fn write_settings_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let parent = path.parent().ok_or("Settings path has no parent.")?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    temporary
+        .write_all(contents)
+        .map_err(|error| error.to_string())?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    let temporary = temporary.into_temp_path();
+    workspace_sync::replace_file_atomically(&temporary, path)
+}
+
 fn restore_settings_file(path: &Path, previous: Option<&[u8]>) -> Result<(), String> {
     match previous {
-        Some(contents) => fs::write(path, contents).map_err(|error| error.to_string()),
+        Some(contents) => write_settings_file(path, contents),
         None => match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -648,7 +669,7 @@ where
     F: FnOnce() -> Result<T, String>,
 {
     let previous_settings = snapshot_settings_file(settings_file)?;
-    if let Err(error) = fs::write(settings_file, serialized_settings) {
+    if let Err(error) = write_settings_file(settings_file, serialized_settings.as_bytes()) {
         if let Err(restore_error) =
             restore_settings_file(settings_file, previous_settings.as_deref())
         {
@@ -656,7 +677,7 @@ where
                 "{error} Settings rollback also failed: {restore_error}"
             ));
         }
-        return Err(error.to_string());
+        return Err(error);
     }
 
     match save_workspace() {
@@ -685,7 +706,7 @@ fn read_normalized_group_settings(app: &Host, state: &AppState) -> Result<Value,
     ))
 }
 
-fn get_settings(app: &Host, state: &AppState) -> Result<Value, String> {
+fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Result<Value, String> {
     let settings_operation = state
         .settings_operations
         .lock()
@@ -699,24 +720,12 @@ fn get_settings(app: &Host, state: &AppState) -> Result<Value, String> {
     normalize_native_settings(&mut settings)?;
     let mut revision = settings_revision.current;
     drop(settings_revision);
-    drop(settings_operation);
 
     let stored_path = settings
         .get("presenterOrbitWorkspacePath")
         .and_then(Value::as_str)
         .filter(|path| !path.trim().is_empty())
         .map(str::to_string);
-    let first_run = stored_path.is_none();
-    let raw_path = match stored_path {
-        Some(path) => path,
-        None => {
-            let folder = default_workspaces_folder(app)?.join(DEFAULT_WORKSPACE_NAME);
-            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-            workspace::workspace_path(&folder)
-                .to_string_lossy()
-                .into_owned()
-        }
-    };
     let mut registry = workspace_registry::parse(
         settings
             .get("presenterOrbitWorkspaces")
@@ -724,68 +733,68 @@ fn get_settings(app: &Host, state: &AppState) -> Result<Value, String> {
     )?;
     let registry_before = registry.clone();
 
-    {
-        let requested = PathBuf::from(raw_path);
-        let workspace_path = if requested.is_dir() {
-            workspace::workspace_path(&requested)
-        } else {
-            requested
-        };
+    let nothing_active = state
+        .active_workspace
+        .lock()
+        .map_err(|_| "Workspace state is unavailable.".to_string())?
+        .is_none();
+    if nothing_active && !workspace_override {
         let mut workspace_io = lock_workspace_io(state)?;
-        workspace::ensure_workspace(&workspace_path)?;
+        let requested = match stored_path.as_deref() {
+            Some(path) => PathBuf::from(path),
+            None => default_workspaces_folder(app)?.join(DEFAULT_WORKSPACE_NAME),
+        };
+        let legacy = legacy_workspace_file(&requested);
+        let workspace_path = if let Some(legacy) = legacy.as_ref() {
+            let path = create_replacement_workspace(app)?;
+            settings["replacedLegacyWorkspace"] = json!(legacy);
+            path
+        } else if stored_path.is_none() {
+            let path = workspace::workspace_path(&requested);
+            workspace::ensure_workspace(&path)?;
+            path
+        } else {
+            existing_workspace_path(&requested)?
+        };
         let workspace_path = workspace_path
             .canonicalize()
             .map_err(|error| error.to_string())?;
+        if settings[workspace_routing::PENDING]
+            .as_object()
+            .is_some_and(|pending| !pending.is_empty())
+        {
+            let workspace = workspace::read_workspace(&workspace_path)?;
+            workspace_routing::recover(app, &workspace_path, &workspace, &mut settings)?;
+        }
         settings["presenterOrbitWorkspacePath"] = json!(workspace_path);
-        // Every window and revision recovery reads settings, so only the first read may activate:
-        // a later one would undo an explicit loadWorkspace and stop a running recording.
-        let nothing_active = state
-            .active_workspace
-            .lock()
-            .map_err(|_| "Workspace state is unavailable.".to_string())?
-            .is_none();
         workspace_registry::register(
             &mut registry,
             &workspace_path.to_string_lossy(),
             &workspace_folder_name(&workspace_path),
         );
-        if nothing_active {
-            capture_commands::stop_capture(state)?;
-            native_ticker::clear()?;
-            workspace_io.activate(&workspace_path);
-            state
-                .network_link
-                .lock()
-                .map_err(|_| "Network Link state is unavailable.")?
-                .invalidate_pending();
-            *state
-                .active_workspace
-                .lock()
-                .map_err(|_| "Workspace state is unavailable.".to_string())? =
-                Some(workspace_path.clone());
+        if stored_path.as_deref() != workspace_path.to_str() || registry != registry_before {
+            let saved = save_settings_locked(
+                app,
+                state,
+                json!({
+                    "presenterOrbitWorkspacePath": workspace_path,
+                    "presenterOrbitWorkspaces": registry,
+                }),
+                None,
+            )?;
+            revision = saved
+                .get("settingsRevision")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "Settings revision is unavailable.".to_string())?;
+            settings["presenterOrbitWorkspaces"] = saved["presenterOrbitWorkspaces"].clone();
         }
-    }
-
-    if first_run || registry != registry_before {
-        let _settings_operation = state
-            .settings_operations
+        workspace_io.activate(&workspace_path);
+        *state
+            .active_workspace
             .lock()
-            .map_err(|_| "Settings state is unavailable.".to_string())?;
-        let saved = save_settings_locked(
-            app,
-            state,
-            json!({
-                "presenterOrbitWorkspacePath": settings["presenterOrbitWorkspacePath"],
-                "presenterOrbitWorkspaces": registry,
-            }),
-            None,
-        )?;
-        revision = saved
-            .get("settingsRevision")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "Settings revision is unavailable.".to_string())?;
-        settings["presenterOrbitWorkspaces"] = saved["presenterOrbitWorkspaces"].clone();
+            .map_err(|_| "Workspace state is unavailable.".to_string())? = Some(workspace_path);
     }
+    drop(settings_operation);
 
     if let Some(remote_settings) = settings.get("remoteSettings") {
         state
@@ -806,7 +815,7 @@ fn get_settings(app: &Host, state: &AppState) -> Result<Value, String> {
 }
 
 fn migrate_legacy_settings(app: &Host, current: Value) -> Result<Value, String> {
-    if settings::has_workspace_path(&current) {
+    if app.try_state::<WorkspacesFolder>().is_some() || settings::has_workspace_path(&current) {
         return Ok(current);
     }
 
@@ -834,6 +843,8 @@ fn save_settings(
     // The registry is owned by the workspace commands; renderer saves must not overwrite it.
     if let Some(document) = settings.as_object_mut() {
         document.remove("presenterOrbitWorkspaces");
+        document.remove(workspace_routing::ROUTING);
+        document.remove(workspace_routing::PENDING);
     }
     let _settings_operation = state
         .settings_operations
@@ -872,11 +883,11 @@ fn save_settings_locked(
     let serialized = serde_json::to_string_pretty(&merged).map_err(|error| error.to_string())?;
     app.desktop()
         .apply_preferences(&previous_general, &merged["generalSettings"])?;
-    if let Err(error) = fs::write(path, serialized) {
+    if let Err(error) = write_settings_file(&path, serialized.as_bytes()) {
         app.desktop()
             .apply_preferences(&merged["generalSettings"], &previous_general)
             .map_err(|rollback| format!("Could not save settings: {error}; could not restore desktop preferences: {rollback}"))?;
-        return Err(error.to_string());
+        return Err(error);
     }
     merged["settingsRevision"] = json!(settings_revision.advance());
     general_settings_options::set(&merged["generalSettings"]);
@@ -1277,35 +1288,24 @@ fn mutate_screen_config(
     expected_settings_revision: u64,
     expected_workspace_revision: Value,
 ) -> Result<Value, String> {
-    let workspace_path = group_settings_workspace_path(state, requested_workspace)?;
-    let expected_workspace_revision =
-        group_settings_workspace_revision(workspace_path.as_deref(), &expected_workspace_revision)?;
-    let mutation_type = mutation
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Screen configuration mutation type is required.".to_string())?;
-    if matches!(mutation_type, "setStageAssignment" | "clearStageAssignment")
-        && workspace_path.is_none()
-    {
-        return Err("Stage screen assignment requires an active workspace.".to_string());
+    let path = group_settings_workspace_path(state, requested_workspace)?;
+    let expected =
+        group_settings_workspace_revision(path.as_deref(), &expected_workspace_revision)?;
+    let mutation_type = mutation["type"]
+        .as_str()
+        .ok_or("Screen mutation type is required.")?;
+    let assignment_only = matches!(mutation_type, "setStageAssignment" | "clearStageAssignment");
+    if (assignment_only || mutation.get("stageLayoutId").is_some()) && path.is_none() {
+        return Err("Stage screen assignment requires an active workspace.".into());
     }
-    if mutation_type == "update"
-        && mutation.get("stageLayoutId").is_some()
-        && workspace_path.is_none()
-    {
-        return Err("Stage screen assignment requires an active workspace.".to_string());
-    }
-
     let _settings_operation = state
         .settings_operations
         .lock()
         .map_err(|_| "Settings state is unavailable.".to_string())?;
-    let mut workspace_io = if let Some(path) = workspace_path.as_ref() {
-        let expected_workspace_revision = expected_workspace_revision
-            .ok_or_else(|| "Workspace base revision is required.".to_string())?;
-        let mut workspace_io = lock_workspace_io(state)?;
-        workspace_io.require_revision(path, expected_workspace_revision)?;
-        Some(workspace_io)
+    let mut io = if let Some((path, revision)) = path.as_ref().zip(expected) {
+        let mut io = lock_workspace_io(state)?;
+        io.require_revision(path, revision)?;
+        Some(io)
     } else {
         None
     };
@@ -1317,293 +1317,178 @@ fn mutate_screen_config(
 
     let mut settings = read_settings(app)?;
     normalize_native_settings(&mut settings)?;
-    let global_screen_config = native_screen_config_for_mutation(&settings);
-    let mut saved_workspace = workspace_path
+    let mut saved_workspace = path
         .as_ref()
         .map(|path| workspace::read_workspace(path))
         .transpose()?;
-
-    let mut global_next = global_screen_config.clone();
-    let mut workspace_screen_next = None;
-    let mut global_changed = false;
-    let mut workspace_screen_changed = false;
-    let mut created_screen_id = None;
-    let mut deleted_screen_id = None;
-    let mut workspace_changed = false;
-    let runtime_screen_config;
-
-    if matches!(mutation_type, "setStageAssignment" | "clearStageAssignment") {
-        let workspace = saved_workspace
-            .as_mut()
-            .ok_or_else(|| "Workspace is unavailable for stage assignment.".to_string())?;
-        let effective = effective_screen_config_for_mutation(workspace, &global_screen_config);
-        validate_stage_screen_assignment_mutation(&effective, workspace, &mutation)?;
-        let screen_id = required_screen_mutation_field(&mutation, "screenId")?;
-        let layout_id = if mutation_type == "setStageAssignment" {
-            Some(required_screen_mutation_field(&mutation, "layoutId")?)
-        } else {
-            None
-        };
-        workspace_changed =
-            workspace::mutate_stage_screen_assignment(workspace, &screen_id, layout_id.as_deref())?;
-        runtime_screen_config = effective;
-    } else {
-        let live_screen_config = lock_output_snapshot_state(&state.output_snapshot)?
-            .cache
-            .as_ref()
-            .and_then(|cached| cached.snapshot.get("screenConfig"))
-            .cloned();
-        let (global_result, workspace_next, screen_changed) = plan_screen_config_mutation(
-            &global_screen_config,
-            saved_workspace.as_ref(),
-            &mutation,
-            live_screen_config.as_ref(),
-        )?;
-        let configured_bit_depth = native_hdr::configured_bit_depth(&settings["generalSettings"])?;
-        for screens in std::iter::once(&global_result.screen_config).chain(
-            workspace_next.as_ref().filter(|screens| {
-                screens
-                    .as_object()
-                    .is_some_and(|screens| !screens.is_empty())
-            }),
-        ) {
-            native_hdr::validate_screens(
-                screens,
-                configured_bit_depth,
-                native_hdr::Platform::current(),
-            )?;
+    if let Some((path, workspace)) = path.as_deref().zip(saved_workspace.as_ref()) {
+        workspace_routing::recover(app, path, workspace, &mut settings)?;
+    }
+    let persisted = saved_workspace
+        .as_ref()
+        .map(|workspace| effective_workspace_screens(workspace, &settings))
+        .unwrap_or_else(|| native_screen_config_for_mutation(&settings));
+    let live = lock_output_snapshot_state(&state.output_snapshot)?
+        .cache
+        .as_ref()
+        .and_then(|cached| cached.snapshot.get("screenConfig"))
+        .cloned();
+    let next_screen = if assignment_only {
+        settings::ScreenConfigMutationResult {
+            changed: false,
+            screen_config: persisted.clone(),
+            created_screen_id: None,
+            deleted_screen_id: None,
         }
-        global_next = global_result.screen_config;
-        global_changed = if saved_workspace.is_some() {
-            global_next != global_screen_config
-        } else {
-            global_result.changed
-        };
-        created_screen_id = global_result.created_screen_id;
-        deleted_screen_id = global_result.deleted_screen_id;
-        workspace_screen_next = workspace_next;
-        workspace_screen_changed = screen_changed;
-        if let Some(workspace) = saved_workspace.as_mut() {
-            // Keep an empty override empty for a no-op. The effective map is
-            // normalized for planning, but materializing it here would make
-            // the response claim a workspace write that never reached disk.
-            if workspace_screen_changed {
-                if let Some(next) = workspace_screen_next.as_ref() {
-                    workspace["screenConfig"] = next.clone();
+    } else {
+        let mut current = persisted.clone();
+        if let Some((screens, live)) = current.as_object_mut().zip(live.as_ref()) {
+            for (id, screen) in screens {
+                if mutation_type != "setLookLayer"
+                    || mutation["screenId"].as_str() == Some(id.as_str())
+                {
+                    if let Some(layers) = live[id].get("lookLayers") {
+                        screen["lookLayers"] = layers.clone();
+                    }
                 }
             }
-            if mutation_type == "update" && mutation.get("stageLayoutId").is_some() {
-                let screen_id = required_screen_mutation_field(&mutation, "screenId")?;
-                let stage_mutation = if mutation.get("stageLayoutId").is_some_and(Value::is_null) {
-                    json!({ "type": "clearStageAssignment", "screenId": screen_id })
-                } else {
-                    json!({
-                        "type": "setStageAssignment",
-                        "screenId": screen_id,
-                        "layoutId": required_screen_mutation_field(&mutation, "stageLayoutId")?
-                    })
-                };
-                let effective = effective_screen_config_for_mutation(workspace, &global_next);
-                validate_stage_screen_assignment_mutation(&effective, workspace, &stage_mutation)?;
-                let layout_id = stage_mutation.get("layoutId").and_then(Value::as_str);
-                workspace_changed |=
-                    workspace::mutate_stage_screen_assignment(workspace, &screen_id, layout_id)?;
-            }
-            if let Some(screen_id) = deleted_screen_id.as_deref() {
-                // Screen assignments live in the stage document. Delete any
-                // matching entry, even for an audience screen, to clean up
-                // legacy/orphaned references atomically with the delete.
-                workspace_changed |=
-                    workspace::mutate_stage_screen_assignment(workspace, screen_id, None)?;
-                workspace_changed |= workspace::remove_audience_look_screen(workspace, screen_id)?;
-            }
-            workspace_changed |= workspace_screen_changed;
-            runtime_screen_config = effective_screen_config_for_mutation(workspace, &global_next);
-        } else {
-            runtime_screen_config = global_next.clone();
         }
-    }
+        let mut result = settings::mutate_screen_config_value(&current, &mutation)?;
+        result.changed = result.screen_config != persisted;
+        result
+    };
+    native_hdr::validate_screens(
+        &next_screen.screen_config,
+        native_hdr::configured_bit_depth(&settings["generalSettings"])?,
+        native_hdr::Platform::current(),
+    )?;
 
-    let mut event_settings = settings.clone();
-    let mut workspace_patch = Value::Object(serde_json::Map::new());
-    if workspace_screen_changed {
-        workspace_patch["screenConfig"] = workspace_screen_next
-            .clone()
-            .ok_or_else(|| "Workspace screen configuration is unavailable.".to_string())?;
+    let mut patch = json!({});
+    let mut next_settings = settings.clone();
+    if let Some(workspace) = saved_workspace.as_mut() {
+        if next_screen.changed {
+            let (portable, _) = workspace_routing::split_screens(&next_screen.screen_config)?;
+            if portable != workspace_routing::split_screens(&persisted)?.0 {
+                patch["screenConfig"] = portable;
+            }
+            next_settings["screenConfig"] = workspace_routing::update_machine_screens(
+                &settings,
+                &persisted,
+                &next_screen.screen_config,
+                next_screen.deleted_screen_id.as_deref(),
+            )?;
+        }
+        if assignment_only || (mutation_type == "update" && mutation.get("stageLayoutId").is_some())
+        {
+            let screen = required_screen_mutation_field(&mutation, "screenId")?;
+            let stage_mutation = if assignment_only {
+                mutation.clone()
+            } else if mutation["stageLayoutId"].is_null() {
+                json!({"type":"clearStageAssignment","screenId":screen})
+            } else {
+                json!({"type":"setStageAssignment","screenId":screen,"layoutId":required_screen_mutation_field(&mutation, "stageLayoutId")?})
+            };
+            validate_stage_screen_assignment_mutation(
+                &next_screen.screen_config,
+                workspace,
+                &stage_mutation,
+            )?;
+            let layout = stage_mutation["layoutId"].as_str();
+            if workspace::mutate_stage_screen_assignment(workspace, &screen, layout)? {
+                patch["stageScreenAssignments"] = workspace["stageScreenAssignments"].clone();
+            }
+        }
+        if let Some(deleted) = next_screen.deleted_screen_id.as_deref() {
+            if workspace::mutate_stage_screen_assignment(workspace, deleted, None)? {
+                patch["stageScreenAssignments"] = workspace["stageScreenAssignments"].clone();
+            }
+            if workspace::remove_audience_look_screen(workspace, deleted)? {
+                patch["audienceLooks"] = workspace["audienceLooks"].clone();
+            }
+        }
+    } else if next_screen.changed {
+        next_settings["screenConfig"] = next_screen.screen_config.clone();
     }
-    if workspace_changed {
-        let workspace = saved_workspace.as_ref().ok_or_else(|| {
-            "Workspace is unavailable for screen configuration mutation.".to_string()
-        })?;
-        workspace_patch["stageScreenAssignments"] = workspace
-            .get("stageScreenAssignments")
-            .cloned()
-            .ok_or_else(|| "Workspace stage screen assignments are unavailable.".to_string())?;
-        workspace_patch["audienceLooks"] = workspace
-            .get("audienceLooks")
-            .cloned()
-            .ok_or_else(|| "Workspace audience looks are unavailable.".to_string())?;
-    }
-    let workspace_write = workspace_path.is_some() && workspace_changed;
-    let changed = global_changed || workspace_changed;
-    let mut persisted_workspace = saved_workspace;
-    let mut hidden_outputs = if changed && mutation_requires_runtime_apply(&mutation) {
-        hide_disabled_display_outputs(app, state, &runtime_screen_config)?
+    let settings_changed = next_settings != settings;
+    let workspace_changed = patch.as_object().is_some_and(|patch| !patch.is_empty());
+    let changed = settings_changed || workspace_changed;
+    let reapply = next_screen.changed && mutation_requires_runtime_apply(&mutation);
+    let mut hidden = if reapply {
+        hide_disabled_display_outputs(app, state, &next_screen.screen_config)?
     } else {
         HiddenDisplayOutputs::default()
     };
-
     if changed {
-        if global_changed {
-            event_settings["screenConfig"] = global_next.clone();
-            normalize_native_settings(&mut event_settings)?;
-            if let Some(document) = event_settings.as_object_mut() {
-                document.remove("settingsRevision");
-            }
-        }
-        if global_changed {
-            let settings_file = settings_path(app)?;
-            let serialized =
-                serde_json::to_string_pretty(&event_settings).map_err(|error| error.to_string())?;
-            let saved_workspace_result =
-                persist_settings_then_workspace(&settings_file, &serialized, || {
-                    if workspace_write {
-                        let path = workspace_path.as_ref().ok_or_else(|| {
-                            "Workspace path is unavailable for screen configuration mutation."
-                                .to_string()
-                        })?;
-                        workspace::save_workspace(path, &workspace_patch).map(Some)
-                    } else {
-                        Ok(None)
-                    }
-                })?;
-            if workspace_write {
-                persisted_workspace = saved_workspace_result;
-            }
-        } else if workspace_write {
-            let path = workspace_path.as_ref().ok_or_else(|| {
-                "Workspace path is unavailable for screen configuration mutation.".to_string()
-            })?;
-            persisted_workspace = workspace::save_workspace(path, &workspace_patch).map(Some)?;
+        if let Some((path, workspace)) = path.as_deref().zip(saved_workspace.take()) {
+            saved_workspace = Some(workspace_routing::save(
+                app,
+                path,
+                workspace,
+                &settings,
+                &next_settings,
+                &patch,
+            )?);
+        } else if settings_changed {
+            workspace_routing::write_settings(app, &next_settings)?;
         }
     }
-    hidden_outputs.persisted();
+    hidden.persisted();
 
-    let next_settings_revision = if global_changed {
+    let next_settings_revision = if settings_changed {
         settings_revision.advance()
     } else {
         settings_revision.current
     };
-    let next_workspace_revision = if let Some(path) = workspace_path.as_ref() {
-        let workspace_io = workspace_io
-            .as_mut()
-            .ok_or_else(|| "Workspace I/O state is unavailable.".to_string())?;
-        Some(if workspace_write {
-            workspace_io.advance_revision(path)
+    let mut response = json!({"changed":changed,"screenConfig":next_screen.screen_config,"settingsRevision":next_settings_revision});
+    if let Some(id) = next_screen.created_screen_id {
+        response["createdScreenId"] = json!(id);
+    }
+    if let Some(id) = next_screen.deleted_screen_id {
+        response["deletedScreenId"] = json!(id);
+    }
+    if let Some((path, io)) = path.as_deref().zip(io.as_mut()) {
+        let revision = if changed {
+            io.advance_revision(path)
         } else {
-            workspace_io.revision(path)
-        })
-    } else {
-        None
-    };
-
-    let mut runtime_error = if mutation_requires_runtime_apply(&mutation)
-        && (global_changed || workspace_screen_changed)
-    {
-        apply_runtime_screen_config(app, state, &runtime_screen_config)
+            io.revision(path)
+        };
+        let workspace = saved_workspace.ok_or("Saved workspace is unavailable.")?;
+        response["revision"] = json!(revision);
+        response["stageScreenAssignments"] = workspace["stageScreenAssignments"].clone();
+        response["workspace"] = workspace;
+    }
+    let runtime_error = if reapply {
+        apply_runtime_screen_config(app, state, &response["screenConfig"])
             .err()
             .map(|error| format!("Native screen output synchronization failed: {error}"))
     } else {
         None
     };
-
-    let effective_screen_config = if workspace_path.is_some() {
-        persisted_workspace
-            .as_ref()
-            .map(|workspace| effective_screen_config_for_mutation(workspace, &global_next))
-            .unwrap_or_else(|| runtime_screen_config.clone())
-    } else {
-        global_next.clone()
-    };
-    let mut response = json!({
-        "changed": changed,
-        "screenConfig": effective_screen_config,
-        "settingsRevision": next_settings_revision,
-    });
-    if let Some(created_screen_id) = created_screen_id {
-        response["createdScreenId"] = json!(created_screen_id);
-    }
-    if let Some(deleted_screen_id) = deleted_screen_id {
-        response["deletedScreenId"] = json!(deleted_screen_id);
-    }
-    if let Some(revision) = next_workspace_revision {
-        response["revision"] = json!(revision);
-        response["workspace"] =
-            persisted_workspace.ok_or_else(|| "Saved workspace is unavailable.".to_string())?;
-        response["stageScreenAssignments"] = response["workspace"]
-            .get("stageScreenAssignments")
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-    }
-
-    drop(workspace_io);
+    drop(io);
     drop(settings_revision);
+    if settings_changed {
+        next_settings["settingsRevision"] = json!(next_settings_revision);
+        app.emit("settings-changed", next_settings.clone())
+            .map_err(|error| error.to_string())?;
+        response["settings"] = next_settings;
+    }
     if changed {
-        let mut screen_config_event = json!({
-            "workspacePath": workspace_path
-                .as_ref()
-                .map(|path| path.to_string_lossy().to_string()),
-            "screenConfig": response
-                .get("screenConfig")
-                .cloned()
-                .unwrap_or_else(|| json!({})),
-            "settingsRevision": next_settings_revision,
-        });
-        if let Some(document) = screen_config_event.as_object_mut() {
-            if let Some(workspace) = response.get("workspace") {
-                document.insert(
-                    "workspaceScreenConfig".to_string(),
-                    workspace
-                        .get("screenConfig")
-                        .cloned()
-                        .unwrap_or_else(|| json!({})),
-                );
-                document.insert(
-                    "stageScreenAssignments".to_string(),
-                    workspace
-                        .get("stageScreenAssignments")
-                        .cloned()
-                        .unwrap_or_else(|| json!([])),
-                );
-                document.insert(
-                    "audienceLooks".to_string(),
-                    workspace
-                        .get("audienceLooks")
-                        .cloned()
-                        .ok_or("Workspace audience looks are unavailable.")?,
-                );
-            }
-            if let Some(revision) = next_workspace_revision {
-                document.insert("revision".to_string(), json!(revision));
-            }
-        }
-        if let Err(error) = app.emit("screen-config-changed", screen_config_event) {
-            if runtime_error.is_none() {
-                runtime_error = Some(format!("Screen configuration notification failed: {error}"));
-            }
-        }
+        app.emit(
+            "screen-config-changed",
+            json!({
+                "workspacePath": path,
+                "screenConfig": response["screenConfig"],
+                "workspaceScreenConfig": response["workspace"]["screenConfig"],
+                "stageScreenAssignments": response["stageScreenAssignments"],
+                "audienceLooks": response["workspace"]["audienceLooks"],
+                "revision": response["revision"],
+                "settingsRevision": next_settings_revision,
+            }),
+        )
+        .map_err(|error| error.to_string())?;
     }
-    if global_changed {
-        event_settings["settingsRevision"] = json!(next_settings_revision);
-        if let Err(error) = app.emit("settings-changed", event_settings) {
-            if runtime_error.is_none() {
-                runtime_error = Some(format!("Settings change notification failed: {error}"));
-            }
-        }
-    }
-    drop(_settings_operation);
-    if let Some(runtime_error) = runtime_error {
-        response["runtimeError"] = json!(runtime_error);
+    if let Some(error) = runtime_error {
+        response["runtimeError"] = json!(error);
     }
     Ok(response)
 }
@@ -1617,7 +1502,7 @@ fn native_screen_config_for_mutation(settings: &Value) -> Value {
 
 fn mutation_requires_runtime_apply(mutation: &Value) -> bool {
     match mutation.get("type").and_then(Value::as_str) {
-        Some("add" | "delete" | "toggleGroup") => true,
+        Some("add" | "delete" | "toggleGroup" | "setGroupEnabled") => true,
         Some("update") => mutation
             .get("patch")
             .and_then(Value::as_object)
@@ -1644,91 +1529,6 @@ fn mutation_requires_runtime_apply(mutation: &Value) -> bool {
             }),
         _ => false,
     }
-}
-
-fn effective_screen_config_for_mutation(workspace: &Value, global: &Value) -> Value {
-    let explicit = workspace
-        .get("screenConfig")
-        .cloned()
-        .unwrap_or(Value::Null);
-    if explicit
-        .as_object()
-        .is_some_and(|screens| !screens.is_empty())
-    {
-        settings::normalize_screen_config_value(&explicit)
-    } else {
-        global.clone()
-    }
-}
-
-fn plan_screen_config_mutation(
-    global: &Value,
-    workspace: Option<&Value>,
-    mutation: &Value,
-    live_screen_config: Option<&Value>,
-) -> Result<(settings::ScreenConfigMutationResult, Option<Value>, bool), String> {
-    let persisted = workspace
-        .map(|workspace| effective_screen_config_for_mutation(workspace, global))
-        .unwrap_or_else(|| global.clone());
-    let mut current = persisted.clone();
-    // Cues restore live layers through the output snapshot, independently of
-    // persisted screen settings. Apply the intent to that live layer state.
-    if let Some(live_screens) = live_screen_config.and_then(Value::as_object) {
-        for (screen_id, screen) in current
-            .as_object_mut()
-            .ok_or_else(|| "Screen configuration must be an object.".to_string())?
-        {
-            if mutation["type"] == "setLookLayer"
-                && mutation["screenId"].as_str() != Some(screen_id.as_str())
-            {
-                continue;
-            }
-            if let Some(layers) = live_screens
-                .get(screen_id)
-                .and_then(|screen| screen.get("lookLayers"))
-            {
-                screen["lookLayers"] = layers.clone();
-            }
-        }
-    }
-    let mut result = settings::mutate_screen_config_value(&current, mutation)?;
-    result.changed = result.screen_config != persisted;
-    let workspace_changed = workspace.is_some_and(|workspace| {
-        let explicit = workspace
-            .get("screenConfig")
-            .and_then(Value::as_object)
-            .is_some_and(|screens| !screens.is_empty());
-        if explicit {
-            workspace
-                .get("screenConfig")
-                .is_some_and(|stored| stored != &result.screen_config)
-        } else {
-            result.changed
-        }
-    });
-    let workspace_next = workspace.map(|workspace| {
-        if workspace_changed {
-            result.screen_config.clone()
-        } else {
-            // Return the persisted override for a no-op instead of the
-            // normalized effective map. Callers use this snapshot in their
-            // canonical response, so an empty override must remain empty.
-            workspace
-                .get("screenConfig")
-                .cloned()
-                .unwrap_or_else(|| json!({}))
-        }
-    });
-    Ok((
-        settings::ScreenConfigMutationResult {
-            changed: result.changed,
-            screen_config: result.screen_config.clone(),
-            created_screen_id: result.created_screen_id,
-            deleted_screen_id: result.deleted_screen_id,
-        },
-        workspace_next,
-        workspace_changed,
-    ))
 }
 
 fn required_screen_mutation_field(mutation: &Value, field: &str) -> Result<String, String> {
@@ -2144,6 +1944,7 @@ fn apply_audio_settings(
     state: &AppState,
     audio_settings: Value,
     expected_revision: Option<u64>,
+    requested_workspace: Value,
 ) -> Result<Value, String> {
     let _settings_operation = state
         .settings_operations
@@ -2153,17 +1954,18 @@ fn apply_audio_settings(
         return Err("Audio settings must be an object.".to_string());
     }
     let audio_settings = output_playback::normalize_audio_settings_value(&audio_settings);
+    if !requested_workspace.is_null() {
+        let path = active_workspace(state, requested_workspace)?;
+        let io = lock_workspace_io(state)?;
+        io.require_active(&path)?;
+    }
     let saved = save_settings_locked(
         app,
         state,
-        json!({ "audioSettings": audio_settings.clone() }),
+        json!({"audioSettings":audio_settings}),
         expected_revision,
     )?;
-    let saved_revision = saved.get("settingsRevision").and_then(Value::as_u64);
-    let audio_settings = saved
-        .get("audioSettings")
-        .cloned()
-        .unwrap_or(audio_settings);
+    let saved_revision = saved["settingsRevision"].clone();
     let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
     // Re-run the active output payloads so the native mixer applies device,
     // gain, delay, and codec changes immediately. Inactive outputs are left
@@ -2771,17 +2573,12 @@ fn window_command(app: &Host, command: Value) -> Result<Value, String> {
 
 fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result<Value, String> {
     let mut inputs = communication_input_commands::lock(state)?;
-    inputs.stop_all();
     let workspace_path = workspace_path
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "A workspace path is required.".to_string())?;
-    let path = PathBuf::from(workspace_path)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let path = existing_workspace_path(Path::new(workspace_path))?;
     let group_settings = read_normalized_group_settings(app, state)?;
-    capture_commands::stop_capture(state)?;
-    native_ticker::clear()?;
     let _settings_operation = state
         .settings_operations
         .lock()
@@ -2791,10 +2588,11 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
     let mut workspace_io = lock_workspace_io(state)?;
     let mut workspace = workspace::read_workspace(&path)?;
     workspace::merge_missing_workspace_group_settings(&mut workspace, &group_settings);
-    let effective_screen_config = effective_screen_config_for_mutation(
-        &workspace,
-        &native_screen_config_for_mutation(&settings),
-    );
+    workspace_routing::recover(app, &path, &workspace, &mut settings)?;
+    let effective_screen_config = effective_workspace_screens(&workspace, &settings);
+    inputs.stop_all();
+    capture_commands::stop_capture(state)?;
+    native_ticker::clear()?;
     let revision = workspace_io.activate(&path);
     remote_controls::prime_workspace_cache(&path, revision, workspace.clone())?;
     state
@@ -2824,7 +2622,15 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
         .native_props
         .lock()
         .map_err(|_| "Native prop state is unavailable.")? = native_props::PropRuntime::default();
+    settings["settingsRevision"] = json!(
+        state
+            .settings_revision
+            .lock()
+            .map_err(|_| "Settings state is unavailable.".to_string())?
+            .current
+    );
     Ok(json!({
+        "settings": settings,
         "workspace": workspace,
         "revision": revision,
         "effectiveScreenConfig": effective_screen_config,
@@ -2832,20 +2638,36 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
     }))
 }
 
-fn read_workspace_snapshot(state: &AppState, workspace_path: Value) -> Result<Value, String> {
+fn read_workspace_snapshot(
+    app: &Host,
+    state: &AppState,
+    workspace_path: Value,
+) -> Result<Value, String> {
     let workspace_path = workspace_path
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "A workspace path is required.".to_string())?;
+    let _settings_operation = state
+        .settings_operations
+        .lock()
+        .map_err(|_| "Settings state is unavailable.".to_string())?;
     let mut workspace_io = lock_workspace_io(state)?;
     let path = PathBuf::from(workspace_path)
         .canonicalize()
         .map_err(|error| error.to_string())?;
     workspace_io.require_active(&path)?;
-    let workspace = workspace::read_workspace(&path)?;
+    let mut workspace = workspace::read_workspace(&path)?;
+    let mut settings = read_settings(app)?;
+    workspace_routing::recover(app, &path, &workspace, &mut settings)?;
+    let screens = effective_workspace_screens(&workspace, &settings);
+    let inputs = effective_workspace_audio_inputs(&workspace, &settings);
+    workspace["screenConfig"] = screens.clone();
+    workspace["audioInputs"] = inputs.clone();
     Ok(json!({
+        "effectiveScreenConfig": screens,
+        "effectiveAudioInputs": inputs,
         "workspace": workspace,
-        "revision": workspace_io.revision(&path),
+        "revision": workspace_io.revision(&path)
     }))
 }
 
@@ -2860,6 +2682,7 @@ fn select_orbit_workspace_folder(app: &Host, state: &AppState) -> Result<Value, 
         app,
         state,
         workspace::workspace_path(&folder),
+        false,
         |registry, path| {
             workspace_registry::register(registry, path, &workspace_folder_name(Path::new(path)));
             Ok(())
@@ -3063,70 +2886,89 @@ fn select_pro_presenter_workspace(
     );
     let selection = workspace::ImportSelection::parse(selection)?;
     let current_group_settings = read_normalized_group_settings(app, state)?;
-    let workspace_io = Arc::clone(&state.workspace_io);
-    let active_workspace = Arc::clone(&state.active_workspace);
-
-    let result = (move || -> Result<Value, String> {
-        let mut workspace_io = workspace_io
-            .lock()
-            .map_err(|_| "Workspace I/O state is unavailable.".to_string())?;
-        let destination = active_workspace
-            .lock()
-            .map_err(|_| "Workspace state is unavailable.".to_string())?
-            .clone()
-            .ok_or_else(|| "Choose a Presenter Orbit workspace folder first.".to_string())?;
-        let workspace = workspace::import_pro_presenter_workspace_media(
-            &source,
-            &destination,
-            &current_group_settings,
-            workspace::propresenter_app_preferences().as_deref(),
-            manage_media_setting(app)?,
-            &selection,
-        )?;
-        let revision = workspace_io.advance_revision(&destination);
-        drop(workspace_io);
-        Ok(json!({ "canceled": false, "workspace": workspace, "revision": revision }))
-    })()?;
-
-    if result.get("canceled") != Some(&json!(true)) {
-        let settings_destination = result
-            .get("workspace")
-            .and_then(|workspace| workspace.get("workspacePath"))
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .ok_or_else(|| "Imported workspace path is unavailable.".to_string())?;
-        let _settings_operation = state
-            .settings_operations
+    let _settings_operation = state
+        .settings_operations
+        .lock()
+        .map_err(|_| "Settings state is unavailable.".to_string())?;
+    let destination = active_workspace(state, Value::Null)?;
+    let mut io = lock_workspace_io(state)?;
+    io.require_active(&destination)?;
+    let mut settings = read_settings(app)?;
+    normalize_native_settings(&mut settings)?;
+    let mut published_settings = None;
+    let mut workspace = workspace::import_pro_presenter_workspace_using(
+        &source,
+        &destination,
+        &current_group_settings,
+        workspace::propresenter_app_preferences().as_deref(),
+        manage_media_setting(app)?,
+        &selection,
+        |workspace, patch| {
+            workspace_routing::recover(app, &destination, &workspace, &mut settings)?;
+            let mut portable = patch.clone();
+            let mut next = settings.clone();
+            if selection.wants("settings") {
+                let (screens, _) = workspace_routing::split_screens(&patch["screenConfig"])?;
+                let (inputs, audio_bindings) =
+                    workspace_routing::split_audio_inputs(&patch["audioInputs"])?;
+                portable["screenConfig"] = screens;
+                portable["audioInputs"] = inputs;
+                next["screenConfig"] = workspace_routing::update_machine_screens(
+                    &settings,
+                    &effective_workspace_screens(&workspace, &settings),
+                    &patch["screenConfig"],
+                    None,
+                )?;
+                next = workspace_routing::update_settings(
+                    &next,
+                    &workspace,
+                    "audioInputs",
+                    audio_bindings,
+                )?;
+            } else {
+                let patch = portable
+                    .as_object_mut()
+                    .ok_or("Workspace patch must be an object.")?;
+                patch.remove("screenConfig");
+                patch.remove("audioInputs");
+            }
+            let workspace =
+                workspace_routing::save(app, &destination, workspace, &settings, &next, &portable)?;
+            if next != settings {
+                published_settings = Some(next);
+            }
+            Ok(workspace)
+        },
+    )?;
+    let revision = io.advance_revision(&destination);
+    if let Some(mut updated) = published_settings {
+        let mut revisions = state
+            .settings_revision
             .lock()
             .map_err(|_| "Settings state is unavailable.".to_string())?;
-        let workspace_io = lock_workspace_io(state)?;
-        workspace_io
-            .require_active(&settings_destination)
-            .map_err(|_| "Active workspace changed while the import was completing.".to_string())?;
-        save_settings_locked(
-            app,
-            state,
-            json!({ "presenterOrbitWorkspacePath": settings_destination }),
-            None,
-        )?;
-        state
-            .native_timers
-            .lock()
-            .map_err(|_| "Native timer state is unavailable.".to_string())?
-            .clear();
-        *state
-            .native_messages
-            .lock()
-            .map_err(|_| "Native message state is unavailable.".to_string())? =
-            native_messages::MessageRuntime::default();
-        *state
-            .native_props
-            .lock()
-            .map_err(|_| "Native prop state is unavailable.")? =
-            native_props::PropRuntime::default();
+        updated["settingsRevision"] = json!(revisions.advance());
+        app.emit("settings-changed", updated.clone())
+            .map_err(|error| error.to_string())?;
+        settings = updated;
     }
-
-    Ok(result)
+    workspace["screenConfig"] = effective_workspace_screens(&workspace, &settings);
+    workspace["audioInputs"] = effective_workspace_audio_inputs(&workspace, &settings);
+    state
+        .native_timers
+        .lock()
+        .map_err(|_| "Native timer state is unavailable.".to_string())?
+        .clear();
+    *state
+        .native_messages
+        .lock()
+        .map_err(|_| "Native message state is unavailable.".to_string())? =
+        native_messages::MessageRuntime::default();
+    *state
+        .native_props
+        .lock()
+        .map_err(|_| "Native prop state is unavailable.".to_string())? =
+        native_props::PropRuntime::default();
+    Ok(json!({"canceled":false,"workspace":workspace,"revision":revision}))
 }
 
 fn export_presentation(
@@ -3180,6 +3022,7 @@ fn export_presentation(
     )
 }
 fn export_pro_presenter_workspace(
+    app: &Host,
     state: &AppState,
     requested_path: Value,
 ) -> Result<Value, String> {
@@ -3224,7 +3067,11 @@ fn export_pro_presenter_workspace(
                 );
             }
             let destination = parent.join("Presenter Orbit Export");
-            let result = workspace::export_pro_presenter_workspace(&path, &destination)?;
+            let result = workspace::export_pro_presenter_workspace_with_settings(
+                &path,
+                &destination,
+                &read_settings(app)?,
+            )?;
             let mut result = result
                 .as_object()
                 .cloned()
@@ -3404,7 +3251,8 @@ fn expected_workspace_revision(args: &[Value], index: usize) -> Result<u64, Stri
 }
 
 fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Result<Value, String> {
-    let mut input_guard = if argument(args, 1)?.get("communicationDevices").is_some() {
+    let patch = argument(args, 1)?;
+    let mut input_guard = if patch.get("communicationDevices").is_some() {
         Some(communication_input_commands::lock(state)?)
     } else {
         None
@@ -3413,10 +3261,71 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
         inputs.stop_all();
     }
     let path = active_workspace(state, argument(args, 0)?)?;
+    let route = patch.get("audioInputs").is_some() || patch.get("screenConfig").is_some();
+    let _settings_operation = route
+        .then(|| {
+            state
+                .settings_operations
+                .lock()
+                .map_err(|_| "Settings state is unavailable.".to_string())
+        })
+        .transpose()?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
-    let workspace = workspace::save_workspace(&path, &argument(args, 1)?)?;
+    let mut published_settings = None;
+    let workspace = if route {
+        let workspace = workspace::read_workspace(&path)?;
+        let mut settings = read_settings(app)?;
+        normalize_native_settings(&mut settings)?;
+        workspace_routing::recover(app, &path, &workspace, &mut settings)?;
+        let mut next = settings.clone();
+        let mut portable = patch.clone();
+        if let Some(inputs) = patch.get("audioInputs") {
+            let (inputs, bindings) = workspace_routing::split_audio_inputs(inputs)?;
+            portable["audioInputs"] = inputs;
+            if portable["audioInputs"] == workspace["audioInputs"] {
+                portable
+                    .as_object_mut()
+                    .ok_or("Workspace patch must be an object.")?
+                    .remove("audioInputs");
+            }
+            next = workspace_routing::update_settings(&next, &workspace, "audioInputs", bindings)?;
+        }
+        if let Some(screens) = patch.get("screenConfig") {
+            output_canvas::validate_screen_config_map(screens)?;
+            portable["screenConfig"] = workspace_routing::split_screens(screens)?.0;
+            next["screenConfig"] = workspace_routing::update_machine_screens(
+                &settings,
+                &effective_workspace_screens(&workspace, &settings),
+                screens,
+                None,
+            )?;
+        }
+        let mut workspace =
+            workspace_routing::save(app, &path, workspace, &settings, &next, &portable)?;
+        if patch.get("audioInputs").is_some() {
+            workspace["audioInputs"] = effective_workspace_audio_inputs(&workspace, &next);
+        }
+        if patch.get("screenConfig").is_some() {
+            workspace["screenConfig"] = effective_workspace_screens(&workspace, &next);
+        }
+        if next != settings {
+            let mut revisions = state
+                .settings_revision
+                .lock()
+                .map_err(|_| "Settings state is unavailable.".to_string())?;
+            next["settingsRevision"] = json!(revisions.advance());
+            published_settings = Some(next);
+        }
+        workspace
+    } else {
+        workspace::save_workspace(&path, &patch)?
+    };
     let revision = workspace_io.advance_revision(&path);
+    if let Some(settings) = published_settings {
+        app.emit("settings-changed", settings)
+            .map_err(|error| error.to_string())?;
+    }
     if argument(args, 1)?.get("communicationDevices").is_some() {
         app.emit("communication-devices-changed",json!({"workspacePath":argument(args,0)?,"revision":revision,"devices":workspace["communicationDevices"]})).map_err(|error|error.to_string())?;
     }
@@ -9189,8 +9098,74 @@ fn default_workspaces_folder(app: &Host) -> Result<PathBuf, String> {
     Ok(root.join("PresenterOrbit").join("Workspaces"))
 }
 
-fn workspace_folder_name(workspace_json: &Path) -> String {
-    workspace_json
+fn legacy_workspace_file(path: &Path) -> Option<PathBuf> {
+    let candidate = if path.is_dir() {
+        if workspace::workspace_path(path).is_file() {
+            return None;
+        }
+        path.join("workspace.json")
+    } else {
+        path.to_path_buf()
+    };
+    (candidate.file_name().and_then(|name| name.to_str()) == Some("workspace.json")
+        && candidate.is_file())
+    .then_some(candidate)
+}
+
+fn existing_workspace_path(path: &Path) -> Result<PathBuf, String> {
+    if legacy_workspace_file(path).is_some() {
+        return Err("This workspace uses an older Orbit format. Choose a SQLite workspace.".into());
+    }
+    let database = if path.is_dir() {
+        workspace::workspace_path(path)
+    } else {
+        path.to_path_buf()
+    };
+    if database.file_name().and_then(|name| name.to_str()) != Some(workspace::WORKSPACE_FILE_NAME) {
+        return Err("Choose a Presenter Orbit workspace folder or workspace.sqlite3.".into());
+    }
+    if !database.is_file() {
+        if database.parent().and_then(legacy_workspace_file).is_some() {
+            return Err(
+                "This workspace uses an older Orbit format. Choose a SQLite workspace.".into(),
+            );
+        }
+        return Err(format!(
+            "Workspace database is missing: {}",
+            database.display()
+        ));
+    }
+    database.canonicalize().map_err(|error| error.to_string())
+}
+
+fn create_replacement_workspace(app: &Host) -> Result<PathBuf, String> {
+    let root = default_workspaces_folder(app)?;
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let mut index = 1;
+    loop {
+        let name = if index == 1 {
+            "New Workspace".to_string()
+        } else {
+            format!("New Workspace {index}")
+        };
+        let folder = root.join(name);
+        match fs::create_dir(&folder) {
+            Ok(()) => {
+                let path = workspace::workspace_path(&folder);
+                if let Err(error) = workspace::ensure_workspace(&path) {
+                    let _ = fs::remove_dir_all(&folder);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => index += 1,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+fn workspace_folder_name(database: &Path) -> String {
+    database
         .parent()
         .and_then(Path::file_name)
         .map(|name| name.to_string_lossy().into_owned())
@@ -9211,7 +9186,8 @@ fn orbit_workspace_items(settings: &Value) -> Result<Vec<Value>, String> {
         json!({
             "name": entry.name,
             "active": Some(entry.path.as_str()) == active,
-            "missing": !Path::new(&entry.path).is_file(),
+            "missing": !Path::new(&entry.path).is_file()
+                || legacy_workspace_file(Path::new(&entry.path)).is_some(),
             "path": entry.path,
         })
     })
@@ -9232,15 +9208,18 @@ fn list_orbit_workspaces(app: &Host, state: &AppState) -> Result<Value, String> 
 
 fn create_orbit_workspace(app: &Host, state: &AppState, name: String) -> Result<Value, String> {
     let name = workspace_registry::validate_name(&name)?;
-    let folder = default_workspaces_folder(app)?.join(&name);
+    let root = default_workspaces_folder(app)?;
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let folder = root.join(&name);
     if folder.exists() {
         return Err(format!("A folder named \"{name}\" already exists."));
     }
-    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    fs::create_dir(&folder).map_err(|error| error.to_string())?;
     let result = activate_orbit_workspace(
         app,
         state,
         workspace::workspace_path(&folder),
+        true,
         |registry, path| workspace_registry::add(registry, &name, path),
     );
     if result.is_err() {
@@ -9270,7 +9249,7 @@ fn switch_orbit_workspace(app: &Host, state: &AppState, path: String) -> Result<
     if !path.is_file() {
         return Err("Workspace no longer exists on disk.".to_string());
     }
-    activate_orbit_workspace(app, state, path, |_, _| Ok(()))
+    activate_orbit_workspace(app, state, path, false, |_, _| Ok(()))
 }
 
 fn rename_orbit_workspace(
@@ -9296,42 +9275,45 @@ fn duplicate_orbit_workspace(
     if target.exists() {
         return Err(format!("A folder named \"{name}\" already exists."));
     }
-    let source = Path::new(&path)
-        .parent()
-        .ok_or_else(|| "Workspace path has no folder.".to_string())?
-        .to_path_buf();
-    let target_json = workspace::workspace_path(&target);
-    let result = update_orbit_workspace_registry(app, state, |registry, _| {
-        if !registry.iter().any(|entry| entry.path == path) {
-            return Err("Workspace is not registered.".to_string());
-        }
-        workspace_registry::require_unique_name(registry, &name, None)?;
-        // Holding workspace I/O keeps the copy consistent with in-flight saves.
-        let _workspace_io = lock_workspace_io(state)?;
-        workspace_registry::copy_folder(
-            &source,
-            &target,
-            workspace::WORKSPACE_TRANSACTION_DIRECTORY,
-        )?;
-        let mut document: Value =
-            serde_json::from_slice(&fs::read(&target_json).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
-        document["id"] = json!(uuid::Uuid::new_v4().to_string());
-        fs::write(
-            &target_json,
-            serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let target_json = target_json
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
-        workspace_registry::add(registry, &name, &target_json.to_string_lossy())
-    });
-    if result.is_err() && target.exists() {
-        // The folder was created by this call, so a failed duplicate leaves nothing behind.
-        let _ = fs::remove_dir_all(&target);
+    let source = existing_workspace_path(Path::new(&path))?;
+    let target_database = workspace::workspace_path(&target);
+    let _settings_operation = state
+        .settings_operations
+        .lock()
+        .map_err(|_| "Settings state is unavailable.".to_string())?;
+    let mut settings = read_settings(app)?;
+    let mut registry = workspace_registry::parse(&settings["presenterOrbitWorkspaces"])?;
+    if !registry.iter().any(|entry| entry.path == path) {
+        return Err("Workspace is not registered.".to_string());
     }
-    result
+    workspace_registry::require_unique_name(&registry, &name, None)?;
+    let _workspace_io = lock_workspace_io(state)?;
+    let source_workspace = workspace::read_workspace(&source)?;
+    workspace_routing::recover(app, &source, &source_workspace, &mut settings)?;
+    workspace::duplicate_workspace(&source, &target_database)?;
+    let target_database = target_database
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let new_workspace = workspace::read_workspace(&target_database)?;
+    let bindings = settings[workspace_routing::ROUTING]
+        [workspace_routing::workspace_id(&source_workspace)?]
+    .clone();
+    if !bindings.is_null() {
+        settings[workspace_routing::ROUTING][workspace_routing::workspace_id(&new_workspace)?] =
+            bindings;
+    }
+    workspace_registry::add(&mut registry, &name, &target_database.to_string_lossy())?;
+    let saved = save_settings_locked(
+        app,
+        state,
+        json!({"presenterOrbitWorkspaces":registry,(workspace_routing::ROUTING):settings[workspace_routing::ROUTING]}),
+        None,
+    )?;
+    app.emit("workspace-list-changed", ())
+        .map_err(|error| error.to_string())?;
+    Ok(
+        json!({"workspaces":orbit_workspace_items(&saved)?,"settingsRevision":saved["settingsRevision"]}),
+    )
 }
 
 fn delete_orbit_workspace(app: &Host, state: &AppState, path: String) -> Result<Value, String> {
@@ -9387,12 +9369,10 @@ fn activate_orbit_workspace(
     app: &Host,
     state: &AppState,
     path: PathBuf,
+    create: bool,
     update_registry: impl FnOnce(&mut Vec<workspace_registry::Entry>, &str) -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut inputs = communication_input_commands::lock(state)?;
-    inputs.stop_all();
-    capture_commands::stop_capture(state)?;
-    native_ticker::clear()?;
     let group_settings = read_normalized_group_settings(app, state)?;
     let _settings_operation = state
         .settings_operations
@@ -9401,8 +9381,10 @@ fn activate_orbit_workspace(
     let mut settings = read_settings(app)?;
     normalize_native_settings(&mut settings)?;
     let mut workspace_io = lock_workspace_io(state)?;
-    workspace::ensure_workspace(&path)?;
-    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    if create {
+        workspace::ensure_workspace(&path)?;
+    }
+    let path = existing_workspace_path(&path)?;
     let mut registry = workspace_registry::parse(
         settings
             .get("presenterOrbitWorkspaces")
@@ -9411,10 +9393,17 @@ fn activate_orbit_workspace(
     update_registry(&mut registry, &path.to_string_lossy())?;
     let mut workspace = workspace::read_workspace(&path)?;
     workspace::merge_missing_workspace_group_settings(&mut workspace, &group_settings);
-    let effective_screen_config = effective_screen_config_for_mutation(
-        &workspace,
-        &native_screen_config_for_mutation(&settings),
-    );
+    workspace_routing::recover(app, &path, &workspace, &mut settings)?;
+    let effective_screen_config = effective_workspace_screens(&workspace, &settings);
+    inputs.stop_all();
+    capture_commands::stop_capture(state)?;
+    native_ticker::clear()?;
+    let saved_settings = save_settings_locked(
+        app,
+        state,
+        json!({ "presenterOrbitWorkspacePath": path, "presenterOrbitWorkspaces": registry }),
+        None,
+    )?;
     {
         let mut active = state
             .active_workspace
@@ -9423,12 +9412,6 @@ fn activate_orbit_workspace(
         state.local_text.shutdown();
         *active = Some(path.clone());
     }
-    let saved_settings = save_settings_locked(
-        app,
-        state,
-        json!({ "presenterOrbitWorkspacePath": path, "presenterOrbitWorkspaces": registry }),
-        None,
-    )?;
     let revision = workspace_io.activate(&path);
     state
         .network_link

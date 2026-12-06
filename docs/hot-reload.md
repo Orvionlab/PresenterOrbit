@@ -8,7 +8,7 @@ npm run dev:hot -- --showcase
 npm run dev:hot -- --workspace "<copy of a workspace>"
 ```
 
-The default data directory is `target/hot-reload/data`, with a separate workspace under `target/hot-reload/workspace`. These settings persist between development sessions. Pass `--data-dir <folder>` to choose another development data directory. Use a workspace copy for development; edits still save to the workspace selected in that app.
+The default data directory is `target/hot-reload/data`, with development workspaces under its `Workspaces/` directory. These settings persist between development sessions. Pass `--data-dir <folder>` to choose another development data directory. Use a workspace copy for development because edits save to the selected workspace.
 
 The build cache is isolated in `target/hot-reload/build`, so the normal app and tests can keep using `target/debug`. The first build compiles the framework; later edits rebuild the changed code. `npm start` and ordinary Cargo builds keep their existing behavior. `PRESENTER_ORBIT_DX` can point to a separately installed CLI of the pinned version.
 

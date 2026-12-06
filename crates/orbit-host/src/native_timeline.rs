@@ -226,8 +226,20 @@ impl TimelineClock {
                     ))
                 });
         }
+        // A playback generation runs the cue list it started with. An intervening
+        // scene refresh can still contain the presentation from before the save.
+        let continuing_playback = same
+            && self
+                .transport
+                .as_ref()
+                .is_some_and(|value| value.mode == "playback")
+            && transport
+                .as_ref()
+                .is_some_and(|value| value.mode == "playback");
         self.transport = transport;
-        self.timeline = timeline;
+        if !continuing_playback {
+            self.timeline = timeline;
+        }
     }
 
     /// The position the soundtrack must follow. Retired generations have no
