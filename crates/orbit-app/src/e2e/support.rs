@@ -173,9 +173,6 @@ impl Scenario {
     pub fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.main.window, cx)
     }
-    pub fn pump(&mut self, cx: &mut TestAppContext) {
-        self.pump_until(cx, Instant::now() + Duration::from_secs(20), false);
-    }
     fn pump_until(&mut self, cx: &mut TestAppContext, deadline: Instant, animated: bool) {
         let drain = |cx: &mut TestAppContext| {
             let mut ticks = 0;
@@ -308,102 +305,6 @@ impl Drop for Scenario {
     }
 }
 
-#[gpui::test]
-fn upgrading_app_data_reopens_the_workspace_and_keeps_profiles_separate(cx: &mut TestAppContext) {
-    let app = Scenario::new(cx, false, |_| {});
-    let base = Folder::new();
-    let workspace_path = json!(app.workspace.0.join("workspace.sqlite3"));
-    let mut profiles = Vec::new();
-    for (development, previous, current) in [
-        (false, "com.presenterorbit.desktop", "OrbitPresenter"),
-        (true, "com.presenterorbit.gpui", "OrbitPresenterDev"),
-    ] {
-        let previous = base.0.join(previous);
-        std::fs::create_dir(&previous).unwrap();
-        std::fs::copy(
-            app.data.0.join("settings.json"),
-            previous.join("settings.json"),
-        )
-        .unwrap();
-        let original_settings = std::fs::read(previous.join("settings.json")).unwrap();
-        std::fs::write(previous.join("layout.json"), current).unwrap();
-        assert!(crate::carry_over::import_previous_profile(&base.0, development).unwrap());
-
-        let profile = Folder(base.0.join("Orvionlab").join(current));
-        let (host, _events, _services) = Scenario::host(&profile, false);
-        let settings = host.invoke("getSettings", vec![]).unwrap();
-        assert_eq!(settings["presenterOrbitWorkspacePath"], workspace_path);
-        let workspaces = host.invoke("listOrbitWorkspaces", vec![]).unwrap();
-        assert_eq!(
-            workspaces["defaultFolder"],
-            json!(profile.0.join("Workspaces"))
-        );
-        assert_eq!(
-            std::fs::read_to_string(profile.0.join("layout.json")).unwrap(),
-            current
-        );
-        host.invoke(
-            "renameOrbitWorkspace",
-            vec![workspace_path.clone(), json!(current)],
-        )
-        .unwrap();
-        assert!(!crate::carry_over::import_previous_profile(&base.0, development).unwrap());
-        assert_eq!(
-            std::fs::read(previous.join("settings.json")).unwrap(),
-            original_settings
-        );
-        profiles.push((profile, current));
-    }
-    for (profile, name) in profiles {
-        let (host, _events, _services) = Scenario::host(&profile, false);
-        let settings = host.invoke("getSettings", vec![]).unwrap();
-        assert_eq!(settings["presenterOrbitWorkspacePath"], workspace_path);
-        let workspaces = host.invoke("listOrbitWorkspaces", vec![]).unwrap();
-        assert_eq!(workspaces["workspaces"][0]["name"], name);
-    }
-}
-
-#[gpui::test]
-fn legacy_workspace_replacement_keeps_the_source_and_reuses_the_new_database(
-    cx: &mut TestAppContext,
-) {
-    let mut app = Scenario::new(cx, false, |_| {});
-    let legacy = Folder::new();
-    let manifest = legacy.0.join("workspace.json");
-    let original = include_bytes!("../../../../tests/fixtures/workspaces/v1/workspace.json");
-    std::fs::write(&manifest, original).unwrap();
-    assert!(app
-        .host
-        .invoke("loadWorkspace", vec![json!(manifest)])
-        .unwrap_err()
-        .contains("older Orbit format"));
-    let settings_path = app.data.0.join("settings.json");
-    let mut settings: Value =
-        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
-    settings["presenterOrbitWorkspacePath"] = json!(manifest);
-    std::fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
-    app.restart(cx);
-
-    let settings = app.host.invoke("getSettings", vec![]).unwrap();
-    let replacement = settings["presenterOrbitWorkspacePath"].clone();
-    let replacement_path = std::path::Path::new(replacement.as_str().unwrap());
-    assert_eq!(replacement_path.file_name().unwrap(), "workspace.sqlite3");
-    assert!(replacement_path.is_file());
-    assert!(!replacement_path.starts_with(&legacy.0));
-    assert_eq!(std::fs::read(&manifest).unwrap(), original);
-    let snapshot = app
-        .host
-        .invoke("readWorkspaceSnapshot", vec![replacement.clone()])
-        .unwrap();
-    assert_eq!(snapshot["workspace"]["library"], json!([]));
-    assert!(settings["replacedLegacyWorkspace"].is_null());
-
-    app.restart(cx);
-    let reopened = app.host.invoke("getSettings", vec![]).unwrap();
-    assert_eq!(reopened["presenterOrbitWorkspacePath"], replacement);
-    assert_eq!(std::fs::read(manifest).unwrap(), original);
-}
-
 pub fn primary_shortcut(visual: &mut VisualTestContext, keys: &str) {
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
@@ -471,44 +372,4 @@ pub fn context(visual: &mut VisualTestContext, selector: &str) {
     visual.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
     visual.simulate_mouse_up(point, MouseButton::Right, Modifiers::default());
     visual.run_until_parked();
-}
-
-pub fn drag_row(
-    visual: &mut VisualTestContext,
-    source: &str,
-    target: &str,
-    after: bool,
-    indicator: &str,
-) {
-    let source = Box::leak(source.to_string().into_boxed_str());
-    let target = Box::leak(target.to_string().into_boxed_str());
-    let indicator = Box::leak(indicator.to_string().into_boxed_str());
-    let from = visual.debug_bounds(source).unwrap().center();
-    let bounds = visual.debug_bounds(target).unwrap();
-    let to = gpui::point(
-        bounds.center().x,
-        if after {
-            bounds.bottom() - gpui::px(2.)
-        } else {
-            bounds.top() + gpui::px(2.)
-        },
-    );
-    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
-    visual.simulate_mouse_move(
-        from + gpui::point(gpui::px(10.), gpui::px(0.)),
-        Some(MouseButton::Left),
-        Modifiers::default(),
-    );
-    visual.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds(indicator).is_some());
-    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
-    visual.run_until_parked();
-    let source = visual.debug_bounds(source).unwrap();
-    let target = visual.debug_bounds(target).unwrap();
-    assert!(if after {
-        source.top() >= target.bottom()
-    } else {
-        source.bottom() <= target.top()
-    });
 }

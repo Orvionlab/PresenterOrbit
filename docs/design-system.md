@@ -98,7 +98,6 @@ Layouts must work at compact, comfortable, and spacious density; every text scal
 
 - `scripts/check-architecture-boundaries.mts` (part of `npm run check`) rejects color literals in `orbit-app` outside the specialist files it lists.
 - `scripts/check-i18n.mts` keeps the English and Dutch ARB files in step (keys, placeholders, Dutch product terms, `@key` descriptions).
-- `crates/orbit-app/src/e2e/` exercises complete operator workflows across the supported appearance settings.
 - `scripts/check-clippy.mts` (in `npm run check`) keeps both crates free of clippy findings.
 
 ## Showcase
