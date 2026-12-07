@@ -678,7 +678,6 @@ pub(super) const ACTION_TYPES: &[&str] = &[
     "mask",
     "timer",
     "transport",
-    "communication",
     "capture",
 ];
 fn valid_markers(draft: &Value, item: &Value) -> bool {

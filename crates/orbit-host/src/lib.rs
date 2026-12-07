@@ -56,16 +56,7 @@ mod chord_chart;
 mod chord_chart_commands;
 mod chord_chart_pdf;
 mod communication;
-mod communication_artnet;
-mod communication_deck;
-mod communication_deck_runtime;
-mod communication_globalcache;
-mod communication_input;
-mod communication_input_commands;
 mod communication_input_config;
-mod communication_midi;
-mod communication_ross_input;
-mod communication_serial;
 pub mod cue_view_options;
 pub mod diagnostics;
 mod display_names;
@@ -223,14 +214,6 @@ fn bridge_invoke_inner(
         ),
         "windowCommand" => window_command(&app, argument(&args, 0)?),
         "openExternalUrl" => open_external_url(argument(&args, 0)?),
-        "sendCommunication" => send_communication(argument(&args, 0)?, argument(&args, 1)?),
-        "listSerialPorts" => communication_serial::ports(),
-        "listMidiOutputPorts" => communication_midi::ports(),
-        "releaseMidiOutputNotes" => communication_midi::release(),
-        "getCommunicationInputStatus" => Ok(communication_input_commands::lock(&state)?.status()),
-        "acceptCommunicationInput" => {
-            communication_input_commands::accept(&state, &argument(&args, 0)?)
-        }
         "listAudioInputDevices" => native_audio::inputs::list_devices(),
         "getAudioInputStatus" => Ok(state
             .native_audio
@@ -2675,7 +2658,6 @@ fn window_command(app: &Host, command: Value) -> Result<Value, String> {
 }
 
 fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result<Value, String> {
-    let mut inputs = communication_input_commands::lock(state)?;
     let workspace_path = workspace_path
         .as_str()
         .filter(|value| !value.trim().is_empty())
@@ -2693,7 +2675,6 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
     workspace::merge_missing_workspace_group_settings(&mut workspace, &group_settings);
     workspace_routing::recover(app, &path, &workspace, &mut settings)?;
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
-    inputs.stop_all();
     capture_commands::stop_capture(state)?;
     native_ticker::clear()?;
     let revision = workspace_io.activate(&path);
@@ -3223,10 +3204,6 @@ fn open_external_url(value: Value) -> Result<Value, String> {
     Ok(json!({ "ok": true }))
 }
 
-fn send_communication(device: Value, payload: Value) -> Result<Value, String> {
-    communication::send(device, payload)
-}
-
 fn open_settings_window(app: &Host, panel: Value) -> Result<Value, String> {
     app.windows()
         .open_auxiliary_window(json!({ "kind": "settings", "panel": panel }))
@@ -3355,14 +3332,6 @@ fn expected_workspace_revision(args: &[Value], index: usize) -> Result<u64, Stri
 
 fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Result<Value, String> {
     let patch = argument(args, 1)?;
-    let mut input_guard = if patch.get("communicationDevices").is_some() {
-        Some(communication_input_commands::lock(state)?)
-    } else {
-        None
-    };
-    if let Some(inputs) = input_guard.as_mut() {
-        inputs.stop_all();
-    }
     let path = active_workspace(state, argument(args, 0)?)?;
     let route = patch.get("audioInputs").is_some() || patch.get("screenConfig").is_some();
     let _settings_operation = route
@@ -3428,9 +3397,6 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
     if let Some(settings) = published_settings {
         app.emit("settings-changed", settings)
             .map_err(|error| error.to_string())?;
-    }
-    if argument(args, 1)?.get("communicationDevices").is_some() {
-        app.emit("communication-devices-changed",json!({"workspacePath":argument(args,0)?,"revision":revision,"devices":workspace["communicationDevices"]})).map_err(|error|error.to_string())?;
     }
     if argument(args, 1)?.get("triggerBindings").is_some() {
         app.emit_to("main", "trigger-bindings-changed", json!({"workspacePath":argument(args, 0)?,"revision":revision,"bindings":workspace["triggerBindings"]}))
@@ -9031,9 +8997,6 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
 pub fn stop_host(app: &Host) {
     let state = app.state::<AppState>();
     state.ndi_ticker_stop.store(true, Ordering::Release);
-    if let Err(error) = communication_midi::release() {
-        eprintln!("MIDI shutdown failed: {error}");
-    }
     camera_input::shutdown();
     let _ = capture_commands::stop_capture(state);
     if let Err(error) = native_ticker::clear() {
@@ -9464,7 +9427,6 @@ fn activate_orbit_workspace(
     create_id: Option<uuid::Uuid>,
     update_registry: impl FnOnce(&mut Vec<workspace_registry::Entry>, &str) -> Result<(), String>,
 ) -> Result<Value, String> {
-    let mut inputs = communication_input_commands::lock(state)?;
     let group_settings = read_normalized_group_settings(app, state)?;
     let _settings_operation = state
         .settings_operations
@@ -9487,7 +9449,6 @@ fn activate_orbit_workspace(
     workspace::merge_missing_workspace_group_settings(&mut workspace, &group_settings);
     workspace_routing::recover(app, &path, &workspace, &mut settings)?;
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
-    inputs.stop_all();
     capture_commands::stop_capture(state)?;
     native_ticker::clear()?;
     let saved_settings = save_settings_locked(

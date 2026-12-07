@@ -401,36 +401,7 @@ impl Host {
     /// Runs one bridge method; each method validates its own `args`.
     pub fn invoke(&self, method: &str, args: Vec<Value>) -> Result<Value, String> {
         let state = self.state::<AppState>();
-        let result = if matches!(
-            method,
-            "connectCommunicationInput" | "disconnectCommunicationInput"
-        ) {
-            if method == "connectCommunicationInput" {
-                communication_input_commands::connect(
-                    self,
-                    state,
-                    argument(&args, 0)?,
-                    argument(&args, 1)?,
-                )
-            } else {
-                communication_input_commands::disconnect(
-                    state,
-                    argument(&args, 0)?,
-                    argument(&args, 1)?,
-                )
-            }
-        } else if method == "sendCommunication" {
-            let device = argument(&args, 0)?.clone();
-            let payload = argument(&args, 1)?.clone();
-            if device["transport"] == "midi" {
-                let pending = communication_midi::submit(Some((device, payload)))?;
-                return communication_midi::wait(pending);
-            }
-            communication::send(device, payload)
-        } else if method == "releaseMidiOutputNotes" {
-            let pending = communication_midi::submit(None)?;
-            communication_midi::wait(pending)
-        } else if method == "listProPresenterWorkspaces" {
+        let result = if method == "listProPresenterWorkspaces" {
             list_pro_presenter_workspaces(&args)
         } else if method == "scanProPresenterWorkspace" {
             scan_pro_presenter_workspace(&args)

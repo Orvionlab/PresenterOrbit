@@ -16,9 +16,7 @@ pub mod audio_logic;
 pub mod audio_routing;
 mod capture;
 mod clear_groups;
-mod comm_input_view;
 mod composition;
-pub(crate) mod devices;
 pub(crate) mod drafts;
 mod general;
 mod groups;
@@ -33,7 +31,6 @@ mod patterns;
 pub mod persist;
 mod pro_presenter_import;
 pub(crate) use pro_presenter_import::ImportReport;
-mod protocols;
 mod remote;
 pub(crate) mod rows;
 mod screen_options;
@@ -64,7 +61,7 @@ pub struct SharedRuntime(pub Runtime);
 impl Global for SharedRuntime {}
 
 /// `settingsPanels` of `SettingsDialog.tsx`, in its order: the ids a window request may name.
-pub const PANELS: [(&str, &str, &str); 17] = [
+pub const PANELS: [(&str, &str, &str); 16] = [
     ("general", "settings", "settings.nav.general"),
     ("appearance", "settings", "settings.nav.appearance"),
     ("import", "folder", "settings.nav.import"),
@@ -77,7 +74,6 @@ pub const PANELS: [(&str, &str, &str); 17] = [
     ("audio", "music", "settings.nav.audio"),
     ("inputs", "music", "settings.nav.inputs"),
     ("timecode", "timeline", "automation.timecode.title"),
-    ("devices", "settings", "settings.nav.devices"),
     ("media", "video", "settings.nav.media"),
     ("remote", "settings", "settings.nav.remote"),
     ("mcp", "settings", "settings.remote.mcp.title"),

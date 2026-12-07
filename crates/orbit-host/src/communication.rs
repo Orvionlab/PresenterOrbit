@@ -1,17 +1,15 @@
-use serde_json::{json, Value};
-use std::{
-    io::Write,
-    net::{TcpStream, ToSocketAddrs, UdpSocket},
-    time::Duration,
-};
+//! Validation of saved and imported device records.
+
+use serde::Deserialize;
+use serde_json::Value;
 
 pub(crate) fn validate(device: &Value) -> Result<(), String> {
     crate::communication_input_config::validate(device)?;
     if device["transport"] == "midi" {
-        return crate::communication_midi::validate(device).map(|_| ());
+        return validate_midi(device);
     }
     if device["transport"] == "serial" {
-        return crate::communication_serial::validate(device);
+        return validate_serial(device);
     }
     if !matches!(device["transport"].as_str(), Some("tcp" | "udp")) {
         return Err("Only TCP, UDP, and serial devices are supported.".into());
@@ -65,71 +63,54 @@ pub(crate) fn validate_changed(
     Ok(())
 }
 
-pub(crate) fn send(device: Value, payload: Value) -> Result<Value, String> {
-    if device.get("input").is_some() {
-        return Err("Receive-only devices cannot send communication actions.".into());
-    }
-    if device["transport"] == "midi" {
-        return crate::communication_midi::send(&device, &payload);
-    }
-    if payload["protocol"] == "globalcache-relay" {
-        return crate::communication_globalcache::send(&device, payload);
-    }
-    validate(&device)?;
-    let payload = payload_bytes(&payload)?;
-    if device["transport"] == "serial" {
-        crate::communication_serial::send(&device, &payload)?;
-        return Ok(json!({"ok":true,"bytesSent":payload.len()}));
-    }
-    let host = device["address"].as_str().expect("validated address");
-    let port = device["port"].as_u64().expect("validated port") as u16;
-    let address = (host, port)
-        .to_socket_addrs()
-        .map_err(|error| error.to_string())?
-        .next()
-        .ok_or("The device host resolved to no address.")?;
-    if device["transport"] == "udp" {
-        let socket = UdpSocket::bind(if address.is_ipv6() {
-            "[::]:0"
-        } else {
-            "0.0.0.0:0"
-        })
-        .map_err(|error| error.to_string())?;
-        let sent = socket
-            .send_to(&payload, address)
-            .map_err(|error| error.to_string())?;
-        if sent != payload.len() {
-            return Err("The complete UDP payload was not sent.".into());
-        }
-    } else {
-        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
-            .map_err(|error| error.to_string())?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(3)))
-            .map_err(|error| error.to_string())?;
-        stream
-            .write_all(&payload)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(json!({"ok":true,"bytesSent":payload.len()}))
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SerialSettings {
+    path: String,
+    baud_rate: u32,
+    data_bits: u8,
+    parity: String,
+    stop_bits: u8,
+    flow_control: String,
 }
 
-fn payload_bytes(payload: &Value) -> Result<Vec<u8>, String> {
-    let bytes = match payload {
-        Value::String(text) => text.as_bytes().to_vec(),
-        Value::Array(values) => values
-            .iter()
-            .map(|value| {
-                value
-                    .as_u64()
-                    .and_then(|byte| u8::try_from(byte).ok())
-                    .ok_or_else(|| "Payload bytes must be integers between 0 and 255.".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        _ => return Err("A text or byte payload is required.".into()),
-    };
-    if bytes.is_empty() {
-        return Err("A non-empty payload is required.".into());
+fn validate_serial(device: &Value) -> Result<(), String> {
+    let settings: SerialSettings = serde_json::from_value(device["serial"].clone())
+        .map_err(|error| format!("Invalid serial settings: {error}"))?;
+    if settings.path.trim().is_empty() || settings.path.trim() != settings.path {
+        return Err("A serial port path is required without surrounding whitespace.".into());
     }
-    Ok(bytes)
+    if !(1..=4_000_000).contains(&settings.baud_rate)
+        || !(5..=8).contains(&settings.data_bits)
+        || !matches!(settings.stop_bits, 1 | 2)
+        || !matches!(settings.parity.as_str(), "none" | "odd" | "even")
+        || !matches!(
+            settings.flow_control.as_str(),
+            "none" | "software" | "hardware"
+        )
+    {
+        return Err(
+            "Invalid serial baud rate, data bits, parity, stop bits, or flow control.".into(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MidiPort {
+    id: String,
+    name: String,
+}
+
+fn validate_midi(device: &Value) -> Result<(), String> {
+    if device.get("input").is_some() {
+        return Err("MIDI output cannot be a receiving communication device.".into());
+    }
+    let port: MidiPort = serde_json::from_value(device["midi"].clone())
+        .map_err(|_| "Select an explicit MIDI output destination.")?;
+    if port.name.trim().is_empty() || port.name.trim() != port.name || port.id.trim() != port.id {
+        return Err("The MIDI output destination identity is invalid.".into());
+    }
+    Ok(())
 }

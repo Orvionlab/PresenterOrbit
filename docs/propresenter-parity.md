@@ -1,6 +1,6 @@
 # ProPresenter / Presenter Orbit feature parity
 
-> This is a historical compatibility assessment. It includes legacy source paths and test commands. See the [end-to-end testing guide](e2e-testing.md) for the current operator workflows.
+> This is a historical compatibility assessment. It includes legacy source paths and test commands. See the [end-to-end testing guide](e2e-testing.md) for the current operator workflows and [Communication devices](communication-modules.md) for the retirement of CTL-04 through CTL-07.
 
 **Assessment date:** 2026-10-14, Europe/Berlin\
 **Summary and development priorities refreshed:** 2026-10-30, Europe/Berlin. Remote phone findings, the bounded timer-authoring follow-up and the 2026-10-30 evening round (Remote fixes, macOS PowerPoint image import, INT-21 gradients/timer display rules, INT-02 exclusion) are recorded below; this is not a new whole-product audit.\

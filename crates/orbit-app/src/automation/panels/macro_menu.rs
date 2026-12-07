@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{App, DragMoveEvent, Focusable, Stateful, Subscription, WeakEntity};
+use gpui::{DragMoveEvent, Focusable, Stateful, Subscription, WeakEntity};
 use orbit_ui::controls::{ColorPicker, ContextMenu, MenuEntry, MenuItem};
 
 #[derive(Clone)]
@@ -639,7 +639,6 @@ impl Panels {
         let targets = |kind, configure| -> Vec<MenuEntry> {
             validate::target_options(workspace, kind, id)
                 .iter()
-                .filter(|entry| kind != "communication" || entry["transport"] != "midi")
                 .map(|entry| {
                     add(
                         target_name(entry).to_owned(),
@@ -702,27 +701,6 @@ impl Panels {
                     }));
                     entries
                 }
-                "communication" => {
-                    use crate::settings::devices::new_midi_note;
-                    let midi: Vec<Value> = validate::target_options(workspace, kind, id)
-                        .into_iter()
-                        .filter(|entry| entry["transport"] == "midi")
-                        .collect();
-                    let mut entries = vec![submenu(t.t("automation.macros.midi"),
-                        [("noteOn", "settings.devices.midiNoteOn"), ("noteOff", "settings.devices.midiNoteOff")].into_iter()
-                            .map(|(mode, label)| submenu(t.t(label), midi.iter().map(|device| add(
-                                target_name(device).to_owned(), "communication",
-                                json!({"targetId": device["id"], "details":{"payloadEncoding": "midi-note"}, "value": new_midi_note(mode)}), true
-                            )).collect())).collect()
-                    )];
-                    entries.extend(targets(kind, true));
-                    entries.push(
-                        MenuItem::new(t.t("automation.macros.openDevices"))
-                            .on_click(open_devices)
-                            .into(),
-                    );
-                    entries
-                }
                 "capture" => vec![add(
                     t.t("automation.macros.addActionCategory.capture"),
                     kind,
@@ -769,14 +747,5 @@ impl Panels {
             submenu(t.t("automation.macros.addActionMenu"), categories),
             submenu(t.t("cue.menu.addMediaAction"), targets("media", false)),
         ]
-    }
-}
-
-fn open_devices(_: (), window: &mut Window, cx: &mut App) {
-    if let Some(commands) = cx
-        .try_global::<super::super::inputs::Commands>()
-        .map(|main| main.commands.clone())
-    {
-        commands.run("open-timecode", false, window, cx);
     }
 }

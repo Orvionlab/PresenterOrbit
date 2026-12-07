@@ -6,7 +6,6 @@
 pub mod action_list;
 pub mod action_palette;
 pub mod announcements;
-pub mod artnet;
 mod build_clock;
 pub mod confirm;
 pub mod countdown;
@@ -360,14 +359,14 @@ fn run_actions(
                 finished(Err("The workspace changed during the action.".into()), cx);
                 return;
             }
-            let completion = match &result {
-                Err(error) => Err(error.clone()),
-                Ok(report) => report["failures"]
-                    .as_array()
-                    .and_then(|list| list.first())
-                    .and_then(Value::as_str)
-                    .map_or(Ok(()), |error| Err(error.to_string())),
-            };
+            let failure = result.as_ref().ok().and_then(|report| {
+                let error = report["failures"].as_array()?.first()?.as_str()?;
+                Some(cx.global::<orbit_ui::Translator>().t(error))
+            });
+            let completion = result
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|_| failure.clone().map_or(Ok(()), Err));
             match result {
                 Ok(report) => {
                     crate::external::publish(
@@ -387,14 +386,8 @@ fn run_actions(
                             cx.notify();
                         });
                     }
-                    if let Some(message) =
-                        report["failures"].as_array().and_then(|list| list.first())
-                    {
-                        crate::cues::actions::error(
-                            &runtime,
-                            cx,
-                            message.as_str().unwrap_or_default().into(),
-                        );
+                    if let Some(message) = failure {
+                        crate::cues::actions::error(&runtime, cx, message);
                     }
                 }
                 Err(error) => crate::cues::actions::error(&runtime, cx, error),

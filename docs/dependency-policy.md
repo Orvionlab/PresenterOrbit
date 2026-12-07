@@ -121,27 +121,6 @@ only while a trigger binding has a MIDI note; only note-on messages reach
 the renderer. No JavaScript permissions are granted. The native host
 maintainer owns upgrades and security review.
 
-## Serial communication output
-
-The native host uses pinned `serialport` 4.10.1 (MPL-2.0), from
-https://github.com/serialport/serialport-rs, for Windows COM ports and macOS/Linux
-TTY ports. This is a focused written license exception for cross-platform UART
-configuration and bounded writes; maintaining a second unsafe platform adapter
-inside Orbit is not justified. Default features are disabled, avoiding a new
-Linux libudev requirement. The MPL-covered upstream files remain unmodified.
-The native communication maintainer owns upgrades, security review, and removal
-if the transport is replaced; revisit this exception before a major upgrade.
-
-The focused review is limited to explicit operator-selected port enumeration,
-opening, line configuration, and writing. Ports are opened only on an explicit
-test or communication action and released afterwards. The WebView receives no
-generic file/process capability. No device acknowledgement, persistent vendor
-session, or automatic retry is inferred from a successful write. Windows
-compilation and a Linux pseudo-terminal byte exchange verify the adapter; a
-physical UART and macOS runtime review remain release acceptance tasks. No
-crate advisory scan is claimed by this source review. Include this record in
-the focused pull request before merging the new runtime dependency.
-
 ## External presentation control
 
 The native host drives Microsoft PowerPoint on Windows through COM

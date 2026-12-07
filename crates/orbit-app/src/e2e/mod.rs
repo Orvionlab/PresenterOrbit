@@ -24,6 +24,7 @@ fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) 
     });
     let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
     settings.run_until_parked();
+    assert!(settings.debug_bounds("settings-nav-devices").is_none());
     assert!(settings
         .debug_bounds("button-general-ccli-layout")
         .is_some());
@@ -51,6 +52,40 @@ fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) 
     assert!(settings
         .debug_bounds("select-screen-options-bit-depth-trigger")
         .is_some());
+}
+
+#[gpui::test]
+fn saved_device_action_reports_retirement(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        let path = settings["presenterOrbitWorkspacePath"].clone();
+        let loaded = host.invoke("loadWorkspace", vec![path.clone()]).unwrap();
+        let patch = json!({"macros":[{"id":"device-macro","name":"Device macro","actions":[
+            {"id":"device-action","type":"communication","enabled":true}
+        ]}]});
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![path, patch, loaded["revision"].clone()],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    cx.update(|cx| {
+        crate::automation::run(
+            &runtime,
+            vec![json!({"id":"run-macro","type":"macro","targetId":"device-macro"})],
+            0,
+            cx,
+        );
+    });
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let message = cx
+                .global::<orbit_ui::Translator>()
+                .t("automation.macros.communicationRetired");
+            runtime.output.read(cx).error.as_deref() == Some(message.as_str())
+        })
+    });
 }
 
 #[gpui::test]

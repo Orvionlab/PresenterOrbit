@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::form::{get, Form, Kind, Spec};
 use super::validate::{target_options, ACTION_TYPES, CLEAR_LAYERS};
 
-pub const MENU_CATEGORIES: [(&str, &str); 12] = [
+pub const MENU_CATEGORIES: [(&str, &str); 11] = [
     ("clear", "automation.macros.addActionCategory.clear"),
     (
         "audience-look",
@@ -21,10 +21,6 @@ pub const MENU_CATEGORIES: [(&str, &str); 12] = [
     ("prop", "automation.macros.addActionCategory.prop"),
     ("message", "automation.macros.addActionCategory.message"),
     ("playlist", "cue.menu.playlistAction"),
-    (
-        "communication",
-        "automation.macros.addActionCategory.communication",
-    ),
     (
         "audio-input",
         "automation.macros.addActionCategory.audio-input",
@@ -80,7 +76,6 @@ fn collection_target(kind: &str) -> bool {
             | "audience-look"
             | "mask"
             | "timer"
-            | "communication"
     )
 }
 
@@ -221,21 +216,6 @@ pub fn specs(
                 label("audioInputs.level"),
                 Kind::Number,
             ),
-        ]),
-        "communication" => specs.extend([
-            Spec::new(
-                at("details.payloadEncoding"),
-                label("settings.devices.encoding"),
-                Kind::Choice(choices(&[
-                    "utf8",
-                    "hex",
-                    "midi-note",
-                    "globalcache-relay",
-                    "rosstalk",
-                    "rosstalk-hex",
-                ])),
-            ),
-            Spec::new(at("value"), label("settings.devices.payload"), Kind::Text),
         ]),
         "capture" => {
             let stop = action["details"].get("stop").is_some();

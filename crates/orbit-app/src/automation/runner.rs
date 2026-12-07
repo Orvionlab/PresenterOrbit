@@ -43,11 +43,6 @@ pub enum Step {
         increment: f64,
         configuration: Option<Value>,
     },
-    Communication {
-        device: Value,
-        payload: String,
-        details: Value,
-    },
     Capture {
         action: Value,
     },
@@ -297,7 +292,7 @@ fn handle(
         "capture" => run.steps.push(Step::Capture {
             action: action.clone(),
         }),
-        "communication" => communication(facts, action, run),
+        "communication" => return Err("automation.macros.communicationRetired".into()),
         "transport" => transport(live, action),
         "timer" => timer(facts, action, run),
         other => return Err(format!("Unknown action type {other:?}.")),
@@ -995,47 +990,6 @@ pub(super) fn audio_input(facts: &Facts, action: &Value, run: &mut Run) -> Resul
         overrides,
     });
     Ok(())
-}
-
-fn communication(facts: &Facts, action: &Value, run: &mut Run) {
-    let details = &action["details"];
-    let identification = &details["deviceIdentification"];
-    let target = action["targetId"]
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            identification["uuid"]
-                .as_str()
-                .or_else(|| identification["string"].as_str())
-                .unwrap_or("")
-                .to_string()
-        });
-    let device = facts.workspace["communicationDevices"]
-        .as_array()
-        .and_then(|devices| {
-            devices
-                .iter()
-                .find(|device| device["id"] == target.as_str())
-        })
-        .cloned()
-        .unwrap_or(Value::Null);
-    let payload = match action["value"].as_str() {
-        Some(value) => value.to_string(),
-        None => details["commands"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|command| command["value"].as_str().unwrap_or(""))
-            .collect(),
-    };
-    let mut sent = details.clone();
-    sent["actionId"] = action["id"].clone();
-    sent["deviceId"] = json!(target);
-    run.steps.push(Step::Communication {
-        device,
-        payload,
-        details: sent,
-    });
 }
 
 fn transport(live: &mut Value, action: &Value) {

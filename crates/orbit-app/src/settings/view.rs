@@ -31,7 +31,6 @@ pub struct SettingsView {
     pub(super) looks: super::audience_looks::Looks,
     pub(super) audio_inputs: super::audio_inputs::AudioInputs,
     pub(super) timecode: super::timecode::Timecode,
-    pub(super) devices: super::devices::Devices,
     pub(super) link: super::network_link::NetworkLink,
     pub(super) membership: super::membership::Membership,
     pub(super) clear_groups: super::clear_groups::ClearGroups,
@@ -84,7 +83,6 @@ impl SettingsView {
             triggers: Default::default(),
             looks: Default::default(),
             audio_inputs: Default::default(),
-            devices: Default::default(),
             timecode: Default::default(),
             link: Default::default(),
             membership: Default::default(),
@@ -338,7 +336,6 @@ impl SettingsView {
                     }
                 }
             }
-            "devices" => self.devices_panel(window, cx),
             "timecode" => self.timecode_panel(window, cx).into_any_element(),
             other => match self.service_panel(other, window, cx) {
                 Some(panel) => panel,

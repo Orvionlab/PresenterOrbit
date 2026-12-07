@@ -185,21 +185,6 @@ const SETTINGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "devices",
-        &[
-            "settings.devices.add",
-            "settings.devices.address",
-            "settings.devices.port",
-            "settings.devices.transport",
-            "settings.devices.serialPath",
-            "settings.devices.baudRate",
-            "settings.devices.encoding",
-            "settings.devices.midiDestination",
-            "settings.devices.artnetDiscovery",
-            "settings.devices.artnetUniverse",
-        ],
-    ),
-    (
         "media",
         &[
             "settings.media.manageAutomatically",

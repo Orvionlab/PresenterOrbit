@@ -1223,7 +1223,6 @@
   "automation.palette.clear": "Wisacties",
   "automation.palette.media": "Media-acties",
   "automation.palette.interactive": "Interactieve acties",
-  "automation.palette.advanced": "Geavanceerde acties",
   "automation.palette.clearVideoInput": "Video-ingang wissen",
   "cue.menu.actionPalette": "Actiepalet…",
   "cue.menu.addMediaAction": "Media-actie toevoegen",
@@ -2983,95 +2982,8 @@
   "@testPatterns.kind.custom": {
     "description": "Parity authoring and output controls."
   },
-  "settings.nav.devices": "Apparaten",
-  "@settings.nav.devices": {
-    "description": "Device output configuration and validation"
-  },
   "settings.nav.media": "Media",
   "@settings.nav.media": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.title": "Apparaten",
-  "@settings.devices.title": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.description": "Configureer TCP-, UDP-, seriële of MIDI-uitvoerapparaten. Verzenden bevestigt alleen het lokale transport, niet de uitvoering door het ontvangende apparaat.",
-  "@settings.devices.description": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.add": "Apparaat toevoegen",
-  "@settings.devices.add": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.name": "Naam",
-  "@settings.devices.name": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.transport": "Transport",
-  "@settings.devices.transport": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.address": "Hostadres",
-  "@settings.devices.address": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.port": "Poort",
-  "@settings.devices.port": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.payload": "Inhoud",
-  "@settings.devices.payload": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.test": "Testinhoud verzenden",
-  "@settings.devices.test": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.saved": "Apparaatconfiguratie opgeslagen.",
-  "@settings.devices.saved": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.sent": "Inhoud verzonden. Uitvoering door het apparaat is niet bevestigd.",
-  "@settings.devices.sent": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.nameRequired": "Voer een apparaatnaam in.",
-  "@settings.devices.nameRequired": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.addressRequired": "Voer een hostadres zonder spaties in.",
-  "@settings.devices.addressRequired": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.portInvalid": "Voer een geheel poortnummer van 1 tot 65535 in.",
-  "@settings.devices.portInvalid": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.unsupported": "Alleen TCP-, UDP-, seriële en MIDI-apparaten kunnen hier worden ingesteld en aangestuurd.",
-  "settings.devices.encoding.midi-note": "MIDI Note On / Off",
-  "settings.devices.midiInvalid": "Voer een MIDI-kanaal van 1 tot 16 en noot-/velocitywaarden van 0 tot 127 in.",
-  "settings.devices.midiDestinationRequired": "Kies een expliciete MIDI-uitvoerbestemming.",
-  "settings.devices.midiDestination": "MIDI-bestemming",
-  "settings.devices.midiRefresh": "MIDI-bestemmingen vernieuwen",
-  "settings.devices.midiChooseDestination": "Kies bestemming…",
-  "settings.devices.midiMissing": "niet beschikbaar",
-  "settings.devices.midiNoDestinations": "Geen MIDI-uitvoerbestemmingen gevonden. Verbind een apparaat of configureer een virtuele/netwerk-MIDI-bestemming in het besturingssysteem en vernieuw daarna.",
-  "settings.devices.midiUnavailable": "MIDI-uitvoer is niet beschikbaar.",
-  "settings.devices.midiRelease": "Orbit MIDI-noten loslaten",
-  "settings.devices.midiReleaseFailed": "MIDI-noten konden niet worden losgelaten.",
-  "settings.devices.midiCommand": "MIDI-opdracht",
-  "settings.devices.midiChooseCommand": "Kies Note On of Note Off…",
-  "settings.devices.midiNoteOn": "Note On",
-  "settings.devices.midiNoteOff": "Note Off",
-  "settings.devices.midi.channel": "Kanaal (1–16)",
-  "settings.devices.midi.note": "Noot (0–127)",
-  "settings.devices.midi.velocity": "Velocity (0–127)",
-  "settings.devices.midiNoteHelp": "Noten gebruiken nummers 0–127. Note On met velocity 0 geldt als Note Off. Noten blijven aangehouden tot een Off-actie, loslaten of afsluiten van de app. Er wordt geen automatische Off toegevoegd.",
-  "@settings.devices.unsupported": {
-    "description": "Device output configuration and validation"
-  },
-  "settings.devices.payloadRequired": "Voer niet-lege inhoud in.",
-  "@settings.devices.payloadRequired": {
     "description": "Device output configuration and validation"
   },
   "screenSettings.alphaKey": "Alpha Key",
@@ -3199,30 +3111,6 @@
   "automation.targets.destination": "Inhoudsbestemming",
   "@automation.targets.destination": {
     "description": "The main slide or independent announcement destination for a presentation action."
-  },
-  "settings.devices.encoding": "Protocol / payloadindeling",
-  "@settings.devices.encoding": {
-    "description": "Communication payload encoding"
-  },
-  "settings.devices.hexInvalid": "Voer volledige hexadecimale byteparen in.",
-  "@settings.devices.hexInvalid": {
-    "description": "Communication payload hexInvalid"
-  },
-  "settings.devices.payloadHelp": "UTF-8 verstuurt letterlijke tekst. Hex verstuurt bytes; er wordt geen afsluiting toegevoegd.",
-  "@settings.devices.payloadHelp": {
-    "description": "Communication payload payloadHelp"
-  },
-  "settings.devices.encoding.utf8": "UTF-8",
-  "@settings.devices.encoding.utf8": {
-    "description": "Communication payload encoding.utf8"
-  },
-  "settings.devices.encoding.hex": "Hex",
-  "@settings.devices.encoding.hex": {
-    "description": "Communication payload encoding.hex"
-  },
-  "settings.devices.sending": "Payload wordt verstuurd…",
-  "@settings.devices.sending": {
-    "description": "Communication payload sending"
   },
   "clearGroups.layer.audio-effects": "Geluidseffecten",
   "clearGroups.layer.video-input": "Video-input",
@@ -3407,242 +3295,9 @@
   "audioInputs.running": "Audio wordt ontvangen",
   "audioInputs.waiting": "Audio-ingang verbinden",
   "audioInputs.keep": "Huidige modus behouden",
-  "settings.devices.serialInvalid": "Vul een seriële poort en geldige baudrate, databits, pariteit, stopbits en flow control in.",
-  "@settings.devices.serialInvalid": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serialPath": "Seriële poort",
-  "@settings.devices.serialPath": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serialUnavailable": "Seriële poorten kunnen niet worden opgehaald.",
-  "@settings.devices.serialUnavailable": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.refreshPorts": "Seriële poorten zoeken",
-  "@settings.devices.refreshPorts": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.baudRate": "Baudrate",
-  "@settings.devices.baudRate": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.dataBits": "Databits",
-  "@settings.devices.dataBits": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.parity": "Pariteit",
-  "@settings.devices.parity": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.stopBits": "Stopbits",
-  "@settings.devices.stopBits": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.flowControl": "Flow control",
-  "@settings.devices.flowControl": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serial.none": "Geen",
-  "@settings.devices.serial.none": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serial.odd": "Oneven",
-  "@settings.devices.serial.odd": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serial.even": "Even",
-  "@settings.devices.serial.even": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serial.software": "XON/XOFF",
-  "@settings.devices.serial.software": {
-    "description": "Serial device configuration"
-  },
-  "settings.devices.serial.hardware": "RTS/CTS",
-  "@settings.devices.serial.hardware": {
-    "description": "Serial device configuration"
-  },
   "settings.nav.planningCenter": "Planning Center",
   "@settings.nav.planningCenter": {
     "description": "settings.nav.planningCenter text"
-  },
-  "settings.devices.rossTalkInvalid": "Kies een RossTalk-commando en vul geldige parameters voor het geselecteerde switcherprofiel in.",
-  "@settings.devices.rossTalkInvalid": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalkCommand": "RossTalk-commando",
-  "@settings.devices.rossTalkCommand": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalkHelp": "Commando’s krijgen automatisch CR/LF. Stel het TCP-adres en de poort van de switcher in (meestal 7788). Uitvoering op het apparaat wordt niet bevestigd. Numerieke grenzen hangen af van de switcher. Carbonite ME-bussen accepteren ook P/P. Legacy Vision/MLE is niet inbegrepen.",
-  "@settings.devices.rossTalkHelp": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.FTB": "Naar zwart",
-  "@settings.devices.rossTalk.FTB": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.KEYCUT": "Key knippen",
-  "@settings.devices.rossTalk.KEYCUT": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.KEYAUTO": "Key-overgang",
-  "@settings.devices.rossTalk.KEYAUTO": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.GPI": "GPI activeren",
-  "@settings.devices.rossTalk.GPI": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.CC": "Custom Control",
-  "@settings.devices.rossTalk.CC": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.busSource": "Busbron",
-  "@settings.devices.rossTalk.busSource": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.bus": "Busnummer",
-  "@settings.devices.rossTalk.bus": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.key": "Keynummer",
-  "@settings.devices.rossTalk.key": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.input": "GPI-ingang",
-  "@settings.devices.rossTalk.input": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.bank": "Bank",
-  "@settings.devices.rossTalk.bank": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.control": "Custom Control-nummer",
-  "@settings.devices.rossTalk.control": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.state": "Keystatus",
-  "@settings.devices.rossTalk.state": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.toggle": "Omschakelen",
-  "@settings.devices.rossTalk.toggle": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.on": "In beeld",
-  "@settings.devices.rossTalk.on": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.rossTalk.off": "Uit beeld",
-  "@settings.devices.rossTalk.off": {
-    "description": "RossTalk command authoring and validation"
-  },
-  "settings.devices.encoding.rosstalk-carbonite": "RossTalk · Carbonite / Graphite",
-  "@settings.devices.encoding.rosstalk-carbonite": {
-    "description": "RossTalk command and profile selection"
-  },
-  "settings.devices.encoding.rosstalk-acuity": "RossTalk · Acuity",
-  "@settings.devices.encoding.rosstalk-acuity": {
-    "description": "RossTalk command and profile selection"
-  },
-  "settings.devices.rossTalkSelect": "Kies een commando",
-  "@settings.devices.rossTalkSelect": {
-    "description": "RossTalk command and profile selection"
-  },
-  "settings.devices.encoding.globalcache-relay": "GlobalCache · Relaisuitgangen",
-  "@settings.devices.encoding.globalcache-relay": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCacheCommand": "GlobalCache-commando",
-  "@settings.devices.globalCacheCommand": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCacheInvalid": "Vul een geldige GlobalCache-module, uitgang en interval in (0,001–86400 seconden).",
-  "@settings.devices.globalCacheInvalid": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCacheHelp": "Vereist TCP (meestal poort 4998). Het apparaat moet iedere uitgangsstatus bevestigen. Een intervalreeks wordt op het oorspronkelijke apparaat afgemaakt, ook na wisselen van werkruimte. Andere commando’s naar dit apparaat worden geweigerd zolang het bezig is. Verbindingsverlies geeft een fout zonder het commando te herhalen.",
-  "@settings.devices.globalCacheHelp": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.on": "Uitgang inschakelen",
-  "@settings.devices.globalCache.on": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.off": "Uitgang uitschakelen",
-  "@settings.devices.globalCache.off": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.onThenOff": "Aan, daarna uit",
-  "@settings.devices.globalCache.onThenOff": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.offThenOn": "Uit, daarna aan",
-  "@settings.devices.globalCache.offThenOn": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.module": "Module (GC-100-relais: 3; overige families: 1)",
-  "@settings.devices.globalCache.module": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.output": "Uitgangsconnector",
-  "@settings.devices.globalCache.output": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.globalCache.intervalSeconds": "Interval in seconden",
-  "@settings.devices.globalCache.intervalSeconds": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.acknowledged": "Het apparaat heeft het commando bevestigd.",
-  "@settings.devices.acknowledged": {
-    "description": "GlobalCache relay authoring and acknowledgement"
-  },
-  "settings.devices.bufferWarning": "Het apparaat heeft het commando bevestigd en een bufferwaarschuwing gemeld.",
-  "@settings.devices.bufferWarning": {
-    "description": "GVG100 selected-link command authoring and responses"
-  },
-  "settings.devices.direction": "Communicatiemodus",
-  "settings.devices.direction.output": "Commando’s verzenden",
-  "settings.devices.direction.rosstalk": "RossTalk ontvangen",
-  "settings.devices.direction.sony-bvw": "Sony BVW ontvangen",
-  "settings.devices.direction.vdcp": "VDCP ontvangen",
-  "settings.devices.direction.amp": "AMP ontvangen",
-  "settings.devices.direction.artnet": "Art-Net ontvangen (bedieningskanaal)",
-  "settings.devices.artnetUniverse": "Art-Net-universe (0–32767)",
-  "settings.devices.artnetChannel": "DMX-bedieningskanaal (1–512)",
-  "settings.devices.artnetMap": "Ondersteunde waarden van het bedieningskanaal",
-  "settings.devices.artnetClearLogo": "Logo wissen",
-  "settings.devices.artnetInvalid": "Art-Net vereist een lokaal IPv4-adres, UDP 6454, universe 0–32767, een expliciete herstelkeuze en óf bedieningskanaal 1–512 óf basisadres 1–496. Detectie vereist daarnaast een toegewezen OEM-code (0–65535).",
-  "settings.devices.artnetMode": "Art-Net-kanaalindeling",
-  "settings.devices.artnetControlMode": "Los bedieningskanaal",
-  "settings.devices.artnetFixtureMode": "Presentatie-fixture",
-  "settings.devices.artnetBase": "Fixture-basisadres (1–496)",
-  "settings.devices.artnetFixtureHelp": "Relatieve fixture-kanalen: 1 playlist; 2 presentatie-item; 3 mediaplaylist; 4 audioplaylist; 5 cue; 6 mediacue; 7 prop; 8 propcollectie; 9 macro; 10 macrocollectie; 11 audiocue; 12 globale overgang (catalogusvolgorde); 13 duur in tienden van een seconde; 14 timer starten; 15 timer stoppen; 16 timer resetten; 17 onderstaande bedieningsbereiken. Volgnummers beginnen bij 1. Mappen tellen mee maar zijn niet selecteerbaar. Selecteer een media-/audioplaylist vóór de cue. Selecties gaan vóór triggers uit hetzelfde pakket. Nul maakt een trigger opnieuw gereed.",
-  "settings.devices.artnetHelp": "Stuur ArtDmx naar het lokale IPv4-adres van deze computer op UDP 6454. Universe = Net × 256 + Sub-Net × 16 + Universe. Het laatste fixture-kanaal gebruikt de onderstaande bereiken. Aangehouden waarden herhalen geen opdrachten; stuur nul om opnieuw te activeren. Transportopdrachten bedienen het hoofdmediatransport. De overgangsduur gebruikt expliciet stappen van 0,1 seconde; Orbit raadt geen eenheden. Geen sACN of fysieke USB-DMX-adapterondersteuning.",
-  "settings.devices.frameRate": "Tijdcodefrequentie",
-  "settings.devices.inputBin": "Aangestuurde mediabak",
-  "settings.devices.unfiled": "Niet-ingedeelde media",
-  "settings.devices.clipNames": "Clipnamen",
-  "settings.devices.fullNames": "Volledige medianamen",
-  "settings.devices.shortNames": "Eerste 8 tekens",
-  "settings.devices.inputHelp": "Sla het apparaat op en verbind om te luisteren op het ingestelde lokale IP-adres of de seriële poort. RossTalk bedient de geselecteerde playlist; deckprotocollen bedienen live media. Medianamen moeten uniek zijn binnen de gekozen bak. Communicatieapparaten wijzigen of een werkruimte wisselen verbreekt de ingangen.",
-  "settings.devices.inputUnavailable": "Native communicatieontvangst is niet beschikbaar.",
-  "settings.devices.inputInvalid": "Kies een ondersteund ontvangstprotocol, expliciet lokaal IP-adres en geldige deckinstellingen.",
-  "settings.devices.connect": "Verbinden",
-  "settings.devices.disconnect": "Verbreken",
-  "settings.devices.listening": "Luistert",
-  "settings.devices.disconnected": "Verbroken",
-  "settings.devices.virtualPort": "VDCP-uitvoerpoort (1–127)",
-  "settings.devices.unitAddress": "VDCP-apparaatadres (0–15)",
-  "settings.devices.rate25": "25 fps",
-  "settings.devices.rate30": "30 fps",
-  "settings.devices.rate2997df": "29.97 DF",
-  "settings.devices.rate2997ndf": "29.97 NDF",
-  "settings.devices.encodingUnsupported": "Dit communicatieprotocol wordt niet ondersteund.",
-  "@settings.devices.encodingUnsupported": {
-    "description": "Unavailable or retired communication protocol"
   },
   "audioInputs.sourceType": "Brontype",
   "@audioInputs.sourceType": {
@@ -3670,22 +3325,6 @@
   "audioInputs.to": "naar",
   "audioInputs.routeLevel": "Routeniveau (dB)",
   "audioInputs.routeMute": "Route dempen",
-  "settings.devices.artnetReconnect": "Automatisch herstellen",
-  "settings.devices.artnetChooseReconnect": "Kies herstelgedrag",
-  "settings.devices.artnetReconnectOn": "Verbinding opnieuw proberen na netwerkfouten",
-  "settings.devices.artnetReconnectOff": "Stoppen na een netwerkfout",
-  "settings.devices.artnetDiscovery": "Art-Net-detectie",
-  "settings.devices.artnetDiscoveryOff": "Bediening via direct IP-adres",
-  "settings.devices.artnetDiscoveryOn": "Aanmelden met toegewezen OEM-code",
-  "settings.devices.artnetOem": "Toegewezen Art-Net-OEM-code (decimaal)",
-  "settings.devices.artnetOemHelp": "Vul uitsluitend de productcode in die Artistic Licence aan deze toepassing heeft toegewezen. Orbit verzint geen fabrikant- of productidentiteit. Zonder detectie stuur je rechtstreeks naar het IP-adres van de ontvanger.",
-  "settings.devices.reconnecting": "Opnieuw verbinden",
-  "settings.devices.artnet.transportBeginning": "Media: naar begin",
-  "settings.devices.artnet.transportPlay": "Media: afspelen",
-  "settings.devices.artnet.transportPause": "Media: pauzeren",
-  "settings.devices.artnet.transportToggle": "Media: afspelen/pauzeren wisselen",
-  "settings.devices.artnet.timelineStart": "Presentatietijdlijn starten",
-  "settings.devices.artnet.timelineStop": "Presentatietijdlijn stoppen",
   "screenSettings.canvas.title": "Schermcanvas",
   "screenSettings.canvas.mode": "Samenstelling",
   "screenSettings.canvas.independent": "Onafhankelijk scherm",
@@ -3704,7 +3343,6 @@
   "screenSettings.canvas.invalidSource": "Kies een andere onafhankelijke bron van hetzelfde schermtype. Gekoppelde spiegelketens en ontbrekende bronnen worden niet ondersteund.",
   "screenSettings.canvas.invalidRegion": "De bron heeft een expliciet gedeeld canvas nodig. Vul een rechthoek met gehele pixels in die volledig binnen het canvas valt.",
   "screenSettings.canvas.apply": "Canvas toepassen",
-  "settings.devices.artnet.timelineBeginning": "Tijdlijn: naar begin",
   "screenSettings.projector.title": "Projectorcorrectie",
   "screenSettings.projector.enabled": "Projectorcorrectie gebruiken",
   "screenSettings.projector.help": "Stel eerst overlappende canvasdelen in. Overvloeibreedtes zijn delen van deze uitgang (0,10 = 10%). Toepassen slaat alle aanpassingen tegelijk op.",
@@ -3885,8 +3523,6 @@
   "automation.macros.clearAudio": "Audio",
   "automation.macros.clearSlide": "Dia",
   "automation.macros.action": "Macroactie",
-  "automation.macros.openDevices": "Apparaten openen…",
-  "automation.macros.midi": "MIDI",
   "automation.macros.mediaPlaylist": "Media-afspeellijst",
   "automation.macros.audioPlaylist": "Audio-afspeellijst",
   "automation.macros.addActionMenu": "Actie toevoegen",
@@ -3920,6 +3556,10 @@
   "automation.macros.addActionCategory.media": "Media",
   "@automation.macros.addActionCategory.media": {
     "description": "Macro collections and macro action menu."
+  },
+  "automation.macros.communicationRetired": "Deze apparaatactie wordt niet meer ondersteund.",
+  "@automation.macros.communicationRetired": {
+    "description": "Error when running a saved communication device action."
   },
   "automation.macros.addActionCategory.communication": "Communicatie",
   "@automation.macros.addActionCategory.communication": {

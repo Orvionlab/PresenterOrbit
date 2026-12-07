@@ -241,35 +241,6 @@ impl MediaBin {
                 cx,
             ));
         }
-        if kind == "communication" {
-            body = body.child(
-                self.action_choices(
-                    (marker, index),
-                    "details.payloadEncoding",
-                    "settings.devices.encoding",
-                    action["details"]["payloadEncoding"]
-                        .as_str()
-                        .unwrap_or("utf8"),
-                    choices(&[
-                        "utf8",
-                        "hex",
-                        "midi-note",
-                        "globalcache-relay",
-                        "rosstalk",
-                        "rosstalk-hex",
-                    ]),
-                    cx,
-                ),
-            );
-            body = body.child(self.marker_field(
-                (marker, Some(index), "value"),
-                "settings.devices.payload",
-                action["value"].clone(),
-                false,
-                window,
-                cx,
-            ));
-        }
         if kind == "capture" {
             let stop = action["details"].get("stop").is_some();
             let weak = cx.weak_entity();
@@ -458,11 +429,7 @@ impl MediaBin {
                 .flatten()
                 .all(|action| {
                     let kind = text(action, "type");
-                    if !markers::ACTION_TYPES.contains(&kind)
-                        || (kind == "communication"
-                            && action.get("targetId").is_none()
-                            && action.get("value").is_none())
-                    {
+                    if !markers::ACTION_TYPES.contains(&kind) {
                         return true;
                     }
                     if let Some(collection) = action_collection(kind) {
@@ -533,7 +500,6 @@ fn action_collection(kind: &str) -> Option<&'static str> {
         "audience-look" => "audienceLooks",
         "mask" => "masks",
         "timer" => "countdownTimers",
-        "communication" => "communicationDevices",
         _ => return None,
     })
 }

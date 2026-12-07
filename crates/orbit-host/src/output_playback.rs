@@ -744,65 +744,6 @@ impl PlaybackRegistry {
             .map(|track| track.snapshot_at(now).status != PlaybackStatus::Playing)
     }
 
-    pub(crate) fn set_deck_transport(
-        &mut self,
-        source_id: &str,
-        layer: PlaybackLayer,
-        rate: f64,
-        stopped: bool,
-        now: Instant,
-    ) -> Result<PlaybackCommandOutcome, String> {
-        if !rate.is_finite() || !(-4.0..=4.0).contains(&rate) || (rate != 0.0 && rate.abs() < 0.1) {
-            return Err(
-                "Deck shuttle rates must be zero or between 0.1x and 4x in either direction."
-                    .into(),
-            );
-        }
-        let track = self
-            .sources
-            .get_mut(source_id)
-            .and_then(|source| source.track_mut(layer))
-            .ok_or("The live media clock is unavailable.")?;
-        if let Some(error) = &track.error {
-            return Err(error.clone());
-        }
-        if track.duration.is_none() {
-            return Err("A measured duration is required for deck playback.".into());
-        }
-        track.advance_to(now);
-        let previous = (track.rate, track.status, track.shuttle, track.deck_stopped);
-        track.prepared_start = false;
-        track.rate = if rate == 0.0 { 1.0 } else { rate };
-        track.shuttle = rate != 0.0 && rate != 1.0;
-        track.deck_stopped = stopped && rate == 0.0;
-        track.status = if rate == 0.0 {
-            PlaybackStatus::Paused
-        } else {
-            PlaybackStatus::Playing
-        };
-        track.delay_remaining = 0.0;
-        track.anchor = now;
-        let changed = previous != (track.rate, track.status, track.shuttle, track.deck_stopped);
-        if changed {
-            track.restart_decoder(track.position == 0.0);
-        }
-        let command = PlaybackCommand {
-            layer,
-            action: if rate == 0.0 {
-                PlaybackAction::Pause
-            } else {
-                PlaybackAction::Play
-            },
-            position: 0.0,
-        };
-        Ok(PlaybackCommandOutcome {
-            payload: track
-                .snapshot_at(now)
-                .to_control_payload(command, unix_time_millis()),
-            changed,
-        })
-    }
-
     /// Attach a duration discovered by the native decoder to an existing
     /// clock track. Music payloads intentionally do not carry browser
     /// metadata, so this is filled in after Rust opens the local file.

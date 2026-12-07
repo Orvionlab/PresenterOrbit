@@ -173,23 +173,6 @@ fn perform(
             increment,
             configuration,
         } => timer_step(context, path, timer, &command, increment, configuration),
-        Step::Communication {
-            device,
-            payload,
-            details,
-        } => {
-            if device.is_null() {
-                return Err("Communication device is unavailable.".into());
-            }
-            let encoding = details["payloadEncoding"].as_str().unwrap_or("");
-            let bytes = crate::settings::devices::encode_payload(&payload, encoding)
-                .map_err(str::to_string)?;
-            let result = host.invoke("sendCommunication", vec![device, bytes])?;
-            if result["ok"] == false {
-                return Err("Communication send failed.".into());
-            }
-            Ok(())
-        }
         Step::Capture { action } => capture(context, path, &action),
         Step::ExternalPresentation { url } => {
             match host.invoke("startExternalPresentation", vec![json!(url)]) {

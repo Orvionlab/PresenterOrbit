@@ -277,7 +277,7 @@ impl SettingsView {
             |view, name, cx| view.audio_input_change(|d| d["title"] = json!(name), cx),
         );
         let mut rows = vec![setting_row(
-            t.t("settings.devices.name"),
+            t.t("common.name"),
             None,
             div().w(px(420.)).child(name),
             cx,

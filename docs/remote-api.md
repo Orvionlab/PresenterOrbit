@@ -262,7 +262,7 @@ A `macro` request moves `queued` to `completed` or `error`. While any enabled ac
 | Any action with `delaySeconds` | The native scheduler fired and the action, with everything it started, finished. A native rejection, a stale scheduler session, a failed scheduler bridge call, stopping the automation runtime or a workspace change before it fired is a failure of that action. |
 | `timer` | The native timer control was acknowledged and its run applied. With a `configuration`, the persisted definition mutation is acknowledged first; if it fails the control does not run. An unavailable timer bridge is a failure. |
 | `capture` | The capture controller finished starting or stopping. |
-| `communication` | The device send was acknowledged as ok. |
+| Saved `communication` action | Returns an error because device actions have been retired. |
 | External presentation | The operating system accepted the URL open. |
 | Clear group with the stage-message layer | The native stage message clear was acknowledged. |
 

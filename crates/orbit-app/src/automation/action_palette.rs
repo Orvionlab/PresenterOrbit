@@ -282,15 +282,6 @@ const GROUPS: &[(&str, &[Tile])] = &[
             ),
         ],
     ),
-    (
-        "automation.palette.advanced",
-        &[(
-            "communication",
-            "automation.macros.addActionCategory.communication",
-            "world",
-            Choice::Action("communication"),
-        )],
-    ),
 ];
 
 pub fn render<T: 'static>(

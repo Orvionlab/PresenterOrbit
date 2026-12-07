@@ -59,8 +59,6 @@ tempfile = "3"
 roxmltree = "0.21.1"
 # Native MIDI trigger input; WKWebView and WebKitGTK do not provide Web MIDI.
 midir = "0.11.1"
-# Native serial output; focused dependency review in docs/dependency-policy.md.
-serialport = { version = "=4.10.1", default-features = false }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 # mDNS/DNS-SD advertisement for the current ProPresenter Remote service.
 mdns-sd = { version = "0.21.6", default-features = false }

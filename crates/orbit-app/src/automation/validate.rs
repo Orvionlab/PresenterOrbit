@@ -25,7 +25,7 @@ pub const CLEAR_LAYERS: [&str; 8] = [
     "video-input",
     "announcements",
 ];
-pub const ACTION_TYPES: [&str; 19] = [
+pub const ACTION_TYPES: [&str; 18] = [
     "clear",
     "clear-group",
     "slide-destination",
@@ -43,7 +43,6 @@ pub const ACTION_TYPES: [&str; 19] = [
     "mask",
     "timer",
     "transport",
-    "communication",
     "capture",
 ];
 
@@ -86,15 +85,6 @@ pub fn target_options(workspace: &Value, kind: &str, excluded_macro: &str) -> Ve
             !input["ndiSource"].is_null() || !input["cameraSource"].is_null()
         }),
         "capture" => keep("recordingPresets", |preset| !preset["capture"].is_null()),
-        "communication" => keep("communicationDevices", |device| {
-            device["input"].is_null()
-                && match device["transport"].as_str() {
-                    Some("midi") => !device["midi"].is_null(),
-                    Some("tcp" | "udp") => true,
-                    Some("serial") => !device["serial"].is_null(),
-                    _ => false,
-                }
-        }),
         "macro" => list("macros")
             .into_iter()
             .filter(|entry| entry["id"] != excluded_macro)
@@ -127,13 +117,6 @@ fn authored(action: &Value) -> bool {
         && action["details"].is_object()
         && action["details"].get("start").is_none()
         && action["details"].get("stop").is_none()
-    {
-        return false;
-    }
-    if kind == "communication"
-        && action["details"].is_object()
-        && action.get("targetId").is_none()
-        && action.get("value").is_none()
     {
         return false;
     }
@@ -255,13 +238,6 @@ pub fn action_error(action: &Value, facts: &Facts, excluded_macro: &str) -> Opti
             .iter()
             .any(|(value, _)| action["value"] == *value))
         .then(|| "automation.macros.targetInvalid".to_string()),
-        "communication" => {
-            let encoding = details["payloadEncoding"].as_str().unwrap_or("utf8");
-            let payload = action["value"].as_str().unwrap_or("");
-            crate::settings::devices::encode_payload(payload, encoding)
-                .err()
-                .map(str::to_string)
-        }
         "timer" => {
             let command = action["value"].as_str().unwrap_or("start");
             if !TIMER_COMMANDS.contains(&command) {

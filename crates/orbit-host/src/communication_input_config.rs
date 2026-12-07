@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::net::Ipv4Addr;
 
 pub(crate) fn validate(device: &Value) -> Result<(), String> {
     let Some(input) = device.get("input") else {
@@ -12,7 +13,7 @@ pub(crate) fn validate(device: &Value) -> Result<(), String> {
         .and_then(Value::as_str)
         .ok_or("An input protocol is required.")?;
     if protocol == "artnet" {
-        return crate::communication_artnet::validate(device);
+        return validate_artnet(device);
     }
     if !matches!(protocol, "rosstalk" | "sony-bvw" | "vdcp" | "amp") {
         return Err("Unsupported communication input protocol.".into());
@@ -84,6 +85,48 @@ pub(crate) fn validate(device: &Value) -> Result<(), String> {
         } else if input.contains_key("mediaLibraryId") || input.contains_key("shortNames") {
             return Err("Sony BVW controls the live clip without a media catalog.".into());
         }
+    }
+    Ok(())
+}
+
+fn validate_artnet(device: &Value) -> Result<(), String> {
+    let input = device["input"]
+        .as_object()
+        .ok_or("Art-Net input must be an object.")?;
+    let field = if input.contains_key("baseAddress") {
+        "baseAddress"
+    } else {
+        "controlChannel"
+    };
+    if input.len() != if input.contains_key("oemCode") { 5 } else { 4 }
+        || input.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "protocol" | "universe" | "autoReconnect" | "oemCode"
+            ) && key != field
+        })
+        || !input.get("autoReconnect").is_some_and(Value::is_boolean)
+        || input
+            .get("oemCode")
+            .is_some_and(|value| !value.as_u64().is_some_and(|code| code <= 65535))
+        || device["transport"] != "udp"
+        || device["port"] != 6454
+        || device["address"]
+            .as_str()
+            .and_then(|address| address.parse::<Ipv4Addr>().ok())
+            .is_none()
+        || !input
+            .get("universe")
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value <= 32767)
+        || !input
+            .get(field)
+            .and_then(Value::as_u64)
+            .is_some_and(|value| {
+                (1..=if field == "baseAddress" { 496 } else { 512 }).contains(&value)
+            })
+    {
+        return Err("Art-Net requires UDP port 6454, a local IPv4 address, universe 0–32767 and either control channel 1–512 or fixture base address 1–496.".into());
     }
     Ok(())
 }
