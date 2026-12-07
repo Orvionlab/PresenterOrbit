@@ -149,7 +149,10 @@ impl AuxiliaryWindows {
             .then(|| panel.strip_prefix("groups:"))
             .flatten();
         view.update(cx, |view, cx| {
-            view.set_panel(if group.is_some() { "groups" } else { &panel }, cx)
+            if let Some(settings) = &view.settings {
+                settings.update(cx, |settings, cx| settings.mask_capture_key(cx));
+            }
+            view.set_panel(if group.is_some() { "groups" } else { &panel }, cx);
         });
         window
             .update(cx, |_, window, cx| {

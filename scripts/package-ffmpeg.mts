@@ -2,33 +2,61 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 type Platform = "windows" | "macos" | "linux";
 type Architecture = "x64" | "arm64";
-export const ffmpegSources = {
+const ffmpegSources = {
   ffmpeg: {
+    archive: "ffmpeg-8.1.1.tar.xz",
     version: "8.1.1",
     url: "https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz",
     sha256: "b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3",
   },
   x264: {
+    archive: "x264.tar",
     commit: "b35605ace3ddf7c1a5d67a2eb553f034aef41d55",
     url: "https://github.com/mirror/x264.git",
     upstream: "https://code.videolan.org/videolan/x264.git",
     sha256: "e92edc35efe3f8c3effb0c04854de0f8428cc09a218b2062ec3fe44f8ad2aa4e",
   },
   dav1d: {
+    archive: "dav1d-1.5.4.tar.xz",
     version: "1.5.4",
     url: "https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz",
     sha256: "686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5",
   },
+  aom: {
+    archive: "libaom-3.13.1.tar.gz",
+    version: "3.13.1",
+    url: "https://storage.googleapis.com/aom-releases/libaom-3.13.1.tar.gz",
+    sha256: "19e45a5a7192d690565229983dad900e76b513a02306c12053fb9a262cbeca7d",
+  },
+  nvCodecHeaders: {
+    archive: "nv-codec-headers-13.0.19.0.tar.gz",
+    version: "13.0.19.0",
+    url: "https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n13.0.19.0",
+    sha256: "86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116",
+  },
   zlib: {
+    archive: "zlib-1.3.1.tar.gz",
     version: "1.3.1",
     url: "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
     sha256: "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+  },
+  x265: {
+    archive: "x265_4.3.tar.gz",
+    version: "4.3",
+    url: "https://github.com/Multicorewareinc/x265/releases/download/4.3/x265_4.3.tar.gz",
+    sha256: "83c53e4c8bbb8f1e33ed59e10a7d621d1d7801ca853910c3eb41f038b8ffb121",
+  },
+  snappy: {
+    archive: "snappy-1.3.1.tar.gz",
+    version: "1.3.1",
+    url: "https://codeload.github.com/google/snappy/tar.gz/refs/tags/1.3.1",
+    sha256: "893f708a0bf4b5529d555ffcee390e940e932fcf90261f682604475a76cd0247",
   },
 } as const;
 
@@ -69,17 +97,12 @@ async function downloadSource(name: string, url: string) {
   }
 }
 
-export async function verifyFfmpegSource(sourceDirectory: string) {
-  for (const [name, expected] of [
-    ["ffmpeg-8.1.1.tar.xz", ffmpegSources.ffmpeg.sha256],
-    ["x264.tar", ffmpegSources.x264.sha256],
-    ["dav1d-1.5.4.tar.xz", ffmpegSources.dav1d.sha256],
-    ["zlib-1.3.1.tar.gz", ffmpegSources.zlib.sha256],
-  ] as const) {
+async function verifyFfmpegSource(sourceDirectory: string) {
+  for (const { archive, sha256 } of Object.values(ffmpegSources)) {
     const actual = createHash("sha256")
-      .update(await readFile(join(sourceDirectory, name)))
+      .update(await readFile(join(sourceDirectory, archive)))
       .digest("hex");
-    if (actual !== expected) throw new Error(`Bundled ${name} source checksum does not match the pinned source.`);
+    if (actual !== sha256) throw new Error(`Bundled ${archive} source checksum does not match the pinned source.`);
   }
 }
 
@@ -134,6 +157,51 @@ export function windowsImports(binary: Buffer) {
   return names;
 }
 
+async function verifyRecordingEncoders(executable: string, ffprobe: string) {
+  const directory = await mkdtemp(join(tmpdir(), "orbit-ffmpeg-recording-"));
+  try {
+    for (const [file, args, expectedTag] of [
+      [
+        "hevc.mp4",
+        ["-c:v", "libx265", "-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-x265-params", "log-level=error:pools=none"],
+        "hvc1",
+      ],
+      ["av1.mp4", ["-c:v", "libaom-av1", "-usage", "realtime", "-cpu-used", "8", "-pix_fmt", "yuv420p"], "av01"],
+      ["hap.mov", ["-c:v", "hap", "-format", "hap"], "Hap1"],
+      ["hap-alpha.mov", ["-c:v", "hap", "-format", "hap_alpha"], "Hap5"],
+      ["hap-q.mov", ["-c:v", "hap", "-format", "hap_q"], "HapY"],
+    ] as const) {
+      const path = join(directory, file);
+      await run(executable, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=64x36:r=30,format=bgra",
+        "-frames:v",
+        "2",
+        ...args,
+        path,
+      ]);
+      const tag = await run(ffprobe, [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_tag_string",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        path,
+      ]);
+      if (tag.trim() !== expectedTag) throw new Error(`Bundled FFmpeg produced an unexpected codec for ${file}.`);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 export async function verifyBundledFfmpeg(
   executablePath: string,
   platform: Platform,
@@ -157,7 +225,11 @@ export async function verifyBundledFfmpeg(
     "FFmpeg-LICENSE.md",
     "x264-COPYING",
     "dav1d-COPYING",
+    "libaom-LICENSE",
+    "libaom-PATENTS",
     "zlib-LICENSE",
+    "x265-COPYING",
+    "snappy-COPYING",
     "NOTICE.txt",
   ]) {
     if (!(await readFile(join(sourceDirectory, license), "utf8")).trim())
@@ -183,7 +255,10 @@ export async function verifyBundledFfmpeg(
       "--enable-gpl",
       "--enable-libx264",
       "--enable-libdav1d",
+      "--enable-libaom",
       "--enable-zlib",
+      "--enable-libx265",
+      "--enable-libsnappy",
       "--enable-static",
       "--disable-shared",
       "--disable-nonfree",
@@ -210,6 +285,12 @@ export async function verifyBundledFfmpeg(
     if (options.execute !== false) {
       if (name === "ffmpeg" && !/^\s*V\S*\s+libdav1d\s/mu.test(await run(path, ["-hide_banner", "-decoders"])))
         throw new Error("Bundled FFmpeg is missing the AV1 software decoder.");
+      if (name === "ffmpeg" && (platform === "linux" || (platform === "windows" && architecture === "x64"))) {
+        const encoders = await run(path, ["-hide_banner", "-encoders"]);
+        for (const encoder of ["h264_nvenc", "hevc_nvenc", "av1_nvenc"])
+          if (!encoders.split(/\r?\n/u).some((line) => line.trim().split(/\s+/u)[1] === encoder))
+            throw new Error(`Bundled FFmpeg is missing ${encoder}.`);
+      }
       if (name === "ffmpeg" && platform !== "linux") {
         const backend = platform === "windows" ? "d3d11va" : "videotoolbox";
         const accelerators = await run(path, ["-hide_banner", "-hwaccels"]);
@@ -227,6 +308,11 @@ export async function verifyBundledFfmpeg(
         throw new Error(`${name} version or license/build configuration does not match the bundled build contract.`);
     }
   }
+  if (options.execute !== false)
+    await verifyRecordingEncoders(
+      executablePath,
+      join(dirname(executablePath), platform === "windows" ? "ffprobe.exe" : "ffprobe"),
+    );
   return {
     platform,
     architecture,
@@ -273,10 +359,9 @@ export async function preparePackageFfmpeg(
         "\n",
       ),
     );
-    for (const { url } of [ffmpegSources.ffmpeg, ffmpegSources.dav1d, ffmpegSources.zlib]) {
-      const name = basename(new URL(url).pathname);
-      await writeFile(join(source, name), await downloadSource(name, url));
-    }
+    for (const entry of Object.values(ffmpegSources))
+      if (!("commit" in entry))
+        await writeFile(join(source, entry.archive), await downloadSource(entry.archive, entry.url));
     const checkout = await mkdtemp(join(tmpdir(), "orbit-x264-source-"));
     try {
       await run("git", ["init", "--quiet", checkout]);
@@ -297,7 +382,7 @@ export async function preparePackageFfmpeg(
         "core.autocrlf=false",
         "archive",
         "--format=tar",
-        `--output=${join(source, "x264.tar")}`,
+        `--output=${join(source, ffmpegSources.x264.archive)}`,
         ffmpegSources.x264.commit,
       ]);
     } finally {
@@ -323,7 +408,7 @@ export async function preparePackageFfmpeg(
     } else await run("bash", [join(source, "build-package-ffmpeg.sh"), source, output, platform, architecture]);
     await writeFile(
       join(source, "NOTICE.txt"),
-      "Presenter Orbit invokes FFmpeg and ffprobe as separate processes; it does not link their libraries. These executables include x264, dav1d and zlib and are distributed under GPL-2.0-or-later. Their complete corresponding unmodified sources, license texts and build recipe are included in this directory. You may modify and redistribute these separate components under their licenses. See manifest.json for exact upstream revisions and source checksums.\n",
+      "Presenter Orbit invokes FFmpeg and ffprobe as separate processes; it does not link their libraries. These executables include x264, x265, Snappy, dav1d, libaom and zlib and are distributed under GPL-2.0-or-later. Builds with NVENC use nv-codec-headers, whose license notices are in the headers. Their complete corresponding source archives, license texts and build recipe are included in this directory. You may modify and redistribute these separate components under their licenses. See manifest.json for exact upstream revisions and source checksums.\n",
     );
     await writeFile(
       join(source, "manifest.json"),
@@ -351,9 +436,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         ? "windows"
         : process.platform === "darwin"
           ? "macos"
-          : undefined;
-  if (platform !== "windows" && platform !== "macos")
-    throw new Error("Select --platform windows or --platform macos for the FFmpeg package build.");
+          : process.platform === "linux"
+            ? "linux"
+            : undefined;
+  if (platform !== "windows" && platform !== "macos" && platform !== "linux")
+    throw new Error("Select --platform windows, --platform macos or --platform linux for the FFmpeg package build.");
   if (process.argv.includes("--arm64") && process.argv.includes("--x64"))
     throw new Error("Select one FFmpeg build architecture.");
   const architecture = process.argv.includes("--arm64")
@@ -363,14 +450,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       : process.arch === "arm64"
         ? "arm64"
         : "x64";
-  const target =
-    platform === "windows"
-      ? architecture === "x64"
-        ? "x86_64-pc-windows-msvc"
-        : "aarch64-pc-windows-msvc"
-      : architecture === "x64"
-        ? "x86_64-apple-darwin"
-        : "aarch64-apple-darwin";
+  const suffix = { windows: "pc-windows-msvc", macos: "apple-darwin", linux: "unknown-linux-gnu" }[platform];
+  const target = `${architecture === "x64" ? "x86_64" : "aarch64"}-${suffix}`;
   console.log(
     await preparePackageFfmpeg(resolve(fileURLToPath(new URL("..", import.meta.url))), platform, architecture, target),
   );

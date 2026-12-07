@@ -1,41 +1,41 @@
-//! `CapturePanelBridge.tsx`, `CaptureDestinationFields.tsx`, `CaptureAudioMapEditor.tsx`, `capture-preset-draft.ts`,
-//! and `capture-preview-status.ts`. Presets are workspace data saved with `saveCapturePreset`; the recording itself
-//! runs in the output process (`output::capture`). The panel sits in the Screens window.
+//! Capture presets and controls shared by Capture Settings and the Screens window.
 
-use std::time::Duration;
-
-use super::ui::{Field, OutputField};
-use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
+use crate::output::capture as output_capture;
+use gpui::{div, prelude::*, AnyElement, App, Bounds, Context, Pixels, Window};
+use orbit_host::{CaptureCodec, CapturePreset};
 use orbit_ui::controls::{
-    password_state, ActionButton, ButtonVariant, CheckboxField, InputState, Select, SelectOption,
-    TextInput,
+    ActionButton, ButtonVariant, CheckboxField, Field, InputState, Select, SelectOption,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
-use super::ui::{action_row, heading, muted, stack};
+use super::ui::{action_row, heading, stack};
 use super::view::SettingsView;
 use crate::collections::model::Snapshot;
+
+mod controls;
+mod dialogs;
 
 #[derive(Default)]
 pub struct Capture {
     pub selected: String,
     pub draft: Option<Value>,
-    pub status: Value,
     pub error: Option<String>,
     pub busy: bool,
-    /// The stop button asks first, as `capture.confirmStop` does for an action.
-    pub confirm_stop: bool,
-    #[cfg_attr(test, allow(dead_code))]
-    polling: bool,
+    workspace: String,
+    preset_menu: Option<Bounds<Pixels>>,
+    dialog: Option<dialogs::CaptureDialog>,
     key: Option<gpui::Entity<InputState>>,
+    key_revealed: bool,
+    routing_open: bool,
 }
 
 /// A new preset draft: `capture-preset-draft.ts`.
 pub fn new_draft(screen: &str, id: &str, title: &str) -> Value {
     json!({
-        "id": id, "title": title, "sourceScreenId": screen, "width": 1920, "height": 1080,
-        "fps": 30, "bitrateKbps": 8000, "outputDirectory": "",
+        "id": id, "title": title, "sourceScreenId": screen, "width": 1280, "height": 720,
+        "fps": 30, "bitrateKbps": 10000, "audioBitrateKbps": 128, "codec": "h264",
+        "outputDirectory": "",
     })
 }
 
@@ -44,15 +44,6 @@ pub fn presets(workspace: &Value) -> Vec<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default()
-}
-
-/// The draft's integer field, or the reason it is invalid.
-pub fn parse_number(text: &str, min: f64, max: f64) -> Option<u64> {
-    text.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && v.fract() == 0. && *v >= min && *v <= max)
-        .map(|v| v as u64)
 }
 
 /// A custom audio map is a list of recording channels, each summing screen channels 1 and 2.
@@ -69,49 +60,111 @@ pub fn toggle_map_source(map: &Value, channel: usize, source: u64) -> Value {
     Value::Array(next)
 }
 
+const CODECS: &[(CaptureCodec, &str)] = &[
+    (CaptureCodec::ProResProxy, "ProRes 422 Proxy"),
+    (CaptureCodec::ProResLt, "ProRes 422 LT"),
+    (CaptureCodec::ProRes, "ProRes 422"),
+    (CaptureCodec::ProResHq, "ProRes 422 HQ"),
+    (CaptureCodec::H264, "H.264"),
+    (CaptureCodec::H265, "H.265"),
+    (CaptureCodec::Hap, "Hap"),
+    (CaptureCodec::HapAlpha, "Hap Alpha"),
+    (CaptureCodec::HapQ, "Hap Q"),
+];
+
+const OPTIONAL_CODECS: &[(CaptureCodec, &str)] = &[
+    (CaptureCodec::Av1, "AV1"),
+    (CaptureCodec::H264Nvenc, "H.264 (NVIDIA NVENC)"),
+    (CaptureCodec::H265Nvenc, "H.265 (NVIDIA NVENC)"),
+    (CaptureCodec::Av1Nvenc, "AV1 (NVIDIA NVENC)"),
+    (CaptureCodec::H264Qsv, "H.264 (Intel Quick Sync)"),
+    (CaptureCodec::H265Qsv, "H.265 (Intel Quick Sync)"),
+    (CaptureCodec::Av1Qsv, "AV1 (Intel Quick Sync)"),
+    (CaptureCodec::H264Amf, "H.264 (AMD AMF)"),
+    (CaptureCodec::H265Amf, "H.265 (AMD AMF)"),
+    (CaptureCodec::Av1Amf, "AV1 (AMD AMF)"),
+    (CaptureCodec::H264VideoToolbox, "H.264 (Apple VideoToolbox)"),
+    (CaptureCodec::H265VideoToolbox, "H.265 (Apple VideoToolbox)"),
+];
+
+const ENCODINGS: &[(u32, u32, u32, u32)] = &[
+    (640, 360, 30, 4000),
+    (852, 480, 30, 4000),
+    (1280, 720, 30, 6000),
+    (1280, 720, 30, 10000),
+    (1280, 720, 30, 14000),
+    (1280, 720, 60, 16000),
+    (1920, 1080, 30, 20000),
+    (1920, 1080, 60, 24000),
+];
+
+fn codec_id(codec: CaptureCodec) -> String {
+    serde_json::to_value(codec)
+        .expect("serializable capture codec")
+        .as_str()
+        .expect("capture codec string")
+        .to_owned()
+}
+
+fn has_video_bitrate(draft: &Value) -> bool {
+    serde_json::from_value::<CaptureCodec>(draft["codec"].clone())
+        .map_or(true, CaptureCodec::has_video_bitrate)
+}
+
+fn encoding_id(draft: &Value) -> String {
+    let bitrate_matters = has_video_bitrate(draft);
+    ENCODINGS
+        .iter()
+        .position(|&(width, height, fps, bitrate)| {
+            draft["ntsc"] != true
+                && audio_bitrate(draft) == 128
+                && draft["width"] == width
+                && draft["height"] == height
+                && draft["fps"] == fps
+                && (!bitrate_matters || draft["bitrateKbps"] == bitrate)
+        })
+        .map_or_else(|| "custom".into(), |index| index.to_string())
+}
+
+fn audio_bitrate(draft: &Value) -> u64 {
+    draft["audioBitrateKbps"].as_u64().unwrap_or(128)
+}
+
+fn capture_field(label: String, control: impl IntoElement, height: Pixels) -> impl IntoElement {
+    div().w_full().max_w(height * 13.).child(
+        Field::new(label, control)
+            .inline()
+            .label_width(height * 4.5),
+    )
+}
+
+fn capture_separator(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .w_full()
+        .max_w(theme.metrics.control_height * 13.)
+        .border_b_1()
+        .border_color(theme.colors.border_soft)
+}
+
 impl SettingsView {
-    #[cfg_attr(test, allow(dead_code))]
-    fn poll_capture(&mut self, cx: &mut Context<Self>) {
-        if self.capture.polling {
+    fn load_optional_capture_codecs(&mut self, cx: &mut Context<Self>) {
+        if self.optional_capture_codecs.is_some() {
             return;
         }
-        self.capture.polling = true;
-        cx.spawn(async move |view, cx| loop {
-            let host = view.update(cx, |view, _| view.runtime.host.clone());
-            let Ok(host) = host else { break };
-            let status = cx
-                .background_spawn(async move { crate::output::capture::status(&host) })
-                .await;
-            let keep = view.update(cx, |view, cx| {
-                match status {
-                    Ok(status) => view.capture.status = status,
-                    Err(error) => view.capture.error = Some(error),
-                }
-                cx.notify();
-                true
-            });
-            if keep.is_err() {
-                break;
-            }
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-        })
-        .detach();
-    }
-
-    pub(super) fn capture_refresh(&mut self, cx: &mut Context<Self>) {
+        self.optional_capture_codecs = Some(Vec::new());
         let host = self.runtime.host.clone();
         cx.spawn(async move |view, cx| {
-            let status = cx
-                .background_spawn(async move { crate::output::capture::status(&host) })
+            let result = cx
+                .background_spawn(async move { output_capture::optional_codecs(&host) })
                 .await;
-            view.update(cx, |view, cx| {
-                match status {
-                    Ok(status) => view.capture.status = status,
+            let _ = view.update(cx, |view, cx| {
+                match result {
+                    Ok(codecs) => view.optional_capture_codecs = Some(codecs),
                     Err(error) => view.capture.error = Some(error),
                 }
                 cx.notify();
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -135,9 +188,12 @@ impl SettingsView {
             .map(|(id, _)| id.clone())
             .unwrap_or_default();
         let id = format!("recording-{}", uuid::Uuid::new_v4());
-        self.capture.selected = id.clone();
-        self.capture.draft = Some(new_draft(&screen, &id, &t.t("capture.new")));
+        self.capture.selected.clear();
+        self.capture.draft = Some(new_draft(&screen, &id, &t.t("capture.noPreset")));
         self.capture.key = None;
+        self.capture.key_revealed = false;
+        self.capture.routing_open = false;
+        self.capture.error = None;
         cx.notify();
     }
 
@@ -145,43 +201,86 @@ impl SettingsView {
         let workspace = self.runtime.content.read(cx).workspace.clone();
         let preset = presets(&workspace).into_iter().find(|p| p["id"] == id);
         self.capture.selected = id.to_string();
-        self.capture.draft = preset.and_then(|p| {
-            let mut capture = p["capture"].clone();
-            capture.is_object().then(|| {
-                capture["title"] = p["title"].clone();
-                capture
-            })
+        let draft = preset.map(|p| {
+            if p["capture"].is_object() {
+                return p["capture"].clone();
+            }
+            let config = &p["captureDraft"];
+            let mut draft = new_draft("", id, p["title"].as_str().unwrap_or(id));
+            if let Some(fields) = config.as_object() {
+                draft
+                    .as_object_mut()
+                    .expect("capture draft object")
+                    .extend(fields.clone());
+            }
+            draft
         });
+        self.capture.draft = draft;
         self.capture.key = None;
+        self.capture.key_revealed = false;
+        self.capture.routing_open = false;
         self.capture.error = None;
         cx.notify();
     }
 
-    /// `saveCapturePreset`: the stream key travels with the request only.
-    pub(super) fn capture_save(&mut self, key: String, cx: &mut Context<Self>) {
-        let Some(mut preset) = self.capture.draft.clone() else {
+    fn capture_key(&self, cx: &App) -> String {
+        self.capture
+            .key
+            .as_ref()
+            .map(|key| key.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    fn capture_save(&mut self, mut preset: Value, start: bool, cx: &mut Context<Self>) {
+        let Some(id) = preset["id"].as_str().map(str::to_owned) else {
             return;
         };
+        let key = self.capture_key(cx);
+        if !preset["streamUrl"].is_null() && !key.is_empty() {
+            preset["streamKey"] = json!(key);
+        }
+        self.capture_write("saveCapturePreset", preset, cx, move |view, cx| {
+            if view.capture.selected != id {
+                view.capture_select(&id, cx);
+            }
+            if start {
+                output_capture::run(&view.runtime, Some(id), cx);
+            }
+        });
+    }
+
+    fn capture_start(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.capture.draft.clone() else {
+            return;
+        };
+        if self.capture.selected.is_empty() {
+            output_capture::start_draft(&self.runtime, draft, self.capture_key(cx), cx);
+        } else {
+            self.capture_save(draft, true, cx);
+        }
+    }
+
+    fn capture_write(
+        &mut self,
+        method: &'static str,
+        payload: Value,
+        cx: &mut Context<Self>,
+        after_save: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let path = self.runtime.content.read(cx).workspace_path.clone();
         if path.is_empty() || self.capture.busy {
             return;
-        }
-        if !preset["streamUrl"].is_null() && !key.is_empty() {
-            preset["streamKey"] = json!(key);
         }
         #[cfg(test)]
         self.runtime
             .sent
             .borrow_mut()
-            .push(("saveCapturePreset", preset.clone()));
+            .push((method, payload.clone()));
         self.capture.busy = true;
         self.capture.error = None;
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |revision| {
-            let saved = host.invoke(
-                "saveCapturePreset",
-                vec![json!(scope), preset, json!(revision)],
-            )?;
+            let saved = host.invoke(method, vec![json!(scope), payload, json!(revision)])?;
             let fresh = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
             Ok(json!({"workspace": fresh["workspace"], "revision": saved["revision"]}))
         });
@@ -190,7 +289,7 @@ impl SettingsView {
             let result = answer
                 .await
                 .map_err(|_| "The workspace queue stopped.".to_string())
-                .and_then(|r| r);
+                .and_then(|result| result);
             let parsed = match result {
                 Ok(done) => {
                     cx.background_spawn(async move { Snapshot::parse(&done["workspace"]) })
@@ -199,111 +298,21 @@ impl SettingsView {
                 Err(error) => Err(error),
             };
             view.update(cx, |view, cx| {
-                view.capture.busy = false;
                 if runtime.content.read(cx).workspace_path != path {
                     return;
                 }
-                match parsed {
-                    Ok(snapshot) => runtime.content.update(cx, |content, cx| {
-                        content.apply_canonical(snapshot);
-                        cx.notify();
-                    }),
-                    Err(error) => view.capture.error = Some(error),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub(super) fn capture_delete(&mut self, id: String, cx: &mut Context<Self>) {
-        let path = self.runtime.content.read(cx).workspace_path.clone();
-        if path.is_empty() || self.capture.busy {
-            return;
-        }
-        #[cfg(test)]
-        self.runtime
-            .sent
-            .borrow_mut()
-            .push(("deleteCapturePreset", json!([path, id])));
-        self.capture.busy = true;
-        let (host, scope) = (self.runtime.host.clone(), path.clone());
-        let answer = self.runtime.lanes.workspace(&path, move |revision| {
-            let saved = host.invoke(
-                "deleteCapturePreset",
-                vec![json!(scope), json!(id), json!(revision)],
-            )?;
-            let fresh = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            Ok(json!({"workspace": fresh["workspace"], "revision": saved["revision"]}))
-        });
-        let runtime = self.runtime.clone();
-        cx.spawn(async move |view, cx| {
-            let result = answer
-                .await
-                .map_err(|_| "The workspace queue stopped.".to_string())
-                .and_then(|r| r);
-            let parsed = match result {
-                Ok(done) => {
-                    cx.background_spawn(async move { Snapshot::parse(&done["workspace"]) })
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            view.update(cx, |view, cx| {
                 view.capture.busy = false;
                 match parsed {
-                    Ok(snapshot) if runtime.content.read(cx).workspace_path == path => {
+                    Ok(snapshot) => {
                         runtime.content.update(cx, |content, cx| {
                             content.apply_canonical(snapshot);
                             cx.notify();
                         });
-                        view.capture.draft = None;
-                        view.capture.selected.clear();
+                        after_save(view, cx);
                     }
-                    Ok(_) => {}
                     Err(error) => view.capture.error = Some(error),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub(super) fn capture_start(&mut self, id: String, cx: &mut Context<Self>) {
-        let path = self.runtime.content.read(cx).workspace_path.clone();
-        self.capture.error = None;
-        let host = self.runtime.host.clone();
-        cx.spawn(async move |view, cx| {
-            let started = cx
-                .background_spawn(async move { crate::output::capture::start(&host, &path, &id) })
-                .await;
-            view.update(cx, |view, cx| {
-                match started {
-                    Ok(status) => view.capture.status = status,
-                    Err(error) => view.capture.error = Some(error),
-                }
-                view.capture_refresh(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub(super) fn capture_stop(&mut self, cx: &mut Context<Self>) {
-        let host = self.runtime.host.clone();
-        cx.spawn(async move |view, cx| {
-            let stopped = cx
-                .background_spawn(async move { crate::output::capture::stop(&host) })
-                .await;
-            view.update(cx, |view, cx| {
-                match stopped {
-                    Ok(status) => view.capture.status = status,
-                    Err(error) => view.capture.error = Some(error),
-                }
-                view.capture_refresh(cx);
             })
             .ok();
         })
@@ -315,114 +324,82 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        #[cfg(not(test))]
-        self.poll_capture(cx);
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
-        let workspace = self.runtime.content.read(cx).workspace.clone();
-        let list = presets(&workspace);
-        let status = self.capture.status.clone();
-        let active = status["active"] == json!(true);
-        let finalizing = status["finalizing"] == json!(true);
-        let screens: Vec<(String, String)> = self
-            .screen_configs(cx)
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, c)| c["type"] == "audience" || c["type"] == "stage")
-            .map(|(id, c)| (id.clone(), c["label"].as_str().unwrap_or(id).to_string()))
-            .collect();
+        let content = self.runtime.content.read(cx);
+        let list = presets(&content.workspace);
+        if self.capture.workspace != content.workspace_path {
+            self.capture = Capture {
+                workspace: content.workspace_path.clone(),
+                ..Capture::default()
+            };
+            if let Some(id) = list
+                .iter()
+                .find(|entry| entry["active"] == true)
+                .and_then(|entry| entry["id"].as_str())
+            {
+                self.capture_select(id, cx);
+            } else if !self.capture.workspace.is_empty() {
+                self.capture_new(cx);
+            }
+        }
+        let capture = self.runtime.capture.read(cx);
+        let status = capture.status.clone();
+        let command_error = capture.error.clone();
+        let active = capture.active();
+        let finalizing = capture.finalizing();
+        let command_busy = capture.busy;
+        let configs = self.screen_configs(cx);
+        let mut screens = Vec::new();
+        for (role, label) in [("audience", "common.audience"), ("stage", "common.stage")] {
+            let group = configs
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, config)| config["type"] == role)
+                .map(|(id, config)| {
+                    SelectOption::new(
+                        id.clone(),
+                        config["label"].as_str().unwrap_or(id).to_string(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !group.is_empty() {
+                screens.push(SelectOption::new(format!("group-{role}"), t.t(label)).disabled(true));
+                screens.extend(group);
+            }
+        }
         let weak = cx.weak_entity();
         let mut panel = stack(cx)
             .id("settings-capture")
+            .debug_selector(|| "settings-capture".into())
             .child(heading(t.t("capture.title"), cx))
-            .child(muted(t.t("capture.videoAndAudio"), cx))
-            .child(
-                action_row(cx)
-                    .child(Field::new(
-                        t.t("capture.preset"),
-                        Select::new(
-                            "capture-preset",
-                            list.iter()
-                                .map(|p| {
-                                    SelectOption::new(
-                                        p["id"].as_str().unwrap_or("").to_string(),
-                                        p["title"].as_str().unwrap_or("").to_string(),
-                                    )
-                                })
-                                .collect(),
-                            Some(self.capture.selected.clone()).filter(|s| !s.is_empty()),
-                        )
-                        .on_change({
-                            let weak = weak.clone();
-                            move |id, _, cx| {
-                                weak.update(cx, |view, cx| view.capture_select(&id, cx))
-                                    .ok();
-                            }
-                        }),
-                    ))
-                    .child(
-                        ActionButton::new("capture-new", t.t("capture.new"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|view, _, _, cx| view.capture_new(cx))),
-                    ),
-            );
+            .child(self.capture_preset_picker(&list, cx))
+            .child(capture_separator(cx));
         if let Some(draft) = self.capture.draft.clone() {
             let id = draft["id"].as_str().unwrap_or("").to_string();
             let streaming = !draft["streamUrl"].is_null();
             let text = |key: &str| draft[key].as_str().unwrap_or("").to_string();
-            let num = |key: &str| draft[key].as_u64().unwrap_or(0).to_string();
-            panel = panel.child(self.text_field(
-                &format!("capture-title-{id}"),
-                t.t("capture.name"),
-                &text("title"),
-                window,
-                cx,
-                |view, value, cx| view.capture_edit(|d| d["title"] = json!(value.trim()), cx),
-            ));
+            let height = theme.metrics.control_height;
+            let field = |label, control: Select<String>| {
+                capture_field(t.t(label), control.compact(), height)
+            };
             let screen_weak = weak.clone();
-            panel = panel.child(Field::new(
-                t.t("capture.screen"),
-                Select::new(
-                    "capture-screen",
-                    screens
-                        .iter()
-                        .map(|(i, l)| SelectOption::new(i.clone(), l.clone()))
-                        .collect(),
-                    Some(text("sourceScreenId")),
-                )
-                .on_change(move |screen, _, cx| {
-                    screen_weak
-                        .update(cx, |view, cx| {
-                            view.capture_edit(|d| d["sourceScreenId"] = json!(screen), cx)
-                        })
-                        .ok();
-                }),
-            ));
-            for (key, label, min, max) in [
-                ("width", "capture.width", 16., 3840.),
-                ("height", "capture.height", 16., 2160.),
-                ("fps", "capture.fps", 1., 60.),
-                ("bitrateKbps", "capture.bitrateKbps", 100., 100_000.),
-            ] {
-                panel = panel.child(self.number_field(
-                    &format!("capture-{key}-{id}"),
-                    t.t(label),
-                    &num(key),
-                    (min, max),
-                    1.,
-                    window,
-                    cx,
-                    move |view, value, cx| {
-                        if let Some(n) = parse_number(&value, min, max) {
-                            view.capture_edit(|d| d[key] = json!(n), cx);
-                        }
+            panel = panel.child(field(
+                "capture.screen",
+                Select::new("capture-screen", screens, Some(text("sourceScreenId"))).on_change(
+                    move |screen, _, cx| {
+                        screen_weak
+                            .update(cx, |view, cx| {
+                                view.capture_edit(|d| d["sourceScreenId"] = json!(screen), cx)
+                            })
+                            .ok();
                     },
-                ));
-            }
+                ),
+            ));
             let dest_weak = weak.clone();
-            panel = panel.child(Field::new(
-                t.t("capture.destination"),
+            panel = panel.child(field(
+                "capture.destination",
                 Select::new(
                     "capture-destination",
                     vec![
@@ -434,12 +411,15 @@ impl SettingsView {
                 .on_change(move |kind, _, cx| {
                     dest_weak
                         .update(cx, |view, cx| {
+                            view.mask_capture_key(cx);
                             view.capture_edit(
                                 |d| {
                                     if kind == "stream" {
                                         d["streamUrl"] = json!("rtmps://");
+                                        d["codec"] = json!("h264");
                                     } else if let Some(o) = d.as_object_mut() {
                                         o.remove("streamUrl");
+                                        o.remove("saveLocalCopy");
                                     }
                                 },
                                 cx,
@@ -448,211 +428,207 @@ impl SettingsView {
                         .ok();
                 }),
             ));
+            panel = panel.child(capture_separator(cx));
             if streaming {
-                panel = panel.child(self.text_field(
+                let url = self.text_control(
                     &format!("capture-url-{id}"),
-                    t.t("capture.streamUrl"),
                     &text("streamUrl"),
                     window,
                     cx,
                     |view, value, cx| {
                         view.capture_edit(|d| d["streamUrl"] = json!(value.trim()), cx)
                     },
-                ));
-                let key = self
-                    .capture
-                    .key
-                    .get_or_insert_with(|| password_state("", window, cx))
-                    .clone();
-                panel = panel.child(Field::new(
-                    t.t("capture.streamKey"),
-                    TextInput::new("capture-stream-key", &key),
-                ));
-                panel = panel.child(muted(t.t("capture.streamKeyKept"), cx));
-            } else {
-                let dir = text("outputDirectory");
-                panel = panel.child(OutputField::new(
-                    t.t("capture.directory"),
-                    if dir.is_empty() {
-                        t.t("capture.choose")
-                    } else {
-                        dir
-                    },
-                ));
-                panel = panel.child(
-                    ActionButton::new("capture-choose-directory", t.t("capture.choose"))
-                        .variant(ButtonVariant::Secondary)
-                        .icon("folder")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.host_call(
-                                "selectCaptureDirectory",
-                                Vec::new(),
-                                cx,
-                                |view, result, cx| match result {
-                                    Ok(path) => {
-                                        if let Some(path) = path.as_str() {
-                                            let path = path.to_string();
-                                            view.capture_edit(
-                                                |d| d["outputDirectory"] = json!(path),
-                                                cx,
-                                            );
-                                        }
-                                    }
-                                    Err(error) => view.capture.error = Some(error),
-                                },
-                            );
-                        })),
                 );
+                panel = panel.child(capture_field(t.t("capture.streamUrl"), url, height));
+                panel = panel.child(self.capture_key_field(height, window, cx));
+            } else {
+                panel = panel.child(self.capture_directory_field(&draft, false, cx));
             }
-            // `CaptureAudioMapEditor`: the default records the screen mix as stereo; a custom map is a list of
-            // recording channels, each summing screen channels 1 and 2.
-            let custom = draft["audioMap"].is_array();
-            let map_weak = weak.clone();
-            panel = panel.child(
-                CheckboxField::new(
-                    "capture-audio-custom",
-                    t.t("capture.audioMap.custom"),
-                    custom,
-                )
-                .on_change(move |on, _, cx| {
-                    map_weak
-                        .update(cx, |view, cx| {
+            let codec_weak = weak.clone();
+            if !streaming {
+                self.load_optional_capture_codecs(cx);
+            }
+            let selected_codec = draft["codec"].as_str().unwrap_or("h264");
+            let options = CODECS
+                .iter()
+                .filter(|(codec, _)| !streaming || *codec == CaptureCodec::H264)
+                .map(|(codec, label)| SelectOption::new(codec_id(*codec), *label))
+                .chain(OPTIONAL_CODECS.iter().filter_map(|(codec, label)| {
+                    let id = codec_id(*codec);
+                    let supported = self
+                        .optional_capture_codecs
+                        .as_ref()
+                        .is_some_and(|codecs| codecs.contains(codec));
+                    (!streaming && (supported || selected_codec == id))
+                        .then(|| SelectOption::new(id, *label).disabled(!supported))
+                }))
+                .collect();
+            panel = panel.child(field(
+                "capture.codec",
+                Select::new("capture-codec", options, selected_codec.to_owned()).on_change(
+                    move |codec, _, cx| {
+                        let _ = codec_weak.update(cx, |view, cx| {
                             view.capture_edit(
-                                |d| {
-                                    if on {
-                                        d["audioMap"] = json!([[1], [2]]);
-                                    } else if let Some(o) = d.as_object_mut() {
-                                        o.remove("audioMap");
-                                    }
+                                |draft| {
+                                    draft["codec"] = json!(codec);
+                                    draft
+                                        .as_object_mut()
+                                        .expect("capture draft object")
+                                        .remove("container");
                                 },
                                 cx,
                             )
-                        })
-                        .ok();
-                }),
-            );
-            if let Some(map) = draft["audioMap"].as_array() {
-                for (channel, sources) in map.iter().enumerate() {
-                    let mut row = action_row(cx).child(format!(
-                        "{} {}",
-                        t.t("capture.audioMap.recordingChannel"),
-                        channel + 1
-                    ));
-                    for source in [1u64, 2] {
-                        let on = sources
-                            .as_array()
-                            .is_some_and(|s| s.contains(&json!(source)));
-                        row = row.child(
-                            ActionButton::new(
-                                SharedString::from(format!("capture-map-{channel}-{source}")),
-                                format!("{} {source}", t.t("capture.audioMap.screenChannel")),
-                            )
-                            .variant(if on {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.capture_edit(
-                                        |d| {
-                                            d["audioMap"] =
-                                                toggle_map_source(&d["audioMap"], channel, source)
-                                        },
-                                        cx,
-                                    )
-                                },
-                            )),
-                        );
-                    }
-                    panel = panel.child(row);
+                        });
+                    },
+                ),
+            ));
+            let bitrate_matters = has_video_bitrate(&draft);
+            let encoding = encoding_id(&draft);
+            let encoding_options = ENCODINGS
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| bitrate_matters || !matches!(index, 3 | 4))
+                .map(|(index, (_, height, fps, bitrate))| {
+                    let label = if bitrate_matters {
+                        format!("{height}p{fps} ({} Mbps)", bitrate / 1000)
+                    } else {
+                        format!("{height}p{fps}")
+                    };
+                    SelectOption::new(index.to_string(), label)
+                })
+                .chain([SelectOption::new(
+                    "custom".to_string(),
+                    format!("{}…", t.t("capture.customEncoding")),
+                )])
+                .collect();
+            let encoding_weak = weak.clone();
+            panel = panel.child(field(
+                "capture.encoding",
+                Select::new("capture-encoding", encoding_options, encoding).on_change(
+                    move |id, window, cx| {
+                        let _ = encoding_weak.update(cx, |view, cx| {
+                            if id == "custom" {
+                                view.open_capture_encoding(window, cx);
+                            } else if let Some(&(width, height, fps, bitrate)) = id
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|index| ENCODINGS.get(index))
+                            {
+                                view.capture_edit(
+                                    |d| {
+                                        d["width"] = json!(width);
+                                        d["height"] = json!(height);
+                                        d["fps"] = json!(fps);
+                                        d["ntsc"] = json!(false);
+                                        d["bitrateKbps"] = json!(bitrate);
+                                        d["audioBitrateKbps"] = json!(128);
+                                    },
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        });
+                    },
+                ),
+            ));
+            if streaming {
+                let local_copy = draft["saveLocalCopy"] == true;
+                let owner = weak.clone();
+                let label = t.t("capture.saveLocalCopy");
+                panel = panel
+                    .child(capture_field(
+                        label.clone(),
+                        CheckboxField::new("capture-save-local-copy", label, local_copy)
+                            .bare()
+                            .on_change(move |on, _, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.capture_edit(|d| d["saveLocalCopy"] = json!(on), cx);
+                                });
+                            }),
+                        height,
+                    ))
+                    .child(self.capture_directory_field(&draft, !local_copy, cx));
+            }
+            panel = panel.child(self.capture_routing_field(&draft, height, cx));
+            let validation = serde_json::from_value::<CapturePreset>(draft.clone())
+                .map_err(|error| error.to_string())
+                .and_then(|preset| preset.validate());
+            let valid = validation.is_ok();
+            if !text("sourceScreenId").is_empty()
+                && !(if streaming {
+                    text("streamUrl")
+                } else {
+                    text("outputDirectory")
+                })
+                .is_empty()
+            {
+                if let Err(error) = validation {
+                    panel = panel.child(div().text_color(theme.colors.warning).child(error));
                 }
             }
-            let (save_key, start_id, delete_id) =
-                (self.capture.key.clone(), id.clone(), id.clone());
             panel = panel.child(
-                action_row(cx)
-                    .child(
-                        ActionButton::new("capture-save", t.t("capture.save"))
-                            .disabled(self.capture.busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                let key = save_key
-                                    .as_ref()
-                                    .map(|k| k.read(cx).value().to_string())
-                                    .unwrap_or_default();
-                                view.capture_save(key, cx)
-                            })),
+                action_row(cx).child(
+                    ActionButton::new(
+                        "capture-start",
+                        t.t(if streaming {
+                            "capture.startStream"
+                        } else {
+                            "capture.start"
+                        }),
                     )
-                    .child(
-                        ActionButton::new("capture-start", t.t("capture.start"))
-                            .disabled(active || finalizing)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.capture_start(start_id.clone(), cx)
-                            })),
-                    )
-                    .child(
-                        ActionButton::new("capture-delete", t.t("common.delete"))
-                            .variant(ButtonVariant::Danger)
-                            .disabled(self.capture.busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.capture_delete(delete_id.clone(), cx)
-                            })),
-                    ),
+                    .disabled(active || finalizing || command_busy || self.capture.busy || !valid)
+                    .on_click(cx.listener(|view, _, _, cx| view.capture_start(cx))),
+                ),
             );
         }
-        let state = if finalizing {
-            t.t("capture.finalizing")
-        } else if active {
-            t.t("capture.recording")
-        } else {
-            t.t("capture.stopped")
-        };
-        panel = panel.child(div().id("capture-status").child(format!(
-            "{state}  {} {}  {} {}  {} {}",
-            t.t("capture.frames"),
-            status["framesWritten"],
-            t.t("capture.dropped"),
-            status["droppedFrames"],
-            status["bytesWritten"],
-            t.t("capture.bytes"),
-        )));
-        if active {
-            if self.capture.confirm_stop {
-                panel = panel.child(div().child(t.t("capture.confirmStop"))).child(
-                    action_row(cx)
-                        .child(
-                            ActionButton::new("capture-stop-confirm", t.t("capture.stop"))
-                                .variant(ButtonVariant::Danger)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.capture.confirm_stop = false;
-                                    view.capture_stop(cx)
-                                })),
-                        )
-                        .child(
-                            ActionButton::new("capture-stop-cancel", t.t("videoInputs.cancel"))
-                                .variant(ButtonVariant::Secondary)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.capture.confirm_stop = false;
-                                    cx.notify();
-                                })),
-                        ),
-                );
+        if active || finalizing {
+            let state = if finalizing {
+                "capture.finalizing"
+            } else if status["filePath"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("rtmp"))
+            {
+                "capture.streaming"
             } else {
-                panel = panel.child(
+                "capture.recording"
+            };
+            let elapsed = crate::automation::transport::clock(
+                status["elapsedSeconds"].as_f64().unwrap_or_default(),
+            );
+            let missed = status["droppedFrames"]
+                .as_u64()
+                .unwrap_or_default()
+                .to_string();
+            panel = panel.child(
+                action_row(cx)
+                    .id("capture-status")
+                    .debug_selector(|| "capture-status".into())
+                    .text_size(theme.metrics.font_sm)
+                    .child(div().child(t.t(state)))
+                    .child(div().child(t.format("capture.elapsedStatus", &[("time", &elapsed)])))
+                    .child(div().child(t.format("capture.missedStatus", &[("count", &missed)]))),
+            );
+        }
+        if active {
+            panel = panel.child(
+                action_row(cx).child(
                     ActionButton::new("capture-stop", t.t("capture.stop"))
+                        .disabled(command_busy)
                         .variant(ButtonVariant::Danger)
                         .on_click(cx.listener(|view, _, _, cx| {
-                            view.capture.confirm_stop = true;
-                            cx.notify();
+                            output_capture::run(&view.runtime, None, cx);
                         })),
-                );
-            }
+                ),
+            );
         }
         panel
+            .children(self.capture_preset_menu(&list, cx))
+            .children(self.capture_dialog(cx))
             .children(
                 self.capture
                     .error
                     .clone()
+                    .or(command_error)
                     .or_else(|| status["error"].as_str().map(str::to_string))
                     .map(|e| {
                         div()

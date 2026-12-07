@@ -105,18 +105,21 @@ export async function packageLinux(context: Context) {
   } = context;
   const name = "presenter-orbit";
   const desktop = `[Desktop Entry]\nType=Application\nName=${productName}\nComment=Presentation control and live output\nExec=${name}\nIcon=${name}\nCategories=AudioVideo;Video;\nTerminal=false\n`;
+  const target = architecture === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
+  const ffmpeg = await preparePackageFfmpeg(projectRoot, "linux", architecture, target);
+  const stageLinux = async (directory: string) => {
+    await stageApplication(directory, { resources: directory });
+    for (const tool of ["ffmpeg", "ffprobe"]) await cp(join(ffmpeg.output, tool), join(directory, tool));
+    const sources = join(directory, "ffmpeg-source");
+    await cp(ffmpeg.source, sources, { recursive: true });
+    await verifyBundledFfmpeg(join(directory, "ffmpeg"), "linux", architecture, sources);
+    await cp(binary, join(directory, name));
+    await chmod(join(directory, name), 0o755);
+  };
   // AppImage: the executable and its data share usr/bin, where the application looks for them.
   const appDir = join(staging, `${productName}.AppDir`);
   const bin = join(appDir, "usr", "bin");
-  await stageApplication(bin, { resources: bin });
-  const target = architecture === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
-  const ffmpeg = await preparePackageFfmpeg(projectRoot, "linux", architecture, target);
-  for (const name of ["ffmpeg", "ffprobe"]) await cp(join(ffmpeg.output, name), join(bin, name));
-  const ffmpegSources = join(bin, "ffmpeg-source");
-  await cp(ffmpeg.source, ffmpegSources, { recursive: true });
-  await verifyBundledFfmpeg(join(bin, "ffmpeg"), "linux", architecture, ffmpegSources);
-  await cp(binary, join(bin, name));
-  await chmod(join(bin, name), 0o755);
+  await stageLinux(bin);
   await cp(join(packaging, "icons", "128x128.png"), join(appDir, `${name}.png`));
   await writeFile(join(appDir, `${name}.desktop`), desktop);
   await writeFile(join(appDir, "AppRun"), `#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/${name}" "$@"\n`, {
@@ -134,9 +137,7 @@ export async function packageLinux(context: Context) {
   // .deb: the application in /usr/lib/presenter-orbit, started through a /usr/bin symlink.
   const root = join(staging, "deb");
   const library = join(root, "usr", "lib", name);
-  await stageApplication(library, { resources: library });
-  await cp(binary, join(library, name));
-  await chmod(join(library, name), 0o755);
+  await stageLinux(library);
   await mkdir(join(root, "usr", "bin"), { recursive: true });
   await symlink(`../lib/${name}/${name}`, join(root, "usr", "bin", name));
   await mkdir(join(root, "usr", "share", "applications"), { recursive: true });
@@ -152,7 +153,7 @@ export async function packageLinux(context: Context) {
   const debArch = architecture === "arm64" ? "arm64" : "amd64";
   await writeFile(
     join(root, "DEBIAN", "control"),
-    `Package: ${name}\nVersion: ${version.replace("-", "~")}\nSection: video\nPriority: optional\nArchitecture: ${debArch}\nMaintainer: Orvion Lab\nDepends: libwebkit2gtk-4.1-0, libgtk-3-0, libasound2, ffmpeg\nDescription: Presentation control and live output\n Presenter Orbit is a desktop presentation controller with cue editing, media playback, screen routing, and optional NDI output.\n`,
+    `Package: ${name}\nVersion: ${version.replace("-", "~")}\nSection: video\nPriority: optional\nArchitecture: ${debArch}\nMaintainer: Orvion Lab\nDepends: libwebkit2gtk-4.1-0, libgtk-3-0, libasound2, libstdc++6\nDescription: Presentation control and live output\n Presenter Orbit is a desktop presentation controller with cue editing, media playback, screen routing, and optional NDI output.\n`,
   );
   const deb = join(outputRoot, `${name}_${version}_${debArch}.deb`);
   await run("dpkg-deb", ["--build", "--root-owner-group", root, deb]);

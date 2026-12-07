@@ -11,11 +11,20 @@ fn stream_keys_path(app: &Host) -> Result<PathBuf, String> {
     Ok(settings_path(app)?.with_file_name("stream-keys.json"))
 }
 
-pub fn select_capture_directory() -> Result<Value, String> {
-    Ok(json!(rfd::FileDialog::new()
-        .set_title("Choose recording directory")
-        .pick_folder()
-        .map(|path| path.to_string_lossy().into_owned())))
+pub fn select_capture_directory(args: &[Value]) -> Result<Value, String> {
+    let path = match args.first().and_then(Value::as_str) {
+        None if args.is_empty() => rfd::FileDialog::new()
+            .set_title("Choose recording directory")
+            .pick_folder(),
+        Some("documents") => Some(dirs::document_dir().ok_or("Documents is unavailable.")?),
+        Some("desktop") => Some(dirs::desktop_dir().ok_or("Desktop is unavailable.")?),
+        Some("videos") => Some(dirs::video_dir().ok_or("Videos is unavailable.")?),
+        _ => return Err("Invalid recording directory shortcut.".into()),
+    };
+    if path.as_ref().is_some_and(|path| !path.is_dir()) {
+        return Err("The recording directory does not exist.".into());
+    }
+    Ok(json!(path.map(|path| path.to_string_lossy().into_owned())))
 }
 
 pub fn save_capture_preset(app: &Host, state: &AppState, args: &[Value]) -> Result<Value, String> {
@@ -75,10 +84,43 @@ fn upsert_preset(current: &Value, preset: &CapturePreset) -> Result<Vec<Value>, 
         existing.insert("title".into(), entry["title"].clone());
         existing.insert("capture".into(), entry["capture"].clone());
         existing.insert("active".into(), json!(true));
+        existing.remove("captureDraft");
     } else {
         presets.push(entry);
     }
     Ok(presets)
+}
+
+pub fn rename_capture_preset(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let edit = argument(args, 1)?;
+    let id = edit["id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or("Recording preset id is required.")?;
+    let title = edit["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .ok_or("Recording preset name is required.")?;
+    let mut io = lock_workspace_io(state)?;
+    io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
+    let mut current = workspace::read_workspace(&path)?;
+    let presets = current["recordingPresets"]
+        .as_array_mut()
+        .ok_or("Workspace recordingPresets must be an array.")?;
+    let entry = presets
+        .iter_mut()
+        .find(|entry| entry["id"] == id)
+        .ok_or("Recording preset does not exist.")?;
+    entry["title"] = json!(title);
+    for key in ["capture", "captureDraft"] {
+        if let Some(config) = entry.get_mut(key).and_then(Value::as_object_mut) {
+            config.insert("title".into(), json!(title));
+        }
+    }
+    let saved = workspace::save_workspace(&path, &json!({"recordingPresets":presets}))?;
+    Ok(json!({"workspace":saved,"revision":io.advance_revision(&path)}))
 }
 
 pub fn delete_capture_preset(
@@ -192,6 +234,36 @@ pub fn resolve_capture_start(
     let (_, preset, key) = resolve_capture(app, state, args)?;
     preset.validate()?;
     Ok(json!({ "preset": preset, "streamKey": key }))
+}
+
+/// Reveals an existing preset's key to its settings editor on request.
+pub fn read_capture_stream_key(
+    app: &Host,
+    state: &AppState,
+    args: &[Value],
+) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let id = args
+        .get(1)
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .ok_or("Recording preset id is required.")?;
+    let io = lock_workspace_io(state)?;
+    io.require_active(&path)?;
+    let current = workspace::read_workspace(&path)?;
+    let entry = current["recordingPresets"]
+        .as_array()
+        .and_then(|entries| entries.iter().find(|entry| entry["id"] == id))
+        .ok_or("Recording preset does not exist.")?;
+    if !entry["capture"]["streamUrl"].is_string() {
+        return Ok(Value::Null);
+    }
+    let key = stream::read_key(&stream_keys_path(app)?, id)
+        .map_err(|_| "The saved stream key could not be read.")?;
+    if let Some(key) = &key {
+        stream::validate_key(key)?;
+    }
+    Ok(json!(key))
 }
 
 /// Starts the recording service for an already resolved preset. `workspace` ends the recording when the active

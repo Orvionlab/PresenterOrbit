@@ -6560,6 +6560,125 @@
   "@media.transport.invalid": {
     "description": "Native audio and video transport controls."
   },
+  "capture.live": "Live",
+  "@capture.live": {
+    "description": "Live in the Live capture controls."
+  },
+  "capture.settings": "Capture settings",
+  "@capture.settings": {
+    "description": "Capture settings in the Live capture controls."
+  },
+  "capture.codec": "Codec",
+  "@capture.codec": {
+    "description": "Codec in the Live capture controls."
+  },
+  "capture.encoding": "Encoding",
+  "@capture.encoding": {
+    "description": "Encoding in the Live capture controls."
+  },
+  "capture.customEncoding": "Custom encoding",
+  "@capture.customEncoding": {
+    "description": "Custom encoding in the Live capture controls."
+  },
+  "capture.audioBitrateKbps": "Audio bitrate (Kbit/s)",
+  "@capture.audioBitrateKbps": {
+    "description": "Audio bitrate (Kbit/s) in the Live capture controls."
+  },
+  "capture.documents": "Documents",
+  "@capture.documents": {
+    "description": "Documents in the Live capture controls."
+  },
+  "capture.desktop": "Desktop",
+  "@capture.desktop": {
+    "description": "Desktop in the Live capture controls."
+  },
+  "capture.videos": "Videos",
+  "@capture.videos": {
+    "description": "Videos in the Live capture controls."
+  },
+  "capture.otherLocation": "Other location…",
+  "@capture.otherLocation": {
+    "description": "Other location\u2026 in the Live capture controls."
+  },
+  "capture.noPreset": "No preset",
+  "@capture.noPreset": {
+    "description": "No preset in the recording settings."
+  },
+  "capture.saveAs": "Save as…",
+  "@capture.saveAs": {
+    "description": "Save as… in the recording settings."
+  },
+  "capture.rename": "Rename…",
+  "@capture.rename": {
+    "description": "Rename… in the recording settings."
+  },
+  "capture.confirmDelete": "Delete the recording preset {name}?",
+  "@capture.confirmDelete": {
+    "description": "Confirmation before deleting a named recording preset.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "capture.resolution": "Resolution",
+  "@capture.resolution": {
+    "description": "Resolution in the recording settings."
+  },
+  "capture.videoBitrate": "Video bitrate",
+  "@capture.videoBitrate": {
+    "description": "Video bitrate in the recording settings."
+  },
+  "capture.audioBitrate": "Audio bitrate",
+  "@capture.audioBitrate": {
+    "description": "Audio bitrate in the recording settings."
+  },
+  "capture.showStreamKey": "Show stream key",
+  "@capture.showStreamKey": {
+    "description": "Show stream key in the Live recording controls."
+  },
+  "capture.hideStreamKey": "Hide stream key",
+  "@capture.hideStreamKey": {
+    "description": "Hide stream key in the Live recording controls."
+  },
+  "capture.saveLocalCopy": "Save local copy",
+  "@capture.saveLocalCopy": {
+    "description": "Save local copy in the Live recording controls."
+  },
+  "capture.startStream": "Start stream",
+  "@capture.startStream": {
+    "description": "Start stream in the Live recording controls."
+  },
+  "capture.audio": "Audio",
+  "@capture.audio": {
+    "description": "Audio in the Live recording controls."
+  },
+  "capture.routing": "Routing…",
+  "@capture.routing": {
+    "description": "Routing… in the Live recording controls."
+  },
+  "capture.routingAuto": "Auto",
+  "@capture.routingAuto": {
+    "description": "Auto in the Live recording controls."
+  },
+  "capture.elapsedStatus": "Elapsed {time}",
+  "@capture.elapsedStatus": {
+    "description": "Elapsed {time} in the Live recording controls.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "capture.missedStatus": "Missed frames {count}",
+  "@capture.missedStatus": {
+    "description": "Missed frames {count} in the Live recording controls.",
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
   "capture.bitrateKbps": "Bitrate (Kbit/s)",
   "@capture.bitrateKbps": {
     "description": "Program recording operator interface."
@@ -6572,7 +6691,7 @@
   "@capture.destination": {
     "description": "Program recording stream destination."
   },
-  "capture.destinationFile": "File (H.264 MP4)",
+  "capture.destinationFile": "Disk",
   "@capture.destinationFile": {
     "description": "Program recording stream destination."
   },
@@ -6596,7 +6715,7 @@
   "@capture.streaming": {
     "description": "Program recording stream destination."
   },
-  "capture.directory": "Choose recording directory",
+  "capture.directory": "Save to",
   "@capture.directory": {
     "description": "Program recording operator interface."
   },
@@ -6648,7 +6767,7 @@
   "@capture.screen": {
     "description": "Program recording operator interface."
   },
-  "capture.start": "Start recording",
+  "capture.start": "Start capture",
   "capture.confirmBeforeStop": "Confirm before stopping",
   "capture.activeSettings": "Active settings",
   "@capture.activeSettings": {

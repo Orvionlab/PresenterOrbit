@@ -86,6 +86,7 @@ pub struct Runtime {
     pub status: Entity<Status>,
     pub search: Entity<Search>,
     pub output: Entity<crate::output::scene::Output>,
+    pub capture: Entity<crate::output::capture::CaptureState>,
     pub frames: crate::output::preview::Frames,
     pub theme_previews: Entity<crate::theme_picker::ThemePreviews>,
     pub text_files: Entity<super::text_files::TextFiles>,
@@ -264,12 +265,14 @@ impl Runtime {
             status: cx.new(|_| Status::default()),
             search: cx.new(|_| Search::new()),
             output: cx.new(|_| crate::output::scene::Output::default()),
+            capture: cx.new(|_| crate::output::capture::CaptureState::default()),
             frames: Default::default(),
             text_files: cx.new(|_| super::text_files::TextFiles::default()),
             #[cfg(test)]
             sent: Default::default(),
         };
         super::text_files::start(&runtime, cx);
+        crate::output::capture::CaptureState::poll(&runtime.capture, runtime.host.clone(), cx);
         runtime
     }
 

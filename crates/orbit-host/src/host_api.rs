@@ -546,6 +546,14 @@ impl Host {
             .and_then(|sources| serde_json::to_value(sources).map_err(|error| error.to_string()))
         } else if method == "resolveCaptureStart" {
             capture_commands::resolve_capture_start(self, state, &args)
+        } else if method == "readCaptureStreamKey" {
+            capture_commands::read_capture_stream_key(self, state, &args)
+        } else if method == "listOptionalCaptureCodecs" {
+            if !args.is_empty() {
+                return Err("Listing capture codecs takes no arguments.".into());
+            }
+            capture::encoders::optional_codecs()
+                .and_then(|codecs| serde_json::to_value(codecs).map_err(|error| error.to_string()))
         } else if method == "startCaptureResolved" {
             capture_commands::start_capture_resolved(self, state, &args)
         } else if method == "listAudioOutputDevices" {

@@ -2392,6 +2392,32 @@
   "@media.transport.invalid": {
     "description": "Native audio and video transport controls."
   },
+  "capture.live": "Live",
+  "capture.settings": "Opname-instellingen",
+  "capture.codec": "Codec",
+  "capture.encoding": "Codering",
+  "capture.customEncoding": "Aangepaste codering",
+  "capture.audioBitrateKbps": "Audiobitsnelheid (Kbit/s)",
+  "capture.documents": "Documenten",
+  "capture.desktop": "Bureaublad",
+  "capture.videos": "Video’s",
+  "capture.otherLocation": "Andere locatie…",
+  "capture.noPreset": "Geen voorinstelling",
+  "capture.saveAs": "Opslaan als…",
+  "capture.rename": "Naam wijzigen…",
+  "capture.confirmDelete": "Opnamevoorinstelling {name} verwijderen?",
+  "capture.resolution": "Resolutie",
+  "capture.videoBitrate": "Videobitsnelheid",
+  "capture.audioBitrate": "Audiobitsnelheid",
+  "capture.showStreamKey": "Streamsleutel tonen",
+  "capture.hideStreamKey": "Streamsleutel verbergen",
+  "capture.saveLocalCopy": "Lokale kopie opslaan",
+  "capture.startStream": "Stream starten",
+  "capture.audio": "Audio",
+  "capture.routing": "Routering…",
+  "capture.routingAuto": "Automatisch",
+  "capture.elapsedStatus": "Verstreken {time}",
+  "capture.missedStatus": "Gemiste frames {count}",
   "capture.bitrateKbps": "Bitrate (Kbit/s)",
   "@capture.bitrateKbps": {
     "description": "Program recording operator interface."
@@ -2404,7 +2430,7 @@
   "@capture.destination": {
     "description": "Program recording stream destination."
   },
-  "capture.destinationFile": "Bestand (H.264 MP4)",
+  "capture.destinationFile": "Schijf",
   "@capture.destinationFile": {
     "description": "Program recording stream destination."
   },
@@ -2428,7 +2454,7 @@
   "@capture.streaming": {
     "description": "Program recording stream destination."
   },
-  "capture.directory": "Opnamemap kiezen",
+  "capture.directory": "Opslaan in",
   "@capture.directory": {
     "description": "Program recording operator interface."
   },

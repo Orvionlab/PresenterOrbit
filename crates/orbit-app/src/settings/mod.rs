@@ -63,7 +63,7 @@ pub struct SharedRuntime(pub Runtime);
 impl Global for SharedRuntime {}
 
 /// `settingsPanels` of `SettingsDialog.tsx`, in its order: the ids a window request may name.
-pub const PANELS: [(&str, &str, &str); 16] = [
+pub const PANELS: [(&str, &str, &str); 17] = [
     ("general", "settings", "settings.nav.general"),
     ("appearance", "settings", "settings.nav.appearance"),
     ("import", "folder", "settings.nav.import"),
@@ -72,6 +72,7 @@ pub const PANELS: [(&str, &str, &str); 16] = [
     ("slideLabels", "clipboard-text", "settings.nav.slideLabels"),
     ("keys", "arrows-move-vertical", "settings.nav.keys"),
     ("video", "video", "settings.nav.video"),
+    ("capture", "building-broadcast-tower", "capture.settings"),
     ("audio", "music", "settings.nav.audio"),
     ("inputs", "music", "settings.nav.inputs"),
     ("timecode", "timeline", "automation.timecode.title"),

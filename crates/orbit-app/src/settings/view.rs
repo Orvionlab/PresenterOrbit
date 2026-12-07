@@ -37,6 +37,7 @@ pub struct SettingsView {
     show_clear_groups: bool,
     pub(super) composition: super::composition::Composition,
     pub(super) capture: super::capture::Capture,
+    pub(super) optional_capture_codecs: Option<Vec<orbit_host::CaptureCodec>>,
     pub(super) patterns: super::patterns::Patterns,
     /// The Screens window shows the video panel alone, without the navigation.
     standalone: Option<&'static str>,
@@ -57,6 +58,7 @@ impl SettingsView {
         let mut subscriptions = vec![
             cx.observe(&runtime.output, |_, _, cx| cx.notify()),
             cx.observe(&runtime.content, |_, _, cx| cx.notify()),
+            cx.observe(&runtime.capture, |_, _, cx| cx.notify()),
         ];
         let workspaces = cx
             .try_global::<crate::workspaces::SharedWorkspaces>()
@@ -88,6 +90,7 @@ impl SettingsView {
             show_clear_groups: false,
             composition: Default::default(),
             capture: Default::default(),
+            optional_capture_codecs: None,
             patterns: Default::default(),
             standalone: None,
             workspaces,
@@ -128,6 +131,7 @@ impl SettingsView {
             panel
         });
         if self.panel != panel {
+            self.mask_capture_key(cx);
             self.panel = panel;
             self.page = None;
             self.status = None;
@@ -260,6 +264,7 @@ impl SettingsView {
             "slideLabels" => self.slide_labels_panel(cx),
             "inputs" => self.inputs_panel(window, cx),
             "media" => self.media_panel(cx),
+            "capture" => self.capture_panel(window, cx),
             "video" => {
                 let padding = cx.theme().metrics.panel_padding;
                 let section = self.video.section;

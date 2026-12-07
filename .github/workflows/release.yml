@@ -58,7 +58,7 @@ jobs:
       - name: Build Windows FFmpeg and its corresponding sources
         run: |
           sudo apt-get update
-          sudo apt-get install --yes gcc-mingw-w64-x86-64-posix nasm pkg-config meson ninja-build
+          sudo apt-get install --yes g++-mingw-w64-x86-64-posix cmake nasm pkg-config meson ninja-build
           node scripts/package-ffmpeg.mts --platform windows --x64
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -132,14 +132,14 @@ jobs:
           shared-key: ${{ matrix.platform }}-${{ matrix.arch }}-release
       - name: Prepare macOS packaging
         if: runner.os == 'macOS'
-        run: brew install pkgconf nasm meson ninja
+        run: brew install cmake pkgconf nasm meson ninja
       - name: Prepare Linux packaging
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential libfontconfig-dev libgtk-3-dev libssl-dev libvulkan1 \
             libwayland-dev libwebkit2gtk-4.1-dev libasound2-dev libx11-xcb-dev libxdo-dev libxkbcommon-x11-dev \
-            librsvg2-dev libfuse2t64 fakeroot nasm pkg-config meson ninja-build
+            librsvg2-dev libfuse2t64 fakeroot cmake nasm pkg-config meson ninja-build
           tool="$RUNNER_TEMP/appimagetool"
           curl --fail --silent --show-error --location --output "$tool" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage

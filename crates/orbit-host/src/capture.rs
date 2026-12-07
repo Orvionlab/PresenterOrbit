@@ -14,7 +14,180 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod encoders;
 pub mod stream;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptureCodec {
+    #[default]
+    H264,
+    H265,
+    Av1,
+    H264Nvenc,
+    H265Nvenc,
+    Av1Nvenc,
+    H264Qsv,
+    H265Qsv,
+    Av1Qsv,
+    H264Amf,
+    H265Amf,
+    Av1Amf,
+    H264VideoToolbox,
+    H265VideoToolbox,
+    ProResProxy,
+    ProResLt,
+    ProRes,
+    ProResHq,
+    Hap,
+    HapAlpha,
+    HapQ,
+}
+
+impl CaptureCodec {
+    pub fn has_video_bitrate(self) -> bool {
+        matches!(self, Self::H264 | Self::H265 | Self::Av1) || self.hardware_encoder().is_some()
+    }
+
+    fn is_hap(self) -> bool {
+        matches!(self, Self::Hap | Self::HapAlpha | Self::HapQ)
+    }
+
+    pub fn validate_dimensions(self, width: usize, height: usize) -> Result<(), String> {
+        if width < 16
+            || height < 16
+            || width > 3840
+            || height > 2160
+            || width % 2 != 0
+            || height % 2 != 0
+        {
+            return Err("Recording dimensions must be even, between 16 and 3840×2160.".into());
+        }
+        if self.is_hap() && (!width.is_multiple_of(4) || !height.is_multiple_of(4)) {
+            return Err("Hap recording dimensions must be multiples of four.".into());
+        }
+        Ok(())
+    }
+
+    fn video_args(self, command: &mut Command, bitrate: u32) -> Result<(), String> {
+        let args: &[&str] = match self {
+            Self::H264 => &["libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
+            Self::H265 => {
+                let encoders = ffmpeg_encoders()?;
+                if has_encoder(&encoders, "libx265") {
+                    &[
+                        "libx265", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
+                    ]
+                } else if has_encoder(&encoders, "hevc_videotoolbox") {
+                    &[
+                        "hevc_videotoolbox",
+                        "-allow_sw",
+                        "1",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-tag:v",
+                        "hvc1",
+                    ]
+                } else {
+                    return Err(
+                        "H.265 requires an FFmpeg build with libx265 or hevc_videotoolbox.".into(),
+                    );
+                }
+            }
+            Self::Av1 => {
+                let encoders = ffmpeg_encoders()?;
+                if has_encoder(&encoders, "libsvtav1") {
+                    &["libsvtav1", "-preset", "11", "-pix_fmt", "yuv420p"]
+                } else if has_encoder(&encoders, "libaom-av1") {
+                    &[
+                        "libaom-av1",
+                        "-usage",
+                        "realtime",
+                        "-cpu-used",
+                        "8",
+                        "-pix_fmt",
+                        "yuv420p",
+                    ]
+                } else {
+                    return Err("AV1 requires an FFmpeg build with libsvtav1 or libaom-av1.".into());
+                }
+            }
+            Self::ProResProxy => &[
+                "prores_ks",
+                "-profile:v",
+                "proxy",
+                "-pix_fmt",
+                "yuv422p10le",
+            ],
+            Self::ProResLt => &["prores_ks", "-profile:v", "lt", "-pix_fmt", "yuv422p10le"],
+            Self::ProRes => &[
+                "prores_ks",
+                "-profile:v",
+                "standard",
+                "-pix_fmt",
+                "yuv422p10le",
+            ],
+            Self::ProResHq => &["prores_ks", "-profile:v", "hq", "-pix_fmt", "yuv422p10le"],
+            Self::Hap => &["hap", "-format", "hap"],
+            Self::HapAlpha => &["hap", "-format", "hap_alpha"],
+            Self::HapQ => &["hap", "-format", "hap_q"],
+            hardware => {
+                let encoder = hardware
+                    .hardware_encoder()
+                    .ok_or("Unsupported recording codec.")?;
+                if !has_encoder(&ffmpeg_encoders()?, encoder) {
+                    return Err(format!("The installed FFmpeg does not include {encoder}."));
+                }
+                command.args(["-c:v", encoder]);
+                hardware.hardware_options(command);
+                command.args(["-b:v", &format!("{bitrate}k")]);
+                return Ok(());
+            }
+        };
+        if self.is_hap() && !has_encoder(&ffmpeg_encoders()?, "hap") {
+            return Err("Hap requires an FFmpeg build with the Hap encoder.".into());
+        }
+        command.arg("-c:v").args(args);
+        if self.has_video_bitrate() {
+            command.arg("-b:v").arg(format!("{bitrate}k"));
+        }
+        Ok(())
+    }
+}
+
+fn ffmpeg_encoders() -> Result<String, String> {
+    let output = encoder_command()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map_err(|error| format!("Cannot query FFmpeg encoders: {error}"))?;
+    if !output.status.success() {
+        return Err("FFmpeg could not list its encoders.".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn has_encoder(list: &str, name: &str) -> bool {
+    list.lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(name))
+}
+
+fn encoder_command() -> Command {
+    let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureContainer {
+    Mov,
+    Mp4,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -25,7 +198,15 @@ pub struct CapturePreset {
     pub width: usize,
     pub height: usize,
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ntsc: bool,
     pub bitrate_kbps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    pub codec: CaptureCodec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<CaptureContainer>,
     pub output_directory: String,
     /// ProPresenter's custom recording audio map: per recording channel the screen mix
     /// channels (1, 2) summed into it. Absent records the screen mix as stereo.
@@ -35,6 +216,8 @@ pub struct CapturePreset {
     /// The stream key is a secret kept outside the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_local_copy: bool,
 }
 
 impl CapturePreset {
@@ -45,24 +228,48 @@ impl CapturePreset {
         {
             return Err("Recording preset id, title and source screen are required.".into());
         }
-        if self.width < 16
-            || self.height < 16
-            || self.width > 3840
-            || self.height > 2160
-            || self.width % 2 != 0
-            || self.height % 2 != 0
+        self.codec.validate_dimensions(self.width, self.height)?;
+        if !(1..=60).contains(&self.fps)
+            || (self.codec.has_video_bitrate() && !(100..=100_000).contains(&self.bitrate_kbps))
         {
-            return Err("Recording dimensions must be even, between 16 and 3840×2160.".into());
-        }
-        if !(1..=60).contains(&self.fps) || !(100..=100_000).contains(&self.bitrate_kbps) {
             return Err("Recording frame rate must be 1–60 and bitrate 100–100000 Kbit/s.".into());
         }
-        match &self.stream_url {
-            Some(url) => stream::validate_url(url)?,
-            None if !Path::new(&self.output_directory).is_absolute() => {
-                return Err("Choose an absolute recording directory.".into());
+        if self.ntsc && !matches!(self.fps, 30 | 60) {
+            return Err("Fractional frame rates are 29.97 or 59.94 fps.".into());
+        }
+        if !(24..=512).contains(&self.audio_bitrate()) {
+            return Err("Recording audio bitrate must be 24–512 Kbit/s.".into());
+        }
+        match self.container {
+            Some(CaptureContainer::Mp4) if !self.codec.has_video_bitrate() => {
+                return Err("ProRes and Hap require a MOV recording.".into());
             }
-            None => {}
+            Some(CaptureContainer::Mov)
+                if matches!(
+                    self.codec,
+                    CaptureCodec::Av1
+                        | CaptureCodec::Av1Nvenc
+                        | CaptureCodec::Av1Qsv
+                        | CaptureCodec::Av1Amf
+                ) =>
+            {
+                return Err("AV1 requires an MP4 recording.".into());
+            }
+            _ => {}
+        }
+        if let Some(url) = &self.stream_url {
+            stream::validate_url(url)?;
+            if self.codec != CaptureCodec::H264 {
+                return Err("RTMP streaming requires H.264.".into());
+            }
+        }
+        if self.save_local_copy && self.stream_url.is_none() {
+            return Err("A local stream copy requires an RTMP destination.".into());
+        }
+        if (self.stream_url.is_none() || self.save_local_copy)
+            && !Path::new(&self.output_directory).is_absolute()
+        {
+            return Err("Choose an absolute recording directory.".into());
         }
         if let Some(map) = &self.audio_map {
             let valid_channel = |sources: &Vec<u8>| {
@@ -85,6 +292,38 @@ impl CapturePreset {
             }
         }
         Ok(())
+    }
+
+    fn extension(&self) -> &'static str {
+        if matches!(self.container, Some(CaptureContainer::Mov)) || !self.codec.has_video_bitrate()
+        {
+            "mov"
+        } else {
+            "mp4"
+        }
+    }
+
+    fn compositor(&self) -> NativeCompositor {
+        let mut compositor = NativeCompositor::new();
+        compositor.set_video_max_size(Some((self.width as u32, self.height as u32)));
+        compositor
+    }
+
+    fn audio_bitrate(&self) -> u32 {
+        self.audio_bitrate_kbps.unwrap_or(128)
+    }
+
+    fn rate_ratio(&self) -> (u32, u32) {
+        if self.ntsc {
+            (self.fps * 1000, 1001)
+        } else {
+            (self.fps, 1)
+        }
+    }
+
+    fn ffmpeg_rate(&self) -> String {
+        let (num, den) = self.rate_ratio();
+        format!("{num}/{den}")
     }
 
     /// Per recording channel the 0-based screen mix channels it sums.
@@ -111,6 +350,8 @@ pub struct CaptureStatus {
     pub finalizing: bool,
     pub preset_id: String,
     pub file_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_copy_path: Option<String>,
     pub frames_written: u64,
     pub elapsed_seconds: f64,
     pub dropped_frames: u64,
@@ -297,30 +538,8 @@ impl CaptureService {
         if preset.stream_url.is_some() {
             return Err("A stream preset starts as a stream, not a file recording.".into());
         }
-        if !Path::new(&preset.output_directory).is_dir() {
-            return Err("The recording directory no longer exists.".into());
-        }
         self.prepare(&source)?;
-        let path = Path::new(&preset.output_directory).join(format!(
-            "orbit-{}-{}.mp4",
-            chrono::Utc::now().format("%Y%m%d-%H%M%S"),
-            uuid::Uuid::new_v4()
-        ));
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("Cannot create recording: {e}"))?;
-        let video_path = temporary_path(&path, "video.mp4");
-        let audio_path = temporary_path(&path, "f32le");
-        let audio_file = File::create(&video_path)
-            .and_then(|_| File::create(&audio_path))
-            .map_err(|e| {
-                let _ = fs::remove_file(&path);
-                let _ = fs::remove_file(&video_path);
-                format!("Cannot create recording files: {e}")
-            })?;
-        let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+        let mut command = encoder_command();
         command
             .args([
                 "-hide_banner",
@@ -335,21 +554,26 @@ impl CaptureService {
             ])
             .arg(format!("{}x{}", preset.width, preset.height))
             .arg("-framerate")
-            .arg(preset.fps.to_string())
-            .args([
-                "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt",
-                "yuv420p", "-b:v",
-            ])
-            .arg(format!("{}k", preset.bitrate_kbps))
+            .arg(preset.ffmpeg_rate())
+            .args(["-i", "pipe:0", "-an"]);
+        preset.codec.video_args(&mut command, preset.bitrate_kbps)?;
+        let compositor = preset.compositor();
+        let extension = preset.extension();
+        let path = reserve_recording_path(&preset.output_directory, extension)?;
+        let video_path = temporary_path(&path, &format!("video.{extension}"));
+        let audio_path = temporary_path(&path, "f32le");
+        let audio_file = File::create(&video_path)
+            .and_then(|_| File::create(&audio_path))
+            .map_err(|e| {
+                let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(&video_path);
+                format!("Cannot create recording files: {e}")
+            })?;
+        command
             .arg(&video_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
         let mut child = command.spawn().map_err(|e| {
             let _ = fs::remove_file(&path);
             let _ = fs::remove_file(&video_path);
@@ -387,6 +611,7 @@ impl CaptureService {
         self.worker = Some(thread::spawn(move || {
             let mut failure = write_frames(
                 &preset,
+                compositor,
                 &source,
                 &mut input,
                 &status,
@@ -422,14 +647,16 @@ impl CaptureService {
             if encoded {
                 let frames = status.lock().expect("capture status mutex").frames_written;
                 // Finish already encoded frames after a source failure while preserving that error.
-                let finalized = finish_audio(timeline, frames, preset.fps).and_then(|_| {
-                    mux_audio(
-                        &video_path,
-                        &audio_path,
-                        preset.recording_audio_map().len(),
-                        &path,
-                    )
-                });
+                let finalized =
+                    finish_audio(timeline, frames, preset.rate_ratio()).and_then(|_| {
+                        mux_audio(
+                            &video_path,
+                            &audio_path,
+                            preset.recording_audio_map().len(),
+                            preset.audio_bitrate(),
+                            &path,
+                        )
+                    });
                 match finalized {
                     Ok(()) => {
                         let _ = fs::remove_file(&video_path);
@@ -479,6 +706,7 @@ impl CaptureService {
 #[allow(clippy::too_many_arguments)]
 fn write_frames(
     preset: &CapturePreset,
+    mut compositor: NativeCompositor,
     source: &impl Fn() -> Result<Value, String>,
     input: &mut impl Write,
     status: &Mutex<CaptureStatus>,
@@ -487,21 +715,21 @@ fn write_frames(
     started: Instant,
     size_file: Option<&Path>,
 ) -> Option<String> {
-    let period = Duration::from_secs_f64(1.0 / f64::from(preset.fps));
+    let (num, den) = preset.rate_ratio();
+    let period = Duration::from_secs_f64(f64::from(den) / f64::from(num));
     let mut next_frame = started;
-    let mut compositor = NativeCompositor::new();
     let mut pixels = vec![0; preset.width * preset.height * 4];
+    let mut static_scene = None;
     let mut failure = None;
     while !stop.load(Ordering::Acquire) {
         let result = source()
             .and_then(|scene| {
-                if scene["outputFrozen"] == true {
-                    Ok(())
-                } else {
-                    compositor
-                        .render_into(&mut pixels, preset.width, preset.height, &scene)
-                        .map(|_| ())
+                if scene["outputFrozen"] != true && static_scene.as_ref() != Some(&scene) {
+                    let dynamic =
+                        compositor.render_into(&mut pixels, preset.width, preset.height, &scene)?;
+                    static_scene = (!dynamic).then_some(scene);
                 }
+                Ok(())
             })
             .and_then(|_| {
                 input
@@ -522,6 +750,9 @@ fn write_frames(
         // Duplicate the last composited frame for missed slots so mux time follows wall time.
         let mut repeated = 0;
         for _ in 0..missed {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             if let Err(error) = input.write_all(&pixels) {
                 failure = Some(format!("Recording frame write failed: {error}"));
                 break;
@@ -565,26 +796,54 @@ fn read_stderr(stderr: impl Read + Send + 'static) -> JoinHandle<String> {
     })
 }
 
+fn reserve_recording_path(directory: &str, extension: &str) -> Result<PathBuf, String> {
+    let directory = Path::new(directory);
+    if !directory.is_dir() {
+        return Err("The recording directory no longer exists.".into());
+    }
+    let path = directory.join(format!(
+        "orbit-{}-{}.{extension}",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S"),
+        uuid::Uuid::new_v4()
+    ));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("Cannot create recording: {error}"))?;
+    Ok(path)
+}
+
 fn temporary_path(path: &Path, extension: &str) -> PathBuf {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.{extension}"))
 }
 
 /// Pads the audio with silence to the video duration so both streams end together.
-fn finish_audio(timeline: Option<AudioTimeline>, frames: u64, fps: u32) -> Result<(), String> {
+fn finish_audio(
+    timeline: Option<AudioTimeline>,
+    frames: u64,
+    (num, den): (u32, u32),
+) -> Result<(), String> {
     let mut timeline = timeline.ok_or("Recording audio timeline is unavailable.")?;
     if let Some(error) = timeline.error.take() {
         return Err(error);
     }
-    let total = frames * u64::from(AUDIO_SAMPLE_RATE) / u64::from(fps);
+    let total = frames * u64::from(AUDIO_SAMPLE_RATE) * u64::from(den) / u64::from(num);
     timeline
         .write_silence(total.saturating_sub(timeline.written_frames))
         .and_then(|_| timeline.file.flush())
         .map_err(|e| format!("Recording audio finalization failed: {e}"))
 }
 
-fn mux_audio(video: &Path, audio: &Path, channels: usize, output: &Path) -> Result<(), String> {
-    let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+fn mux_audio(
+    video: &Path,
+    audio: &Path,
+    channels: usize,
+    bitrate: u32,
+    output: &Path,
+) -> Result<(), String> {
+    let mut command = encoder_command();
     command
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(video)
@@ -604,18 +863,12 @@ fn mux_audio(video: &Path, audio: &Path, channels: usize, output: &Path) -> Resu
             "-c:a",
             "aac",
             "-b:a",
-            "192k",
+            &format!("{bitrate}k"),
             "-shortest",
             "-movflags",
             "+faststart",
         ])
-        .arg(output)
-        .stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+        .arg(output);
     let result = command
         .output()
         .map_err(|e| format!("Cannot start recording audio muxer: {e}"))?;

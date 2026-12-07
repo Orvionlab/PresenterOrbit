@@ -51,13 +51,14 @@ jobs:
           command -v make
           command -v nasm
           command -v pkg-config
-      - name: Prepare Meson and Ninja
+      - name: Prepare CMake, Meson and Ninja
         run: |
           build_tools=$(mktemp -d "$RUNNER_TEMP/orbit-media-build-tools.XXXXXXXX")
           cd "$build_tools"
-          apt-get download meson ninja-build
+          apt-get download cmake cmake-data libarchive13t64 libjsoncpp25 librhash0 libuv1t64 libxml2 meson ninja-build
           for package in *.deb; do dpkg-deb -x "$package" .; done
           echo "$build_tools/usr/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$build_tools/usr/lib/x86_64-linux-gnu" >> "$GITHUB_ENV"
           echo "PYTHONPATH=$build_tools/usr/lib/python3/dist-packages" >> "$GITHUB_ENV"
       - name: Build from pinned corresponding sources
         env:

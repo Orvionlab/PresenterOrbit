@@ -4678,57 +4678,7 @@ pub fn decode_workspace_config(
         .collect::<Vec<_>>();
 
     let recording_presets = nested_field(&fields, 9)
-        .map(|settings| {
-            let active = nested_field(&settings, 3);
-            let active_id = active.as_ref().and_then(|preset| uuid(preset, 1));
-            let mut presets = nested_fields(&settings, 2).map(|preset| (preset, false)).collect::<Vec<_>>();
-            if let Some(active) = active {
-                if let Some((_, selected)) = presets.iter_mut().find(|(preset, _)| active_id.is_some() && uuid(preset, 1) == active_id) {
-                    *selected = true;
-                } else {
-                    presets.push((active, true));
-                }
-            }
-            presets.into_iter()
-                .enumerate()
-                .map(|(index, (preset, active))| {
-                    let streams = nested_fields(&preset, 3)
-                        .map(|stream| {
-                            let encoder = nested_field(&stream, 3);
-                            let mut stream_value = json!({
-                                "id": uuid(&stream, 1).unwrap_or_default(),
-                                "width": encoder.as_ref().and_then(|value| varint_field(value, 2)).unwrap_or(0),
-                                "height": encoder.as_ref().and_then(|value| varint_field(value, 3)).unwrap_or(0),
-                                "codec": encoder.as_ref().and_then(|value| varint_field(value, 1)).map(recording_codec).unwrap_or("")
-                            });
-                            // `video_bitrate` is in bit/s (2500000 in an authentic 2500 Kbit/s preset).
-                            if let Some(bitrate) = encoder.as_ref().and_then(|value| varint_field(value, 6)).filter(|bitrate| *bitrate > 0) {
-                                stream_value["bitrateKbps"] = json!(bitrate / 1000);
-                            }
-                            if let Some(fps) = encoder.as_ref().and_then(|value| varint_field(value, 5)).and_then(recording_frame_rate) {
-                                stream_value["fps"] = json!(fps);
-                            }
-                            if let Some(screen) = nested_field(&stream, 2)
-                                .and_then(|source| uuid(&source, 1))
-                                .and_then(|source| screen_ids.get(&source))
-                            {
-                                stream_value["sourceScreenId"] = json!(screen);
-                            }
-                            if bool_field(&stream, 6) == Some(true) {
-                                stream_value["audioMap"] = recording_audio_map(&stream);
-                            }
-                            stream_value
-                        })
-                        .collect::<Vec<_>>();
-                    json!({
-                        "id": uuid(&preset, 1).unwrap_or_else(|| format!("recording-preset-{}", index + 1)),
-                        "title": string_field(&preset, 2).unwrap_or_else(|| format!("Recording Preset {}", index + 1)),
-                        "streams": streams,
-                        "active": active
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
+        .map(|settings| decode_recording_presets(&settings, &screen_ids, warnings))
         .unwrap_or_default();
 
     Ok(Some(json!({
@@ -4865,12 +4815,19 @@ fn recording_audio_map(stream: &[Field]) -> Value {
             .entry(varint_field(&map, 1).unwrap_or(0))
             .or_default();
         for source in varint_fields(&map, 2) {
-            if !sources.contains(&(source + 1)) {
-                sources.push(source + 1);
+            let source = source.saturating_add(1);
+            if !sources.contains(&source) {
+                sources.push(source);
             }
         }
     }
-    let count = channels.keys().next_back().map_or(0, |last| last + 1);
+    let count = channels
+        .keys()
+        .next_back()
+        .map_or(0, |last| last.saturating_add(1));
+    if count > 8 {
+        return Value::Null;
+    }
     Value::Array(
         (0..count)
             .map(|channel| json!(channels.get(&channel).cloned().unwrap_or_default()))
@@ -4878,37 +4835,217 @@ fn recording_audio_map(stream: &[Field]) -> Value {
     )
 }
 
-/// Whole frame rates of `Recording.Stream.Encoder.FrameRate`; 29.97 and 59.94 have none.
-fn recording_frame_rate(value: u64) -> Option<u32> {
-    match value {
-        1 => Some(24),
-        2 => Some(25),
-        4 => Some(30),
-        5 => Some(50),
-        7 => Some(60),
-        _ => None,
+fn decode_recording_presets(
+    settings: &[Field],
+    screen_ids: &BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    let mut presets: Vec<_> = nested_fields(settings, 2)
+        .map(|preset| (preset, false))
+        .collect();
+    if let Some(mut active) = nested_field(settings, 3) {
+        let active_id = uuid(&active, 1);
+        if let Some(entry) = presets
+            .iter_mut()
+            .find(|(preset, _)| active_id.is_some() && uuid(preset, 1) == active_id)
+        {
+            if nested_fields(&active, 3).next().is_some() {
+                if string_field(&active, 2).is_none() {
+                    active.extend(entry.0.iter().filter(|field| field.number == 2).cloned());
+                }
+                entry.0 = active;
+            }
+            entry.1 = true;
+        } else {
+            presets.push((active, true));
+        }
+    } else {
+        let streams: Vec<_> = settings
+            .iter()
+            .filter(|field| field.number == 1)
+            .cloned()
+            .map(|mut field| {
+                field.number = 3;
+                field
+            })
+            .collect();
+        if !streams.is_empty() {
+            presets.push((streams, true));
+        }
     }
+    presets.into_iter().enumerate().map(|(index, (preset, active))| {
+        let id = uuid(&preset, 1).unwrap_or_else(|| format!("recording-preset-{}", index + 1));
+        let title = string_field(&preset, 2).unwrap_or_else(|| format!("Recording Preset {}", index + 1));
+        let mut entry = json!({"id": id, "title": title, "active": active});
+        let mut streams = nested_fields(&preset, 3);
+        let Some(stream) = streams.next() else {
+            warnings.push(format!("Capture preset {title} has no stream to import."));
+            return entry;
+        };
+        let mut destinations = nested_fields(&stream, 4);
+        let destination = destinations.next();
+        if streams.next().is_some() || destinations.next().is_some() {
+            warnings.push(format!("Capture preset {title} has multiple streams or destinations. Orbit imports its first stream and destination."));
+        }
+        let (draft, needs_setup) = decode_capture_draft(&stream, destination.as_deref().unwrap_or(&[]), screen_ids, &id, &title, warnings);
+        if !needs_setup && serde_json::from_value::<crate::capture::CapturePreset>(draft.clone()).is_ok_and(|preset| preset.validate().is_ok()) {
+            entry["capture"] = draft;
+        } else {
+            warnings.push(format!("Review Capture Settings for imported preset {title} before starting it."));
+            entry["captureDraft"] = draft;
+        }
+        entry
+    }).collect()
 }
 
-fn recording_codec(value: u64) -> &'static str {
-    match value {
-        1 => "CODEC_H264",
-        2 => "CODEC_H265",
-        3 => "CODEC_PRORES_422_PROXY",
-        4 => "CODEC_PRORES_422_LT",
-        5 => "CODEC_PRORES_422",
-        6 => "CODEC_PRORES_422_HQ",
-        7 => "CODEC_PRORES_4444",
-        8 => "CODEC_PRORES_4444_XQ",
-        9 => "CODEC_HAP",
-        10 => "CODEC_HAP_ALPHA",
-        11 => "CODEC_HAP_Q",
-        12 => "CODEC_HAP_Q_ALPHA",
-        13 => "CODEC_NOTCH",
-        14 => "CODEC_H264_SOFTWARE",
-        15 => "CODEC_H265_SOFTWARE",
-        _ => "CODEC_AUTOMATIC",
+fn decode_capture_draft(
+    stream: &[Field],
+    destination: &[Field],
+    screen_ids: &BTreeMap<String, String>,
+    id: &str,
+    title: &str,
+    warnings: &mut Vec<String>,
+) -> (Value, bool) {
+    use crate::capture::CaptureCodec;
+    let encoder = nested_field(stream, 3).unwrap_or_default();
+    let codec = match varint_field(&encoder, 1).unwrap_or(0) {
+        0 | 1 | 14 => Some(CaptureCodec::H264),
+        2 | 15 => Some(CaptureCodec::H265),
+        3 => Some(CaptureCodec::ProResProxy),
+        4 => Some(CaptureCodec::ProResLt),
+        5 => Some(CaptureCodec::ProRes),
+        6 => Some(CaptureCodec::ProResHq),
+        9 => Some(CaptureCodec::Hap),
+        10 => Some(CaptureCodec::HapAlpha),
+        11 => Some(CaptureCodec::HapQ),
+        _ => None,
+    };
+    let (fps, ntsc) = match varint_field(&encoder, 5) {
+        Some(1) => (24, false),
+        Some(2) => (25, false),
+        Some(3) => (30, true),
+        Some(4) => (30, false),
+        Some(5) => (50, false),
+        Some(6) => (60, true),
+        Some(7) => (60, false),
+        _ => (0, false),
+    };
+    let screen = nested_field(stream, 2)
+        .and_then(|source| uuid(&source, 1))
+        .and_then(|source| screen_ids.get(&source));
+    let mut draft = json!({
+        "id": id, "title": title, "sourceScreenId": screen.map_or("", String::as_str),
+        "width": varint_field(&encoder, 2).unwrap_or(0),
+        "height": varint_field(&encoder, 3).unwrap_or(0),
+        "fps": fps, "ntsc": ntsc,
+        // The protobuf stores bitrates in bit/s.
+        "bitrateKbps": varint_field(&encoder, 6).unwrap_or(0) / 1000,
+        "codec": codec.map_or_else(|| json!(""), |codec| json!(codec)),
+        "outputDirectory": "",
+    });
+    if let Some(bitrate) = varint_field(&encoder, 7).filter(|rate| *rate > 0) {
+        draft["audioBitrateKbps"] = json!(bitrate / 1000);
     }
+    let mut needs_setup = false;
+    if bool_field(&encoder, 4) == Some(true) {
+        warnings.push(format!(
+            "Capture preset {title} uses interlacing. Orbit records progressive video."
+        ));
+        needs_setup = true;
+    }
+    if bool_field(stream, 6) == Some(true) {
+        let map = recording_audio_map(stream);
+        if map.as_array().is_some_and(|channels| {
+            !channels.is_empty()
+                && channels.iter().all(|sources| {
+                    sources.as_array().is_some_and(|sources| {
+                        sources
+                            .iter()
+                            .all(|source| matches!(source.as_u64(), Some(1 | 2)))
+                    })
+                })
+        }) {
+            draft["audioMap"] = map;
+        } else {
+            warnings.push(format!(
+                "Capture preset {title} has audio routing outside Orbit's screen mix."
+            ));
+            needs_setup = true;
+        }
+    }
+    if let Some(disk) = nested_field(destination, 1) {
+        if let Some(path) = nested_field(&disk, 1)
+            .as_deref()
+            .and_then(recording_directory)
+        {
+            draft["outputDirectory"] = json!(path);
+        }
+        match varint_field(&disk, 2) {
+            Some(1) => draft["container"] = json!("mov"),
+            Some(2) => draft["container"] = json!("mp4"),
+            _ => {}
+        }
+    } else if let Some(rtmp) = nested_field(destination, 2) {
+        let address = string_field(&rtmp, 1).unwrap_or_default();
+        let key = string_field(&rtmp, 2).filter(|key| !key.is_empty());
+        // Stream keys never enter the portable workspace, including when repeated in the address.
+        let address = if let Some(key) = key.as_deref() {
+            let address = address.strip_suffix(&format!("/{key}")).unwrap_or(&address);
+            if address.contains(key) {
+                ""
+            } else {
+                address
+            }
+        } else {
+            &address
+        };
+        draft["streamUrl"] = json!(if crate::capture::stream::validate_url(address).is_ok() {
+            address
+        } else {
+            ""
+        });
+        warnings.push(format!(
+            "Enter the stream key for imported capture preset {title}."
+        ));
+        needs_setup = true;
+    }
+    (draft, needs_setup)
+}
+
+fn recording_directory(url: &[Field]) -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+    let path = if let Some(local) = nested_field(url, 4) {
+        let base = match varint_field(&local, 1) {
+            Some(2) => dirs::home_dir(),
+            Some(3) => dirs::document_dir(),
+            Some(4) => dirs::download_dir(),
+            Some(5) => dirs::audio_dir(),
+            Some(6) => dirs::picture_dir(),
+            Some(7) => dirs::video_dir(),
+            Some(11) => dirs::desktop_dir(),
+            _ => None,
+        }?;
+        let relative = PathBuf::from(
+            string_field(&local, 2)
+                .unwrap_or_default()
+                .trim_start_matches(['/', char::from(92)]),
+        );
+        if !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+        {
+            return None;
+        }
+        base.join(relative)
+    } else {
+        let absolute = string_field(url, 1)?;
+        if absolute.starts_with("file:") {
+            url::Url::parse(&absolute).ok()?.to_file_path().ok()?
+        } else {
+            PathBuf::from(absolute)
+        }
+    };
+    (path.is_absolute() && path.is_dir()).then_some(path)
 }
 
 pub fn decode_messages(bytes: &[u8]) -> Option<Vec<Value>> {

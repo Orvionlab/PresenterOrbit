@@ -1,5 +1,5 @@
 //! RTMP/RTMPS streaming through the capture pipeline: the same composited frames and screen
-//! audio, encoded live to an FLV muxer instead of an MP4 file.
+//! audio, encoded live to an FLV muxer and optionally a local MP4 file.
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -65,7 +65,7 @@ pub fn write_key(path: &Path, preset_id: &str, key: Option<&str>) -> Result<(), 
 }
 
 pub fn mask(text: &str, key: &str) -> String {
-    text.replace(key, "***")
+    text.replace(&tee_escape(key), "***").replace(key, "***")
 }
 
 fn destination(url: &str, key: &str) -> String {
@@ -102,9 +102,22 @@ fn require_protocol(scheme: &str) -> Result<(), String> {
     }
 }
 
-fn stream_args(preset: &CapturePreset, audio_port: u16, destination: &str) -> Vec<String> {
+/// FFmpeg splits tee outputs on unquoted pipes and consumes backslash escapes.
+fn tee_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('\'', "\\'")
+}
+
+fn stream_args(
+    preset: &CapturePreset,
+    audio_port: u16,
+    destination: &str,
+    local_copy: Option<&Path>,
+) -> Vec<String> {
     let bitrate = format!("{}k", preset.bitrate_kbps);
-    [
+    let mut args = [
         "-hide_banner",
         "-loglevel",
         "error",
@@ -115,7 +128,7 @@ fn stream_args(preset: &CapturePreset, audio_port: u16, destination: &str) -> Ve
         "-video_size",
         &format!("{}x{}", preset.width, preset.height),
         "-framerate",
-        &preset.fps.to_string(),
+        &preset.ffmpeg_rate(),
         "-i",
         "pipe:0",
         "-f",
@@ -149,15 +162,30 @@ fn stream_args(preset: &CapturePreset, audio_port: u16, destination: &str) -> Ve
         "-c:a",
         "aac",
         "-b:a",
-        "128k",
-        "-rw_timeout",
-        NETWORK_TIMEOUT_MICROSECONDS,
-        "-f",
-        "flv",
-        destination,
+        &format!("{}k", preset.audio_bitrate()),
     ]
     .map(String::from)
-    .to_vec()
+    .to_vec();
+    if let Some(path) = local_copy {
+        let file = tee_escape(&path.to_string_lossy());
+        let stream = tee_escape(destination);
+        args.extend(["-flags", "+global_header", "-f", "tee"].map(String::from));
+        args.push(format!(
+            "[f=mp4:movflags=+frag_keyframe+empty_moov+default_base_moof]file:{file}|[f=flv:rw_timeout={NETWORK_TIMEOUT_MICROSECONDS}:flvflags=no_duration_filesize]{stream}"
+        ));
+    } else {
+        args.extend(
+            [
+                "-rw_timeout",
+                NETWORK_TIMEOUT_MICROSECONDS,
+                "-f",
+                "flv",
+                destination,
+            ]
+            .map(String::from),
+        );
+    }
+    args
 }
 
 /// Receives the audio buffer written by the screen-audio timeline.
@@ -230,6 +258,7 @@ impl CaptureService {
         validate_key(&key)?;
         self.prepare(&source)?;
         require_protocol(url.split_once(':').map_or("", |(scheme, _)| scheme))?;
+        let compositor = preset.compositor();
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|listener| listener.set_nonblocking(true).map(|_| listener))
             .map_err(|e| format!("Cannot open the stream audio channel: {e}"))?;
@@ -237,20 +266,27 @@ impl CaptureService {
             .local_addr()
             .map_err(|e| format!("Cannot open the stream audio channel: {e}"))?
             .port();
-        let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+        let local_copy = preset
+            .save_local_copy
+            .then(|| reserve_recording_path(&preset.output_directory, "mp4"))
+            .transpose()?;
+        let mut command = encoder_command();
         command
-            .args(stream_args(&preset, port, &destination(&url, &key)))
+            .args(stream_args(
+                &preset,
+                port,
+                &destination(&url, &key),
+                local_copy.as_deref(),
+            ))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|e| mask(&format!("Cannot start stream encoder: {e}"), &key))?;
+        let mut child = command.spawn().map_err(|e| {
+            if let Some(path) = &local_copy {
+                let _ = fs::remove_file(path);
+            }
+            mask(&format!("Cannot start stream encoder: {e}"), &key)
+        })?;
         let mut input = child
             .stdin
             .take()
@@ -276,6 +312,9 @@ impl CaptureService {
             active: true,
             preset_id: preset.id.clone(),
             file_path: url,
+            local_copy_path: local_copy
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             ..CaptureStatus::default()
         };
         let done = Arc::new(AtomicBool::new(false));
@@ -288,7 +327,15 @@ impl CaptureService {
         let audio = self.audio.clone();
         self.worker = Some(thread::spawn(move || {
             let mut failure = write_frames(
-                &preset, &source, &mut input, &status, &stop, &audio, started, None,
+                &preset,
+                compositor,
+                &source,
+                &mut input,
+                &status,
+                &stop,
+                &audio,
+                started,
+                local_copy.as_deref(),
             );
             {
                 let mut current = status.lock().expect("capture status mutex");
@@ -316,6 +363,23 @@ impl CaptureService {
             let mut current = status.lock().expect("capture status mutex");
             current.finalizing = false;
             current.elapsed_seconds = started.elapsed().as_secs_f64();
+            if let Some(path) = local_copy {
+                match fs::metadata(&path) {
+                    Ok(metadata) if metadata.len() > 0 => current.bytes_written = metadata.len(),
+                    Ok(_) => {
+                        let _ = fs::remove_file(path);
+                        current.local_copy_path = None;
+                        failure
+                            .get_or_insert_with(|| "The local recording contains no data.".into());
+                    }
+                    Err(error) => {
+                        current.local_copy_path = None;
+                        failure.get_or_insert_with(|| {
+                            format!("Local recording file status failed: {error}")
+                        });
+                    }
+                }
+            }
             current.error = failure.map(|error| mask(&error, &key));
         }));
         Ok(self.status())

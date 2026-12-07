@@ -4,6 +4,100 @@ use serde_json::{json, Value};
 use super::support::{Folder, Scenario};
 
 #[gpui::test]
+fn propresenter_settings_import_capture_presets(cx: &mut TestAppContext) {
+    fn message(tag: u8, bytes: &[u8]) -> Vec<u8> {
+        let length = bytes.len() as u16;
+        let mut field = vec![tag * 8 + 2];
+        if length >= 128 {
+            field.extend([length as u8 | 128, (length >> 7) as u8]);
+        } else {
+            field.push(length as u8);
+        }
+        field.extend(bytes);
+        field
+    }
+
+    let app = Scenario::new(cx, false, |_| {});
+    let fixture = Folder::new();
+    std::fs::create_dir(fixture.0.join("Libraries")).unwrap();
+    let disk_id = b"44da8022-c269-4325-867d-8ca19d9be512";
+    let screen_id = b"ba633555-8208-49c7-8cb5-41aab39843d2";
+    let screen_uuid = message(1, screen_id);
+    let mut screen = message(1, b"Imported stage");
+    screen.extend([16, 2]);
+    screen.extend(message(7, &screen_uuid));
+    let mut stream = message(2, &message(1, &screen_uuid));
+    // ProRes 422 LT, 64x36, 29.97 fps and 128 kbit/s AAC.
+    stream.extend(message(3, &[8, 4, 16, 64, 24, 36, 40, 3, 56, 128, 232, 7]));
+    let url = url::Url::from_directory_path(&fixture.0).unwrap();
+    let mut disk = message(1, &message(1, url.as_str().as_bytes()));
+    disk.extend([16, 1]);
+    let mut disk_stream = stream.clone();
+    disk_stream.extend(message(4, &message(1, &disk)));
+    disk_stream.extend(message(5, &[16, 1]));
+    disk_stream.extend(message(5, &[8, 1, 16, 0]));
+    disk_stream.extend([48, 1]);
+    let mut preset = message(1, &message(1, disk_id));
+    preset.extend(message(2, b"Stage archive"));
+    preset.extend(message(3, &disk_stream));
+    let mut rtmp = message(1, b"rtmp://example.invalid/live");
+    rtmp.extend(message(2, b"fixture-stream-secret"));
+    stream.extend(message(4, &message(2, &rtmp)));
+    let mut stream_preset = message(2, b"Stream");
+    stream_preset.extend(message(3, &stream));
+    let mut settings = message(3, &message(1, &message(1, disk_id)));
+    settings.extend(message(2, &preset));
+    settings.extend(message(2, &stream_preset));
+    let mut workspace = message(1, &screen);
+    workspace.extend(message(9, &settings));
+    std::fs::write(fixture.0.join("Workspace"), workspace).unwrap();
+
+    let path =
+        app.host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+    let result = app
+        .host
+        .invoke(
+            "selectProPresenterWorkspace",
+            vec![
+                json!(fixture.0),
+                json!({"libraries":[], "categories":["settings"]}),
+            ],
+        )
+        .unwrap();
+    assert!(!result.to_string().contains("fixture-stream-secret"));
+    let imported = app
+        .host
+        .invoke("readWorkspaceSnapshot", vec![path])
+        .unwrap();
+    let presets = imported["workspace"]["recordingPresets"]
+        .as_array()
+        .unwrap();
+    let disk = presets
+        .iter()
+        .find(|preset| preset["title"] == "Stage archive")
+        .unwrap();
+    assert_eq!(disk["active"], true);
+    let capture = &disk["capture"];
+    assert_eq!(capture["sourceScreenId"], "stage-1");
+    assert_eq!(capture["codec"], "pro-res-lt");
+    assert_eq!(capture["fps"], 30);
+    assert_eq!(capture["ntsc"], true);
+    assert_eq!(capture["audioBitrateKbps"], 128);
+    assert_eq!(capture["audioMap"], json!([[2], [1]]));
+    assert_eq!(capture["container"], "mov");
+    let stream = presets
+        .iter()
+        .find(|preset| preset["title"] == "Stream")
+        .unwrap();
+    assert!(stream["capture"].is_null());
+    assert_eq!(
+        stream["captureDraft"]["streamUrl"],
+        "rtmp://example.invalid/live"
+    );
+    assert!(!imported.to_string().contains("fixture-stream-secret"));
+}
+
+#[gpui::test]
 fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     let app = Scenario::new(cx, false, |_| {});
     let fixture = Folder::new();

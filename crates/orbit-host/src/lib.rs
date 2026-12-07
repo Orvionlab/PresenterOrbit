@@ -49,6 +49,7 @@ mod bible_presentation;
 pub mod camera_devices;
 mod camera_input;
 mod capture;
+pub use capture::{CaptureCodec, CapturePreset};
 mod capture_commands;
 pub mod ccli_template;
 mod chord_chart;
@@ -448,8 +449,9 @@ fn bridge_invoke_inner(
         "importPresentationBundle" => portable_bundle_commands::import(&state, &args),
         "importPowerPointImages" => powerpoint_import_commands::run(&app, &state, &args),
         "importKeynotePresentation" => keynote_import_commands::run(&state, &args),
-        "selectCaptureDirectory" => capture_commands::select_capture_directory(),
+        "selectCaptureDirectory" => capture_commands::select_capture_directory(&args),
         "saveCapturePreset" => capture_commands::save_capture_preset(&app, &state, &args),
+        "renameCapturePreset" => capture_commands::rename_capture_preset(state, &args),
         "deleteCapturePreset" => capture_commands::delete_capture_preset(&app, &state, &args),
         "startCapture" => capture_commands::start_capture(&app, &state, &args),
         "stopCapture" => capture_commands::stop_capture_action(&state, &args),

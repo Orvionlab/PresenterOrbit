@@ -69,6 +69,7 @@ enum MenuId {
     Audience,
     Stage,
     Looks,
+    Live,
     Workspace,
 }
 
@@ -96,6 +97,7 @@ impl MenuId {
             Self::Audience => "common.audience",
             Self::Stage => "common.stage",
             Self::Looks => "audienceLooks.title",
+            Self::Live => "capture.live",
             Self::Workspace => "settings.general.workspace",
         }
     }
@@ -113,6 +115,7 @@ impl MenuId {
             Self::Audience => "audience",
             Self::Stage => "stage",
             Self::Looks => "looks",
+            Self::Live => "live",
             Self::Workspace => "workspace",
         }
     }
@@ -540,6 +543,7 @@ impl AppView {
         subscriptions.push(cx.observe(&runtime.search, |this, _, cx| {
             search::sync(&this.runtime, cx)
         }));
+        subscriptions.push(cx.observe(&runtime.capture, |_, _, cx| cx.notify()));
         for subscription in [
             cx.observe(&runtime.content, |this, _, cx| {
                 this.runtime.remember_selection(cx);
@@ -1144,6 +1148,12 @@ impl AppView {
         );
         open(
             &self.commands,
+            "open-capture",
+            json!({ "kind": "settings", "panel": "capture" }),
+            view.clone(),
+        );
+        open(
+            &self.commands,
             "open-about",
             json!({ "kind": "about" }),
             view.clone(),
@@ -1603,6 +1613,42 @@ impl AppView {
             entries
         };
         match id {
+            MenuId::Live => {
+                let capture = self.runtime.capture.read(cx);
+                let preset = crate::output::capture::active_preset(&self.runtime, cx);
+                let active = capture.active();
+                let label = if capture.finalizing() {
+                    "capture.finalizing"
+                } else if active {
+                    "capture.stop"
+                } else {
+                    "capture.start"
+                };
+                let runtime = self.runtime.clone();
+                let mut entries = vec![
+                    MenuItem::new(t.t(label))
+                        .disabled(
+                            capture.busy || capture.finalizing() || (!active && preset.is_none()),
+                        )
+                        .on_click(move |_, _, cx| {
+                            crate::output::capture::run(
+                                &runtime,
+                                if active { None } else { preset.clone() },
+                                cx,
+                            );
+                        })
+                        .into(),
+                    command(t.t("capture.settings"), "open-capture", None),
+                ];
+                if let Some(error) = capture
+                    .error
+                    .as_deref()
+                    .or_else(|| capture.status["error"].as_str())
+                {
+                    entries.push(MenuItem::new(error.to_string()).disabled(true).into());
+                }
+                entries
+            }
             MenuId::Looks => {
                 let looks = crate::output::looks::presets(&self.runtime, cx);
                 let live = crate::output::looks::live_id(&self.runtime, cx);
@@ -1966,7 +2012,7 @@ impl AppView {
                 command(t.t("common.stage"), "toggle-stage", None),
                 MenuEntry::Separator,
                 command(t.t("screens.configure"), "open-screens", None),
-                command(t.t("capture.title"), "open-screens", None),
+                command(t.t("capture.settings"), "open-capture", None),
                 command(t.t("testPatterns.title"), "open-screens", None),
             ],
             MenuId::Window => vec![
@@ -2331,7 +2377,23 @@ impl AppView {
                         .active(self.media_visible && !editing && !motion_editing)
                         .disabled(editing || motion_editing),
                     )
-                    .child(self.look_switcher(t, cx)),
+                    .child(self.look_switcher(t, cx))
+                    .child(
+                        div().flex().debug_selector(|| "tool-live".into()).child(
+                            ToolButton::new(
+                                "tool-live",
+                                "building-broadcast-tower",
+                                t.t("capture.live"),
+                            )
+                            .live(self.runtime.capture.read(cx).active())
+                            .active(
+                                self.menu
+                                    .as_ref()
+                                    .is_some_and(|menu| menu.id == MenuId::Live),
+                            )
+                            .on_click_bounds(self.output_menu(MenuId::Live, cx)),
+                        ),
+                    ),
             )
             .child(
                 div()
