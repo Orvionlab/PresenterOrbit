@@ -6,8 +6,8 @@ const upstream = "https://github.com/greyshirtguy/ProPresenter7-Proto.git";
 const reference = "ab67c6ad9c52e7dacba191044239296330fa309e"; // ProPresenter 22.0.1
 const cache = join(import.meta.dirname, "..", "vendor", "ProPresenter7-Proto");
 const mode = process.argv[2];
-if (process.argv.length > 3 || ![undefined, "--latest", "--check-latest"].includes(mode)) {
-  throw new Error("Usage: npm run proto:prepare -- [--latest | --check-latest]");
+if (process.argv.length > 3 || ![undefined, "--latest", "--check-latest", "--report-latest"].includes(mode)) {
+  throw new Error("Usage: npm run proto:prepare -- [--latest | --check-latest | --report-latest]");
 }
 
 function git(...args: string[]) {
@@ -45,7 +45,7 @@ const release = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?,\d+$/.exec(version);
 if (!release) throw new Error("Unrecognized ProPresenter version metadata.");
 console.log(`ProPresenter autogen-proto ${version} (${revision}) prepared in ${directory}.`);
 
-if (mode === "--check-latest" && revision !== reference) {
+if ((mode === "--check-latest" || mode === "--report-latest") && revision !== reference) {
   git("-C", directory, "fetch", "--quiet", "--depth=1", upstream, reference);
   const diff = spawnSync(
     "git",
@@ -53,12 +53,15 @@ if (mode === "--check-latest" && revision !== reference) {
     { stdio: "inherit", timeout: 60_000 },
   );
   if (diff.error) throw diff.error;
-  if (diff.status !== 0) {
-    throw new Error(
-      "ProPresenter schema comparison failed. Review the upstream changes and run the importer E2E suite before updating the reference.",
-    );
+  if (diff.status === 1) {
+    const message = `Upstream ProPresenter ${version} has changed .proto files. Review the changes and run the importer E2E suite before updating the reference.`;
+    if (mode === "--check-latest") throw new Error(message);
+    console.log(`::warning title=ProPresenter schemas changed::${message}`);
+  } else if (diff.status === 0) {
+    console.log("The latest upstream commit has the same .proto files as the importer's reference.");
+  } else {
+    throw new Error(`ProPresenter schema comparison failed (${diff.signal ?? diff.status}).`);
   }
-  console.log("The latest upstream commit has the same .proto files as the importer's reference.");
 }
 
 if (mode === "--check-latest" && process.env.GITHUB_OUTPUT) {
