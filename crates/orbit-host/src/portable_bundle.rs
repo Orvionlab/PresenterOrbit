@@ -117,30 +117,36 @@ fn local_path(value: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(crate) fn validate_asset(path: &Path) -> Result<(), String> {
+pub(crate) fn bundle_asset_kind(path: &Path) -> Option<&'static str> {
     let extension = path
         .extension()
         .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let kind = match extension.as_str() {
-        "pdf" => {
-            let mut header = [0; 5];
-            fs::File::open(path)
-                .map_err(|e| e.to_string())?
-                .read_exact(&mut header)
-                .map_err(|e| e.to_string())?;
-            return if &header == b"%PDF-" {
-                Ok(())
-            } else {
-                Err("Invalid chart PDF source.".into())
-            };
-        }
+    Some(match extension.as_str() {
+        "pdf" => "pdf",
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg" => "image",
         "mp4" | "mov" | "m4v" | "avi" | "mkv" | "webm" => "video",
         "mp3" | "wav" | "m4a" | "aac" | "flac" | "aiff" => "audio",
-        _ => return Err(format!("Unsupported bundle asset: {}", path.display())),
-    };
+        _ => return None,
+    })
+}
+
+pub(crate) fn validate_asset(path: &Path) -> Result<(), String> {
+    let kind = bundle_asset_kind(path)
+        .ok_or_else(|| format!("Unsupported bundle asset: {}", path.display()))?;
+    if kind == "pdf" {
+        let mut header = [0; 5];
+        fs::File::open(path)
+            .map_err(|e| e.to_string())?
+            .read_exact(&mut header)
+            .map_err(|e| e.to_string())?;
+        return if &header == b"%PDF-" {
+            Ok(())
+        } else {
+            Err("Invalid chart PDF source.".into())
+        };
+    }
     crate::media_relink::validate_replacement(path, kind)
 }
 

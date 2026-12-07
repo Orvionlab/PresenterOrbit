@@ -189,6 +189,12 @@ impl Extractor<'_> {
             .find(|(entry, _)| *entry == index)
             .expect("located entry")
             .1;
+        if crate::portable_bundle::bundle_asset_kind(Path::new(name)).is_none() {
+            self.warnings.push(format!(
+                "ProPresenter archive media uses an unsupported format: {name}."
+            ));
+            return Ok(None);
+        }
         let extension = Path::new(name)
             .extension()
             .and_then(|value| value.to_str())

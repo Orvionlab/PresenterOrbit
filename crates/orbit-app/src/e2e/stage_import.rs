@@ -4,6 +4,82 @@ use serde_json::{json, Value};
 use super::support::{Folder, Scenario};
 
 #[gpui::test]
+fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
+    cx: &mut TestAppContext,
+) {
+    let app = Scenario::new(cx, false, |_| {});
+    let source = Folder::new();
+    let library = source.0.join("Libraries/Fixture");
+    let assets = source.0.join("Media/Assets");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::create_dir_all(&assets).unwrap();
+    let mut presentation =
+        include_bytes!("../../../../tests/fixtures/propresenter/media.pro").to_vec();
+    for (original, relative) in [
+        ("file:///C:/Corpus/logo.png", "Media/Assets/line-004.json"),
+        (
+            "file:///C:/Corpus/background.mp4",
+            "Media/Assets/test-background.mp4",
+        ),
+    ] {
+        assert_eq!(original.len(), relative.len());
+        let mut start = 0;
+        while let Some(index) = presentation[start..]
+            .windows(original.len())
+            .position(|window| window == original.as_bytes())
+        {
+            let offset = start + index;
+            start = offset + original.len();
+            presentation[offset..start].copy_from_slice(relative.as_bytes());
+        }
+        assert!(start > 0);
+    }
+    std::fs::write(library.join("media.pro"), presentation).unwrap();
+    std::fs::write(
+        assets.join("line-004.json"),
+        br#"{"v":"5.7.4","fr":30,"layers":[]}"#,
+    )
+    .unwrap();
+    let video = include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-video.mp4");
+    std::fs::write(assets.join("test-background.mp4"), video).unwrap();
+    let imported = app
+        .host
+        .invoke(
+            "selectProPresenterWorkspace",
+            vec![
+                json!(source.0),
+                json!({"libraries": ["Fixture"], "categories": []}),
+            ],
+        )
+        .unwrap();
+    let workspace = &imported["workspace"];
+    assert_eq!(workspace["library"][0]["title"], "Media references");
+    assert!(workspace["importWarnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning
+            .as_str()
+            .is_some_and(|warning| warning.contains("unsupported media format")
+                && warning.contains("line-004.json"))));
+    let action = workspace["library"][0]["slides"][0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["type"] == "media")
+        .unwrap();
+    let source_url = action["details"]["sourceUrl"].as_str().unwrap();
+    let copied = url::Url::parse(source_url)
+        .unwrap()
+        .to_file_path()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    assert!(copied.starts_with(app.workspace.0.canonicalize().unwrap()));
+    assert_eq!(std::fs::read(copied).unwrap(), video);
+}
+
+#[gpui::test]
 fn propresenter_settings_import_capture_presets(cx: &mut TestAppContext) {
     fn message(tag: u8, bytes: &[u8]) -> Vec<u8> {
         let length = bytes.len() as u16;

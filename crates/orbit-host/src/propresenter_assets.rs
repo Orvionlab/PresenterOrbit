@@ -34,7 +34,7 @@ impl<'a> Capture<'a> {
         }
     }
 
-    fn copy(&mut self, reference: &str) -> Result<Option<PathBuf>, String> {
+    fn resolve(&self, reference: &str) -> Result<Option<PathBuf>, String> {
         let source = if reference.starts_with("file:") {
             let Some(path) = url::Url::parse(reference)
                 .ok()
@@ -61,18 +61,19 @@ impl<'a> Capture<'a> {
         } else {
             source
         };
-        let source = match source.canonicalize() {
-            Ok(source) if !relative || source.starts_with(self.source_root) => source,
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(format!(
-                    "Imported media is unavailable: {reference}: {error}"
-                ));
-            }
-        };
+        match source.canonicalize() {
+            Ok(source) if !relative || source.starts_with(self.source_root) => Ok(Some(source)),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!(
+                "Imported media is unavailable: {reference}: {error}"
+            )),
+        }
+    }
+
+    fn copy(&mut self, source: PathBuf) -> Result<PathBuf, String> {
         if let Some(target) = self.paths.get(&source) {
-            return Ok(Some(target.clone()));
+            return Ok(target.clone());
         }
         crate::portable_bundle::validate_asset(&source)?;
         let extension = source
@@ -88,7 +89,7 @@ impl<'a> Capture<'a> {
         fs::copy(&source, &target)
             .map_err(|error| format!("Imported media could not be copied: {error}"))?;
         self.paths.insert(source, target.clone());
-        Ok(Some(target))
+        Ok(target)
     }
 
     pub fn rewrite(&mut self, value: &mut Value, location: &str) -> Result<(), String> {
@@ -101,12 +102,19 @@ impl<'a> Capture<'a> {
                             .as_str()
                             .filter(|value| !value.is_empty() && !value.starts_with("data:"))
                         {
-                            let Some(target) = self.copy(reference)? else {
+                            let Some(source) = self.resolve(reference)? else {
                                 self.warnings.push(format!(
                                     "{location}/{key}: media {reference} is unavailable on this system; the original reference was retained"
                                 ));
                                 continue;
                             };
+                            if crate::portable_bundle::bundle_asset_kind(&source).is_none() {
+                                self.warnings.push(format!(
+                                    "{location}/{key}: unsupported media format for {reference}; the original reference was retained"
+                                ));
+                                continue;
+                            }
+                            let target = self.copy(source)?;
                             *value = if key.ends_with("Url") {
                                 json!(url::Url::from_file_path(target)
                                     .map_err(|_| "Imported media path is invalid.")?
