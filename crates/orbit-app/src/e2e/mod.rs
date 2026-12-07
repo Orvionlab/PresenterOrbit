@@ -24,6 +24,9 @@ fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) 
     });
     let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
     settings.run_until_parked();
+    let search = settings.debug_bounds("settings-search-input").unwrap();
+    let nav = settings.debug_bounds("settings-nav").unwrap();
+    assert!(search.origin.y + search.size.height <= nav.origin.y);
     assert!(settings.debug_bounds("settings-nav-devices").is_none());
     assert!(settings
         .debug_bounds("button-general-ccli-layout")

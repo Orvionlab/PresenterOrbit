@@ -237,8 +237,6 @@ impl SettingsView {
                     let header = metrics.control_height + metrics.space_md * 2.;
                     let height = window.viewport_size().height
                         - header
-                        - metrics.control_height_compact
-                        - metrics.space_sm * 2.
                         - metrics.panel_padding * 2.
                         - metrics.control_height_compact
                         - metrics.panel_gap;
@@ -410,8 +408,12 @@ impl Render for SettingsView {
             .collect();
         let nav = div()
             .id("settings-nav")
+            .debug_selector(|| "settings-nav".into())
             .role(Role::TabList)
             .aria_label(t.t("settings.nav.sections"))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(gpui::px(1.))
@@ -464,8 +466,10 @@ impl Render for SettingsView {
                 "settings-content"
             })
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             .overflow_y_scroll()
+            .bg(theme.colors.surface_bg)
             .when(searching || self.panel != "video", |this| this.p(padding))
             .flex()
             .flex_col()
@@ -485,33 +489,19 @@ impl Render for SettingsView {
                 div()
                     .id("settings-nav-column")
                     .flex_none()
-                    .w(gpui::px(188.))
+                    .w(gpui::px(208.))
                     .h_full()
-                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.metrics.space_sm)
                     .p(theme.metrics.space_sm)
                     .border_r_1()
                     .border_color(theme.colors.border_strong)
                     .bg(theme.colors.panel_bg_strong)
+                    .child(div().flex_none().child(search))
                     .child(nav),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .bg(theme.colors.surface_bg)
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(padding)
-                            .py(theme.metrics.space_sm)
-                            .border_b_1()
-                            .border_color(theme.colors.border)
-                            .child(content_column(search)),
-                    )
-                    .child(content),
-            )
+            .child(content)
             .into_any_element()
     }
 }
