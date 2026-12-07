@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use gpui::{
     deferred, div, prelude::*, px, Anchor, App, Bounds, ElementId, MouseButton, Pixels, Role,
-    SharedString, Window,
+    ScrollHandle, SharedString, Window,
 };
 use gpui_base::actions::{SelectDown, SelectUp};
 use gpui_base::{ElementExt, Popup};
 
-use super::{child_id, focus_ring, Handler};
+use super::{child_id, focus_ring, Handler, Scrollbar};
 use crate::{icon, ActiveTheme};
 
 const MAX_MENU_HEIGHT: Pixels = px(320.);
@@ -64,6 +64,7 @@ pub fn next_enabled(disabled: &[bool], current: usize, forward: bool) -> usize {
 struct SelectState {
     open: bool,
     highlighted: usize,
+    scroll: ScrollHandle,
     /// Where the trigger is, so that pressing it while open toggles instead of closing and reopening.
     trigger: Bounds<Pixels>,
 }
@@ -79,6 +80,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     disabled: bool,
     compact: bool,
     icon_options: bool,
+    max_visible_rows: Option<u16>,
     on_change: Option<Handler<T>>,
 }
 
@@ -97,6 +99,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             disabled: false,
             compact: false,
             icon_options: false,
+            max_visible_rows: None,
             on_change: None,
         }
     }
@@ -128,6 +131,12 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self
     }
 
+    /// Limit the option list and show a scrollbar when it overflows.
+    pub fn scrollbar(mut self, max_visible_rows: u16) -> Self {
+        self.max_visible_rows = Some(max_visible_rows.max(1));
+        self
+    }
+
     pub fn on_change(mut self, handler: impl Fn(T, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
@@ -153,6 +162,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .or_else(|| selected.map(|index| self.options[index].label.clone()));
         let current_icon = selected.and_then(|index| self.options[index].preview_icon.clone());
         let open = state.read(cx).open;
+        let show_scrollbar = self.max_visible_rows.is_some();
         let highlighted = state.read(cx).highlighted;
         let disabled_flags: Rc<Vec<bool>> =
             Rc::new(self.options.iter().map(|option| option.disabled).collect());
@@ -186,6 +196,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     press_state.update(cx, |state, cx| {
                         state.open = !state.open;
                         state.highlighted = selected.unwrap_or_default();
+                        if state.open && show_scrollbar {
+                            state.scroll.scroll_to_item(state.highlighted);
+                        }
                         cx.notify();
                     });
                 })
@@ -295,17 +308,29 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             let max_height = (window.viewport_size().height - edge * 2.)
                 .max(theme.metrics.row_height)
                 .min(MAX_MENU_HEIGHT);
+            let max_height = self.max_visible_rows.map_or(max_height, |rows| {
+                max_height
+                    .min(theme.metrics.row_height * f32::from(rows) + theme.metrics.space_2xs * 2.)
+            });
+            let scroll = state.read(cx).scroll.clone();
+            let rows = div()
+                .id(child_id(&self.id, "rows"))
+                .flex()
+                .flex_col()
+                .max_h(max_height)
+                .overflow_y_scroll()
+                .py(theme.metrics.space_2xs)
+                .when(show_scrollbar, |list| {
+                    list.track_scroll(&scroll).pr(theme.metrics.space_lg)
+                })
+                .children(rows.collect::<Vec<_>>());
             deferred(
                 div()
                     .id(child_id(&self.id, "menu"))
                     .role(Role::ListBox)
                     .occlude()
-                    .flex()
-                    .flex_col()
+                    .relative()
                     .min_w(px(120.))
-                    .max_h(max_height)
-                    .overflow_y_scroll()
-                    .py(theme.metrics.space_2xs)
                     .border_1()
                     .border_color(theme.colors.border)
                     .bg(theme.colors.popover_bg)
@@ -318,7 +343,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                             }
                         });
                     })
-                    .children(rows.collect::<Vec<_>>()),
+                    .child(rows)
+                    .when(show_scrollbar, |menu| {
+                        menu.child(Scrollbar::vertical("select-menu-scroll", &scroll))
+                    }),
             )
             .priority(gpui_base::POPUP_PRIORITY)
         });
@@ -346,6 +374,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 toggle_state.update(cx, |state, cx| {
                     state.open = open;
                     state.highlighted = selected.unwrap_or_default();
+                    if open && show_scrollbar {
+                        state.scroll.scroll_to_item(state.highlighted);
+                    }
                     cx.notify();
                 })
             })
@@ -374,12 +405,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .on_action(move |_: &SelectUp, _, cx| {
                 up.update(cx, |state, cx| {
                     state.highlighted = next_enabled(&up_flags, state.highlighted, false);
+                    if show_scrollbar {
+                        state.scroll.scroll_to_item(state.highlighted);
+                    }
                     cx.notify();
                 })
             })
             .on_action(move |_: &SelectDown, _, cx| {
                 down.update(cx, |state, cx| {
                     state.highlighted = next_enabled(&down_flags, state.highlighted, true);
+                    if show_scrollbar {
+                        state.scroll.scroll_to_item(state.highlighted);
+                    }
                     cx.notify();
                 })
             })

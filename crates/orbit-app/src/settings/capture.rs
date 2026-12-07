@@ -465,8 +465,9 @@ impl SettingsView {
                 .collect();
             panel = panel.child(field(
                 "capture.codec",
-                Select::new("capture-codec", options, selected_codec.to_owned()).on_change(
-                    move |codec, _, cx| {
+                Select::new("capture-codec", options, selected_codec.to_owned())
+                    .scrollbar(10)
+                    .on_change(move |codec, _, cx| {
                         let _ = codec_weak.update(cx, |view, cx| {
                             view.capture_edit(
                                 |draft| {
@@ -479,8 +480,7 @@ impl SettingsView {
                                 cx,
                             )
                         });
-                    },
-                ),
+                    }),
             ));
             let bitrate_matters = has_video_bitrate(&draft);
             let encoding = encoding_id(&draft);
