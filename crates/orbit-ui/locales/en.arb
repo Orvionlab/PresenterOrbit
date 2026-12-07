@@ -1440,6 +1440,18 @@
     "description": "Dutch language option label."
   },
   "settings.nav.sections": "Settings sections",
+  "settings.search.placeholder": "Search settings",
+  "@settings.search.placeholder": {
+    "description": "Placeholder and accessible label for the search field in Settings."
+  },
+  "settings.search.clear": "Clear settings search",
+  "@settings.search.clear": {
+    "description": "Accessible label for the button that clears the Settings search field."
+  },
+  "settings.search.empty": "No matching settings",
+  "@settings.search.empty": {
+    "description": "Empty state when a Settings search has no matching options."
+  },
   "@settings.nav.sections": {
     "description": "User-facing sections text in the settings interface."
   },

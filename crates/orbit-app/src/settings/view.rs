@@ -1,7 +1,8 @@
 use gpui::{
-    div, prelude::*, AnyElement, Context, IntoElement, Role, SharedString, Subscription, Window,
+    div, prelude::*, AnyElement, Context, Entity, IntoElement, Role, SharedString, Subscription,
+    Window,
 };
-use orbit_ui::controls::{EmptyState, SegmentedControl, SegmentedOption};
+use orbit_ui::controls::{EmptyState, InputState, SegmentedControl, SegmentedOption};
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::Value;
 
@@ -50,6 +51,7 @@ pub struct SettingsView {
     pub(super) slide_labels: super::slide_labels::SlideLabels,
     pub(super) screen_options: super::screen_options::ScreenOptions,
     pub(super) input_tab: super::input_tab::InputTab,
+    pub(super) search_input: Option<(Entity<InputState>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -100,6 +102,7 @@ impl SettingsView {
             slide_labels: Default::default(),
             screen_options: Default::default(),
             input_tab: Default::default(),
+            search_input: None,
             _subscriptions: subscriptions,
         }
     }
@@ -113,6 +116,14 @@ impl SettingsView {
     }
 
     pub fn select(&mut self, panel: &str, cx: &mut Context<Self>) {
+        if self
+            .search_input
+            .as_ref()
+            .is_some_and(|(input, _)| !input.read(cx).value().is_empty())
+        {
+            self.search_input = None;
+            cx.notify();
+        }
         let looks = panel == super::LOOKS_PANEL;
         if looks {
             self.video.section = VideoSection::Looks;
@@ -228,6 +239,8 @@ impl SettingsView {
                     let header = metrics.control_height + metrics.space_md * 2.;
                     let height = window.viewport_size().height
                         - header
+                        - metrics.control_height_compact
+                        - metrics.space_sm * 2.
                         - metrics.panel_padding * 2.
                         - metrics.control_height_compact
                         - metrics.panel_gap;
@@ -407,9 +420,9 @@ impl Render for SettingsView {
             .gap(gpui::px(1.))
             .children(rows);
         let status = self.status.clone();
-        let body = self.body(window, cx);
         let overlays = self.output_target_overlays(cx);
         if self.standalone.is_some() {
+            let body = self.body(window, cx);
             let capture = self.capture_panel(window, cx);
             let patterns = self.patterns_panel(window, cx);
             return div()
@@ -439,6 +452,34 @@ impl Render for SettingsView {
                 ))
                 .into_any_element();
         }
+        let (search, query) = self.search_control(window, cx);
+        let searching = !query.trim().is_empty();
+        let body = if searching {
+            self.search_results(&query, cx)
+        } else {
+            self.body(window, cx)
+        };
+        let padding = theme.metrics.panel_padding;
+        let content = div()
+            .id(if searching {
+                "settings-search-results"
+            } else {
+                "settings-content"
+            })
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(searching || self.panel != "video", |this| this.p(padding))
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.panel_gap)
+            .children(status.map(|status| {
+                div()
+                    .id("settings-status")
+                    .text_color(theme.colors.warning)
+                    .child(status)
+            }))
+            .child(content_column(body));
         div()
             .size_full()
             .flex()
@@ -458,25 +499,21 @@ impl Render for SettingsView {
             )
             .child(
                 div()
-                    .id("settings-content")
                     .flex_1()
                     .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .bg(theme.colors.surface_bg)
-                    .when(self.panel != "video", |this| {
-                        this.p(theme.metrics.panel_padding)
-                    })
                     .flex()
                     .flex_col()
-                    .gap(theme.metrics.panel_gap)
-                    .children(status.map(|status| {
+                    .bg(theme.colors.surface_bg)
+                    .child(
                         div()
-                            .id("settings-status")
-                            .text_color(theme.colors.warning)
-                            .child(status)
-                    }))
-                    .child(content_column(body)),
+                            .flex_none()
+                            .px(padding)
+                            .py(theme.metrics.space_sm)
+                            .border_b_1()
+                            .border_color(theme.colors.border)
+                            .child(content_column(search)),
+                    )
+                    .child(content),
             )
             .into_any_element()
     }

@@ -15,6 +15,45 @@ fn seed(host: &orbit_host::Host) {
 }
 
 #[gpui::test]
+fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) {
+    let app = Scenario::new(cx, false, |_| {});
+    let runtime = app.runtime(cx);
+    let window = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| crate::settings::SettingsView::new(runtime, cx));
+        orbit_ui::controls::Root::new(view, window, cx)
+    });
+    let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
+    settings.run_until_parked();
+    assert!(settings
+        .debug_bounds("button-general-ccli-layout")
+        .is_some());
+
+    click(&mut settings, "settings-search-input");
+    settings.simulate_input("BIT depth");
+    settings.run_until_parked();
+    assert!(settings
+        .debug_bounds("button-general-ccli-layout")
+        .is_none());
+    click(
+        &mut settings,
+        "button-settings-result-video/options-settings.general.bitDepth",
+    );
+    assert!(settings
+        .debug_bounds("select-screen-options-bit-depth-trigger")
+        .is_some());
+
+    click(&mut settings, "settings-search-input");
+    settings.simulate_input("no setting matches this");
+    settings.run_until_parked();
+    assert!(settings.debug_bounds("settings-search-empty").is_some());
+    click(&mut settings, "button-settings-search-clear");
+    assert!(settings.debug_bounds("settings-search-empty").is_none());
+    assert!(settings
+        .debug_bounds("select-screen-options-bit-depth-trigger")
+        .is_some());
+}
+
+#[gpui::test]
 fn sqlite_workspace_copy_keeps_media_and_a_failed_save_keeps_committed_content(
     cx: &mut TestAppContext,
 ) {

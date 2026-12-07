@@ -37,6 +37,7 @@ mod protocols;
 mod remote;
 pub(crate) mod rows;
 mod screen_options;
+mod search;
 mod services;
 mod shortcuts;
 mod slide_labels;
