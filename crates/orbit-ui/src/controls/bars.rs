@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, prelude::*, px, App, Bounds, ClickEvent, ElementId, FontWeight, MouseButton,
-    Pixels, Point, Role, SharedString, Window,
+    Pixels, Role, SharedString, Window,
 };
 use gpui_base::Button;
 
@@ -11,7 +11,6 @@ use super::{child_id, focus_ring, Handler};
 use crate::{icon, ActiveTheme};
 
 type BoundsHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
-type ContextHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 const TOOL_BUTTON_MIN_WIDTH: Pixels = px(62.);
 const TOOL_ICON_SIZE: Pixels = px(26.);
@@ -27,7 +26,7 @@ pub struct ToolButton {
     primary: bool,
     active: bool,
     live: bool,
-    on_context_menu: Option<ContextHandler>,
+    on_context_menu: Option<BoundsHandler>,
     disabled: bool,
     on_click: Option<Handler<()>>,
     on_click_bounds: Option<BoundsHandler>,
@@ -84,7 +83,7 @@ impl ToolButton {
 
     pub fn on_context_menu(
         mut self,
-        handler: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+        handler: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_context_menu = Some(Rc::new(handler));
         self
@@ -109,12 +108,12 @@ impl RenderOnce for ToolButton {
         let lit = self.primary || self.active;
         let (rest, lit_color) = (
             if self.live {
-                theme.colors.live
+                theme.colors.output_live
             } else {
                 theme.colors.text_muted
             },
             if self.live {
-                theme.colors.live
+                theme.colors.output_live
             } else {
                 theme.colors.text
             },
@@ -142,13 +141,16 @@ impl RenderOnce for ToolButton {
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |_, window, cx| handler((), window, cx))
             })
-            .when_some(self.on_click_bounds, move |this, handler| {
+            .when_some(self.on_click_bounds, |this, handler| {
+                let bounds = bounds.clone();
                 this.on_click(move |_: &ClickEvent, window, cx| handler(bounds.get(), window, cx))
             })
-            .when_some(self.on_context_menu, |this, handler| {
-                this.on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                    handler(event.position, window, cx);
-                    cx.stop_propagation();
+            .when(!self.disabled, |this| {
+                this.when_some(self.on_context_menu, |this, handler| {
+                    this.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                        handler(bounds.get(), window, cx);
+                        cx.stop_propagation();
+                    })
                 })
             })
             .relative()

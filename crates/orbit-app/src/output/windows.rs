@@ -9,10 +9,11 @@ pub fn group_live(runtime: &Runtime, stage: bool, cx: &App) -> bool {
         .read(cx)
         .snapshot
         .as_ref()
-        .is_some_and(|snapshot| {
-            group_entries(snapshot, stage)
+        .and_then(|snapshot| snapshot["screenConfig"].as_object())
+        .is_some_and(|screens| {
+            screens
                 .iter()
-                .any(|(_, config)| config["enabled"] == true)
+                .any(|(id, config)| is_stage(id, config) == stage && config["enabled"] == true)
         })
 }
 
@@ -27,8 +28,16 @@ fn group_snapshot(runtime: &Runtime, cx: &App) -> Option<Value> {
 fn group_entries(snapshot: &Value, stage: bool) -> Vec<(String, Value)> {
     super::view::screens(snapshot)
         .into_iter()
-        .filter(|(id, config)| (config["type"] == "stage" || id.starts_with("stage-")) == stage)
+        .filter(|(id, config)| is_stage(id, config) == stage)
         .collect()
+}
+
+fn is_stage(id: &str, config: &Value) -> bool {
+    config["type"] == "stage" || id.starts_with("stage-")
+}
+
+pub fn group_screens(runtime: &Runtime, stage: bool, cx: &App) -> Vec<(String, Value)> {
+    group_snapshot(runtime, cx).map_or_else(Vec::new, |snapshot| group_entries(&snapshot, stage))
 }
 
 pub fn group_mutation(snapshot: &Value, stage: bool) -> Value {
@@ -145,6 +154,14 @@ pub fn create_windowed(runtime: &Runtime, screen_id: String, cx: &mut App) {
 
 pub fn closed(runtime: &Runtime, payload: &Value, cx: &mut App) {
     let Some(screen_id) = payload.as_str() else {
+        return;
+    };
+    let Some(snapshot) = &runtime.output.read(cx).snapshot else {
+        return;
+    };
+    let Some(screen_id) =
+        orbit_host::output_layout::logical_screen_id(&snapshot["screenConfig"], screen_id)
+    else {
         return;
     };
     set_enabled(runtime, screen_id.to_string(), false, cx);

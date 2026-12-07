@@ -455,8 +455,32 @@ impl OutputLayout {
     }
 }
 
+const KEY_OUTPUT_SUFFIX: &str = "::key";
+
 pub fn physical_id(screen: &str, device: &str) -> String {
     format!("{screen}::output::{device}")
+}
+
+pub fn logical_screen_id<'a>(configs: &'a Value, output_id: &str) -> Option<&'a str> {
+    let screens = configs.as_object()?;
+    if let Some((id, _)) = screens.get_key_value(output_id) {
+        return Some(id);
+    }
+    screens.iter().find_map(|(id, config)| {
+        let devices = config["outputLayout"]["outputs"].as_array()?;
+        devices
+            .iter()
+            .any(|device| {
+                let Some(device_id) = device["id"].as_str() else {
+                    return false;
+                };
+                let fill = physical_id(id, device_id);
+                output_id == fill
+                    || (device["alpha"].is_object()
+                        && output_id.strip_suffix(KEY_OUTPUT_SUFFIX) == Some(fill.as_str()))
+            })
+            .then_some(id.as_str())
+    })
 }
 
 pub fn expand(configs: &Value) -> Result<Value, String> {
@@ -529,7 +553,7 @@ pub fn expand(configs: &Value) -> Result<Value, String> {
                     crate::key_fill::FillMode::Premultiplied => "premultiplied",
                 });
                 if alpha.target.kind != "placeholder" && device.target.kind != "placeholder" {
-                    let key_id = format!("{device_id}::key");
+                    let key_id = format!("{device_id}{KEY_OUTPUT_SUFFIX}");
                     physical["keyFill"] = json!({"keyScreenId": key_id, "fillMode": alpha.mode});
                     if expanded
                         .insert(key_id, alpha.target.config(config, &device.label))

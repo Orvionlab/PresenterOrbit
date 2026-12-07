@@ -176,6 +176,7 @@ pub struct AppView {
     documents: Entity<DocumentsView>,
     search: Entity<SearchView>,
     output_preview: Entity<crate::output::view::OutputView>,
+    output_groups_live: [bool; 2],
     cue_thumbnails: Entity<crate::output::thumbnails::Thumbnails>,
     cue_forms: Entity<crate::cues::Forms>,
     canvas: Entity<crate::canvas::SlideCanvas>,
@@ -555,7 +556,11 @@ impl AppView {
             cx.observe(&runtime.output, |this, _, cx| {
                 crate::output::scene::sync(&this.runtime, cx);
                 this.media.update(cx, |media, cx| media.auto_relink(cx));
-                if this.first_page_pending {
+                let live = [false, true]
+                    .map(|stage| crate::output::windows::group_live(&this.runtime, stage, cx));
+                let changed = this.output_groups_live != live;
+                this.output_groups_live = live;
+                if changed || this.first_page_pending {
                     cx.notify();
                 }
             }),
@@ -574,6 +579,7 @@ impl AppView {
             documents,
             search: search_view,
             output_preview,
+            output_groups_live: [false; 2],
             cue_thumbnails,
             cue_forms,
             canvas,
@@ -1577,19 +1583,9 @@ impl AppView {
             }
             .into()
         };
-        let output_group = |stage: bool| -> MenuEntry {
-            let entries = self
-                .runtime
-                .output
-                .read(cx)
-                .snapshot
-                .as_ref()
-                .map(|snapshot| crate::output::view::screens(snapshot))
-                .unwrap_or_default()
+        let output_group = |stage: bool| {
+            let mut entries = crate::output::windows::group_screens(&self.runtime, stage, cx)
                 .into_iter()
-                .filter(|(id, config)| {
-                    (config["type"] == "stage" || id.starts_with("stage-")) == stage
-                })
                 .map(|(id, config)| {
                     let runtime = self.runtime.clone();
                     let enabled = config["enabled"] == true;
@@ -1601,17 +1597,10 @@ impl AppView {
                         .into()
                 })
                 .collect::<Vec<_>>();
-            MenuEntry::Submenu {
-                label: t
-                    .t(if stage {
-                        "common.stage"
-                    } else {
-                        "common.audience"
-                    })
-                    .into(),
-                disabled: entries.is_empty(),
-                entries,
+            if entries.is_empty() {
+                entries.push(MenuItem::new(t.t("common.none")).disabled(true).into());
             }
+            entries
         };
         match id {
             MenuId::Looks => {
@@ -1654,8 +1643,8 @@ impl AppView {
                 ]);
                 entries
             }
-            MenuId::Audience => vec![output_group(false)],
-            MenuId::Stage => vec![output_group(true)],
+            MenuId::Audience => output_group(false),
+            MenuId::Stage => output_group(true),
             MenuId::More => {
                 use crate::canvas::DocumentKind;
                 let motion = self.media.read(cx).motion_editor_open();
@@ -2107,19 +2096,15 @@ impl AppView {
 
     fn output_menu(
         &self,
-        stage: bool,
+        id: MenuId,
         cx: &Context<Self>,
-    ) -> impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static {
+    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let weak = cx.weak_entity();
-        move |anchor, _, cx| {
+        move |bounds, _, cx| {
             let _ = weak.update(cx, |view, cx| {
                 view.menu = Some(OpenMenu {
-                    id: if stage {
-                        MenuId::Stage
-                    } else {
-                        MenuId::Audience
-                    },
-                    anchor,
+                    id,
+                    anchor: bounds.bottom_left(),
                 });
                 cx.notify();
             });
@@ -2127,7 +2112,7 @@ impl AppView {
     }
 
     /// The live Audience Look on the toolbar, and the menu that switches it.
-    fn look_switcher(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn look_switcher(&self, t: Translator, cx: &Context<Self>) -> impl IntoElement {
         let live = crate::output::looks::live_id(&self.runtime, cx);
         let name = crate::output::looks::presets(&self.runtime, cx)
             .into_iter()
@@ -2169,7 +2154,7 @@ impl AppView {
     }
 
     /// `WorkspaceSwitcher.tsx`: the active workspace on the toolbar, and the menu that switches it.
-    fn workspace_switcher(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn workspace_switcher(&self, t: Translator, cx: &Context<Self>) -> impl IntoElement {
         let name = self.workspaces.read(cx).active().map_or_else(
             || t.t("settings.general.workspace"),
             |item| item.name.clone(),
@@ -2207,7 +2192,7 @@ impl AppView {
         })
     }
 
-    fn tool_bar(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tool_bar(&self, right: f32, t: Translator, cx: &Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let commands = self.commands.clone();
         let group = || {
@@ -2235,6 +2220,17 @@ impl AppView {
             ToolButton::new(id, icon, label).on_click(move |_, window, cx| {
                 commands.run(command, false, window, cx);
             })
+        };
+        let output_tool = |id: MenuId, name: &'static str, command, live| {
+            div()
+                .flex()
+                .flex_none()
+                .debug_selector(move || name.into())
+                .child(
+                    tool(name, "circle", t.t(id.label_key()), command)
+                        .live(live)
+                        .on_context_menu(self.output_menu(id, cx)),
+                )
         };
         div()
             .id("tool-bar")
@@ -2324,8 +2320,7 @@ impl AppView {
             )
             .child(
                 group()
-                    .flex_1()
-                    .justify_end()
+                    .flex_none()
                     .child(
                         tool(
                             "tool-media",
@@ -2336,23 +2331,45 @@ impl AppView {
                         .active(self.media_visible && !editing && !motion_editing)
                         .disabled(editing || motion_editing),
                     )
-                    .child(self.look_switcher(t, cx))
+                    .child(self.look_switcher(t, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_stretch()
+                    .flex_none()
+                    .w(px(right))
+                    .gap(theme.metrics.control_gap)
+                    .py(theme.metrics.space_xs)
+                    .pr(theme.metrics.panel_padding)
                     .child(
-                        tool(
-                            "tool-audience",
-                            "circle",
-                            t.t("common.audience"),
-                            "toggle-audience",
-                        )
-                        .live(crate::output::windows::group_live(&self.runtime, false, cx))
-                        .on_context_menu(self.output_menu(false, cx)),
+                        div()
+                            .flex_none()
+                            .self_center()
+                            .w(theme.metrics.space_2xs)
+                            .h(theme.metrics.control_height_compact)
+                            .bg(theme.colors.menu_separator),
                     )
+                    .child(output_tool(
+                        MenuId::Audience,
+                        "tool-audience",
+                        "toggle-audience",
+                        self.output_groups_live[0],
+                    ))
+                    .child(output_tool(
+                        MenuId::Stage,
+                        "tool-stage",
+                        "toggle-stage",
+                        self.output_groups_live[1],
+                    ))
                     .child(
-                        tool("tool-stage", "circle", t.t("common.stage"), "toggle-stage")
-                            .live(crate::output::windows::group_live(&self.runtime, true, cx))
-                            .on_context_menu(self.output_menu(true, cx)),
-                    )
-                    .child(self.workspace_switcher(t, cx)),
+                        div()
+                            .flex()
+                            .ml_auto()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(self.workspace_switcher(t, cx)),
+                    ),
             )
     }
 
@@ -2643,7 +2660,7 @@ impl AppView {
             .text_size(theme.metrics.font_md)
             .child(self.menu_bar(t, cx))
             .child(crate::external::strip(&self.runtime, &self.external, cx))
-            .child(self.tool_bar(t, cx))
+            .child(self.tool_bar(right, t, cx))
             .child(if self.media.read(cx).motion_editor_open() {
                 self.media.clone().into_any_element()
             } else if self.canvas_open {

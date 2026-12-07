@@ -315,6 +315,28 @@ fn video_output_layouts_calibrate_deliver_and_round_trip(cx: &mut TestAppContext
         .keys()
         .any(|id| id.contains("::output::")));
 
+    let snapshot = app.snapshot();
+    let label = snapshot["screenConfig"][&screen]["label"].as_str().unwrap();
+    let item = format!("menu-item-{label}");
+    support::context(&mut main_visual, "tool-audience");
+    let button = main_visual.debug_bounds("tool-audience").unwrap();
+    let row = main_visual
+        .debug_bounds(Box::leak(item.clone().into_boxed_str()))
+        .unwrap();
+    assert!(row.top() >= button.bottom());
+    click(&mut main_visual, &item);
+    app.wait(cx, |app, cx| {
+        app.snapshot()["screenConfig"][&screen]["enabled"] == true
+            && cx.update(|cx| app.main.view.read(cx).output_groups_live[0])
+    });
+    // The native close event carries the device ID, while Video settings owns the logical screen.
+    app.host.emit_to("main", "output-closed", &ids[0]).unwrap();
+    app.wait(cx, |app, cx| {
+        app.snapshot()["screenConfig"][&screen]["enabled"] == false
+            && output_enabled(app, &screen).is_ok_and(|enabled| enabled == Some(false))
+            && cx.update(|cx| !app.main.view.read(cx).output_groups_live[0])
+    });
+
     // Mirroring uses the full logical image on each output, instead of slicing the canvas.
     choose(&mut visual, "output-layout-mode", 1);
     app.wait(cx, |app, _| {
