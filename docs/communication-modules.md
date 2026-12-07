@@ -6,4 +6,4 @@ action authoring. Saved device actions report that the feature is unsupported.
 
 TCP, UDP, serial, MIDI output, RossTalk, GlobalCache, video-deck protocols,
 and Art-Net are retired from the Devices workflow. General network services,
-MIDI trigger bindings, and MIDI timecode have their own settings.
+MIDI trigger bindings and LTC timecode have their own settings.

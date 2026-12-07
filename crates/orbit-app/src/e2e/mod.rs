@@ -58,6 +58,76 @@ fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn timecode_settings_save_the_chosen_playlist_without_opening_an_input(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, seed);
+    let workspace = app
+        .host
+        .invoke(
+            "readWorkspaceSnapshot",
+            vec![json!(app.workspace.0.join("workspace.sqlite3"))],
+        )
+        .unwrap();
+    let playlist = workspace["workspace"]["playlist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|playlist| playlist["title"] == "Sunday")
+        .unwrap()["id"]
+        .clone();
+    let runtime = app.runtime(cx);
+    let window = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = crate::settings::SettingsView::new(runtime, cx);
+            view.select("timecode", cx);
+            view
+        });
+        orbit_ui::controls::Root::new(view, window, cx)
+    });
+    let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
+    settings.run_until_parked();
+    app.wait_animated(cx, |_, _| {
+        settings
+            .debug_bounds("select-timecode-settings-targetPlaylistId-trigger")
+            .is_some()
+    });
+    click(
+        &mut settings,
+        "select-timecode-settings-targetPlaylistId-trigger",
+    );
+    click(&mut settings, "select-option-2");
+    click(&mut settings, "timecode-offset");
+    support::primary_shortcut(&mut settings, "a");
+    settings.simulate_input("2.5");
+    settings.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        let config = app.host.invoke("getTimecodeInputConfig", vec![]).unwrap();
+        config["targetPlaylistId"] == playlist
+            && config["source"] == "none"
+            && config["audioChannel"] == 1
+            && config["offsetSeconds"] == 2.5
+    });
+    let mut config = app.host.invoke("getTimecodeInputConfig", vec![]).unwrap();
+    config["source"] = json!("mtc");
+    assert!(app
+        .host
+        .invoke("setTimecodeInputConfig", vec![config])
+        .is_err());
+    assert_eq!(
+        app.host
+            .invoke("listenTimecodeInput", vec![json!(true)])
+            .unwrap_err(),
+        "The LTC monitor does not take any arguments."
+    );
+    assert_eq!(
+        app.host.invoke("listenTimecodeInput", vec![]).unwrap_err(),
+        "Choose an audio input device for LTC."
+    );
+    let devices = app.host.invoke("listTimecodeDevices", vec![]).unwrap();
+    assert!(devices["audioInputs"].is_array());
+    assert!(devices.get("midiInputs").is_none());
+}
+
+#[gpui::test]
 fn saved_device_action_reports_retirement(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, false, |host| {
         let settings = host.invoke("getSettings", vec![]).unwrap();

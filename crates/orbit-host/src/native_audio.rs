@@ -1500,6 +1500,29 @@ pub(crate) fn open_main_audio_sink(device: &str, channels: u16) -> Result<MixerD
     open_sink(device, channels)
 }
 
+/// Plays a short live-input audition on the operator's inspector route.
+pub(crate) fn audition_inspector(
+    source: impl Source + Send + 'static,
+    inspector: &Value,
+    duration: Duration,
+) -> Result<(), String> {
+    let (device, channels) =
+        main_audio_target(inspector).ok_or("Choose an Inspector audio output.")?;
+    let sink = open_main_audio_sink(&device, channels)?;
+    let player = Player::connect_new(sink.mixer());
+    // Send the mono LTC channel to both logical stereo channels before applying the Inspector route.
+    let rate = source.sample_rate();
+    let stereo = rodio::source::UniformSourceIterator::new(
+        source,
+        ChannelCount::new(2).expect("stereo has two channels"),
+        rate,
+    );
+    player.set_volume(gain_from_settings(inspector));
+    player.append(RoutedSource::new(stereo, audio_routing(inspector)));
+    std::thread::sleep(duration);
+    Ok(())
+}
+
 pub(crate) fn main_audio_sink_key(device: &str, channels: u16) -> String {
     format!("{}:{channels}", canonical_device_key(device))
 }

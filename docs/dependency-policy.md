@@ -66,9 +66,7 @@ major release.
 
 No new dependency is added. LTC capture uses the `cpal` input backend that
 `rodio` already pulls in (the same crate and licenses as the playback path
-above), MTC uses the `midir` 0.11.1 dependency from the MIDI section with its
-own connection, and the LTC biphase-mark decoder and MTC parser are first-party
-code. The soundtrack plays through the existing `rodio` and Symphonia stack. The
+above). The LTC biphase-mark decoder is first-party code. The soundtrack plays through the existing `rodio` and Symphonia stack. The
 native audio maintainer owns upgrades and review of these paths.
 
 ## ProPresenter 22 workspace import

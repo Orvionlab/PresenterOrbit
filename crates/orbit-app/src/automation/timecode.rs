@@ -14,13 +14,21 @@ pub struct Chase {
 impl Global for Chase {}
 
 pub fn status_text(status: &Value, t: orbit_ui::Translator) -> String {
+    let label = status_label(status, t);
+    status["label"]
+        .as_str()
+        .filter(|_| status["locked"] == true)
+        .map_or_else(|| label.clone(), |code| format!("{label} · {code}"))
+}
+
+pub fn status_label(status: &Value, t: orbit_ui::Translator) -> String {
     let label = if status["locked"] == true {
         if status["running"] == true {
             "automation.timecode.status.playing"
         } else {
             "automation.timecode.status.stopped"
         }
-    } else if matches!(status["source"].as_str(), Some("ltc" | "mtc")) {
+    } else if status["source"] == "ltc" {
         "automation.timecode.status.noSignal"
     } else {
         "automation.timecode.status.notEngaged"
@@ -243,7 +251,7 @@ pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
         Ok(t) => t,
         Err(e) => {
             crate::cues::actions::error(runtime, cx, e);
-            previous.clone()
+            None
         }
     };
     let Some(target) = target else {

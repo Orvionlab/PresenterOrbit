@@ -18,6 +18,19 @@ pub fn path_for_display(path: &str) -> String {
     }
 }
 
+/// An aligned inline field on the compact settings grid.
+pub(super) fn compact_field(
+    label: String,
+    control: impl IntoElement,
+    height: gpui::Pixels,
+) -> impl IntoElement {
+    div().w_full().max_w(height * 13.).child(
+        orbit_ui::controls::Field::new(label, control)
+            .inline()
+            .label_width(height * 4.5),
+    )
+}
+
 /// A vertical stack of controls, `react-settings-stack`.
 pub fn stack(cx: &gpui::App) -> Div {
     div().flex().flex_col().gap(cx.theme().metrics.control_gap)

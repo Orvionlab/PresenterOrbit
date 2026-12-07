@@ -175,12 +175,11 @@ const SETTINGS: &[(&str, &[&str])] = &[
     (
         "timecode",
         &[
-            "automation.timecode.source",
+            "automation.timecode.engage",
             "automation.timecode.format",
             "automation.timecode.inputOffset",
             "automation.timecode.audioDevice",
             "automation.timecode.audioChannel",
-            "automation.timecode.midiPort",
             "automation.timecode.playlist",
         ],
     ),

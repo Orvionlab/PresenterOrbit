@@ -9,7 +9,7 @@ use orbit_ui::controls::{
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
-use super::ui::{action_row, heading, stack};
+use super::ui::{action_row, compact_field as capture_field, heading, stack};
 use super::view::SettingsView;
 use crate::collections::model::Snapshot;
 
@@ -128,14 +128,6 @@ fn encoding_id(draft: &Value) -> String {
 
 fn audio_bitrate(draft: &Value) -> u64 {
     draft["audioBitrateKbps"].as_u64().unwrap_or(128)
-}
-
-fn capture_field(label: String, control: impl IntoElement, height: Pixels) -> impl IntoElement {
-    div().w_full().max_w(height * 13.).child(
-        Field::new(label, control)
-            .inline()
-            .label_width(height * 4.5),
-    )
 }
 
 fn capture_separator(cx: &App) -> impl IntoElement {

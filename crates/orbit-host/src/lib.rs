@@ -146,7 +146,6 @@ mod timecode;
 mod timecode_display;
 pub mod timecode_input;
 mod timecode_ltc;
-mod timecode_mtc;
 mod trigger_bindings;
 mod video_input;
 pub mod web_capture;

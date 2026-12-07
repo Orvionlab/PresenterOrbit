@@ -6572,6 +6572,10 @@
   "@capture.live": {
     "description": "Live in the Live capture controls."
   },
+  "settings.nav.capture": "Recording",
+  "@settings.nav.capture": {
+    "description": "Recording section in Settings navigation."
+  },
   "capture.settings": "Capture settings",
   "@capture.settings": {
     "description": "Capture settings in the Live capture controls."
@@ -7290,11 +7294,11 @@
   "@automation.timecode.format.auto": {
     "description": "Automatically detect the incoming timecode format."
   },
-  "automation.timecode.inputOffset": "Input offset (seconds, added to the signal)",
+  "automation.timecode.inputOffset": "Offset (seconds)",
   "@automation.timecode.inputOffset": {
     "description": "Signed correction applied to decoded timecode, in seconds."
   },
-  "automation.timecode.playlist": "Timecode target",
+  "automation.timecode.playlist": "Playlist",
   "@automation.timecode.playlist": {
     "description": "Playlist or selected presentation controlled by timecode."
   },
@@ -7306,21 +7310,25 @@
   "@automation.timecode.playlistHelp": {
     "description": "Explains playlist timecode scheduling and ambiguity validation."
   },
-  "automation.timecode.source": "Timecode input",
-  "@automation.timecode.source": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  "automation.timecode.settings": "Timecode settings",
+  "@automation.timecode.settings": {
+    "description": "Opens the timecode settings from the timeline."
   },
-  "automation.timecode.source.none": "Not engaged",
-  "@automation.timecode.source.none": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  "automation.timecode.engage": "Enable LTC timecode",
+  "@automation.timecode.engage": {
+    "description": "Switch to start or stop listening for LTC timecode."
   },
-  "automation.timecode.source.ltc": "LTC (audio input)",
-  "@automation.timecode.source.ltc": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  "automation.timecode.chooseDevice": "Select audio input",
+  "@automation.timecode.chooseDevice": {
+    "description": "Placeholder until an audio input is selected."
   },
-  "automation.timecode.source.mtc": "MTC (MIDI input)",
-  "@automation.timecode.source.mtc": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  "automation.timecode.deviceUnavailable": "Audio input unavailable",
+  "@automation.timecode.deviceUnavailable": {
+    "description": "Shown when the configured audio input cannot be identified."
+  },
+  "automation.timecode.playlistUnavailable": "Playlist unavailable",
+  "@automation.timecode.playlistUnavailable": {
+    "description": "Shown when the configured playlist is missing from the workspace."
   },
   "automation.timecode.audioDevice": "Audio input device",
   "@automation.timecode.audioDevice": {
@@ -7330,17 +7338,13 @@
   "@automation.timecode.audioChannel": {
     "description": "Timeline soundtrack, multitrack lanes and timecode interface."
   },
-  "automation.timecode.midiPort": "MIDI input port",
-  "@automation.timecode.midiPort": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  "automation.timecode.listen": "Listen through the Inspector output for 3 seconds",
+  "@automation.timecode.listen": {
+    "description": "Button to hear the selected LTC input channel on the Inspector audio output."
   },
-  "automation.timecode.refresh": "Refresh devices",
-  "@automation.timecode.refresh": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
-  },
-  "automation.timecode.apply": "Apply input",
-  "@automation.timecode.apply": {
-    "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  "automation.timecode.invalidOffset": "Enter an offset between -86400 and 86400 seconds.",
+  "@automation.timecode.invalidOffset": {
+    "description": "Validation message when the timecode input offset cannot be saved."
   },
   "automation.timecode.status": "Timecode status",
   "@automation.timecode.status": {

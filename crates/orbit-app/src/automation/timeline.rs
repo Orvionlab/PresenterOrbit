@@ -851,7 +851,7 @@ impl Render for Timeline {
                     IconButton::new(
                         "timeline-timecode-input",
                         "clock",
-                        t.t("automation.timecode.source"),
+                        t.t("automation.timecode.settings"),
                     )
                     .on_click(|_, window, cx| {
                         let commands = cx.global::<super::inputs::Commands>().commands.clone();

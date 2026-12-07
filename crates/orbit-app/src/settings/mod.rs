@@ -70,7 +70,11 @@ pub const PANELS: [(&str, &str, &str); 16] = [
     ("slideLabels", "clipboard-text", "settings.nav.slideLabels"),
     ("keys", "arrows-move-vertical", "settings.nav.keys"),
     ("video", "video", "settings.nav.video"),
-    ("capture", "building-broadcast-tower", "capture.settings"),
+    (
+        "capture",
+        "building-broadcast-tower",
+        "settings.nav.capture",
+    ),
     ("audio", "music", "settings.nav.audio"),
     ("inputs", "music", "settings.nav.inputs"),
     ("timecode", "timeline", "automation.timecode.title"),

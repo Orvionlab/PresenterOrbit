@@ -1,16 +1,20 @@
-//! Timecode input service: LTC from an audio input device channel and MTC from
-//! a MIDI input port. Decoded readings are published to the renderer, which
-//! owns the timeline transport and chases them.
+//! LTC capture from an audio input channel. The UI controller follows decoded
+//! readings through the timeline transport.
 
 use crate::timecode::{FrameRate, Timecode};
 use crate::timecode_ltc::{seconds_at_frame_end, LtcDecoder};
-use crate::timecode_mtc::{MtcEvent, MtcParser};
 use crate::Host;
+use rodio::cpal::{
+    self,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    SampleFormat, SupportedStreamConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,11 +29,13 @@ const SPEED_MIN_SPAN: Duration = Duration::from_millis(500);
 /// A step longer than this is a relocation, not movement, and restarts the speed measurement.
 const JUMP_SECONDS: f64 = 2.0;
 const MAX_CHANNEL: u16 = 64;
-const METHODS: [&str; 4] = [
+const AUDITION_DURATION: Duration = Duration::from_secs(3);
+const METHODS: [&str; 5] = [
     "getTimecodeInputConfig",
     "setTimecodeInputConfig",
     "getTimecodeStatus",
     "listTimecodeDevices",
+    "listenTimecodeInput",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +44,6 @@ pub enum TimecodeSource {
     #[default]
     None,
     Ltc,
-    Mtc,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,27 +74,6 @@ impl TimecodeFormat {
             Self::Fps30 => Some(FrameRate::Fps30),
         }
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Fps24 => "24",
-            Self::Fps25 => "25",
-            Self::Fps2997Drop => "29.97df",
-            Self::Fps2997NonDrop => "29.97ndf",
-            Self::Fps30 => "30",
-        }
-    }
-}
-
-fn frame_rate_label(rate: FrameRate) -> &'static str {
-    match rate {
-        FrameRate::Fps24 => "24",
-        FrameRate::Fps25 => "25",
-        FrameRate::Fps2997Drop => "29.97df",
-        FrameRate::Fps2997NonDrop => "29.97ndf",
-        FrameRate::Fps30 => "30",
-    }
 }
 
 fn timecode_day_seconds(rate: FrameRate) -> f64 {
@@ -103,16 +87,28 @@ fn timecode_day_seconds(rate: FrameRate) -> f64 {
     frames as f64 / rate.frames_per_second()
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TimecodeInputConfig {
     pub source: TimecodeSource,
     pub audio_device: String,
     pub audio_channel: u16,
-    pub midi_port: String,
     pub target_playlist_id: String,
     pub format: TimecodeFormat,
     pub offset_seconds: f64,
+}
+
+impl Default for TimecodeInputConfig {
+    fn default() -> Self {
+        Self {
+            source: TimecodeSource::None,
+            audio_device: String::new(),
+            audio_channel: 1,
+            target_playlist_id: String::new(),
+            format: TimecodeFormat::Auto,
+            offset_seconds: 0.0,
+        }
+    }
 }
 
 impl TimecodeInputConfig {
@@ -130,9 +126,6 @@ impl TimecodeInputConfig {
             TimecodeSource::Ltc if !(1..=MAX_CHANNEL).contains(&self.audio_channel) => Err(
                 format!("The LTC channel must be between 1 and {MAX_CHANNEL}."),
             ),
-            TimecodeSource::Mtc if self.midi_port.trim().is_empty() => {
-                Err("Choose a MIDI input port for MTC.".into())
-            }
             _ => Ok(()),
         }
     }
@@ -179,18 +172,22 @@ pub enum InputEvent {
     Ltc(Timecode, Instant),
     /// An LTC frame read backwards.
     LtcReverse(Timecode, Instant),
-    Mtc(MtcEvent, Instant),
     Error(String),
 }
+
+type AudioTap = Arc<Mutex<Option<SyncSender<Vec<f32>>>>>;
 
 struct Worker {
     stop: Sender<()>,
     handle: JoinHandle<()>,
+    tap: AudioTap,
+    sample_rate: NonZeroU32,
 }
 
 #[derive(Default)]
 pub struct TimecodeService {
     worker: Mutex<Option<Worker>>,
+    listening: Mutex<()>,
     config: Mutex<TimecodeInputConfig>,
     status: Arc<Mutex<TimecodeStatus>>,
 }
@@ -222,7 +219,6 @@ fn publish(sink: &TimecodeSink, shared: &Mutex<TimecodeStatus>, next: TimecodeSt
 /// Turns decoded timecodes into readings and tracks lock and dropout.
 pub struct Pipeline {
     source: TimecodeSource,
-    format: TimecodeFormat,
     offset_seconds: f64,
     target_playlist_id: String,
     previous: Option<f64>,
@@ -238,7 +234,6 @@ impl Pipeline {
     pub fn with_config(config: &TimecodeInputConfig) -> Self {
         Self {
             source: config.source,
-            format: config.format,
             offset_seconds: config.offset_seconds,
             target_playlist_id: config.target_playlist_id.clone(),
             previous: None,
@@ -258,23 +253,9 @@ impl Pipeline {
     }
 
     pub fn event(&mut self, event: InputEvent, wall_ms: i64) -> Option<TimecodeReading> {
-        let (timecode, seconds, locate, at) = match event {
-            InputEvent::Ltc(timecode, at) => (timecode, seconds_at_frame_end(&timecode), false, at),
-            InputEvent::LtcReverse(timecode, at) => (timecode, timecode.seconds(), false, at),
-            InputEvent::Mtc(MtcEvent::Running { timecode, seconds }, at) => {
-                if let Some(error) = self.mtc_format_error(timecode.rate) {
-                    self.clear_lock(error);
-                    return None;
-                }
-                (timecode, seconds, false, at)
-            }
-            InputEvent::Mtc(MtcEvent::Locate { timecode, seconds }, at) => {
-                if let Some(error) = self.mtc_format_error(timecode.rate) {
-                    self.clear_lock(error);
-                    return None;
-                }
-                (timecode, seconds, true, at)
-            }
+        let (timecode, seconds, at) = match event {
+            InputEvent::Ltc(timecode, at) => (timecode, seconds_at_frame_end(&timecode), at),
+            InputEvent::LtcReverse(timecode, at) => (timecode, timecode.seconds(), at),
             InputEvent::Error(error) => {
                 self.clear_lock(error);
                 return None;
@@ -283,23 +264,21 @@ impl Pipeline {
         let seconds = seconds + self.offset_seconds;
         let frame = 1.0 / timecode.rate.frames_per_second();
         let (mut running, mut reverse, mut delta) = (false, false, 0.0);
-        if !locate {
-            if let Some(previous) = self.previous {
-                let day = timecode_day_seconds(timecode.rate);
-                delta = seconds - previous;
-                if delta < -day / 2.0 {
-                    delta += day;
-                } else if delta > day / 2.0 {
-                    delta -= day;
-                }
-                running = delta.abs() > frame / 2.0;
-                reverse = delta < 0.0 && running && delta.abs() <= JUMP_SECONDS;
-                if delta.abs() > JUMP_SECONDS {
-                    self.history.clear();
-                }
+        if let Some(previous) = self.previous {
+            let day = timecode_day_seconds(timecode.rate);
+            delta = seconds - previous;
+            if delta < -day / 2.0 {
+                delta += day;
+            } else if delta > day / 2.0 {
+                delta -= day;
+            }
+            running = delta.abs() > frame / 2.0;
+            reverse = delta < 0.0 && running && delta.abs() <= JUMP_SECONDS;
+            if delta.abs() > JUMP_SECONDS {
+                self.history.clear();
             }
         }
-        if locate || (running && reverse != self.moving_reverse) {
+        if running && reverse != self.moving_reverse {
             self.history.clear();
         }
         if running {
@@ -345,18 +324,6 @@ impl Pipeline {
         let ((from, start), (to, end)) = (self.history.front()?, self.history.back()?);
         let span = end.saturating_duration_since(*start);
         (span >= SPEED_MIN_SPAN).then(|| (to - from).abs() / span.as_secs_f64())
-    }
-
-    fn mtc_format_error(&self, received: FrameRate) -> Option<String> {
-        self.format.frame_rate().and_then(|selected| {
-            (selected != received).then(|| {
-                format!(
-                    "MTC reports the {} format, but the selected format is {}.",
-                    frame_rate_label(received),
-                    self.format.label()
-                )
-            })
-        })
     }
 
     fn clear_lock(&mut self, error: String) {
@@ -440,13 +407,17 @@ impl TimecodeService {
         &self,
         sink: &TimecodeSink,
         config: TimecodeInputConfig,
+        directory: Option<&Path>,
     ) -> Result<TimecodeStatus, String> {
         config.validate()?;
         let mut worker = self
             .worker
             .lock()
             .map_err(|_| "Timecode service is unavailable.".to_string())?;
-        if let Some(Worker { stop, handle }) = worker.take() {
+        if let Some(directory) = directory {
+            save_config(directory, &config)?;
+        }
+        if let Some(Worker { stop, handle, .. }) = worker.take() {
             drop(stop);
             handle
                 .join()
@@ -471,24 +442,34 @@ impl TimecodeService {
         let (opened_tx, opened) = mpsc::channel();
         let status = self.status.clone();
         let worker_sink = sink.clone();
+        let tap = AudioTap::default();
+        let capture_tap = tap.clone();
         let handle = thread::Builder::new()
             .name("presenter-orbit-timecode-input".into())
             .spawn(move || {
                 let (sender, events) = mpsc::channel();
-                let input = open_input(&config, sender);
-                let failed = input.as_ref().err().cloned();
-                let _ = opened_tx.send(failed);
-                if let Ok(_input) = input {
-                    run(&config, &events, &stopped, &worker_sink, &status, DROPOUT);
+                match open_audio(&config, sender, true, capture_tap) {
+                    Ok((_input, sample_rate)) => {
+                        let _ = opened_tx.send(Ok(sample_rate));
+                        run(&config, &events, &stopped, &worker_sink, &status, DROPOUT);
+                    }
+                    Err(error) => {
+                        let _ = opened_tx.send(Err(error));
+                    }
                 }
             })
             .map_err(|error| format!("The timecode input could not start: {error}"))?;
         match opened.recv() {
-            Ok(None) => {
-                *worker = Some(Worker { stop, handle });
+            Ok(Ok(sample_rate)) => {
+                *worker = Some(Worker {
+                    stop,
+                    handle,
+                    tap,
+                    sample_rate,
+                });
                 self.status()
             }
-            Ok(Some(error)) => {
+            Ok(Err(error)) => {
                 let _ = handle.join();
                 let failed = TimecodeStatus {
                     source: self.config()?.source,
@@ -501,93 +482,157 @@ impl TimecodeService {
             Err(_) => Err("The timecode input stopped while opening.".into()),
         }
     }
-}
 
-/// Keeps the opened device or port alive for as long as it is held.
-enum OpenInput {
-    #[allow(dead_code)]
-    Audio(rodio::cpal::Stream),
-    #[allow(dead_code)]
-    Midi(midir::MidiInputConnection<()>),
-}
-
-fn open_input(
-    config: &TimecodeInputConfig,
-    sender: Sender<InputEvent>,
-) -> Result<OpenInput, String> {
-    match config.source {
-        TimecodeSource::Ltc => open_audio(
-            &config.audio_device,
-            config.audio_channel,
-            config.format.frame_rate(),
-            sender,
-        ),
-        TimecodeSource::Mtc => open_midi(&config.midi_port, sender),
-        TimecodeSource::None => Err("No timecode source is selected.".into()),
+    fn listen(&self, inspector: &Value) -> Result<(), String> {
+        let _listening = self
+            .listening
+            .try_lock()
+            .map_err(|_| "The LTC input is already being monitored.")?;
+        let (samples, receiver) = mpsc::sync_channel(8);
+        let (errors, events) = mpsc::channel();
+        let (tap, sample_rate, _temporary_input) = {
+            let worker = self
+                .worker
+                .lock()
+                .map_err(|_| "Timecode service is unavailable.")?;
+            match worker.as_ref() {
+                Some(worker) => {
+                    *worker
+                        .tap
+                        .lock()
+                        .map_err(|_| "The LTC monitor is unavailable.")? = Some(samples);
+                    (worker.tap.clone(), worker.sample_rate, None)
+                }
+                None => {
+                    let mut config = self.config()?;
+                    config.source = TimecodeSource::Ltc;
+                    config.validate()?;
+                    let tap = Arc::new(Mutex::new(Some(samples)));
+                    let (input, sample_rate) = open_audio(&config, errors, false, tap.clone())?;
+                    (tap, sample_rate, Some(input))
+                }
+            }
+        };
+        let source = MonitorSamples {
+            receiver,
+            samples: Vec::new().into_iter(),
+            sample_rate,
+        };
+        let result = crate::native_audio::audition_inspector(source, inspector, AUDITION_DURATION);
+        if let Ok(mut tap) = tap.lock() {
+            *tap = None;
+        }
+        match events.try_recv() {
+            Ok(InputEvent::Error(error)) => Err(error),
+            _ => result,
+        }
     }
 }
 
-fn open_midi(port_name: &str, sender: Sender<InputEvent>) -> Result<OpenInput, String> {
-    let mut input = midir::MidiInput::new("Presenter Orbit timecode")
-        .map_err(|error| format!("MIDI input is unavailable: {error}"))?;
-    input.ignore(midir::Ignore::ActiveSense);
-    let port = input
-        .ports()
-        .into_iter()
-        .find(|port| input.port_name(port).is_ok_and(|name| name == port_name))
-        .ok_or_else(|| format!("MIDI input '{port_name}' is unavailable."))?;
-    let mut parser = MtcParser::default();
-    let connection = input
-        .connect(
-            &port,
-            "presenter-orbit-mtc",
-            move |_, message, _| {
-                if let Some(event) = parser.message(message) {
-                    let _ = sender.send(InputEvent::Mtc(event, Instant::now()));
-                }
-            },
-            (),
-        )
-        .map_err(|error| format!("MIDI input '{port_name}' could not be opened: {error}"))?;
-    Ok(OpenInput::Midi(connection))
+struct MonitorSamples {
+    receiver: Receiver<Vec<f32>>,
+    samples: std::vec::IntoIter<f32>,
+    sample_rate: NonZeroU32,
+}
+
+impl Iterator for MonitorSamples {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(sample) = self.samples.next() {
+            return Some(sample);
+        }
+        match self.receiver.try_recv() {
+            Ok(samples) => {
+                self.samples = samples.into_iter();
+                self.samples.next().or(Some(0.0))
+            }
+            Err(mpsc::TryRecvError::Empty) => Some(0.0),
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        }
+    }
+}
+
+impl rodio::Source for MonitorSamples {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        NonZeroU16::MIN
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.sample_rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+fn audio_inputs(host: &cpal::Host) -> Result<impl Iterator<Item = cpal::Device>, String> {
+    host.input_devices()
+        .map_err(|error| format!("Cannot enumerate audio input devices: {error}"))
+}
+
+fn audio_formats(device: &cpal::Device) -> impl Iterator<Item = SupportedStreamConfig> {
+    let preferred = device
+        .default_input_config()
+        .ok()
+        .filter(|config| !config.sample_format().is_dsd());
+    preferred.into_iter().chain(
+        device
+            .supported_input_configs()
+            .into_iter()
+            .flatten()
+            .filter(|range| !range.sample_format().is_dsd())
+            .map(|range| {
+                let rate = 48_000.clamp(range.min_sample_rate(), range.max_sample_rate());
+                range.with_sample_rate(rate)
+            }),
+    )
 }
 
 fn open_audio(
-    device_name: &str,
-    channel: u16,
-    format: Option<FrameRate>,
+    config: &TimecodeInputConfig,
     sender: Sender<InputEvent>,
-) -> Result<OpenInput, String> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use rodio::cpal::SampleFormat;
-    let host = rodio::cpal::default_host();
-    let requested = device_name.trim().to_ascii_lowercase();
-    let device = if requested == "default" || requested == "system" {
+    decode: bool,
+    tap: AudioTap,
+) -> Result<(cpal::Stream, NonZeroU32), String> {
+    let host = cpal::default_host();
+    let device_name = &config.audio_device;
+    let channel = config.audio_channel;
+    let device = if let Ok(id) = device_name.parse::<cpal::DeviceId>() {
+        host.device_by_id(&id)
+    } else if matches!(device_name.as_str(), "default" | "system") {
         host.default_input_device()
-            .ok_or("No default audio input device is available.")?
     } else {
-        host.input_devices()
-            .map_err(|error| format!("Cannot enumerate audio input devices: {error}"))?
-            .find(|device| {
-                device
-                    .description()
-                    .is_ok_and(|description| description.name().to_ascii_lowercase() == requested)
-            })
-            .ok_or_else(|| format!("Audio input device '{device_name}' is unavailable."))?
-    };
-    let supported = device
-        .default_input_config()
-        .map_err(|error| format!("Audio input '{device_name}' has no usable format: {error}"))?;
-    let channels = usize::from(supported.channels());
-    if usize::from(channel) > channels {
-        return Err(format!(
-            "Audio input '{device_name}' has {channels} channels; channel {channel} was requested."
-        ));
+        // Earlier LTC settings stored the short device name. Require a unique match.
+        let mut matches = audio_inputs(&host)?.filter(|device| {
+            device
+                .description()
+                .is_ok_and(|description| description.name().eq_ignore_ascii_case(device_name))
+        });
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(format!(
+                "More than one audio input is named '{device_name}'. Select a device again."
+            ));
+        }
+        first
     }
+    .ok_or_else(|| format!("Audio input device '{device_name}' is unavailable."))?;
+    let supported = audio_formats(&device)
+        .find(|format| format.channels() >= channel)
+        .ok_or_else(|| {
+            format!("Audio input '{device_name}' has no usable format for channel {channel}.")
+        })?;
+    let channels = usize::from(supported.channels());
     let index = usize::from(channel) - 1;
     let sample_format = supported.sample_format();
     let stream_config = supported.config();
-    let mut decoder = LtcDecoder::with_format(supported.sample_rate(), format);
+    let sample_rate = NonZeroU32::new(supported.sample_rate())
+        .ok_or("The LTC audio input has an invalid sample rate.")?;
+    let mut decoder =
+        decode.then(|| LtcDecoder::with_format(sample_rate.get(), config.format.frame_rate()));
     let failure = sender.clone();
     let on_error = move |error| {
         let _ = failure.send(InputEvent::Error(format!("Audio input failed: {error}")));
@@ -600,13 +645,20 @@ fn open_audio(
                     let samples = data
                         .chunks_exact(channels)
                         .map(|frame| rodio::cpal::Sample::to_sample::<f32>(frame[index]));
-                    for frame in decoder.push(samples) {
-                        let at = Instant::now();
-                        let _ = sender.send(if frame.reverse {
-                            InputEvent::LtcReverse(frame.timecode, at)
-                        } else {
-                            InputEvent::Ltc(frame.timecode, at)
-                        });
+                    if let Ok(tap) = tap.try_lock() {
+                        if let Some(output) = tap.as_ref() {
+                            let _ = output.try_send(samples.clone().collect());
+                        }
+                    }
+                    if let Some(decoder) = &mut decoder {
+                        for frame in decoder.push(samples) {
+                            let at = Instant::now();
+                            let _ = sender.send(if frame.reverse {
+                                InputEvent::LtcReverse(frame.timecode, at)
+                            } else {
+                                InputEvent::Ltc(frame.timecode, at)
+                            });
+                        }
                     }
                 },
                 on_error,
@@ -615,10 +667,17 @@ fn open_audio(
         };
     }
     let stream = match sample_format {
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::U8 => build!(u8),
         SampleFormat::F32 => build!(f32),
         SampleFormat::I16 => build!(i16),
         SampleFormat::U16 => build!(u16),
+        SampleFormat::I24 => build!(cpal::I24),
+        SampleFormat::U24 => build!(cpal::U24),
         SampleFormat::I32 => build!(i32),
+        SampleFormat::U32 => build!(u32),
+        SampleFormat::I64 => build!(i64),
+        SampleFormat::U64 => build!(u64),
         SampleFormat::F64 => build!(f64),
         other => {
             return Err(format!(
@@ -630,29 +689,25 @@ fn open_audio(
     stream
         .play()
         .map_err(|error| format!("Audio input '{device_name}' could not start: {error}"))?;
-    Ok(OpenInput::Audio(stream))
+    Ok((stream, sample_rate))
 }
 
 pub fn list_devices() -> Result<Value, String> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait};
-    let host = rodio::cpal::default_host();
-    let audio = host
-        .input_devices()
-        .map_err(|error| format!("Cannot enumerate audio input devices: {error}"))?
+    let host = cpal::default_host();
+    let audio = audio_inputs(&host)?
         .filter_map(|device| {
-            let name = device.description().ok()?.name().to_string();
-            let channels = device.default_input_config().ok()?.channels();
-            Some(json!({ "name": name, "channels": channels }))
+            let id = device.id().ok()?.to_string();
+            let description = device.description().ok()?;
+            let name = description.name();
+            #[cfg(target_os = "windows")]
+            let label = description.extended().first().map_or(name, String::as_str);
+            #[cfg(not(target_os = "windows"))]
+            let label = name;
+            let channels = audio_formats(&device).map(|config| config.channels()).max()?;
+            Some(json!({ "id": id, "name": label, "legacyName": name, "channels": channels.min(MAX_CHANNEL) }))
         })
         .collect::<Vec<_>>();
-    let midi = midir::MidiInput::new("Presenter Orbit timecode")
-        .map_err(|error| format!("MIDI input is unavailable: {error}"))?;
-    let midi = midi
-        .ports()
-        .iter()
-        .filter_map(|port| midi.port_name(port).ok())
-        .collect::<Vec<_>>();
-    Ok(json!({ "audioInputs": audio, "midiInputs": midi }))
+    Ok(json!({ "audioInputs": audio }))
 }
 
 pub fn config_path(directory: &Path) -> PathBuf {
@@ -667,8 +722,25 @@ pub fn load_config(directory: &Path) -> Result<TimecodeInputConfig, String> {
     }
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("The timecode input settings could not be read: {error}"))?;
-    let config: TimecodeInputConfig = serde_json::from_str(&text)
-        .map_err(|error| format!("The timecode input settings are invalid: {error}"))?;
+    let invalid = |error| format!("The timecode input settings are invalid: {error}");
+    let mut stored: Value = serde_json::from_str(&text).map_err(invalid)?;
+    if let Some(settings) = stored
+        .as_object_mut()
+        .filter(|settings| settings.contains_key("midiPort"))
+    {
+        // Preserve LTC settings from before the MIDI timecode input was removed.
+        settings.remove("midiPort");
+        if settings.get("source").is_some_and(|source| source == "mtc") {
+            settings.insert("source".into(), json!("none"));
+        }
+        if settings
+            .get("audioChannel")
+            .is_some_and(|channel| channel == 0)
+        {
+            settings.insert("audioChannel".into(), json!(1));
+        }
+    }
+    let config: TimecodeInputConfig = serde_json::from_value(stored).map_err(invalid)?;
     config.validate()?;
     Ok(config)
 }
@@ -706,8 +778,7 @@ pub fn invoke(
                     .ok_or("Timecode input settings are required.")?,
             )
             .map_err(|error| format!("Timecode input settings are invalid: {error}"))?;
-            let status = service.configure(sink, config.clone())?;
-            save_config(directory, &config)?;
+            let status = service.configure(sink, config, Some(directory))?;
             to_json(&status)
         }
         other => Err(format!("Unknown timecode method '{other}'.")),
@@ -728,15 +799,20 @@ fn app_directory(app: &Host) -> Result<PathBuf, String> {
     app.path().app_data_dir().map_err(|error| error.to_string())
 }
 
-/// Blocking: opens audio and MIDI devices.
+/// Blocking: opens audio devices.
 pub fn invoke_app(app: &Host, method: &str, args: &[Value]) -> Result<Value, String> {
-    invoke(
-        &app.state::<TimecodeService>(),
-        &app_sink(app),
-        &app_directory(app)?,
-        method,
-        args,
-    )
+    let service = app.state::<TimecodeService>();
+    if method == "listenTimecodeInput" {
+        if !args.is_empty() {
+            return Err("The LTC monitor does not take any arguments.".into());
+        }
+        let settings = crate::read_settings(app)?;
+        let audio =
+            crate::output_playback::normalize_audio_settings_value(&settings["audioSettings"]);
+        service.listen(&audio["inspector"])?;
+        return Ok(Value::Null);
+    }
+    invoke(&service, &app_sink(app), &app_directory(app)?, method, args)
 }
 
 /// Applies the saved input at startup. An unavailable device is reported
@@ -745,7 +821,7 @@ pub fn restore(app: &Host) -> Result<(), String> {
     let config = load_config(&app_directory(app)?)?;
     match app
         .state::<TimecodeService>()
-        .configure(&app_sink(app), config)
+        .configure(&app_sink(app), config, None)
     {
         Ok(_) => Ok(()),
         Err(error) => {

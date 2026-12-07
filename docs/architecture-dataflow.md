@@ -99,12 +99,15 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   the main audio output from the 25 ms ticker (seek on a new generation, drift
   correction, loop wrap, unload on a stopped or retired transport) and reports
   playback errors as `timeline-soundtrack-status`. Timecode (`timecode_input.rs`
-  with the LTC decoder in `timecode_ltc.rs` and the MTC parser in
-  `timecode_mtc.rs`) is decoded on its own native thread and published as
-  `timecode-reading` and `timecode-status` events; the UI's chase
-  turns them into transport changes for the selected
-  presentation, so the soundtrack and cue clock follow timecode through the
-  same transport. Waveform overviews are computed and cached natively on request.
+  with the LTC decoder in `timecode_ltc.rs`) is decoded on its own native
+  thread and published as `timecode-reading` and `timecode-status` events.
+  The UI changes the transport for the configured playlist or presentation,
+  so the soundtrack and cue clock follow timecode through the
+  same transport. The LTC audition taps the active audio input, or opens a
+  temporary input while timecode is disengaged, and plays the selected channel
+  through the Inspector audio route. Audition samples stay in the UI process
+  and never enter the timeline or program audio. Waveform overviews are
+  computed and cached natively on request.
 - Accepted raw output, UI protocol metadata, and the native snapshot
   revision share one Rust coordinator lock. Cache invalidation preserves both
   protocol ordering and the monotone revision. Every incremental UI
