@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Map, Value};
 
 pub fn layout(document: &Map<String, Value>, assignment: &str) -> Option<Value> {
@@ -109,11 +111,17 @@ pub fn refresh(previous: &Value, next: &mut Value) -> Result<(), String> {
     }
     let mut last = None;
     if let Some(items) = next.get_mut("library").and_then(Value::as_array_mut) {
+        let previous_items: HashMap<_, _> = previous["library"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| Some((item["id"].as_str()?, item)))
+            .collect();
         for item in items {
-            let old_item = previous
-                .get("library")
-                .and_then(Value::as_array)
-                .and_then(|items| items.iter().find(|old| old["id"] == item["id"]));
+            let old_item = item["id"]
+                .as_str()
+                .and_then(|id| previous_items.get(id))
+                .copied();
             if !themes_changed && old_item == Some(item) {
                 continue;
             }

@@ -1,4 +1,7 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{Map, Value};
@@ -95,7 +98,7 @@ pub(super) fn create(path: &Path, document: &Value) -> Result<(), String> {
     transaction
         .pragma_update(None, "user_version", super::WORKSPACE_VERSION as i64)
         .map_err(error)?;
-    write(&transaction, document)?;
+    write(&transaction, document, |_| None)?;
     commit(transaction)
 }
 
@@ -182,24 +185,56 @@ pub(super) fn has_routing_commit(path: &Path, token: &str) -> Result<bool, Strin
         .map_err(error)
 }
 
-pub(super) fn write(transaction: &Transaction<'_>, document: &Value) -> Result<(), String> {
-    let mut metadata = document
-        .as_object()
-        .cloned()
-        .ok_or("Workspace must be an object.")?;
+pub(super) fn write<'a>(
+    transaction: &Transaction<'_>,
+    document: &Value,
+    record_snapshots: impl Fn(&str) -> Option<(&'a Value, &'a Value)>,
+) -> Result<(), String> {
+    let document = document.as_object().ok_or("Workspace must be an object.")?;
+    let media_index = document
+        .get("mediaIndex")
+        .and_then(Value::as_object)
+        .ok_or("Workspace media index is required.")?;
+    let mut metadata: Map<_, _> = document
+        .iter()
+        .filter(|(key, _)| {
+            key.as_str() != "mediaIndex" && !COLLECTIONS.iter().any(|(field, _)| field == key)
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    metadata.insert(
+        "mediaIndex".into(),
+        Value::Object(
+            media_index
+                .iter()
+                .filter(|(key, _)| key.as_str() != "media")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+    );
     for (field, table) in COLLECTIONS {
         let values = if field == "media" {
-            metadata
-                .get_mut("mediaIndex")
-                .and_then(Value::as_object_mut)
-                .and_then(|index| index.remove(field))
+            media_index.get(field)
         } else {
-            metadata.remove(field)
+            document.get(field)
         }
-        .ok_or_else(|| format!("Workspace {field} is required."))?;
-        let values = values
-            .as_array()
-            .ok_or_else(|| format!("Workspace {field} must be an array."))?;
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("Workspace {field} must be an array."))?;
+        let snapshots = record_snapshots(field)
+            .and_then(|(before, after)| Some((before.as_array()?, after.as_array()?)));
+        if snapshots.is_some_and(|(before, after)| before == after) {
+            continue;
+        }
+        let mut get = transaction
+            .prepare(&format!("SELECT id, position FROM {table}"))
+            .map_err(error)?;
+        let old_positions = get
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(error)?
+            .collect::<Result<HashMap<_, _>, _>>()
+            .map_err(error)?;
         let mut ids = HashSet::new();
         let mut put = transaction
             .prepare(&format!(
@@ -217,21 +252,19 @@ pub(super) fn write(transaction: &Transaction<'_>, document: &Value) -> Result<(
             if !ids.insert(id) {
                 return Err(format!("Workspace {field} has duplicate ID '{id}'."));
             }
+            if old_positions.get(id) == Some(&(position as i64))
+                && snapshots
+                    .is_some_and(|(before, after)| before.get(position) == after.get(position))
+            {
+                continue;
+            }
             put.execute(params![id, position as i64, value.to_string()])
                 .map_err(error)?;
         }
-        let mut get = transaction
-            .prepare(&format!("SELECT id FROM {table}"))
-            .map_err(error)?;
-        let old_ids = get
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(error)?;
         let mut delete = transaction
             .prepare(&format!("DELETE FROM {table} WHERE id = ?1"))
             .map_err(error)?;
-        for id in old_ids.iter().filter(|id| !ids.contains(id.as_str())) {
+        for id in old_positions.keys().filter(|id| !ids.contains(id.as_str())) {
             delete.execute([id]).map_err(error)?;
         }
     }

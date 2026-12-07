@@ -312,9 +312,9 @@ Controller
             └── workspace store
                  ├── normalize version 1 data
                  ├── verify and publish newly managed assets
+                 ├── resolve relative asset paths in the saved response
                  ├── commit changed records in a SQLite transaction
-                 ├── resolve relative asset paths on read
-                 └── read the persisted workspace back
+                 └── return the validated workspace from memory
 ```
 
 The current development workspace format remains strict version 1. Do not

@@ -257,8 +257,11 @@ pub fn read_workspace(path: &Path) -> Result<Value, String> {
 }
 
 fn read_workspace_from(database: &Path, path: &Path) -> Result<Value, String> {
+    resolve_workspace(path, storage::read(database)?)
+}
+
+fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String> {
     let folder = workspace_folder(path)?;
-    let mut workspace = storage::read(database)?;
     let root = workspace
         .as_object_mut()
         .ok_or("Workspace metadata must be an object.")?;
@@ -847,7 +850,10 @@ fn save_read_workspace_with_routing(
     crate::native_transitions::validate_recents(document.get("recentTransitionEffectIds"))?;
     validate_changed_macro_images(&previous, document)?;
     validate_changed_clear_group_icons(&previous, document)?;
-    crate::communication::validate_changed(&previous, &Value::Object(document.clone()))?;
+    crate::communication::validate_changed(
+        previous.get("communicationDevices"),
+        document.get("communicationDevices"),
+    )?;
     crate::trigger_bindings::validate_changed(&previous, document)?;
     validate_audio_marker_dependencies(document)?;
     let screen_config = settings::normalize_workspace_screen_config_value(
@@ -889,10 +895,9 @@ fn save_read_workspace_with_routing(
         path,
         &workspace,
         additional_assets,
-        Some(&previous),
+        &previous,
         routing_token,
-    )?;
-    read_workspace(path)
+    )
 }
 
 /// Set or clear one stage-screen assignment in a workspace snapshot.
@@ -1201,9 +1206,11 @@ pub fn mutate_stage_content(
     validate_stage_message(&message)?;
     let changed = layouts != original_layouts || message != original_message;
     let workspace = if changed {
-        save_workspace(
+        save_read_workspace(
             path,
+            workspace,
             &json!({ "stageLayouts": layouts, "stageMessage": message }),
+            &[],
         )?
     } else {
         workspace
@@ -1617,7 +1624,7 @@ pub fn mutate_props(path: &Path, mutation: &Value) -> Result<PropsMutationResult
     let workspace = read_workspace(path)?;
     let mut result = plan_props_mutation(&workspace, mutation)?;
     result.workspace = if result.changed {
-        save_workspace(path, &result.workspace)?
+        save_read_workspace(path, workspace, &result.workspace, &[])?
     } else {
         workspace
     };
@@ -2652,7 +2659,8 @@ pub fn mutate_presentation_library(
             let title = unique_presentation_library_title(base_title, &libraries);
             let library_id = unique_presentation_library_id(&title, &libraries);
             libraries.push(json!({ "id": library_id, "title": title, "itemIds": [] }));
-            let workspace = save_workspace(path, &json!({ "libraries": libraries }))?;
+            let workspace =
+                save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
                 changed: true,
@@ -2775,9 +2783,11 @@ pub fn mutate_presentation_library(
             {
                 return Ok(unchanged_presentation_library_result(workspace));
             }
-            let saved = save_workspace(
+            let saved = save_read_workspace(
                 path,
+                workspace,
                 &json!({ "libraries": libraries, "library": items, "lastUsedPresentationThemeId": assignment_id }),
+                &[],
             )?;
             let mut result = unchanged_presentation_library_result(saved);
             result.changed = true;
@@ -3029,9 +3039,11 @@ pub fn mutate_presentation_library(
                 .insert("itemIds".to_string(), Value::Array(target_item_ids));
             let mut library_items = library_items;
             library_items.extend(copies);
-            let workspace = save_workspace(
+            let workspace = save_read_workspace(
                 path,
+                workspace,
                 &json!({ "libraries": libraries, "library": library_items }),
+                &[],
             )?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
@@ -3127,7 +3139,8 @@ pub fn mutate_presentation_library(
                     moved_item_ids: Vec::new(),
                 });
             }
-            let workspace = save_workspace(path, &json!({ "libraries": libraries }))?;
+            let workspace =
+                save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
                 changed: true,
@@ -3221,9 +3234,11 @@ pub fn mutate_presentation_library(
                 object.insert("items".to_string(), Value::Array(items));
                 object.insert("itemIds".to_string(), Value::Array(item_ids));
             }
-            let workspace = save_workspace(
+            let workspace = save_read_workspace(
                 path,
+                workspace,
                 &json!({ "libraries": libraries, "library": library, "playlist": playlists }),
+                &[],
             )?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
@@ -3377,9 +3392,11 @@ pub fn mutate_presentation_library(
                 object.insert("items".to_string(), Value::Array(items));
                 object.insert("itemIds".to_string(), Value::Array(item_ids));
             }
-            let workspace = save_workspace(
+            let workspace = save_read_workspace(
                 path,
+                workspace,
                 &json!({ "libraries": libraries, "library": library, "playlist": playlists }),
+                &[],
             )?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
@@ -3400,7 +3417,7 @@ pub fn mutate_presentation_library(
         _ => return Err("Unsupported presentation library mutation type.".to_string()),
     }
 
-    let workspace = save_workspace(path, &json!({ "libraries": libraries }))?;
+    let workspace = save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
     Ok(PresentationLibraryMutationResult {
         workspace,
         changed: true,
@@ -3707,13 +3724,15 @@ fn create_presentation_document(
         playlist_id
     });
 
-    let workspace = save_workspace(
+    let workspace = save_read_workspace(
         path,
+        workspace,
         &json!({
             "libraries": libraries,
             "library": library_items,
             "playlist": playlists,
         }),
+        &[],
     )?;
     Ok(PresentationLibraryMutationResult {
         workspace,
@@ -7752,7 +7771,7 @@ pub fn mutate_media_library(
     let workspace = read_workspace(path)?;
     let mut result = plan_media_library_mutation(&workspace, mutation)?;
     result.workspace = if result.changed {
-        save_workspace(path, &result.workspace)?
+        save_read_workspace(path, workspace, &result.workspace, &[])?
     } else {
         workspace
     };
@@ -8376,7 +8395,8 @@ pub fn save_library_item(path: &Path, item: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| "Library item id is required.".to_string())?;
-    let mut workspace = read_workspace(path)?;
+    let previous = read_workspace(path)?;
+    let mut workspace = previous.clone();
     let document = workspace
         .as_object_mut()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -8407,8 +8427,7 @@ pub fn save_library_item(path: &Path, item: &Value) -> Result<Value, String> {
             .ok_or_else(|| "Library item ids must be an array.".to_string())?;
         item_ids.push(json!(id));
     }
-    let snapshot = Value::Object(document.clone());
-    save_workspace(path, &snapshot)
+    save_read_workspace(path, previous, &workspace, &[])
 }
 
 pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
@@ -8431,7 +8450,8 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
         }
     }
 
-    let mut workspace = read_workspace(path)?;
+    let previous = read_workspace(path)?;
+    let mut workspace = previous.clone();
     let document = workspace
         .as_object_mut()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -8479,8 +8499,8 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
 
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-    content_themes::refresh(&read_workspace(path)?, &mut workspace)?;
-    write_workspace_files(path, &workspace)
+    content_themes::refresh(&previous, &mut workspace)?;
+    write_workspace_files_with_assets(path, &workspace, &[], &previous, None).map(|_| ())
 }
 
 pub fn delete_theme(path: &Path, theme_id: &str, slide_id: Option<&str>) -> Result<Value, String> {
@@ -8508,7 +8528,7 @@ pub fn delete_theme(path: &Path, theme_id: &str, slide_id: Option<&str>) -> Resu
     } else {
         themes.remove(index);
     }
-    save_workspace(path, &json!({ "themes": themes }))
+    save_read_workspace(path, workspace, &json!({ "themes": themes }), &[])
 }
 
 pub fn save_named_collection(
@@ -8517,7 +8537,8 @@ pub fn save_named_collection(
     value: &Value,
     id: &str,
 ) -> Result<Value, String> {
-    let mut workspace = read_workspace(path)?;
+    let previous = read_workspace(path)?;
+    let mut workspace = previous.clone();
     let document = workspace
         .as_object_mut()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -8533,21 +8554,16 @@ pub fn save_named_collection(
     } else {
         entries.push(value.clone());
     }
-    let snapshot = Value::Object(document.clone());
-    save_workspace(path, &snapshot)
-}
-
-fn write_workspace_files(path: &Path, workspace: &Value) -> Result<(), String> {
-    write_workspace_files_with_assets(path, workspace, &[], None, None)
+    save_read_workspace(path, previous, &workspace, &[])
 }
 
 fn write_workspace_files_with_assets(
     path: &Path,
     workspace: &Value,
     additional_assets: &[SyncWorkspaceAsset],
-    previous: Option<&Value>,
+    previous: &Value,
     routing_token: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     crate::native_compositor::validate_object_links(workspace)?;
     crate::native_compositor::validate_stage_preview_fields(workspace)?;
     crate::macro_collections::validate_orders(workspace)?;
@@ -8568,16 +8584,18 @@ fn write_workspace_files_with_assets(
             .cloned()
             .ok_or("Workspace must be an object.")?;
         validate_library_membership(&persisted)?;
-        let existing = resolve_media_index_paths(folder, storage::media_index(&transaction)?)?;
-        let media_unchanged = previous.is_some_and(|previous| {
-            ["media", "mediaLibraries"]
-                .iter()
-                .all(|key| previous.get(key) == persisted.get(*key))
-        });
+        let existing = storage::media_index(&transaction)?;
+        let media_unchanged = ["media", "mediaLibraries"]
+            .iter()
+            .all(|key| previous.get(key) == persisted.get(*key));
         let media_index = if media_unchanged {
-            existing
+            existing.clone()
         } else {
-            write_media(folder, &pending, &persisted, &existing)?
+            let resolved = resolve_media_index_paths(folder, existing.clone())?;
+            store_media_index_paths(
+                folder,
+                write_media(folder, &pending, &persisted, &resolved)?,
+            )?
         };
         persisted.remove("workspacePath");
         persisted.remove("mediaLibraries");
@@ -8586,8 +8604,15 @@ fn write_workspace_files_with_assets(
         let mut persisted = Value::Object(persisted);
         crate::workspace_routing::strip(&mut persisted)?;
         store_managed_references(folder, &mut persisted)?;
-        persisted["mediaIndex"] = store_media_index_paths(folder, media_index)?;
-        storage::write(&transaction, &persisted)?;
+        persisted["mediaIndex"] = media_index;
+        storage::write(&transaction, &persisted, |field| {
+            if field == "media" {
+                existing.get(field).zip(persisted["mediaIndex"].get(field))
+            } else {
+                // Compare runtime records before managed paths are converted to storage references.
+                previous.get(field).zip(workspace.get(field))
+            }
+        })?;
         if let Some(token) = routing_token {
             storage::write_routing_commit(&transaction, token)?;
         }
@@ -8597,11 +8622,13 @@ fn write_workspace_files_with_assets(
                 &asset.expected_fingerprint,
             )?;
         }
-        publish_workspace_assets(folder, &pending)
+        publish_workspace_assets(folder, &pending)?;
+        resolve_workspace(path, persisted)
     })();
     let _ = fs::remove_dir_all(pending);
-    result?;
-    storage::commit(transaction)
+    let saved = result?;
+    storage::commit(transaction)?;
+    Ok(saved)
 }
 
 fn publish_workspace_assets(folder: &Path, staged: &Path) -> Result<(), String> {
@@ -8939,6 +8966,7 @@ fn write_media(
             loop {
                 let live_destination = source_root.join("Assets").join(&file_name);
                 if !live_destination.is_file()
+                    || source == live_destination
                     || files_have_equal_contents(&source, &live_destination)?
                 {
                     break;
@@ -8951,7 +8979,14 @@ fn write_media(
         if external {
             store_media_background_settings(&mut settings, &media, Some(&source), None)?;
         } else {
-            fs::copy(&source, assets.join(&file_name)).map_err(|error| error.to_string())?;
+            if source == persisted_destination {
+                workspace_target_path(
+                    source_folder,
+                    &Path::new("Media").join("Assets").join(&file_name),
+                )?;
+            } else {
+                fs::copy(&source, assets.join(&file_name)).map_err(|error| error.to_string())?;
+            }
             store_media_background_settings(
                 &mut settings,
                 &media,

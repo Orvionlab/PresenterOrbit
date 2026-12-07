@@ -32,9 +32,12 @@ pub(crate) fn validate(device: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_changed(previous: &Value, next: &Value) -> Result<(), String> {
-    let devices = next["communicationDevices"]
-        .as_array()
+pub(crate) fn validate_changed(
+    previous: Option<&Value>,
+    next: Option<&Value>,
+) -> Result<(), String> {
+    let devices = next
+        .and_then(Value::as_array)
         .ok_or("Communication devices must be an array.")?;
     let mut ids = std::collections::HashSet::new();
     for device in devices {
@@ -45,8 +48,8 @@ pub(crate) fn validate_changed(previous: &Value, next: &Value) -> Result<(), Str
         if !ids.insert(id) {
             return Err("Device ids must be unique.".into());
         }
-        let unchanged = previous["communicationDevices"]
-            .as_array()
+        let unchanged = previous
+            .and_then(Value::as_array)
             .is_some_and(|entries| entries.iter().any(|entry| entry == device));
         if unchanged {
             continue;

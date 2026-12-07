@@ -2849,6 +2849,7 @@ fn workspace_save_only_updates_the_edited_presentation(cx: &mut TestAppContext) 
         presentation["title"] = json!(id);
         presentations.push(presentation);
     }
+    presentations[1]["backgroundMediaPath"] = json!(app.workspace.0.join("Media/Assets/image.png"));
     app.host
         .invoke(
             "saveWorkspaceContent",
@@ -2863,6 +2864,9 @@ fn workspace_save_only_updates_the_edited_presentation(cx: &mut TestAppContext) 
     database
         .execute_batch(
             "CREATE TABLE write_audit (id TEXT);
+             CREATE TABLE insert_attempts (id TEXT);
+             CREATE TRIGGER count_presentation_attempts BEFORE INSERT ON presentations
+                 BEGIN INSERT INTO insert_attempts VALUES (new.id); END;
              CREATE TRIGGER count_updated_presentation AFTER UPDATE ON presentations
                  BEGIN INSERT INTO write_audit VALUES (new.id); END;
              CREATE TRIGGER count_inserted_presentation AFTER INSERT ON presentations
@@ -2904,6 +2908,14 @@ fn workspace_save_only_updates_the_edited_presentation(cx: &mut TestAppContext) 
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(updated, [id.as_str().unwrap()]);
+    let attempts: i64 = database
+        .query_row("SELECT count(*) FROM insert_attempts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        load()["workspace"]["library"][0]["slides"][0]["name"],
+        "Opening"
+    );
 }
 
 #[gpui::test]
