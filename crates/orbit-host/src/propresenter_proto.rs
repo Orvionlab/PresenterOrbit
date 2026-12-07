@@ -6775,85 +6775,60 @@ fn decode_audio_properties(properties: &[Field], unsupported: &mut Vec<String>) 
     Some(json!({ "gainDb": (gain_db * 100.0).round() / 100.0, "channels": channels }))
 }
 
-/// ProPresenter's smart media playlists in `Playlists/Media`. Each is linked to a folder
-/// (`Playlist.smart_directory`) and keeps the cues of its last folder sync, so the files it
-/// held are known even when they have since disappeared. Returns per playlist its UUID,
-/// name, folder, import behavior and the synced files (cue UUID, name, absolute path and
-/// library effect chain).
-pub fn decode_media_smart_folders(bytes: &[u8]) -> Vec<Value> {
-    let mut folders = Vec::new();
-    if let Some(root) = decode_message(bytes)
-        .ok()
-        .and_then(|fields| nested_field(&fields, 3))
+fn decode_media_smart_folder(playlist: &[Field], directory: &[Field], parent: &str) -> Value {
+    let folder = nested_field(directory, 1)
+        .and_then(|url| string_field(&url, 1))
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    for entry in nested_field(playlist, 13)
+        .map(|children| nested_fields(&children, 1).collect::<Vec<_>>())
+        .unwrap_or_default()
     {
-        collect_media_smart_folders(&root, &mut folders);
-    }
-    folders
-}
-
-fn collect_media_smart_folders(playlist: &[Field], folders: &mut Vec<Value>) {
-    if let Some(directory) = nested_field(playlist, 14) {
-        let folder = nested_field(&directory, 1)
-            .and_then(|url| string_field(&url, 1))
-            .unwrap_or_default();
-        let mut items = Vec::new();
-        for entry in nested_field(playlist, 13)
-            .map(|children| nested_fields(&children, 1).collect::<Vec<_>>())
-            .unwrap_or_default()
-        {
-            let Some(cue) = nested_field(&entry, 5) else {
+        let Some(cue) = nested_field(&entry, 5) else {
+            continue;
+        };
+        for media in nested_fields(&cue, 10).filter_map(|action| nested_field(&action, 20)) {
+            let Some(element) = nested_field(&media, 5) else {
                 continue;
             };
-            for media in nested_fields(&cue, 10).filter_map(|action| nested_field(&action, 20)) {
-                let Some(element) = nested_field(&media, 5) else {
-                    continue;
-                };
-                let Some(path) = nested_field(&element, 2)
-                    .and_then(|url| string_field(&url, 1))
-                    .filter(|path| !path.is_empty())
-                else {
-                    continue;
-                };
-                let effects = media_element_effects(&element)
-                    .into_iter()
-                    .chain(nested_fields(&media, 4))
-                    .collect::<Vec<_>>();
-                let mut unsupported = Vec::new();
-                let chain =
-                    decode_media_effect_chain(effects.iter().map(Vec::as_slice), &mut unsupported);
-                let (audio, audio_warnings) = media_bin_audio(&element, &media);
-                let mut item = json!({
-                    "sourceId": uuid(&cue, 1).unwrap_or_default(),
-                    "title": string_field(&cue, 2).unwrap_or_default(),
-                    "sourcePath": path,
-                    "audio": audio,
-                    "audioWarnings": audio_warnings,
-                });
-                if !chain.is_empty() {
-                    item["mediaEffects"] = Value::Array(chain);
-                }
-                if !unsupported.is_empty() {
-                    item["unsupportedMediaEffects"] = json!(unsupported);
-                }
-                items.push(item);
+            let Some(path) = nested_field(&element, 2)
+                .and_then(|url| string_field(&url, 1))
+                .filter(|path| !path.is_empty())
+            else {
+                continue;
+            };
+            let effects = media_element_effects(&element)
+                .into_iter()
+                .chain(nested_fields(&media, 4))
+                .collect::<Vec<_>>();
+            let mut unsupported = Vec::new();
+            let chain =
+                decode_media_effect_chain(effects.iter().map(Vec::as_slice), &mut unsupported);
+            let (audio, audio_warnings) = media_bin_audio(&element, &media);
+            let mut item = json!({
+                "sourceId": uuid(&cue, 1).unwrap_or_default(),
+                "title": string_field(&cue, 2).unwrap_or_default(),
+                "sourcePath": path,
+                "audio": audio,
+                "audioWarnings": audio_warnings,
+            });
+            if !chain.is_empty() {
+                item["mediaEffects"] = Value::Array(chain);
             }
-        }
-        folders.push(json!({
-            "sourceId": uuid(playlist, 1).unwrap_or_default(),
-            "title": string_field(playlist, 2).unwrap_or_default(),
-            "sourcePath": folder,
-            "backgroundBehavior": if varint_field(&directory, 2) == Some(1) { "foreground" } else { "background" },
-            "items": items,
-        }));
-    }
-    for child in nested_fields(playlist, 9) {
-        collect_media_smart_folders(&child, folders);
-    }
-    if let Some(playlists) = nested_field(playlist, 12) {
-        for child in nested_fields(&playlists, 1) {
-            collect_media_smart_folders(&child, folders);
+            if !unsupported.is_empty() {
+                item["unsupportedMediaEffects"] = json!(unsupported);
+            }
+            items.push(item);
         }
     }
+    json!({
+        "sourceId": uuid(playlist, 1).unwrap_or_default(),
+        "title": string_field(playlist, 2).unwrap_or_default(),
+        "parentId": parent,
+        "sourcePath": folder,
+        "backgroundBehavior": if varint_field(directory, 2) == Some(1) { "foreground" } else { "background" },
+        "items": items,
+    })
 }
 
 pub(super) struct MediaBin {
@@ -6872,19 +6847,22 @@ pub(super) struct MediaBinCue {
     pub warnings: Vec<String>,
 }
 
-pub(super) fn decode_media_bins(bytes: &[u8], category: &str) -> Result<Vec<MediaBin>, String> {
+pub(super) fn decode_media_bins(
+    bytes: &[u8],
+    category: &str,
+) -> Result<(Vec<MediaBin>, Vec<Value>), String> {
     let root = nested_field(&decode_message(bytes)?, 3).ok_or("Media playlist root is missing.")?;
     let mut bins = Vec::new();
-    collect_media_bins(&root, category, "", &mut bins)?;
-    let default = bins
-        .iter()
-        .position(|bin| !bin.folder && bin.title.eq_ignore_ascii_case("Default"))
-        .or_else(|| bins.iter().position(|bin| !bin.folder));
+    let mut smart_folders = Vec::new();
+    collect_media_bins(&root, category, "", &mut bins, &mut smart_folders)?;
+    let default = bins.iter().position(|bin| {
+        !bin.folder && bin.parent.is_empty() && bin.title.eq_ignore_ascii_case("Default")
+    });
     if let Some(index) = default {
         bins[index].id = format!("default-{category}");
         bins[index].title = "Default".into();
     }
-    Ok(bins)
+    Ok((bins, smart_folders))
 }
 
 fn collect_media_bins(
@@ -6892,13 +6870,16 @@ fn collect_media_bins(
     category: &str,
     parent: &str,
     bins: &mut Vec<MediaBin>,
+    smart_folders: &mut Vec<Value>,
 ) -> Result<(), String> {
     let kind = varint_field(playlist, 3).unwrap_or_default();
     let items = nested_field(playlist, 13);
     let mut child_parent = parent.to_string();
-    if nested_field(playlist, 14).is_none()
-        && (matches!(kind, 1 | 2) || kind == 0 && items.is_some())
-    {
+    if let Some(directory) = nested_field(playlist, 14) {
+        if category == "graphics" {
+            smart_folders.push(decode_media_smart_folder(playlist, &directory, parent));
+        }
+    } else if matches!(kind, 1 | 2) || kind == 0 && items.is_some() {
         let title = string_field(playlist, 2).unwrap_or_else(|| "Playlist".to_string());
         let folder = kind == 2;
         let id = format!("propresenter-{category}-{}", bins.len() + 1);
@@ -6928,11 +6909,11 @@ fn collect_media_bins(
         });
     }
     for child in nested_fields(playlist, 9) {
-        collect_media_bins(&child, category, &child_parent, bins)?;
+        collect_media_bins(&child, category, &child_parent, bins, smart_folders)?;
     }
     if let Some(children) = nested_field(playlist, 12) {
         for child in nested_fields(&children, 1) {
-            collect_media_bins(&child, category, &child_parent, bins)?;
+            collect_media_bins(&child, category, &child_parent, bins, smart_folders)?;
         }
     }
     Ok(())

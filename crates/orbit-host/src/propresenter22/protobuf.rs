@@ -197,11 +197,18 @@ fn value_for_field<'a>(
             .or_else(|| field_input(field, data));
     }
     if desc.full_name() == "rv.data.Media" && field.name() == "url" {
-        // ProPresenter 22 stores a file source with the media type. Exports place
-        // that same URL on the containing Media message.
+        // ProPresenter 22 stores the URL with the media type. Migrated media
+        // keeps it in the file metadata until a source is set.
         let properties = &data["TypeProperties"];
         if let Some(kind) = properties["__tag"].as_str() {
-            if let Some(url) = properties[kind]["source"]["SourceType"]["file"].get("url") {
+            let properties = &properties[kind];
+            let source = &properties["source"]["SourceType"];
+            let url = match source["__tag"].as_str() {
+                Some("file") => source["file"].get("url"),
+                None => properties["file"].get("local_url"),
+                _ => None,
+            };
+            if let Some(url) = url.filter(|url| !url.is_null()) {
                 return Some(url);
             }
         }

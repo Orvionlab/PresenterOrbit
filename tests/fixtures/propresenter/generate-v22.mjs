@@ -105,6 +105,26 @@ record(6, "PlaylistLibrary", {
     }),
   ])])],
 });
+const mediaItem = (number, name, file) => node(number, name, "item", {
+  ItemType: tag("cue", { uuid: id(number + 100), name, actions: [{
+    uuid: id(number + 200), type: 2, isEnabled: true,
+    ActionTypeData: tag("media", {
+      element: { uuid: id(number + 300), TypeProperties: tag("image", file) },
+    }),
+  }] }),
+});
+const mediaUrl = url("Media/Assets/orbit-int12-image.png");
+record(200, "PlaylistMedia", {
+  playlists: [node(201, "Graphics", "group", {}, [node(202, "Walk-in", "playlist", {}, [
+    mediaItem(203, "Migrated background", {
+      source: { SourceType: { __tag: null } },
+      file: { local_url: mediaUrl },
+    }),
+    mediaItem(204, "New background", {
+      source: { SourceType: tag("file", { url: mediaUrl }) },
+    }),
+  ])])],
+});
 record(10, "Timers", { timers: [{ uuid: id(11), name: "Fixture timer" }] });
 record(10, "Timers", { timers: [{
   uuid: id(11), configuration: { TimerType: tag("countdown", { duration: 300 }) },

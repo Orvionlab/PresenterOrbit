@@ -121,7 +121,23 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
         std::fs::read(copied).unwrap(),
         std::fs::read(assets.join("orbit-int12-image.png")).unwrap(),
     );
-    assert_eq!(workspace["media"], json!([]));
+    let media_libraries = reopened["workspace"]["mediaLibraries"].as_array().unwrap();
+    let graphics = media_libraries
+        .iter()
+        .find(|bin| bin["title"] == "Graphics")
+        .unwrap();
+    let walk_in = media_libraries
+        .iter()
+        .find(|bin| bin["title"] == "Walk-in")
+        .unwrap();
+    assert_eq!(walk_in["parentId"], graphics["id"]);
+    let media = reopened["workspace"]["media"].as_array().unwrap();
+    assert_eq!(media.len(), 2);
+    for (item, title) in media.iter().zip(["Migrated background", "New background"]) {
+        assert_eq!(item["title"], title);
+        assert_eq!(item["libraryId"], walk_in["id"]);
+        assert_ne!(item["missing"], true);
+    }
     assert_eq!(workspace["playlist"][1]["items"][0]["itemId"], item["id"]);
     assert_eq!(workspace["playlist"][0]["title"], "Services");
     assert_eq!(workspace["playlist"][0]["parentId"], "");
@@ -784,7 +800,13 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
     let media = workspace["media"].as_array().unwrap();
     assert_eq!(media.len(), 2);
     assert_eq!(media[0]["title"], "Listed cue");
-    assert_eq!(media[0]["libraryId"], "default-graphics");
+    let listed_bin = workspace["mediaLibraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bin| bin["title"] == "Playlist")
+        .unwrap();
+    assert_eq!(media[0]["libraryId"], listed_bin["id"]);
     assert_eq!(media[1]["title"], "Other cue");
     let other_bin = workspace["mediaLibraries"]
         .as_array()
@@ -801,6 +823,8 @@ fn propresenter_workspace_import_warns_about_partial_outputs_and_relative_media(
         .unwrap();
     assert_eq!(smart["type"], "smart");
     assert_eq!(smart["mediaType"], "graphics");
+    assert_eq!(smart["parentId"], listed_bin["parentId"]);
+    assert_ne!(smart["parentId"], "");
     let theme = workspace["themes"]
         .as_array()
         .unwrap()

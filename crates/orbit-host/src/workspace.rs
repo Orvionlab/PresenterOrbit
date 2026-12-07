@@ -10794,12 +10794,8 @@ fn read_pro_presenter_content(
         Vec::new()
     };
     let (media_libraries, mut media) = if selection.wants("media") {
-        let (mut libraries, mut media) =
+        let (libraries, mut media) =
             import_native_media(source, original, manage_media, &mut import_stats)?;
-        let (smart_libraries, smart_media) =
-            import_native_smart_folders(source, &mut import_stats)?;
-        libraries.extend(smart_libraries);
-        media.extend(smart_media);
         selection.retain_items("media", &mut [&mut media])?;
         (libraries, media)
     } else {
@@ -12038,20 +12034,23 @@ fn import_native_media(
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut libraries = Vec::new();
     let mut media = Vec::new();
+    let mut smart_folders = Vec::new();
+    let playlists = documents.join("Playlists");
     for (name, category, default) in [
         ("Media", "graphics", default_graphics_playlist()),
         ("Audio", "audio", default_audio_playlist()),
     ] {
-        let file = documents.join("Playlists").join(name);
-        let bins = match fs::read(&file) {
+        let file = playlists.join(name);
+        let (bins, smart) = match fs::read(&file) {
             Ok(bytes) => {
                 stats.scanned();
                 propresenter_proto::decode_media_bins(&bytes, category)
                     .map_err(|error| format!("Could not import {}: {error}", file.display()))?
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(error) => return Err(format!("Could not read {}: {error}", file.display())),
         };
+        smart_folders.extend(smart);
         if !bins.iter().any(|bin| default["id"] == bin.id) {
             libraries.push(default);
         }
@@ -12131,6 +12130,10 @@ fn import_native_media(
             }
         }
     }
+    let (smart_libraries, smart_media) =
+        import_native_smart_folders(&playlists.join("Media"), smart_folders, stats)?;
+    libraries.extend(smart_libraries);
+    media.extend(smart_media);
     Ok((libraries, media))
 }
 
@@ -12170,21 +12173,18 @@ fn media_bin_path(source_root: &Path, cue: &propresenter_proto::MediaBinCue) -> 
 /// The files of the playlist's last folder sync are the library's known files, so files
 /// that have since disappeared stay identified as missing media and can be relinked.
 fn import_native_smart_folders(
-    source: &Path,
+    file: &Path,
+    folders: Vec<Value>,
     stats: &mut ImportStats,
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let file = source.join("Playlists").join("Media");
-    let Ok(bytes) = fs::read(&file) else {
-        return Ok((Vec::new(), Vec::new()));
-    };
     let mut libraries: Vec<Value> = Vec::new();
     let mut media = Vec::new();
-    for folder in propresenter_proto::decode_media_smart_folders(&bytes) {
+    for folder in folders {
         let title = folder["title"].as_str().unwrap_or_default();
         let stored = PathBuf::from(folder["sourcePath"].as_str().unwrap_or_default());
         if !stored.is_absolute() {
             stats.warn(
-                &file,
+                file,
                 &format!("smart playlist {title} has no absolute folder; it was not imported"),
             );
             continue;
@@ -12192,13 +12192,13 @@ fn import_native_smart_folders(
         let root = if stored.is_dir() {
             stored.canonicalize().map_err(|error| error.to_string())?
         } else {
-            stats.warn(&file, &format!("smart playlist {title}: folder {} is missing; its files are listed as missing media", stored.display()));
+            stats.warn(file, &format!("smart playlist {title}: folder {} is missing; its files are listed as missing media", stored.display()));
             stored.clone()
         };
         let id = format!("smart-{}", safe_name(&root.to_string_lossy(), "playlist"));
         if libraries.iter().any(|library| library["id"] == json!(id)) {
             stats.warn(
-                &file,
+                file,
                 &format!("smart playlist {title} links a folder that is already imported"),
             );
             continue;
@@ -12209,7 +12209,7 @@ fn import_native_smart_folders(
             let synced = Path::new(item["sourcePath"].as_str().unwrap_or_default());
             let Ok(relative) = synced.strip_prefix(&stored) else {
                 stats.warn(
-                    &file,
+                    file,
                     &format!(
                         "smart playlist {title}: {} lies outside its folder; it was not imported",
                         synced.display()
@@ -12226,7 +12226,7 @@ fn import_native_smart_folders(
             let media_type = media_type_for_extension(&extension);
             if media_type == "media" {
                 stats.warn(
-                    &file,
+                    file,
                     &format!(
                         "smart playlist {title}: {} is not a media file Orbit plays",
                         path.display()
@@ -12247,7 +12247,7 @@ fn import_native_smart_folders(
                 object.insert("mediaEffects".into(), chain.clone());
             }
             if let Some(effects) = item.get("unsupportedMediaEffects") {
-                stats.findings(&file, &json!({ "unsupportedMediaEffects": effects }));
+                stats.findings(file, &json!({ "unsupportedMediaEffects": effects }));
             }
             if let Some(audio) = item["audio"].as_object() {
                 object.extend(
@@ -12266,7 +12266,7 @@ fn import_native_smart_folders(
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                stats.warn(&file, &format!("{}: {warning}", path.display()));
+                stats.warn(file, &format!("{}: {warning}", path.display()));
             }
             if !path.is_file() {
                 object.insert("missing".into(), json!(true));
@@ -12276,13 +12276,14 @@ fn import_native_smart_folders(
             media.push(entry);
         }
         if missing > 0 {
-            stats.warn(&file, &format!("smart playlist {title}: {missing} synced files are missing; they are listed in Missing media"));
+            stats.warn(file, &format!("smart playlist {title}: {missing} synced files are missing; they are listed in Missing media"));
         }
         libraries.push(json!({
             "id": id,
             "title": title,
             "type": "smart",
             "mediaType": "graphics",
+            "parentId": folder["parentId"],
             "sourcePath": root,
             "sourceId": folder["sourceId"],
             "backgroundBehavior": folder["backgroundBehavior"],
