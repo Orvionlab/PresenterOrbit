@@ -124,6 +124,7 @@ pub struct Protocol {
     revision: u64,
     accepted: Option<Snapshot>,
     baseline: Option<Snapshot>,
+    replace_existing: bool,
 }
 
 impl Default for Protocol {
@@ -134,6 +135,7 @@ impl Default for Protocol {
             revision: 0,
             accepted: None,
             baseline: None,
+            replace_existing: false,
         }
     }
 }
@@ -207,6 +209,13 @@ fn changed(accepted: &Snapshot, snapshot: &Snapshot) -> Map<String, Value> {
 }
 
 impl Protocol {
+    pub fn replacing_scene() -> Self {
+        Self {
+            replace_existing: true,
+            ..Self::default()
+        }
+    }
+
     pub fn accept_native_patch(&mut self, revision: u64, patch: &Map<String, Value>) {
         if revision == 0 || revision < self.revision {
             return;
@@ -275,6 +284,7 @@ impl Protocol {
                 self.revision = revision;
                 self.accepted = Some(snapshot.clone());
                 self.baseline = None;
+                self.replace_existing = false;
                 return Ok(Delivery::Accepted(Accepted {
                     revision,
                     snapshot,
@@ -289,7 +299,11 @@ impl Protocol {
                 if let Some(revision) = result["revision"].as_u64().filter(|revision| *revision > 0)
                 {
                     self.revision = revision;
-                    if result["snapshot"].is_object() {
+                    if !self.replace_existing
+                        && result["snapshot"].is_object()
+                        && result["snapshot"]["playbackWorkspacePath"]
+                            == authored.state["playbackWorkspacePath"]
+                    {
                         let previous = previous
                             .as_ref()
                             .or(self.baseline.as_ref())

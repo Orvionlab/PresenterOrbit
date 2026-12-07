@@ -12,6 +12,8 @@ pub mod protocol;
 pub struct OutputRoute(
     pub std::sync::OnceLock<std::sync::Arc<client::OutputLink>>,
     std::sync::Mutex<bool>,
+    pub(crate) std::sync::Mutex<()>,
+    pub(crate) std::sync::atomic::AtomicU64,
 );
 
 impl OutputRoute {

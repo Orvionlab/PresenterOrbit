@@ -397,7 +397,7 @@ impl ResolvedEffect {
     }
 }
 
-/// Resolves a validated chain, dropping disabled effects.
+/// Resolves a validated chain, skipping disabled effects and neutral color adjustments.
 pub fn resolve_chain(value: &Value) -> Result<Vec<ResolvedEffect>, String> {
     validate_chain(value)?;
     Ok(value
@@ -407,7 +407,7 @@ pub fn resolve_chain(value: &Value) -> Result<Vec<ResolvedEffect>, String> {
         .filter(|effect| effect["enabled"] == true)
         .filter_map(|effect| {
             let entry = catalog_entry(effect["effectId"].as_str()?)?;
-            let values = entry
+            let values: Vec<_> = entry
                 .variables
                 .iter()
                 .map(|variable| {
@@ -418,6 +418,17 @@ pub fn resolve_chain(value: &Value) -> Result<Vec<ResolvedEffect>, String> {
                         .unwrap_or(variable.value)
                 })
                 .collect();
+            if entry.kind == EffectKind::AdjustColor
+                && values
+                    == [
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                    ]
+            {
+                return None;
+            }
             Some(ResolvedEffect {
                 kind: entry.kind,
                 values,

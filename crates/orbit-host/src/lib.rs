@@ -2023,7 +2023,29 @@ fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value,
                 "Announcement playback requires a selection id and a media seek command.".into(),
             );
         }
-        return control_coordinated_playback_clock(state, command, Some(selection));
+        return control_coordinated_playback_clock(state, command, Some(selection), None);
+    }
+    let media_selection = value.get("mediaSelectionId");
+    if media_selection.is_some_and(|selection| {
+        command.layer != output_playback::PlaybackLayer::Media
+            || !matches!(
+                value["action"].as_str(),
+                Some("seek" | "forward" | "backward")
+            )
+            || (selection.as_u64().is_none() && selection.as_str().is_none_or(str::is_empty))
+            || (value["action"] == "seek"
+                && value["position"]
+                    .as_f64()
+                    .is_none_or(|position| !(0. ..=1.).contains(&position)))
+    }) {
+        return Err("A media selection id requires a media seek command.".into());
+    }
+    if let Some(prepare) = value.get("prepareSeek") {
+        let selection = media_selection
+            .filter(|_| *prepare == true && command.action == output_playback::PlaybackAction::Seek)
+            .ok_or("Seek preparation requires a media selection id and a seek command.")?;
+        prepare_media_seek(state, selection, command.position)?;
+        return Ok(json!({"ok": true}));
     }
     if matches!(
         command.action,
@@ -2033,7 +2055,74 @@ fn control_playback(app: &Host, state: &AppState, value: Value) -> Result<Value,
     ) {
         return control_coordinated_transport(app, state, command);
     }
-    control_coordinated_playback_clock(state, command, None)
+    control_coordinated_playback_clock(state, command, None, media_selection)
+}
+
+fn prepare_media_seek(state: &AppState, selection: &Value, fraction: f64) -> Result<(), String> {
+    if state.output_role == OutputRole::Full
+        && output_source_ids(state)?.is_empty()
+        && state
+            .native_preview_request_sizes
+            .lock()
+            .map_err(|_| "Native preview request state is unavailable.")?
+            .is_empty()
+        && state
+            .ndi
+            .lock()
+            .map_err(|_| "NDI state is unavailable.")?
+            .active_output_ids()
+            .is_empty()
+    {
+        return Ok(());
+    }
+    let content = state
+        .output_content
+        .lock()
+        .map_err(|_| "Output state is unavailable.")?
+        .values()
+        .find(|scene| {
+            is_main_transport_content(scene)
+                && scene["backgroundSelectionId"] == *selection
+                && scene["backgroundMediaType"] == "video"
+        })
+        .cloned();
+    let Some(content) = content else {
+        return Ok(());
+    };
+    let clock = &content["backgroundPlaybackState"];
+    let (Some(start), Some(end)) = (
+        clock["inSeconds"].as_f64(),
+        clock["outSeconds"]
+            .as_f64()
+            .or_else(|| clock["duration"].as_f64()),
+    ) else {
+        return Ok(());
+    };
+    if fraction >= 1.0 || clock["rate"].as_f64().is_some_and(|rate| rate <= 0.0) {
+        return Ok(());
+    }
+    let Some(path) = content
+        .get("backgroundMediaPath")
+        .or_else(|| content.get("backgroundMediaUrl"))
+        .and_then(native_media::resolve_media_path)
+    else {
+        return Ok(());
+    };
+    let position = start + (end - start) * fraction;
+    // At the end of a clip there may be no frame at or after the requested time.
+    let decode_from = position.min((end - 0.1).max(start));
+    native_render::prepare_live_seek(
+        path,
+        position,
+        decode_from,
+        native_render::media_preload::StandbyOptions {
+            loop_input: position == 0.0
+                && clock["outSeconds"].is_null()
+                && clock["shuttle"] != true
+                && content["backgroundPlayback"] == "loop",
+            hardware_disabled: content["backgroundMediaHardwareDecoding"] == "disabled",
+        },
+    )
 }
 
 struct PlaybackSourceMutation {
@@ -2176,8 +2265,18 @@ fn control_coordinated_playback_clock(
     state: &AppState,
     command: output_playback::PlaybackCommand,
     announcement_selection: Option<&Value>,
+    media_selection: Option<&Value>,
 ) -> Result<Value, String> {
     let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
+    if media_selection.is_some()
+        && snapshot_state
+            .cache
+            .as_ref()
+            .map(|cached| &cached.snapshot["backgroundSelectionId"])
+            != media_selection
+    {
+        return Ok(json!({"ok": true}));
+    }
     let mut mutation = if announcement_selection.is_some() {
         if snapshot_state
             .cache
@@ -8797,6 +8896,7 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
     std::thread::Builder::new()
         .name("presenter-orbit-ndi-ticker".to_string())
         .spawn(move || {
+            let native_frame_interval = std::time::Duration::from_nanos(1_000_000_000 / 30);
             let mut next_native_output_frame = std::time::Instant::now();
             let mut next_automation_tick = std::time::Instant::now();
             let mut hovered_display_outputs = HashSet::new();
@@ -8823,6 +8923,7 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                     let _ = tick_ndi_audio(state);
                     let now = std::time::Instant::now();
                     if now >= next_native_output_frame {
+                        native_render::expire_prepared_seek(now);
                         let _ = tick_display_output_controls(
                             &ticker_app,
                             state,
@@ -8832,7 +8933,10 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                         if let Ok(mut audio) = state.native_audio.lock() {
                             audio.tick_crossfades(now);
                         }
-                        next_native_output_frame = now + std::time::Duration::from_millis(33);
+                        next_native_output_frame += native_frame_interval;
+                        if next_native_output_frame <= now {
+                            next_native_output_frame = now + native_frame_interval;
+                        }
                     }
                     if output_process {
                         let _ = tick_audio_playlist_events(ticker_app, state);

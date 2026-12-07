@@ -35,7 +35,7 @@ fn standby_output_size() -> Option<(u32, u32)> {
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct StandbyOptions {
+pub(crate) struct StandbyOptions {
     pub loop_input: bool,
     pub hardware_disabled: bool,
 }

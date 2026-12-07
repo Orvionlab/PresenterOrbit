@@ -100,6 +100,7 @@ struct NativeAudioTrack {
     rate: f32,
     delay: Duration,
     status: PlaybackStatus,
+    seek_revision: Option<u64>,
     ndi_tap: PcmTapReader,
     ndi_pending: VecDeque<NativePcmBlock>,
     ndi_generation: u64,
@@ -126,6 +127,7 @@ struct NdiDecoderTrack {
     /// How often a looping source has restarted, so markers can repeat per pass.
     loop_iteration: u64,
     status: PlaybackStatus,
+    seek_revision: Option<u64>,
     position_frames: u64,
     /// Fractional source frames carried between fixed 256-frame/48 kHz NDI
     /// deadlines. This keeps 44.1 kHz sources alternating 235/236 frames
@@ -154,6 +156,7 @@ impl NdiDecoderTrack {
             consumed_frames: 0,
             loop_iteration: 0,
             status: PlaybackStatus::Paused,
+            seek_revision: None,
             position_frames: 0,
             source_frame_remainder: 0,
             pending: VecDeque::new(),
@@ -178,6 +181,7 @@ impl NdiDecoderTrack {
         // position drift, initial non-zero starts, and ended-track restarts
         // remain seek points below.
         let needs_seek = !self.ready
+            || state.seek_revision.is_some() && self.seek_revision != state.seek_revision
             || self.ended && self.loop_limit.is_none() && state.status == PlaybackStatus::Playing
             || (!is_status_only_transition(self.status, state.status)
                 && position_drift(
@@ -204,6 +208,7 @@ impl NdiDecoderTrack {
             self.next_block_at = None;
         }
         self.status = state.status;
+        self.seek_revision = state.seek_revision;
         self.ready = true;
         if state.status == PlaybackStatus::Ended {
             self.ended = true;
@@ -1055,6 +1060,7 @@ impl NativeAudioRegistry {
                 state.status
             },
             position: state.position / f64::from(rate),
+            seek_revision: state.seek_revision,
         };
         let (asset_routing, asset_gain) = match asset_routing {
             Some(value) => asset_audio_routing(value)?,
@@ -1182,6 +1188,7 @@ impl NativeAudioRegistry {
             rate,
             delay,
             status: PlaybackStatus::Paused,
+            seek_revision: state.seek_revision,
             ndi_tap: tap_reader,
             ndi_pending: VecDeque::new(),
             ndi_generation: 0,
@@ -1245,6 +1252,7 @@ impl NativeAudioRegistry {
                 rate: 1.0,
                 delay,
                 status: PlaybackStatus::Playing,
+                seek_revision: None,
                 ndi_tap: tap_reader,
                 ndi_pending: VecDeque::new(),
                 ndi_generation: 0,
@@ -1276,6 +1284,7 @@ impl NativeAudioRegistry {
 struct PlaybackState {
     status: PlaybackStatus,
     position: f64,
+    seek_revision: Option<u64>,
 }
 
 fn playback_state(content: &Value, layer: PlaybackLayer) -> PlaybackState {
@@ -1323,7 +1332,15 @@ fn playback_state(content: &Value, layer: PlaybackLayer) -> PlaybackState {
         .filter(|value| value.is_finite())
         .unwrap_or(0.0)
         .max(0.0);
-    PlaybackState { status, position }
+    let seek_revision = state
+        .filter(|value| value.contains_key("seekStart"))
+        .and_then(|value| value.get("clockRevision"))
+        .and_then(Value::as_u64);
+    PlaybackState {
+        status,
+        position,
+        seek_revision,
+    }
 }
 
 fn playback_rate(content: &Value, layer: PlaybackLayer) -> f32 {
@@ -1368,7 +1385,9 @@ fn reconcile_player(track: &mut NativeAudioTrack, state: PlaybackState) {
         return;
     }
     let current = track.player.get_pos().as_secs_f64();
-    if should_seek_native_player(track.status, current, state) {
+    if state.seek_revision.is_some() && track.seek_revision != state.seek_revision
+        || should_seek_native_player(track.status, current, state)
+    {
         let _ = track
             .player
             .try_seek(Duration::from_secs_f64(state.position));
@@ -1379,6 +1398,7 @@ fn reconcile_player(track: &mut NativeAudioTrack, state: PlaybackState) {
         track.player.play();
     }
     track.status = state.status;
+    track.seek_revision = state.seek_revision;
 }
 
 fn native_main_seek_error(

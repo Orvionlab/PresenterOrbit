@@ -19,7 +19,8 @@ use crate::startup::first_page::{self, Asset};
 
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
-const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+// Sample faster than a 30 fps source so timer and presentation jitter do not skip source frames.
+const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 #[derive(Clone)]
 pub enum Source {
@@ -347,7 +348,7 @@ impl Preview {
 
     fn schedule(&self, deadline: Instant, version: u64, revision: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |owner, cx| {
-            // Short waits avoid Windows' 33 ms timer rounding up to roughly 50 ms.
+            // Short waits limit timer rounding on Windows.
             while Instant::now() < deadline {
                 cx.background_executor()
                     .timer(

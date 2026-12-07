@@ -210,6 +210,76 @@ struct DecodedVideoFrame {
 
 type PreparedVideo = (Vec<DecodedVideoFrame>, Option<VideoDecoder>);
 
+struct PreparedSeek {
+    path: PathBuf,
+    position: f64,
+    loop_input: bool,
+    hardware_disabled: bool,
+    prepared_at: Instant,
+    video: PreparedVideo,
+}
+
+static PREPARED_SEEK: OnceLock<Mutex<Option<PreparedSeek>>> = OnceLock::new();
+const PREPARED_SEEK_LIFETIME: Duration = Duration::from_secs(3);
+
+pub(crate) fn prepare_live_seek(
+    path: PathBuf,
+    position: f64,
+    decode_from: f64,
+    options: media_preload::StandbyOptions,
+) -> Result<(), String> {
+    let video = prepare_video_frames(&path, decode_from, 1, Some(options), None)?;
+    *PREPARED_SEEK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|_| "The prepared video seek is unavailable.")? = Some(PreparedSeek {
+        path,
+        position,
+        loop_input: options.loop_input,
+        hardware_disabled: options.hardware_disabled,
+        prepared_at: Instant::now(),
+        video,
+    });
+    Ok(())
+}
+
+pub(crate) fn expire_prepared_seek(now: Instant) {
+    if let Some(mut pending) = PREPARED_SEEK.get().and_then(|pending| pending.lock().ok()) {
+        if pending.as_ref().is_some_and(|seek| {
+            now.saturating_duration_since(seek.prepared_at) >= PREPARED_SEEK_LIFETIME
+        }) {
+            *pending = None;
+        }
+    }
+}
+
+fn take_prepared_seek(
+    path: &Path,
+    position: f64,
+    loop_input: bool,
+    hardware_disabled: bool,
+    max_size: Option<(u32, u32)>,
+) -> Option<PreparedVideo> {
+    let mut pending = PREPARED_SEEK.get()?.lock().ok()?;
+    let seek = pending.as_mut().filter(|seek| {
+        seek.path == path
+            && seek.position == position
+            && seek.loop_input == loop_input
+            && seek.hardware_disabled == hardware_disabled
+            && seek.prepared_at.elapsed() < PREPARED_SEEK_LIFETIME
+    })?;
+    let fits = max_size.is_none_or(|(width, height)| {
+        seek.video
+            .0
+            .first()
+            .is_some_and(|frame| frame.image.width() <= width && frame.image.height() <= height)
+    });
+    Some((
+        seek.video.0.clone(),
+        if fits { seek.video.1.take() } else { None },
+    ))
+}
+
 #[derive(Clone, Copy)]
 struct MarkerPosition {
     seconds: f64,
@@ -559,6 +629,11 @@ impl NativeRenderRuntime {
         self.outgoing_video_decoders.clear();
     }
 
+    pub(crate) fn set_preview_video_max_size(&mut self, size: (u32, u32)) {
+        // The compositor can scale the active frames during a resize. New decoders use the new size.
+        self.video_max_size = Some(size);
+    }
+
     pub fn video_error(&self) -> String {
         self.video_error
             .lock()
@@ -883,7 +958,22 @@ impl NativeRenderRuntime {
                 } else {
                     false
                 };
-            let prepared = if prepare_start
+            let prepared_seek = playback_state
+                .and_then(|state| state.get("seekStart"))
+                .and_then(json_number)
+                .filter(|_| rate > 0.0)
+                .and_then(|start| {
+                    take_prepared_seek(
+                        path,
+                        start,
+                        loop_input,
+                        hardware_disabled,
+                        self.video_max_size,
+                    )
+                });
+            let prepared = if prepared_seek.is_some() {
+                prepared_seek
+            } else if prepare_start
                 && rate > 0.0
                 && playback_state
                     .is_some_and(|state| state.get("preparedStart") == Some(&Value::Bool(true)))
@@ -907,11 +997,7 @@ impl NativeRenderRuntime {
             } else {
                 None
             };
-            let (mut prepared, standby) = prepared.unwrap_or_default();
-            // A cached poster can serve a paused take. Playing needs frames from its own decoder.
-            if standby.is_none() && status != "paused" {
-                prepared.clear();
-            }
+            let (prepared, standby) = prepared.unwrap_or_default();
             let decoder_result = if let Some(mut decoder) = standby {
                 decoder.clock_revision = clock_revision;
                 decoder.started_at = now;
@@ -932,7 +1018,9 @@ impl NativeRenderRuntime {
                     if loop_base.is_some() {
                         0.0
                     } else {
-                        current_time
+                        prepared
+                            .first()
+                            .map_or(current_time, |frame| frame.position)
                     },
                     loop_input,
                     clock_revision,
@@ -1104,7 +1192,7 @@ impl NativeRenderRuntime {
                         break;
                     }
                     if target.is_some_and(|target| frame.position > target)
-                        && decoder.latest.is_some()
+                        && (decoder.latest_position.is_some() || decoder.prepared_frame)
                     {
                         decoder.next_frame = Some(frame);
                         break;

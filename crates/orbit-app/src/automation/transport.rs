@@ -3,7 +3,7 @@
 //! player supplies its own pause state. The playback
 //! clock lives in the output process, so a command is the host's `controlPlayback` sent there (non-marker
 //! commands only; see the allow-list). The answer's state patch is applied to the operator's live state so the
-//! next scene does not undo a pause. The media position is read back from the output process while media plays.
+//! next scene does not undo a pause. Picture seeks also update the UI host's preview clock.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -364,6 +364,9 @@ impl Transport {
         if self.layer == "announcements" {
             request["announcementSelectionId"] =
                 playback_selection(&self.runtime.output.read(cx).live, self.layer).clone();
+        } else if self.layer == "media" {
+            request["mediaSelectionId"] =
+                playback_selection(&self.runtime.output.read(cx).live, self.layer).clone();
         }
         self.control(request, cx);
     }
@@ -378,7 +381,7 @@ impl Transport {
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(
-                    async move { output_call(&host, "controlPlayback", vec![command]) },
+                    async move { crate::state::runtime::control_playback(&host, command) },
                 )
                 .await;
             let _ = this.update(cx, |this, cx| {

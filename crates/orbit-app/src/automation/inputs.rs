@@ -84,14 +84,15 @@ pub fn command(runtime: &Runtime, name: &str, cx: &mut App) -> Result<(), String
             };
             let (host, runtime) = (runtime.host.clone(), runtime.clone());
             let path = runtime.content.read(cx).workspace_path.clone();
+            let mut command = json!({"layer":"media","action":action,"position":0});
+            let selection = &runtime.output.read(cx).live["backgroundSelectionId"];
+            if action == "seek" && !selection.is_null() {
+                command["mediaSelectionId"] = selection.clone();
+            }
             cx.spawn(async move |cx| {
                 let result = cx
                     .background_spawn(async move {
-                        crate::state::runtime::output_call(
-                            &host,
-                            "controlPlayback",
-                            vec![json!({"layer":"media","action":action,"position":0})],
-                        )
+                        crate::state::runtime::control_playback(&host, command)
                     })
                     .await;
                 cx.update(|cx| {
@@ -99,12 +100,23 @@ pub fn command(runtime: &Runtime, name: &str, cx: &mut App) -> Result<(), String
                         return;
                     }
                     match result {
-                        Ok(v) => runtime.output.update(cx, |output, cx| {
-                            if let Err(e) = output.accept_native_patch(&v) {
-                                output.error = Some(e);
-                            }
-                            cx.notify();
-                        }),
+                        Ok(v)
+                            if v["patch"]
+                                .as_object()
+                                .is_some_and(|patch| !patch.is_empty()) =>
+                        {
+                            let remote = runtime
+                                .host
+                                .try_state::<crate::output_process::OutputRoute>()
+                                .is_some();
+                            runtime.output.update(cx, |output, cx| {
+                                if let Err(e) = output.accept_transport_patch(&v, remote) {
+                                    output.error = Some(e);
+                                }
+                                cx.notify();
+                            });
+                        }
+                        Ok(_) => {}
                         Err(e) => crate::cues::actions::error(&runtime, cx, e),
                     }
                 });

@@ -183,6 +183,7 @@ pub struct PlaybackSnapshot {
     pub in_seconds: f64,
     pub delayed: bool,
     pub prepared_start: bool,
+    pub seek_start: Option<f64>,
     pub out_seconds: Option<f64>,
     pub error: Option<String>,
 }
@@ -212,6 +213,9 @@ impl PlaybackSnapshot {
         value.insert("inSeconds".to_string(), json!(self.in_seconds));
         value.insert("delayed".to_string(), json!(self.delayed));
         value.insert("preparedStart".to_string(), json!(self.prepared_start));
+        if let Some(start) = self.seek_start {
+            value.insert("seekStart".to_string(), json!(start));
+        }
         value.insert("outSeconds".to_string(), json!(self.out_seconds));
         value.insert("error".to_string(), json!(self.error));
         Value::Object(value)
@@ -250,6 +254,7 @@ struct PlaybackTrack {
     deck_stopped: bool,
     delay_remaining: f64,
     prepared_start: bool,
+    seek_start: Option<f64>,
     error: Option<String>,
 }
 
@@ -301,6 +306,7 @@ impl PlaybackTrack {
             deck_stopped: false,
             delay_remaining: 0.0,
             prepared_start: position == 0.0,
+            seek_start: None,
             error: None,
         }
     }
@@ -321,6 +327,7 @@ impl PlaybackTrack {
             in_seconds: self.in_seconds,
             delayed: self.delay_remaining > 0.0,
             prepared_start: self.prepared_start,
+            seek_start: self.seek_start,
             out_seconds: self.out_seconds,
             error: self.error.clone(),
         }
@@ -345,6 +352,7 @@ impl PlaybackTrack {
     fn restart_decoder(&mut self, from_start: bool) {
         self.clock_revision = self.clock_revision.saturating_add(1);
         self.loop_from_start = from_start;
+        self.seek_start = None;
     }
 
     fn advance_to(&mut self, now: Instant) {
@@ -477,8 +485,13 @@ impl PlaybackTrack {
                 self.shuttle,
                 self.deck_stopped,
             );
-        if changed {
+        // Pausing and resuming share the same decoder while the position is continuous.
+        // A seek, shuttle change, or restart after ending still invalidates queued frames.
+        if self.position != previous.0 || self.rate != previous.2 || self.shuttle != previous.3 {
             self.restart_decoder(self.position == 0.0);
+            if self.video && command.action == PlaybackAction::Seek {
+                self.seek_start = Some(self.position);
+            }
         }
         changed
     }
@@ -1134,7 +1147,6 @@ fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Ins
         if next_status != track.status {
             track.status = next_status;
             track.anchor = now;
-            track.restart_decoder(track.position == 0.0);
         }
         return;
     }

@@ -10,7 +10,7 @@ use gpui::{App, AppContext, AsyncApp, Entity};
 use orbit_host::Host;
 use orbit_ui::Translator;
 use serde_json::{json, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering};
 
 use super::lane::Lanes;
 use super::slices::{Content, Status, Ui};
@@ -73,6 +73,52 @@ pub fn output_call(host: &Host, method: &str, args: Vec<Value>) -> Result<Value,
             .ok_or("The output process has not started yet.")?
             .invoke(method, args),
     }
+}
+
+pub fn control_playback(host: &Host, command: Value) -> Result<Value, String> {
+    let route = host.try_state::<crate::output_process::OutputRoute>();
+    let mirror = route.filter(|_| {
+        command.get("mediaSelectionId").is_some()
+            || command.get("announcementSelectionId").is_some()
+    });
+    if let Some(route) = mirror {
+        let prepare_seek = command["action"] == "seek" && command.get("mediaSelectionId").is_some();
+        let ticket = prepare_seek.then(|| route.3.fetch_add(1, Ordering::Relaxed) + 1);
+        let superseded = || ticket.is_some_and(|ticket| route.3.load(Ordering::Relaxed) != ticket);
+        let _seek = route
+            .2
+            .lock()
+            .map_err(|_| "The preview seek queue is unavailable.")?;
+        if superseded() {
+            return Ok(json!({"ok": true}));
+        }
+        if prepare_seek {
+            let mut prepare = command.clone();
+            prepare["prepareSeek"] = json!(true);
+            let prepared = std::thread::scope(|scope| {
+                let program =
+                    scope.spawn(|| output_call(host, "controlPlayback", vec![prepare.clone()]));
+                let preview = host.invoke("controlPlayback", vec![prepare.clone()]);
+                program
+                    .join()
+                    .map_err(|_| "Program seek preparation stopped.")??;
+                preview?;
+                Ok::<_, String>(())
+            });
+            // Dragging the transport can issue another seek while FFmpeg prepares this one.
+            if superseded() {
+                return Ok(json!({"ok": true}));
+            }
+            prepared?;
+        }
+        let result = output_call(host, "controlPlayback", vec![command.clone()])?;
+        // The live preview renders from the UI host's own playback clock.
+        if result["revision"].is_u64() {
+            host.invoke("controlPlayback", vec![command])?;
+        }
+        return Ok(result);
+    }
+    output_call(host, "controlPlayback", vec![command])
 }
 
 #[derive(Clone)]

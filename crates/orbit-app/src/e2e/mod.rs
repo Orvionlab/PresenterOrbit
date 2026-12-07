@@ -1053,6 +1053,88 @@ fn media_thumbnails_and_video_start_preserve_the_outgoing_picture(cx: &mut TestA
             .invoke("getMediaPreparationStatus", vec![])
             .unwrap()
     );
+    let control = |action, position| {
+        crate::state::runtime::output_call(
+            &app.host,
+            "controlPlayback",
+            vec![json!({"layer":"media","action":action,"position":position})],
+        )
+        .unwrap();
+    };
+    let before_pause = scene(&app).unwrap()["backgroundPlaybackState"].clone();
+    control("pause", 0.0);
+    let paused = scene(&app).unwrap()["backgroundPlaybackState"].clone();
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["clockRevision"], before_pause["clockRevision"]);
+
+    assert!(app
+        .host
+        .invoke(
+            "controlPlayback",
+            vec![json!({"layer":"media","action":"seek","position":0.7,"prepareSeek":true})],
+        )
+        .is_err());
+    for selection in [json!({"invalid": true}), json!(9_007_199_254_740_991_u64)] {
+        let invalid = selection.is_object();
+        let outcome = crate::state::runtime::control_playback(
+            &app.host,
+            json!({"layer":"media","action":"seek","position":0.7,"mediaSelectionId":selection}),
+        );
+        if invalid {
+            assert!(outcome.is_err());
+        } else {
+            assert!(outcome.unwrap()["revision"].is_null());
+        }
+    }
+    crate::state::runtime::control_playback(
+        &app.host,
+        json!({"layer":"media","action":"seek","position":0.7,"mediaSelectionId":paused["selectionId"]}),
+    )
+    .unwrap();
+    let sought = scene(&app).unwrap()["backgroundPlaybackState"].clone();
+    assert_ne!(sought["clockRevision"], paused["clockRevision"]);
+    assert!(sought["currentTime"].as_f64().unwrap() > 2.8);
+    let mut seek_preview = orbit_host::native_compositor::NativeCompositor::new_preview();
+    let mut resize_scene = scene(&app).unwrap();
+    for (width, height) in [(64, 36), (112, 63), (80, 45)] {
+        let frame = seek_preview
+            .try_render_preview_for("media-seek-first-frame", &resize_scene, width, height)
+            .unwrap();
+        assert_eq!((frame.width, frame.height), (width, height));
+        assert!(
+            frame
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] != [0, 0, 0]),
+            "The video must be visible on the first frame after seeking and at {width}x{height}"
+        );
+        // The size changes must use the active decoder even once the prepared seek frame is gone.
+        resize_scene["backgroundPlaybackState"]
+            .as_object_mut()
+            .unwrap()
+            .remove("seekStart");
+    }
+    let preview = app
+        .host
+        .invoke("getNativeMediaPlayback", vec![json!(screen)])
+        .unwrap();
+    assert_eq!(preview["playback"]["selectionId"], sought["selectionId"]);
+    assert!(preview["playback"]["currentTime"].as_f64().unwrap() > 2.8);
+    control("play", 0.0);
+    let resumed = scene(&app).unwrap()["backgroundPlaybackState"].clone();
+    assert_eq!(resumed["status"], "playing");
+    assert_eq!(resumed["clockRevision"], sought["clockRevision"]);
+
+    support::click_animated(&mut visual, clip_selector);
+    app.wait_animated(cx, |app, _| {
+        scene(app).is_ok_and(|content| {
+            let playback = &content["backgroundPlaybackState"];
+            playback["selectionId"] != resumed["selectionId"]
+                && playback["currentTime"].as_f64() == Some(0.2)
+        })
+    });
     cx.update(|cx| {
         for window in cx.windows() {
             window

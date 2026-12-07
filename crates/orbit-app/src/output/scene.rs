@@ -566,6 +566,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
             cx.notify();
         });
         runtime.output.update(cx, |output, _| {
+            let replacing_workspace = !output.workspace_path.is_empty();
             let settings = output.settings.clone();
             let displays = output.displays.clone();
             let displays_loaded = output.displays_loaded;
@@ -583,6 +584,11 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
             output.startup_applied = startup_applied;
             output.workspace_path = path;
             output.workspace_load = load;
+            if replacing_workspace {
+                // A reload can keep the same path while replacing the entire media catalog.
+                output.protocol = Arc::new(Mutex::new(Protocol::replacing_scene()));
+                output.remote = Arc::new(Mutex::new(Protocol::replacing_scene()));
+            }
         });
         return sync(runtime, cx);
     }
@@ -633,6 +639,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
         output.live.clone(),
         content.workspace_path.clone(),
     );
+    let workspace_load = content.load_generation;
     // With an output process, routing follows the scene there; only an in-process host is told here.
     let restore_routing = link.is_none() && !output.routing_started && output.displays_loaded;
     runtime.output.update(cx, |output, _| {
@@ -723,7 +730,9 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
             })
             .await;
         cx.update(|cx| {
-            let current = runtime.content.read(cx).workspace_path == workspace;
+            let content = runtime.content.read(cx);
+            let current =
+                content.workspace_path == workspace && content.load_generation == workspace_load;
             let mut taken_over = false;
             runtime.output.update(cx, |output, cx| {
                 output.busy = false;

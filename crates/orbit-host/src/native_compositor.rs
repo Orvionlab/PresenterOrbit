@@ -717,7 +717,7 @@ impl NativeCompositor {
         height: usize,
     ) -> Result<NativeFrame, String> {
         self.renderer
-            .set_video_max_size(Some((width as u32, height as u32)));
+            .set_preview_video_max_size((width as u32, height as u32));
         self.try_render_layered_for(namespace, content, width, height)
             .map(|frame| frame.flatten())
     }
@@ -1126,11 +1126,12 @@ impl NativeCompositor {
         } else {
             now
         };
+        let playback = &content["backgroundPlaybackState"];
         let selection = json!([
             content["backgroundMediaPath"],
-            content["backgroundSelectionId"]
+            content["backgroundSelectionId"],
+            playback["clockRevision"]
         ]);
-        let playback = &content["backgroundPlaybackState"];
         let selection_state = self
             .media_selections
             .entry(namespace.to_string())
