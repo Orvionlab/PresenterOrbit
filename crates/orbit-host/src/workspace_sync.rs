@@ -992,6 +992,11 @@ fn collect_dependencies(
                 .get("presentationThemeId")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
+                .filter(|_| {
+                    !object
+                        .get("presentationThemeSnapshot")
+                        .is_some_and(Value::is_object)
+                })
             {
                 let (theme, layout) = assignment
                     .split_once("::")

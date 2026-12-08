@@ -38,13 +38,7 @@ fn render_item_slide(
         .get("slide")
         .filter(|slide| slide.is_object())
         .ok_or_else(|| format!("The {collection} slide is unavailable."))?;
-    let document = document
-        .as_object()
-        .ok_or("Workspace document must be an object.")?;
-    let theme = slide
-        .get("presentationThemeId")
-        .and_then(Value::as_str)
-        .and_then(|assignment| crate::workspace::content_themes::layout(document, assignment));
+    let theme = crate::authoring::slide_theme(document, slide);
     let composed = crate::slide_composition::compose_slide(slide, theme);
     render_slide(&composed)
 }

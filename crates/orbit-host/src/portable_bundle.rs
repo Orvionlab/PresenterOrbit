@@ -82,7 +82,9 @@ fn references(
                     "presentationThemeId" => {
                         let (theme, layout) = reference.split_once("::").ok_or("Bundle theme assignment is invalid.")?;
                         if theme.is_empty() || layout.is_empty() { return Err("Bundle theme assignment is invalid.".into()); }
-                        themes.insert(theme.into());
+                        if !object.get("presentationThemeSnapshot").is_some_and(Value::is_object) {
+                            themes.insert(theme.into());
+                        }
                     },
                     "macroId" | "timerId" | "clearGroupId" | "linkedPresentationId" => return Err(format!("Presentation depends on unsupported external reference {key}: {reference}.")),
                     _ => {}
@@ -308,6 +310,18 @@ pub fn prepare(workspace: &Value, item_id: &str) -> Result<Bundle, String> {
     }
     let mut media_ids = HashSet::new();
     let mut theme_ids = HashSet::new();
+    let document = workspace
+        .as_object()
+        .ok_or("Workspace must be an object.")?;
+    for slide in presentation["slides"].as_array().into_iter().flatten() {
+        if let Some((theme, _)) = slide["presentationThemeId"]
+            .as_str()
+            .filter(|id| crate::workspace::content_themes::layout_ref(document, id).is_some())
+            .and_then(|id| id.split_once("::"))
+        {
+            theme_ids.insert(theme.to_string());
+        }
+    }
     references(&presentation, &mut media_ids, &mut theme_ids)?;
     let mut themes = Vec::new();
     let mut media = Vec::new();
@@ -554,6 +568,11 @@ fn validate(bundle: &Bundle) -> Result<(), String> {
                     .get("presentationThemeId")
                     .and_then(Value::as_str)
                     .filter(|v| !v.is_empty())
+                    .filter(|_| {
+                        !object
+                            .get("presentationThemeSnapshot")
+                            .is_some_and(Value::is_object)
+                    })
                 {
                     let (theme, layout) = assignment
                         .split_once("::")

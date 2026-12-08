@@ -3,6 +3,10 @@ use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 
 pub fn layout(document: &Map<String, Value>, assignment: &str) -> Option<Value> {
+    layout_ref(document, assignment).cloned()
+}
+
+pub fn layout_ref<'a>(document: &'a Map<String, Value>, assignment: &str) -> Option<&'a Value> {
     let (theme_id, slide_id) = assignment.split_once("::")?;
     document
         .get("themes")?
@@ -13,7 +17,6 @@ pub fn layout(document: &Map<String, Value>, assignment: &str) -> Option<Value> 
         .as_array()?
         .iter()
         .find(|slide| slide["id"].as_str() == Some(slide_id))
-        .cloned()
 }
 
 /// How many recently picked theme layouts the theme picker keeps.
@@ -80,14 +83,30 @@ pub fn assign(
     Ok(())
 }
 
-pub fn insertion_assignment(
+pub fn apply_insertion_theme(
     document: &Map<String, Value>,
     slides: &[Value],
     index: usize,
-) -> Result<String, String> {
-    let assignment = slides
+    slide: &mut Value,
+) -> Result<(), String> {
+    let neighbor = slides
         .get(index.saturating_sub(1))
-        .or_else(|| slides.first())
+        .or_else(|| slides.first());
+    if let Some(neighbor) = neighbor.filter(|slide| {
+        slide["presentationThemeId"].is_string() && slide["presentationThemeSnapshot"].is_object()
+    }) {
+        for key in [
+            "presentationThemeId",
+            "presentationThemeSnapshot",
+            "presentationThemeName",
+        ] {
+            if let Some(value) = neighbor.get(key) {
+                slide[key] = value.clone();
+            }
+        }
+        return Ok(());
+    }
+    let assignment = neighbor
         .and_then(|slide| slide.get("presentationThemeId"))
         .or_else(|| {
             if slides.is_empty() {
@@ -98,12 +117,12 @@ pub fn insertion_assignment(
         })
         .and_then(Value::as_str)
         .ok_or("Choose a theme layout before adding a slide.")?;
-    layout(document, assignment).ok_or("The preceding slide's theme is missing. Choose an available theme layout before adding a slide.")?;
-    Ok(assignment.to_string())
+    assign(document, slide, assignment)
 }
 
 pub fn refresh(previous: &Value, next: &mut Value) -> Result<(), String> {
     let workspace = next.as_object().ok_or("Workspace must be an object.")?;
+    let previous_document = previous.as_object().ok_or("Workspace must be an object.")?;
     let themes_changed = previous.get("themes") != workspace.get("themes");
     let mut document = Map::new();
     if let Some(themes) = workspace.get("themes") {
@@ -138,32 +157,40 @@ pub fn refresh(previous: &Value, next: &mut Value) -> Result<(), String> {
                         .get("presentationThemeId")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    if changed
-                        && assignment
-                            .as_deref()
-                            .and_then(|id| layout(&document, id))
-                            .is_none()
-                    {
-                        return Err("Every new slide or theme assignment requires an available theme layout.".into());
-                    }
-                    if let Some(id) = assignment {
-                        if layout(&document, &id).is_some() {
-                            // Refresh only the base layout; slide overrides remain independent.
-                            assign(&document, slide, &id)?;
-                            if changed
-                                && !crate::authoring::is_imported_layout_assignment(
-                                    &document["themes"],
-                                    &id,
-                                )
-                            {
-                                last = Some(id);
-                            }
-                        } else if let Some(old) = old {
+                    let Some(id) = assignment else {
+                        if changed {
+                            return Err("Every new slide requires a theme assignment.".into());
+                        }
+                        continue;
+                    };
+                    if !changed && slide.get("presentationThemeSnapshot").is_none() {
+                        if let Some(old) =
+                            old.filter(|old| old["presentationThemeSnapshot"].is_object())
+                        {
                             for key in ["presentationThemeSnapshot", "presentationThemeName"] {
                                 if let Some(value) = old.get(key) {
                                     slide[key] = value.clone();
                                 }
                             }
+                        } else if layout_ref(previous_document, &id).is_some() {
+                            assign(previous_document, slide, &id)?;
+                        }
+                    }
+                    if changed {
+                        if !id.split_once("::").is_some_and(|(theme, layout)| {
+                            !theme.is_empty()
+                                && !layout.is_empty()
+                                && slide["presentationThemeSnapshot"]["id"] == layout
+                        }) {
+                            assign(&document, slide, &id)?;
+                        }
+                        if layout_ref(&document, &id).is_some()
+                            && !crate::authoring::is_imported_layout_assignment(
+                                &document["themes"],
+                                &id,
+                            )
+                        {
+                            last = Some(id);
                         }
                     }
                 }
@@ -421,10 +448,7 @@ pub fn compose_item(document: &Map<String, Value>, item: &Value) -> Value {
     let mut item = item.clone();
     if let Some(slides) = item.get_mut("slides").and_then(Value::as_array_mut) {
         for slide in slides {
-            let theme = slide
-                .get("presentationThemeId")
-                .and_then(Value::as_str)
-                .and_then(|id| layout(document, id));
+            let theme = crate::authoring::slide_theme_from_document(document, slide).cloned();
             *slide = crate::slide_composition::compose_slide(slide, theme);
         }
     }

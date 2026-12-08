@@ -4031,10 +4031,7 @@ fn mutate_presentation_item(
                 if !targeted {
                     continue;
                 }
-                let theme = slide
-                    .get("presentationThemeId")
-                    .and_then(Value::as_str)
-                    .and_then(|id| content_themes::layout(document, id));
+                let theme = crate::authoring::slide_theme_from_document(document, slide).cloned();
                 slide_text_edit::prepare(slide, theme);
             }
         }
@@ -4685,7 +4682,6 @@ pub(crate) fn apply_presentation_media_edit(
                     None,
                 )
             };
-            let assignment = content_themes::insertion_assignment(document, &slides, insert_index)?;
             let new_ids = if operation.contains_key("newSlideIds") {
                 let requested = required_mutation_string_array(
                     operation,
@@ -4712,7 +4708,7 @@ pub(crate) fn apply_presentation_media_edit(
                 if let Some(group) = &group {
                     slide["groupId"] = json!(group);
                 }
-                content_themes::assign(document, &mut slide, &assignment)?;
+                content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
                 crate::presentation_settings::apply_defaults(item, &mut slide)?;
                 slides.insert(insert_index + offset, slide);
                 created_slide_id.get_or_insert(new_id);
@@ -5045,9 +5041,8 @@ pub(crate) fn insert_blank_slide(
     } else {
         next_presentation_slide_id(&slides, "new-slide")?
     };
-    let assignment = content_themes::insertion_assignment(document, &slides, insert_index)?;
     let mut slide = json!({ "id": &new_id, "label": "", "groupName": "", "content": "" });
-    content_themes::assign(document, &mut slide, &assignment)?;
+    content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
     crate::presentation_settings::apply_defaults(item, &mut slide)?;
     slides.insert(insert_index, slide);
     set_presentation_item_slides(item, slides)?;

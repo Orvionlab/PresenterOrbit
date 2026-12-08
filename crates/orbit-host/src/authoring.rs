@@ -145,19 +145,17 @@ pub fn slide_theme(workspace: &Value, slide: &Value) -> Option<Value> {
 }
 
 pub fn slide_theme_ref<'a>(workspace: &'a Value, slide: &'a Value) -> Option<&'a Value> {
-    slide["presentationThemeId"]
-        .as_str()
-        .and_then(|assignment| {
-            let (theme, layout) = assignment.split_once("::")?;
-            workspace["themes"]
-                .as_array()?
-                .iter()
-                .find(|entry| entry["id"] == theme)?["slides"]
-                .as_array()?
-                .iter()
-                .find(|entry| entry["id"] == layout)
-        })
-        .or_else(|| slide.get("presentationThemeSnapshot"))
+    slide_theme_from_document(workspace.as_object()?, slide)
+}
+
+pub(crate) fn slide_theme_from_document<'a>(
+    workspace: &'a Map<String, Value>,
+    slide: &'a Value,
+) -> Option<&'a Value> {
+    slide.get("presentationThemeSnapshot").or_else(|| {
+        let assignment = slide["presentationThemeId"].as_str()?;
+        crate::workspace::content_themes::layout_ref(workspace, assignment)
+    })
 }
 pub fn compose(slide: &Value, theme: Option<Value>) -> Result<Value, String> {
     let mut result = crate::slide_composition::compose_slide(slide, theme);

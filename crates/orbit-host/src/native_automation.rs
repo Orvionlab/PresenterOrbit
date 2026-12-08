@@ -1076,8 +1076,14 @@ fn build_presentation_context(
         let input: crate::output_scene::OutputSceneStateInput =
             crate::output_scene::parse_scene_state(snapshot)
                 .map_err(|error| format!("Invalid authored slide automation snapshot: {error}"))?;
-        crate::output_scene::resolve_content_theme_id(&input)
-            .and_then(|id| crate::output_scene::resolve_look_theme_slide(&input.themes, &id))
+        live_slide
+            .get("presentationThemeSnapshot")
+            .cloned()
+            .or_else(|| {
+                crate::output_scene::resolve_content_theme_id(&input).and_then(|id| {
+                    crate::output_scene::resolve_look_theme_slide(&input.themes, &id)
+                })
+            })
     } else {
         None
     };

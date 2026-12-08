@@ -1353,28 +1353,7 @@ fn build_screen_scene_base(
         && input.live_slide.is_some()
     {
         let theme = if raw_look_themes.presentation_theme_id.is_empty() {
-            effective_theme_id
-                .split_once("::")
-                .and_then(|(theme_id, slide_id)| {
-                    input
-                        .themes
-                        .iter()
-                        .find(|theme| theme["id"].as_str() == Some(theme_id))
-                        .and_then(|theme| theme["slides"].as_array())
-                        .and_then(|slides| {
-                            slides
-                                .iter()
-                                .find(|slide| slide["id"].as_str() == Some(slide_id))
-                        })
-                        .cloned()
-                })
-                .or_else(|| {
-                    input
-                        .live_slide
-                        .as_ref()?
-                        .get("presentationThemeSnapshot")
-                        .cloned()
-                })
+            resolve_content_theme_slide(input, &effective_theme_id)
         } else {
             resolve_look_theme_slide(&input.themes, &effective_theme_id)
         };
@@ -2225,6 +2204,22 @@ pub(crate) fn resolve_content_theme_id(input: &OutputSceneStateInput) -> Option<
         })
         .and_then(|library| library.as_object())
         .and_then(explicit_theme_assignment)
+}
+
+fn resolve_content_theme_slide(input: &OutputSceneStateInput, assignment: &str) -> Option<Value> {
+    let slide = input.live_slide.as_ref()?;
+    if let Some(snapshot) = slide.get("presentationThemeSnapshot") {
+        return Some(snapshot.clone());
+    }
+    let (theme_id, slide_id) = assignment.split_once("::")?;
+    input
+        .themes
+        .iter()
+        .find(|theme| theme["id"].as_str() == Some(theme_id))?["slides"]
+        .as_array()?
+        .iter()
+        .find(|slide| slide["id"].as_str() == Some(slide_id))
+        .cloned()
 }
 
 fn resolve_playlist_theme(playlists: &[Value], playlist_id: &str) -> Option<String> {

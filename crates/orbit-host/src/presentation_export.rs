@@ -400,6 +400,9 @@ fn prepare_slides(
 }
 
 fn resolve_theme(workspace: &Value, item: &Value, slide: &Value) -> Result<Option<Value>, String> {
+    if let Some(snapshot) = slide.get("presentationThemeSnapshot") {
+        return Ok(Some(snapshot.clone()));
+    }
     let input: crate::output_scene::OutputSceneStateInput = serde_json::from_value(
         json!({"liveItem": item, "liveSlide": slide, "libraries": workspace["libraries"]}),
     )
@@ -427,7 +430,7 @@ fn resolve_theme(workspace: &Value, item: &Value, slide: &Value) -> Result<Optio
             .map(Some)
             .ok_or_else(|| format!("Presentation theme {id} is missing."));
     }
-    Ok(slide.get("presentationThemeSnapshot").cloned())
+    Ok(None)
 }
 
 fn preflight(value: &Value, fonts: &[String]) -> Result<(), String> {

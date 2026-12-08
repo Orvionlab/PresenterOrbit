@@ -1431,23 +1431,66 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
     app.wait(cx, |app, _| {
         output(app)["lookThemes"]["presentationThemeId"] == format!("{theme_id}::{theme_slide_id}")
     });
-    let original_layer_count = output(&app)["presentationThemeSlide"]["layers"]
-        .as_array()
-        .unwrap()
-        .len();
+    let original_layers = output(&app)["presentationThemeSlide"]["layers"].clone();
     visual.update(|window, cx| assert!(commands.run("open-theme-canvas", false, window, cx)));
     visual.run_until_parked();
     click(&mut visual, "button-theme-shape-tool");
     click(&mut visual, "canvas-shape-rectangle");
     visual.update(|window, cx| assert!(commands.run("close-canvas", false, window, cx)));
     visual.run_until_parked();
+    let has_added_rectangle = |layers: &Value| {
+        layers.as_array().is_some_and(|layers| {
+            layers.len() > original_layers.as_array().unwrap().len()
+                && layers.iter().any(|layer| layer["shape"] == "rectangle")
+        })
+    };
     app.wait(cx, |app, _| {
-        output(app)["presentationThemeSlide"]["layers"]
+        app.snapshot()["themes"]
             .as_array()
-            .is_some_and(|layers| {
-                layers.len() > original_layer_count
-                    && layers.iter().any(|layer| layer["shape"] == "rectangle")
+            .unwrap()
+            .iter()
+            .any(|theme| {
+                theme["id"] == theme_id
+                    && theme["slides"].as_array().unwrap().iter().any(|slide| {
+                        slide["id"] == theme_slide_id && has_added_rectangle(&slide["layers"])
+                    })
             })
+    });
+    assert_eq!(
+        output(&app)["presentationThemeSlide"]["layers"],
+        original_layers
+    );
+    visual.simulate_keystrokes("right left");
+    app.wait(cx, |app, _| {
+        output(app)["text"] == "Opening line"
+            && output(app)["presentationThemeSlide"]["layers"] == original_layers
+    });
+    cx.update(|cx| {
+        crate::cues::actions::mutate(
+            &runtime,
+            &item_id,
+            json!({"type":"setSlidesTheme", "slideIds":[slide_id],
+            "assignment":format!("{theme_id}::{theme_slide_id}")}),
+            cx,
+        )
+    });
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["id"] == item_id
+                    && item["slides"].as_array().unwrap().iter().any(|slide| {
+                        slide["id"] == slide_id
+                            && has_added_rectangle(&slide["presentationThemeSnapshot"]["layers"])
+                    })
+            })
+    });
+    click(&mut visual, "cue-thumbnail-0");
+    visual.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        has_added_rectangle(&output(app)["presentationThemeSlide"]["layers"])
     });
     let controls = visual.debug_bounds("transition-mode-slide").unwrap();
     visual.simulate_click(controls.center(), Default::default());
