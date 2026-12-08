@@ -154,6 +154,12 @@ fn video_output_layouts_calibrate_deliver_and_round_trip(cx: &mut TestAppContext
             .clone()
     });
     let mut visual = window(&app, cx);
+    let original_size = visual.update(|window, _| window.viewport_size());
+    visual.simulate_resize(gpui::size(original_size.width, gpui::px(320.)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("button-screens-scroll-down").is_some());
+    visual.simulate_resize(original_size);
+    visual.run_until_parked();
     click(&mut visual, &format!("output-screen-{screen}"));
     app.wait(cx, |app, _| {
         app.snapshot()["screenConfig"][&screen]["outputLayout"]["outputs"][0]["target"]["kind"]

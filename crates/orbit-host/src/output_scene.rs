@@ -267,6 +267,12 @@ pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub live_video_input_id: Option<String>,
     #[serde(default)]
+    pub live_video_input_media_id: Option<String>,
+    #[serde(default)]
+    pub live_video_input_started_at_ms: Option<u64>,
+    #[serde(default)]
+    pub input_audio_transition_ms: u64,
+    #[serde(default)]
     pub announcements: Option<Value>,
     #[serde(rename = "activeActionSlide", default)]
     pub _active_action_slide: Option<Value>,
@@ -659,6 +665,9 @@ const OUTPUT_SCENE_PATCH_FIELDS: &[&str] = &[
     "focusedPlaylistId",
     "videoInputs",
     "liveVideoInputId",
+    "liveVideoInputMediaId",
+    "liveVideoInputStartedAtMs",
+    "inputAudioTransitionMs",
     "activeActionSlide",
     "liveItem",
     "liveItemId",
@@ -1607,6 +1616,8 @@ fn build_screen_scene_base(
             crate::video_input::scene(
                 &input.video_inputs,
                 input.live_video_input_id.as_deref(),
+                input.live_video_input_media_id.as_deref(),
+                input.live_video_input_started_at_ms,
                 dimension("width")?,
                 dimension("height")?,
             )?
@@ -1874,7 +1885,13 @@ fn audio_input_context(input: &OutputSceneStateInput) -> Option<Value> {
     let foreground = build_background_output(input, audience_layer("media"));
     let foreground_path = (foreground.behavior == "foreground" && foreground.media_type == "video")
         .then_some(foreground.media_path);
-    Some(json!({"videoInputId":video_input_id,"foregroundPath":foreground_path}))
+    let audio_input_id = video_input_id.and_then(|id| {
+        input.video_inputs.iter().find(|video| video["id"] == id)?["audioInputId"].as_str()
+    });
+    Some(
+        json!({"videoInputId":video_input_id,"audioInputId":audio_input_id,"foregroundPath":foreground_path,
+        "transitionMs":input.input_audio_transition_ms.min(10_000)}),
+    )
 }
 
 fn effective_canvas_source_config<'a>(

@@ -390,9 +390,15 @@ save from overwriting a newer Rust-owned mutation.
 2. Add a typed wrapper in `orbit-app` next to the feature that needs it, and call it from a
    controller off the UI thread. If the output process needs it, add it to the output invoke
    allow-list only when it is not a workspace or settings writer, and record the decision in this guide.
+
 3. Do not add an unstructured settings or workspace dictionary; use typed payloads.
 4. Add malformed-payload, success, and failure tests.
 5. Run `npm run verify`; manually test hardware-dependent behavior when applicable.
+
+Video input settings use the UI host's `previewAudioInput` command for live input
+meters and optional Inspector playback. The capture expires when the visible
+settings stop refreshing it. The command is local to the UI host and keeps its
+state in memory.
 
 ## Relevant verification
 

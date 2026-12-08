@@ -2,17 +2,35 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
+pub const VISUAL_FIELDS: [&str; 8] = [
+    "mediaAlignment",
+    "mediaFlipX",
+    "mediaFlipY",
+    "mediaHue",
+    "mediaSaturation",
+    "mediaBrightness",
+    "mediaContrast",
+    "mediaEffects",
+];
+
 pub fn clear_snapshot(snapshot: &Value) -> Result<(Value, Value), String> {
     let mut next = snapshot.clone();
-    next.as_object_mut()
-        .ok_or("Output snapshot must be an object.")?
-        .insert("liveVideoInputId".into(), Value::Null);
-    Ok((next, json!({"liveVideoInputId":null})))
+    let object = next
+        .as_object_mut()
+        .ok_or("Output snapshot must be an object.")?;
+    object.insert("liveVideoInputId".into(), Value::Null);
+    object.insert("liveVideoInputMediaId".into(), Value::Null);
+    object.insert("liveVideoInputStartedAtMs".into(), Value::Null);
+    Ok((
+        next,
+        json!({"liveVideoInputId":null,"liveVideoInputMediaId":null,"liveVideoInputStartedAtMs":null}),
+    ))
 }
 
 pub fn validate_collection(value: &Value) -> Result<(), String> {
     let inputs = value.as_array().ok_or("videoInputs must be an array.")?;
     let mut ids = HashSet::new();
+    let mut media_ids = HashSet::new();
     for input in inputs {
         let id = input
             .get("id")
@@ -22,12 +40,21 @@ pub fn validate_collection(value: &Value) -> Result<(), String> {
         if !ids.insert(id) {
             return Err(format!("Duplicate video input ID: {id}"));
         }
+        if input.get("title").and_then(Value::as_str).is_none() {
+            return Err("Video input title must be a string.".into());
+        }
+        if input.get("thumbnailPng").is_some_and(|thumbnail| {
+            thumbnail
+                .as_str()
+                .is_none_or(|png| png.len() > 320_000 || !png.starts_with("iVBORw0KGgo"))
+        }) {
+            return Err("Video input thumbnail must be a bounded PNG image.".into());
+        }
         if input
-            .get("title")
-            .and_then(Value::as_str)
-            .is_none_or(|title| title.trim().is_empty())
+            .get("audioInputId")
+            .is_some_and(|id| id.as_str().is_none_or(|id| id.trim().is_empty()))
         {
-            return Err("Video input title is required.".into());
+            return Err("Video input audio source must be an audio input ID.".into());
         }
         let (ndi, camera) = (input.get("ndiSource"), input.get("cameraSource"));
         if ndi.is_some() && camera.is_some() {
@@ -46,21 +73,93 @@ pub fn validate_collection(value: &Value) -> Result<(), String> {
                     .map_err(|error| format!("Invalid video input camera source: {error}"))?;
             crate::camera_devices::validate_source(&source)?;
         }
-        if ndi.is_some() || camera.is_some() {
-            if !matches!(
-                input.get("scale").and_then(Value::as_str),
-                Some("fit" | "fill" | "stretch")
-            ) {
-                return Err("Configured video input scale must be fit, fill or stretch.".into());
+        if !input["scale"].is_null()
+            && !matches!(input["scale"].as_str(), Some("fit" | "fill" | "stretch"))
+        {
+            return Err("Video input scale must be fit, fill or stretch.".into());
+        }
+        if let Some(items) = input.get("mediaItems") {
+            for item in items
+                .as_array()
+                .ok_or("Video input media items must be an array.")?
+            {
+                let id = item["id"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or("Video input media item ID is required.")?;
+                if !media_ids.insert(id)
+                    || !valid_scale(&item["scale"])
+                    || item["order"].as_u64().is_none()
+                {
+                    return Err(
+                        "Video input media items need unique IDs, a scale, and an order.".into(),
+                    );
+                }
+                if item.get("behavior").is_some_and(|behavior| {
+                    !matches!(
+                        behavior.as_str(),
+                        Some("background" | "foreground" | "video-input")
+                    )
+                }) || item.get("title").is_some_and(|title| !title.is_string())
+                {
+                    return Err("Invalid video input media behavior or title.".into());
+                }
+                if item.get("mediaAlignment").is_some_and(|value| {
+                    !matches!(
+                        value.as_str(),
+                        Some(
+                            "Top Left"
+                                | "Top Center"
+                                | "Top Right"
+                                | "Middle Left"
+                                | "Middle Center"
+                                | "Middle Right"
+                                | "Bottom Left"
+                                | "Bottom Center"
+                                | "Bottom Right"
+                        )
+                    )
+                }) || ["mediaFlipX", "mediaFlipY"]
+                    .iter()
+                    .any(|key| item.get(key).is_some_and(|value| !value.is_boolean()))
+                    || item.get("delaySeconds").is_some_and(|value| {
+                        !value
+                            .as_f64()
+                            .is_some_and(|seconds| seconds.is_finite() && seconds >= 0.)
+                    })
+                    || item.get("mediaEffectPresetId").is_some_and(|value| {
+                        !value.as_str().is_some_and(|id| !id.trim().is_empty())
+                    })
+                {
+                    return Err("Invalid video input media properties.".into());
+                }
+                if let Some(fields) = item.as_object() {
+                    crate::native_compositor::validate_object_color_effects(fields)?;
+                }
             }
         }
     }
     Ok(())
 }
 
+fn valid_scale(value: &Value) -> bool {
+    matches!(value.as_str(), Some("fit" | "fill" | "stretch" | "blur"))
+}
+
+pub fn media_scale(scale: &str) -> &'static str {
+    match scale {
+        "fill" => "Scale to Fill",
+        "stretch" => "Stretch to Fill",
+        "blur" => "Scale + Blur",
+        _ => "Scale to Fit",
+    }
+}
+
 pub fn scene(
     inputs: &[Value],
     active_id: Option<&str>,
+    media_id: Option<&str>,
+    started_at_ms: Option<u64>,
     width: u32,
     height: u32,
 ) -> Result<Option<Value>, String> {
@@ -74,17 +173,40 @@ pub fn scene(
         .into_iter()
         .find_map(|key| input.get(key).map(|source| (key, source)))
         .ok_or_else(|| format!("Video input has no configured source: {id}"))?;
-    let scale = match input.get("scale").and_then(Value::as_str) {
-        Some("fit") => "Scale to Fit",
-        Some("fill") => "Scale to Fill",
-        Some("stretch") => "Stretch to Fill",
-        _ => return Err("Configured video input scale is invalid.".into()),
+    let item = if let Some(media_id) = media_id {
+        let Some(item) = input["mediaItems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == media_id)
+        else {
+            return Ok(None);
+        };
+        Some(item)
+    } else {
+        None
     };
-    Ok(Some(json!({
-        "id": format!("video-input-{id}"), "width": width, "height": height,
+    let scale = media_scale(item.unwrap_or(input)["scale"].as_str().unwrap_or("fit"));
+    let mut slide = json!({
+        "id": format!("video-input-{}", media_id.unwrap_or(id)), "width": width, "height": height,
         "backgroundEnabled": false,
         "layers": [{"id": id, "type": "Shape", "shape": "rect", "fill": "transparent",
             "fillType": "ndi", source_key: source, "mediaScale": scale,
             "bounds": {"x":0,"y":0,"width":width,"height":height}}]
-    })))
+    });
+    if let Some(item) = item {
+        if let Some(behavior) = item.get("behavior") {
+            slide["videoInputBehavior"] = behavior.clone();
+        }
+        for field in VISUAL_FIELDS {
+            if let Some(value) = item.get(field) {
+                slide["layers"][0][field] = value.clone();
+            }
+        }
+        if let Some((started, delay)) = started_at_ms.zip(item["delaySeconds"].as_f64()) {
+            slide["videoInputVisibleAtMs"] =
+                json!(started.saturating_add((delay * 1000.).round() as u64));
+        }
+    }
+    Ok(Some(slide))
 }

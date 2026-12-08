@@ -136,6 +136,7 @@ pub struct Runtime {
     pub frames: crate::output::preview::Frames,
     pub theme_previews: Entity<crate::theme_picker::ThemePreviews>,
     pub text_files: Entity<super::text_files::TextFiles>,
+    pub video_input_writes: Entity<crate::media::video_inputs::VideoInputWrites>,
     /// Every mutation sent to the host, in order, for the tests that replay them.
     #[cfg(test)]
     pub sent: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Value)>>>,
@@ -314,6 +315,7 @@ impl Runtime {
             capture: cx.new(|_| crate::output::capture::CaptureState::default()),
             frames: Default::default(),
             text_files: cx.new(|_| super::text_files::TextFiles::default()),
+            video_input_writes: cx.new(|_| Default::default()),
             #[cfg(test)]
             sent: Default::default(),
         };
@@ -473,6 +475,8 @@ impl Runtime {
                             output.edit_live(|live| {
                                 if video {
                                     live["liveVideoInputId"] = Value::Null;
+                                    live["liveVideoInputMediaId"] = Value::Null;
+                                    live["liveVideoInputStartedAtMs"] = Value::Null;
                                 }
                                 if look {
                                     live["activeAudienceLookId"] = Value::Null;

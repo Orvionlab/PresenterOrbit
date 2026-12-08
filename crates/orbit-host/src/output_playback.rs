@@ -1291,7 +1291,7 @@ fn clamp_position(value: f64, duration: Option<f64>) -> f64 {
     duration.map_or(value, |duration| value.min(duration))
 }
 
-fn unix_time_millis() -> u64 {
+pub(crate) fn unix_time_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)

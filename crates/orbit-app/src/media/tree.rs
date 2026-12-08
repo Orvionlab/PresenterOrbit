@@ -815,6 +815,7 @@ impl MediaBin {
         let video_inputs_selected = self.library == crate::media::video_inputs::VIDEO_INPUT_LIBRARY;
         body = body.child(
             list_row("media-library-video-inputs", video_inputs_selected, cx)
+                .debug_selector(|| "media-library-video-inputs".into())
                 .pl(theme.metrics.space_xs * 2. + theme.metrics.space_lg)
                 .hover(|style| {
                     style.bg(if video_inputs_selected {

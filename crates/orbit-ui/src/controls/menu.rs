@@ -2,12 +2,13 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, relative, Anchor, AnyElement, App, Bounds, ElementId,
-    Entity, FocusHandle, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window,
+    Entity, FocusHandle, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 
 use gpui_base::{Align, Button, Placement, Positioner};
 
-use super::{child_id, Handler};
+use super::{child_id, Handler, Scrollbar};
 use crate::{icon, ActiveTheme};
 
 const MENU_WIDTH: Pixels = px(224.);
@@ -219,49 +220,80 @@ fn row_label(label: SharedString) -> gpui::Div {
         .child(label)
 }
 
-fn panel(
+#[derive(IntoElement)]
+struct MenuPanel {
     id: ElementId,
     width: Pixels,
     max_height: Pixels,
     entries: Vec<AnyElement>,
-    cx: &App,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    div()
-        .id(id)
-        .role(Role::Menu)
-        .occlude()
-        .relative()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .w(width)
-        .py(px(3.))
-        .border_1()
-        .border_color(theme.colors.border)
-        .bg(theme.colors.popover_bg)
-        .text_color(theme.colors.text)
-        .shadow(theme.shadow_soft())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(SEPARATOR_OFFSET)
-                .w(px(1.))
-                .bg(theme.colors.menu_separator),
-        )
-        .child(
-            div()
-                .id("menu-rows")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .min_h_0()
-                .max_h(max_height - px(8.))
-                .overflow_y_scroll()
-                .children(entries),
-        )
+    focus: Option<(FocusHandle, Handler<()>)>,
+}
+
+impl RenderOnce for MenuPanel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let MenuPanel {
+            id,
+            width,
+            max_height,
+            entries,
+            focus,
+        } = self;
+        let theme = *cx.theme();
+        let max_rows_height = max_height - px(8.);
+        let scroll = window
+            .use_keyed_state(child_id(&id, "scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let estimated_height = theme.metrics.control_height_compact * entries.len() as f32;
+        let reserve_scrollbar = estimated_height > max_rows_height;
+        div()
+            .id(id)
+            .role(Role::Menu)
+            .when_some(focus, |menu, (focus, close)| {
+                menu.track_focus(&focus)
+                    .on_key_down(move |event, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            close((), window, cx);
+                        }
+                    })
+            })
+            .occlude()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(width)
+            .py(px(3.))
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.popover_bg)
+            .text_color(theme.colors.text)
+            .shadow(theme.shadow_soft())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(SEPARATOR_OFFSET)
+                    .w(px(1.))
+                    .bg(theme.colors.menu_separator),
+            )
+            .child(
+                div()
+                    .id("menu-rows")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .min_h_0()
+                    .max_h(max_rows_height)
+                    .track_scroll(&scroll)
+                    .when(reserve_scrollbar, |rows| rows.pr(theme.metrics.space_lg))
+                    .overflow_y_scroll()
+                    .children(entries),
+            )
+            .child(Scrollbar::vertical("context-menu-scroll", &scroll))
+    }
 }
 
 fn render_entries(
@@ -324,12 +356,14 @@ fn render_entries(
                     })
                     .bg(theme.colors.popover_bg)
                     .flex_none()
-                    .px(theme.metrics.space_sm)
+                    .pl(ICON_COLUMN)
+                    .pr(theme.metrics.space_sm)
                     .min_h(theme.metrics.header_height)
                     .flex()
                     .items_center()
                     .text_size(theme.metrics.font_sm)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.colors.text_muted)
                     .child(label)
                     .into_any_element(),
                 MenuEntry::Separator => div()
@@ -467,13 +501,13 @@ fn render_entries(
                                             Anchor::TopLeft
                                         })
                                         .snap_to_window_with_margin(WINDOW_MARGIN)
-                                        .child(panel(
-                                            child_id(&row_id, "menu"),
+                                        .child(MenuPanel {
+                                            id: child_id(&row_id, "menu"),
                                             width,
-                                            context.max_height,
-                                            inner,
-                                            cx,
-                                        )),
+                                            max_height: context.max_height,
+                                            entries: inner,
+                                            focus: None,
+                                        }),
                                 )
                                 .priority(gpui_base::POPUP_PRIORITY + row_path.len()),
                             )
@@ -609,18 +643,13 @@ impl RenderOnce for ContextMenu {
                             }),
                     ),
                 )
-                .child(
-                    positioner.margin(WINDOW_MARGIN).child(
-                        panel(self.id, width, context.max_height, entries, cx)
-                            .track_focus(&focus)
-                            .on_key_down(move |event, window, cx| {
-                                if event.keystroke.key == "escape" {
-                                    cx.stop_propagation();
-                                    key_close((), window, cx);
-                                }
-                            }),
-                    ),
-                ),
+                .child(positioner.margin(WINDOW_MARGIN).child(MenuPanel {
+                    id: self.id,
+                    width,
+                    max_height: context.max_height,
+                    entries,
+                    focus: Some((focus, key_close)),
+                })),
         )
         .priority(gpui_base::POPUP_PRIORITY)
     }

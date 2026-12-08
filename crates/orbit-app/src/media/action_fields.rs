@@ -115,15 +115,21 @@ impl MediaBin {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            for item in &entries {
-                options.push(SelectOption::new(
-                    text(item, "id").to_string(),
+            for (index, item) in entries.iter().enumerate() {
+                let label = if matches!(kind, "video-input" | "audio-input") {
+                    crate::media::video_inputs::video_input_label(
+                        item,
+                        index,
+                        cx.global::<Translator>(),
+                    )
+                } else {
                     item["title"]
                         .as_str()
                         .or_else(|| item["name"].as_str())
                         .unwrap_or_else(|| text(item, "id"))
-                        .to_string(),
-                ));
+                        .to_string()
+                };
+                options.push(SelectOption::new(text(item, "id").to_string(), label));
             }
             let target = text(action, "targetId");
             if !target.is_empty() && !entries.iter().any(|item| item["id"] == target) {

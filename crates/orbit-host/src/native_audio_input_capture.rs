@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio_input_config::MAX_AUDIO_SOURCE_CHANNELS;
 use rodio::cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     SampleFormat,
@@ -13,6 +14,7 @@ pub(super) struct Shared {
     pub error: Mutex<Option<String>>,
     pub running: AtomicBool,
     pub peak: AtomicU32,
+    pub channel_peaks: [AtomicU32; MAX_AUDIO_SOURCE_CHANNELS],
     pub ndi_mode: AtomicU64,
     stop: AtomicBool,
     capacity: usize,
@@ -49,6 +51,7 @@ impl Capture {
             error: Mutex::new(None),
             running: AtomicBool::new(false),
             peak: AtomicU32::new(0),
+            channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             ndi_mode: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             capacity,
@@ -133,7 +136,8 @@ fn run_ndi(
             };
             while !shared.stop.load(Ordering::Acquire) {
                 match receiver.poll_routed(&processor.routing)? {
-                    Some((next_rate, samples)) => {
+                    Some(frame) => {
+                        let next_rate = frame.rate;
                         if !shared.running.swap(true, Ordering::AcqRel) || rate != next_rate {
                             processor.writer.reset(Duration::ZERO);
                             processor.phase = 0;
@@ -144,7 +148,8 @@ fn run_ndi(
                         }
                         rate = next_rate;
                         *shared.error.lock().unwrap() = None;
-                        processor.push_interleaved(&samples, rate, Some(&mut clock));
+                        processor.push_interleaved(&frame.samples, rate, Some(&mut clock));
+                        shared.publish_channel_peaks(&frame.peaks);
                         received = Instant::now();
                     }
                     None if received.elapsed() > Duration::from_secs(2) => {
@@ -187,7 +192,10 @@ fn open(
             .map_err(|e| e.to_string())?
             .find(|device| {
                 device.description().is_ok_and(|description| {
-                    Some(description.name()) == config.device_name.as_deref()
+                    config.device_name.as_deref().is_some_and(|name| {
+                        super::inputs::device_name(&description) == name
+                            || description.name() == name
+                    })
                 })
             })
             .ok_or_else(|| {
@@ -233,8 +241,14 @@ fn open(
                     if let Ok(mut state) = callback.try_lock() {
                         if let Some(processor) = state.as_mut() {
                             let routing = processor.routing.clone();
+                            let mut peaks = [0.0f32; MAX_AUDIO_SOURCE_CHANNELS];
                             processor.push_frames(
-                                data.chunks_exact(channels).map(move |frame| {
+                                data.chunks_exact(channels).map(|frame| {
+                                    for (peak, sample) in peaks.iter_mut().zip(frame) {
+                                        *peak = peak.max(
+                                            rodio::cpal::Sample::to_sample::<f32>(*sample).abs(),
+                                        );
+                                    }
                                     let mut buses =
                                         [0.0; crate::audio_input_config::MAX_AUDIO_INPUT_BUSES];
                                     routing.map_channel_frame(
@@ -246,6 +260,7 @@ fn open(
                                 rate,
                                 None,
                             );
+                            processor.shared.publish_channel_peaks(&peaks);
                         }
                     }
                 },
@@ -282,6 +297,14 @@ fn open(
         return Err((error.to_string(), recover()));
     }
     Ok((stream, Box::new(recover)))
+}
+
+impl Shared {
+    fn publish_channel_peaks(&self, peaks: &[f32; MAX_AUDIO_SOURCE_CHANNELS]) {
+        for (slot, peak) in self.channel_peaks.iter().zip(peaks) {
+            slot.store(peak.to_bits(), Ordering::Relaxed);
+        }
+    }
 }
 
 struct Processor {

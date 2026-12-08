@@ -132,6 +132,7 @@ fn media_fade_seconds(previous: &Value, incoming: &Value) -> Option<f64> {
 
 impl NativeAudioRegistry {
     pub(crate) fn tick_crossfades(&mut self, now: Instant) {
+        self.inputs.tick(now);
         if self.crossfades.is_empty() {
             return;
         }

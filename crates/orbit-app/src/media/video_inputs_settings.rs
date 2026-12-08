@@ -2,28 +2,86 @@
 //! of the inputs, and for the selected one rows of fields that save at once when the draft is valid. The name
 //! saves when its field is left, as every text field of the settings does.
 
+use std::{future::Future, io::Cursor, sync::Arc};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 use orbit_ui::controls::{
-    input_state, ActionButton, ButtonVariant, InputEvent, SelectOption, TextInput,
+    input_state, ActionButton, ButtonVariant, ContextMenu, IconButton, InputEvent, MenuEntry,
+    MenuItem, TextInput,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
 use super::video_inputs::*;
-use crate::settings::rows::{select_row, setting_row, InputList};
+use crate::settings::rows::{setting_field_row, setting_row, InputList, InputListAction};
 
-fn choose(label: String) -> SelectOption<String> {
-    SelectOption::new(String::new(), label).disabled(true)
+struct InputThumbnail;
+
+impl gpui::Asset for InputThumbnail {
+    type Source = SharedString;
+    type Output = Option<Arc<gpui::Image>>;
+
+    fn load(
+        source: SharedString,
+        cx: &mut gpui::App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        cx.background_spawn(async move {
+            let bytes = STANDARD.decode(source.as_bytes()).ok()?;
+            let (width, height) =
+                image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png)
+                    .into_dimensions()
+                    .ok()?;
+            (width <= 320 && height <= 180)
+                .then(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)))
+        })
+    }
+}
+
+pub(super) fn thumbnail(
+    input: &Value,
+    fit: gpui::ObjectFit,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Option<impl IntoElement> {
+    let source = SharedString::from(input["thumbnailPng"].as_str()?.to_owned());
+    let image = window.use_asset::<InputThumbnail>(&source, cx)??;
+    Some(gpui::img(image).size_full().object_fit(fit))
+}
+
+fn snapshot_thumbnail(packet: Vec<u8>) -> Result<Vec<u8>, String> {
+    let size = |offset| {
+        packet
+            .get(offset..offset + 4)
+            .and_then(|bytes: &[u8]| bytes.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    let frame = size(8)
+        .zip(size(12))
+        .and_then(|(width, height)| {
+            image::RgbaImage::from_raw(width, height, packet[24..].to_vec())
+        })
+        .ok_or("The preview frame is invalid.")?;
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(frame)
+        .thumbnail(320, 180)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(png.into_inner())
 }
 
 impl VideoInputs {
     /// `known`: an id that was already sent to save, or that the workspace has.
     fn known(&self, id: &str, cx: &gpui::App) -> bool {
-        self.saved.contains(id) || self.inputs(cx).iter().any(|input| input["id"] == id)
+        self.inputs(cx).iter().any(|input| input["id"] == id)
     }
 
     /// `change`: saves the draft when it is valid, creating it the first time; an invalid draft only shows why.
     pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
+        self.autosave_with_audio(None, cx);
+    }
+
+    pub(super) fn autosave_with_audio(&mut self, audio: Option<AudioEdit>, cx: &mut Context<Self>) {
         let Some(mut input) = self.draft.clone() else {
             return;
         };
@@ -38,10 +96,33 @@ impl VideoInputs {
         self.error.clear();
         let id = input["id"].as_str().unwrap_or("").to_string();
         let create = !self.known(&id, cx);
-        self.saved.insert(id);
-        self.mutate(
-            move |current| saved_inputs(current, &input, create),
-            false,
+        if let Some(draft) = input.as_object_mut() {
+            draft.remove("mediaItems");
+        }
+        if audio.is_none()
+            && self.inputs(cx).iter().any(|current| {
+                let mut configured = current.clone();
+                if let Some(configured) = configured.as_object_mut() {
+                    configured.remove("mediaItems");
+                }
+                configured == input
+            })
+        {
+            cx.notify();
+            return;
+        }
+        self.mutate_with_audio(
+            move |current| {
+                if let Some(entries) = current
+                    .iter()
+                    .find(|current| current["id"] == id)
+                    .and_then(|current| current.get("mediaItems"))
+                {
+                    input["mediaItems"] = entries.clone();
+                }
+                saved_inputs(current, &input, create)
+            },
+            audio,
             cx,
         );
     }
@@ -56,25 +137,278 @@ impl VideoInputs {
         self.begin_edit(id, cx);
     }
 
-    /// `removeSelected`: a draft that was never saved is just dropped.
-    fn remove_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self
+    fn remove_input(&mut self, id: String, cx: &mut Context<Self>) {
+        if self
             .draft
             .as_ref()
-            .and_then(|draft| draft["id"].as_str())
-            .map(str::to_string)
-        else {
-            return;
-        };
-        self.draft = None;
-        self.name = None;
-        if self.known(&id, cx) {
-            self.saved.remove(&id);
-            self.delete(id, cx);
-        } else {
-            self.sync_preview(cx);
-            cx.notify();
+            .is_some_and(|draft| draft["id"] == id.as_str())
+        {
+            self.cancel(cx);
         }
+        if self.known(&id, cx) {
+            self.mutate(move |current| deleted_inputs(current, &id), cx);
+        }
+    }
+
+    pub(super) fn source_picker(&self, draft: &Value, cx: &mut Context<Self>) -> ActionButton {
+        let t = cx.global::<Translator>();
+        let label = camera_source(&draft["cameraSource"])
+            .map(|source| format!("{} - {}", source.device_name, source.mode().label()))
+            .or_else(|| draft["ndiSource"]["name"].as_str().map(str::to_string))
+            .unwrap_or_else(|| t.t("inputs.video.noSource"));
+        ActionButton::new("video-input-source", label)
+            .variant(ButtonVariant::Secondary)
+            .menu_trigger()
+            .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
+                view.source_menu = Some((event.position(), false));
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn source_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let (position, create) = self.source_menu?;
+        let t = cx.global::<Translator>();
+        let weak = cx.weak_entity();
+        let draft = self.draft.as_ref().filter(|_| !create);
+        let selected_camera = draft.and_then(|draft| camera_source(&draft["cameraSource"]));
+        let selected_ndi = draft.and_then(|draft| draft.get("ndiSource"));
+        let source_item = |label: String, source: Option<(&'static str, Value)>, checked: bool| {
+            let weak = weak.clone();
+            MenuItem::new(label)
+                .checked(checked)
+                .on_click(move |_, _, cx| {
+                    weak.update(cx, |view, cx| {
+                        view.choose_source(create, source.clone(), cx)
+                    })
+                    .ok();
+                })
+        };
+        let mut entries = vec![source_item(
+            t.t("inputs.video.noSource"),
+            None,
+            !create && selected_camera.is_none() && selected_ndi.is_none(),
+        )
+        .into()];
+        for device in &self.cameras {
+            let saved = selected_camera
+                .as_ref()
+                .filter(|source| source.device_name == device.name);
+            let formats = match &device.formats {
+                CameraFormats::Available(modes) if !modes.is_empty() => modes
+                    .chunk_by(|a, b| a.width == b.width && a.height == b.height)
+                    .filter_map(|modes| modes.last().copied())
+                    .map(|mode| {
+                        source_item(
+                            mode.label(),
+                            Some(("cameraSource", json!(mode.source(device.name.clone())))),
+                            saved.is_some_and(|source| source.mode() == mode),
+                        )
+                        .into()
+                    })
+                    .collect(),
+                formats => {
+                    let key = match formats {
+                        CameraFormats::Loading => "inputs.video.formatsLoading",
+                        CameraFormats::Available(_) => "inputs.video.noFormats",
+                        CameraFormats::Failed => "inputs.video.formatsUnavailable",
+                    };
+                    vec![MenuItem::new(t.t(key)).disabled(true).into()]
+                }
+            };
+            entries.push(MenuEntry::SelectableSubmenu {
+                item: MenuItem::new(device.name.clone()).checked(saved.is_some()),
+                entries: formats,
+            });
+        }
+        if self.loading && self.cameras.is_empty() {
+            entries.push(
+                MenuItem::new(t.t("inputs.video.formatsLoading"))
+                    .disabled(true)
+                    .into(),
+            );
+        }
+        for source in ndi_source_options(selected_ndi, &self.sources) {
+            if let Some(name) = source["name"].as_str() {
+                let reference = json!({"name": name, "urlAddress": source["urlAddress"]});
+                let selected = selected_ndi == Some(&reference);
+                entries.push(
+                    source_item(name.to_string(), Some(("ndiSource", reference)), selected).into(),
+                );
+            }
+        }
+        let close = cx.weak_entity();
+        Some(ContextMenu::new(
+            "video-input-source-menu",
+            position,
+            entries,
+            move |_, _, cx| {
+                close
+                    .update(cx, |view, cx| {
+                        view.source_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+            },
+        ))
+    }
+
+    fn set_thumbnail(
+        &mut self,
+        load: impl FnOnce() -> Result<Option<Vec<u8>>, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.thumbnail_request += 1;
+        let request = self.thumbnail_request;
+        let workspace = self.runtime.content.read(cx).workspace_path.clone();
+        let task = cx
+            .background_spawn(async move { load().map(|png| png.map(|png| STANDARD.encode(png))) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            view.update(cx, |view, cx| {
+                if view.thumbnail_request != request
+                    || view.runtime.content.read(cx).workspace_path != workspace
+                {
+                    return;
+                }
+                match result {
+                    Ok(Some(png)) => {
+                        view.change_draft(|draft| draft["thumbnailPng"] = json!(png), cx)
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        view.error = error;
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn settings_preview(
+        &self,
+        draft: &Value,
+        has_audio: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let has_frame = self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.packet.is_some());
+        let saved = (!self.preview_updates || !has_frame)
+            .then(|| thumbnail(draft, gpui::ObjectFit::Contain, window, cx))
+            .flatten();
+        let preview = if saved.is_none() {
+            self.preview_box(t, cx)
+        } else {
+            None
+        };
+        let has_thumbnail = draft.get("thumbnailPng").is_some();
+        let resolution = camera_source(&draft["cameraSource"]).map(|source| source.mode().label());
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(400.))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .aspect_ratio(16. / 9.)
+                    .bg(theme.colors.preview_matte_bg)
+                    .children(saved)
+                    .children(preview.map(|preview| div().absolute().inset_0().child(preview))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.metrics.space_xs)
+                    .w_full()
+                    .child(
+                        IconButton::new(
+                            "video-input-preview-updates",
+                            if self.preview_updates {
+                                "eye"
+                            } else {
+                                "eye-off"
+                            },
+                            t.t("inputs.video.previewUpdates"),
+                        )
+                        .foreground_hover(false)
+                        .selected(self.preview_updates)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.preview_updates = !view.preview_updates;
+                            view.sync_preview(cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div()
+                            .w(theme.metrics.space_2xs / 2.)
+                            .h(theme.metrics.control_height_compact)
+                            .bg(theme.colors.border),
+                    )
+                    .children(has_audio.then(|| self.preview_monitor_button(cx)))
+                    .child(
+                        IconButton::new(
+                            "video-input-thumbnail-capture",
+                            "camera",
+                            t.t("inputs.video.captureThumbnail"),
+                        )
+                        .disabled(!has_frame)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(packet) = view
+                                .preview
+                                .as_ref()
+                                .and_then(|preview| preview.packet.clone())
+                            {
+                                view.set_thumbnail(
+                                    move || snapshot_thumbnail(packet).map(Some),
+                                    cx,
+                                );
+                            }
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "video-input-thumbnail-file",
+                            "folder",
+                            t.t("inputs.video.chooseThumbnail"),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let host = view.runtime.host.clone();
+                            view.set_thumbnail(move || host.select_video_input_thumbnail(), cx);
+                        })),
+                    )
+                    .children(has_thumbnail.then(|| {
+                        IconButton::new(
+                            "video-input-thumbnail-clear",
+                            "x",
+                            t.t("inputs.video.clearThumbnail"),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.thumbnail_request += 1;
+                            view.change_draft(
+                                |draft| {
+                                    draft
+                                        .as_object_mut()
+                                        .map(|input| input.remove("thumbnailPng"));
+                                },
+                                cx,
+                            );
+                        }))
+                    }))
+                    .child(div().flex_1())
+                    .children(
+                        resolution
+                            .map(|label| div().text_color(theme.colors.text_muted).child(label)),
+                    ),
+            )
     }
 
     fn name_row(
@@ -107,11 +441,11 @@ impl VideoInputs {
                 state
             }
         };
-        setting_row(
+        setting_field_row(
+            "video-input-name-row",
             t.t("videoInputs.name"),
-            None,
-            div()
-                .w(px(420.))
+            crate::settings::rows::blur_on_outside(div().id("video-input-name-field"), &state)
+                .debug_selector(|| "video-input-name-field".into())
                 .child(TextInput::new("video-input-name", &state).label(t.t("videoInputs.name"))),
             cx,
         )
@@ -119,194 +453,15 @@ impl VideoInputs {
 
     fn source_rows(&mut self, draft: &Value, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = *cx.global::<Translator>();
-        let weak = cx.weak_entity();
-        let busy = self.busy;
-        let _ = busy;
-        let kind_weak = weak.clone();
-        let mut rows = vec![select_row(
-            "video-input-kind",
-            t.t("videoInputs.sourceType"),
-            vec![
-                SelectOption::new("ndi".to_string(), t.t("videoInputs.sourceNdi")),
-                SelectOption::new("camera".to_string(), t.t("videoInputs.sourceCamera")),
-            ],
-            self.kind.to_string(),
-            move |kind, _, cx| {
-                kind_weak
-                    .update(cx, |view, cx| {
-                        view.set_kind(if kind == "camera" { "camera" } else { "ndi" }, cx);
-                        view.autosave(cx);
-                    })
-                    .ok();
-            },
+        let mut rows = vec![setting_field_row(
+            "video-input-source-row",
+            t.t("inputs.video.source"),
+            self.source_picker(draft, cx),
             cx,
         )];
-        if self.kind == "camera" {
-            let current = draft["cameraSource"].clone();
-            let devices = camera_device_options(current["deviceName"].as_str(), &self.cameras);
-            let mode = if current.is_null() {
-                (1280u64, 720u64, 30u64)
-            } else {
-                (
-                    current["width"].as_u64().unwrap_or(0),
-                    current["height"].as_u64().unwrap_or(0),
-                    current["fps"].as_u64().unwrap_or(0),
-                )
-            };
-            let mut modes: Vec<(u64, u64, u64)> = CAMERA_MODES
-                .iter()
-                .map(|(w, h, f)| (u64::from(*w), u64::from(*h), u64::from(*f)))
-                .collect();
-            if !modes.contains(&mode) {
-                modes.insert(0, mode);
-            }
-            let camera_weak = weak.clone();
-            let mut options = vec![choose(t.t("videoInputs.chooseCamera"))];
-            options.extend(
-                devices
-                    .iter()
-                    .map(|d| SelectOption::new(d.clone(), d.clone())),
-            );
-            rows.push(select_row(
-                "video-input-camera",
-                t.t("videoInputs.camera"),
-                options,
-                current["deviceName"].as_str().unwrap_or("").to_string(),
-                move |device, _, cx| {
-                    camera_weak
-                        .update(cx, |view, cx| {
-                            view.change_draft(
-                                |draft| {
-                                    let mut next = if draft["cameraSource"].is_null() {
-                                        json!({"width": 1280, "height": 720, "fps": 30})
-                                    } else {
-                                        draft["cameraSource"].clone()
-                                    };
-                                    next["deviceName"] = json!(device);
-                                    draft["cameraSource"] = next;
-                                },
-                                cx,
-                            )
-                        })
-                        .ok();
-                },
-                cx,
-            ));
-            let format_weak = weak.clone();
-            let lookup = modes.clone();
-            rows.push(select_row(
-                "video-input-camera-format",
-                t.t("videoInputs.cameraFormat"),
-                modes
-                    .iter()
-                    .map(|(w, h, f)| {
-                        let key = camera_mode_key(*w, *h, *f);
-                        SelectOption::new(key.clone(), key)
-                    })
-                    .collect(),
-                camera_mode_key(mode.0, mode.1, mode.2),
-                move |key, _, cx| {
-                    let Some((w, h, f)) = lookup
-                        .iter()
-                        .find(|(w, h, f)| camera_mode_key(*w, *h, *f) == key)
-                        .copied()
-                    else {
-                        return;
-                    };
-                    format_weak
-                        .update(cx, |view, cx| {
-                            // The format of a camera that is not chosen yet has nothing to change.
-                            if view
-                                .draft
-                                .as_ref()
-                                .is_some_and(|d| !d["cameraSource"].is_null())
-                            {
-                                view.change_draft(
-                                    |draft| {
-                                        draft["cameraSource"]["width"] = json!(w);
-                                        draft["cameraSource"]["height"] = json!(h);
-                                        draft["cameraSource"]["fps"] = json!(f);
-                                    },
-                                    cx,
-                                )
-                            }
-                        })
-                        .ok();
-                },
-                cx,
-            ));
-        } else {
-            let selected = Some(&draft["ndiSource"]).filter(|source| !source.is_null());
-            let options = ndi_source_options(selected, &self.sources);
-            let by_key: Vec<(String, Value)> = options
-                .iter()
-                .map(|source| (source.to_string(), source.clone()))
-                .collect();
-            let mut choices = vec![choose(t.t("ndi.chooseSource"))];
-            choices.extend(options.iter().map(|source| {
-                SelectOption::new(
-                    source.to_string(),
-                    source["name"].as_str().unwrap_or("").to_string(),
-                )
-            }));
-            let source_weak = weak.clone();
-            rows.push(select_row(
-                "video-input-ndi",
-                t.t("ndi.source"),
-                choices,
-                selected.map(Value::to_string).unwrap_or_default(),
-                move |key, _, cx| {
-                    let Some((_, source)) = by_key.iter().find(|(k, _)| *k == key) else {
-                        return;
-                    };
-                    let source =
-                        json!({"name": source["name"], "urlAddress": source["urlAddress"]});
-                    source_weak
-                        .update(cx, |view, cx| {
-                            view.change_draft(|draft| draft["ndiSource"] = source, cx)
-                        })
-                        .ok();
-                },
-                cx,
-            ));
+        if validate_source(draft) {
+            rows.push(setting_row(t.t("inputs.video.format"), None, "SDR", cx));
         }
-        let scale_weak = weak.clone();
-        rows.push(select_row(
-            "video-input-scale",
-            t.t("ndi.scale"),
-            vec![
-                choose(t.t("videoInputs.scaleRequired")),
-                SelectOption::new("fit".to_string(), t.t("media.scale.fit")),
-                SelectOption::new("fill".to_string(), t.t("media.scale.fill")),
-                SelectOption::new("stretch".to_string(), t.t("media.scale.stretch")),
-            ],
-            draft["scale"].as_str().unwrap_or("").to_string(),
-            move |scale, _, cx| {
-                scale_weak
-                    .update(cx, |view, cx| {
-                        view.change_draft(|draft| draft["scale"] = json!(scale), cx)
-                    })
-                    .ok();
-            },
-            cx,
-        ));
-        let loading = self.loading;
-        rows.push(setting_row(
-            t.t("ndi.refresh"),
-            None,
-            ActionButton::new(
-                "video-input-refresh",
-                t.t(if loading {
-                    "ndi.discovering"
-                } else {
-                    "ndi.refresh"
-                }),
-            )
-            .variant(ButtonVariant::Secondary)
-            .disabled(loading)
-            .on_click(cx.listener(|view, _, _, cx| view.discover(cx))),
-            cx,
-        ));
         rows
     }
 
@@ -339,7 +494,7 @@ impl VideoInputs {
                 ));
             }
         }
-        let (select_weak, add_weak, remove_weak) =
+        let (select_weak, remove_weak, move_weak) =
             (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let list = InputList {
             id: "video-inputs-list",
@@ -350,27 +505,51 @@ impl VideoInputs {
                 .unwrap_or("")
                 .to_string(),
             empty: t.t("videoInputs.empty").into(),
-            add: t.t("inputs.add").into(),
-            remove: t.t("inputs.remove").into(),
+            glyph: "video",
             disabled: !available,
+            allow_empty_name: true,
         }
         .render(
-            move |id, _, cx| {
+            &self.settings_list,
+            move |id, action, _, cx| {
                 select_weak
-                    .update(cx, |view, cx| view.select_input(&id, cx))
-                    .ok();
-            },
-            move |_, cx| {
-                add_weak
-                    .update(cx, |view, cx| {
-                        view.error.clear();
-                        view.begin_new(cx);
+                    .update(cx, |view, cx| match action {
+                        InputListAction::Select => {
+                            if !view.draft.as_ref().is_some_and(|draft| draft["id"] == id) {
+                                view.select_input(&id, cx);
+                            }
+                        }
+                        InputListAction::Rename(title) => {
+                            if view.draft.as_ref().is_some_and(|draft| draft["id"] == id) {
+                                view.name = None;
+                                view.name_subscription = None;
+                                view.change_draft(|draft| draft["title"] = json!(title), cx);
+                            }
+                        }
                     })
                     .ok();
             },
-            move |_, cx| {
+            IconButton::new("video-inputs-list-add", "plus", t.t("inputs.add"))
+                .disabled(!available)
+                .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
+                    view.source_menu = Some((event.position(), true));
+                    cx.notify();
+                })),
+            move |id, _, cx| {
                 remove_weak
-                    .update(cx, |view, cx| view.remove_selected(cx))
+                    .update(cx, |view, cx| view.remove_input(id, cx))
+                    .ok();
+            },
+            move |id, target, cx| {
+                move_weak
+                    .update(cx, |view, cx| {
+                        view.mutate(
+                            move |current| {
+                                Ok(crate::settings::rows::move_input(current, &id, &target))
+                            },
+                            cx,
+                        )
+                    })
                     .ok();
             },
             cx,
@@ -379,19 +558,23 @@ impl VideoInputs {
             .flex()
             .flex_col()
             .gap(theme.metrics.control_gap)
-            .child(list);
+            .child(list)
+            .children(self.source_menu(cx));
         if let Some(draft) = draft {
             let mut rows = vec![self.name_row(&draft, window, cx)];
             rows.extend(self.source_rows(&draft, cx));
-            body = body.child(crate::settings::rows::group(rows, cx));
-            if let Some(preview) = self.preview_box(t, cx) {
-                body = body.child(
-                    crate::settings::rows::group([preview], cx)
-                        .flex()
-                        .items_center()
-                        .p(theme.metrics.space_sm),
-                );
-            }
+            let inputs = self.linked_audio_inputs(cx);
+            let linked = draft["audioInputId"].as_str().and_then(|id| {
+                inputs
+                    .iter()
+                    .find(|input| input["id"] == id && input["capture"].is_object())
+            });
+            let mut audio_rows = vec![self.audio_source_row(linked, cx)];
+            audio_rows.extend(self.audio_controls_rows(&draft, linked, window, cx));
+            body = body
+                .child(self.settings_preview(&draft, linked.is_some(), window, cx))
+                .child(crate::settings::rows::group(rows, cx))
+                .child(crate::settings::rows::group(audio_rows, cx));
         }
         body.children((!self.error.is_empty()).then(|| {
             let message = if self.error.starts_with("videoInputs.") {

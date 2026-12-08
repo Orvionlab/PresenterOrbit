@@ -11,6 +11,7 @@ mod audience_looks;
 pub(crate) use audience_looks::complete as complete_audience_look;
 mod audio;
 mod audio_inputs;
+pub(crate) use audio_inputs::new_capture_input as new_audio_input;
 mod audio_inputs_view;
 pub mod audio_logic;
 pub mod audio_routing;
@@ -22,6 +23,7 @@ mod general;
 mod groups;
 pub(crate) use groups::create_group;
 mod input_tab;
+pub(crate) use input_tab::{audio_source_entries, audio_source_label, AudioSource};
 mod inputs;
 mod mcp;
 mod media_settings;
@@ -34,6 +36,7 @@ mod pro_presenter_import;
 pub(crate) use pro_presenter_import::report_from;
 pub(crate) use pro_presenter_import::ImportReport;
 mod remote;
+pub(crate) mod routing_matrix;
 pub(crate) mod rows;
 mod screen_options;
 mod search;
@@ -89,6 +92,7 @@ pub const PANELS: [(&str, &str, &str); 16] = [
 /// The panel request that opens Video on its Looks section.
 pub const LOOKS_PANEL: &str = "video/looks";
 pub const CLEAR_GROUPS_PANEL: &str = "groups/clear";
+pub const VIDEO_INPUTS_PANEL: &str = "inputs/video";
 
 /// `getInitialPanel`: an unknown or missing panel opens General.
 pub fn initial_panel(requested: &str) -> &'static str {

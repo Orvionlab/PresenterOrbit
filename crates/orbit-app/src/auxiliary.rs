@@ -150,7 +150,10 @@ impl AuxiliaryWindows {
             .flatten();
         view.update(cx, |view, cx| {
             if let Some(settings) = &view.settings {
-                settings.update(cx, |settings, cx| settings.mask_capture_key(cx));
+                settings.update(cx, |settings, cx| {
+                    settings.mask_capture_key(cx);
+                    settings.set_inputs_visible(true, cx);
+                });
             }
             view.set_panel(if group.is_some() { "groups" } else { &panel }, cx);
         });
@@ -173,6 +176,7 @@ impl AuxiliaryWindows {
     }
 
     pub fn hide(cx: &mut App, kind: Kind) -> Result<(), String> {
+        suspend_settings_inputs(kind, cx);
         let manager = cx.global::<Self>();
         let control = manager.control.clone();
         let window = manager
@@ -216,6 +220,7 @@ impl AuxiliaryWindows {
 
 /// Closing from inside a window, by its close button or the system: hide it and forget the open request.
 fn close_window(kind: Kind, window: &Window, cx: &mut App) {
+    suspend_settings_inputs(kind, cx);
     let manager = cx.global_mut::<AuxiliaryWindows>();
     manager.open.remove(&kind);
     if let Err(error) = manager
@@ -224,6 +229,17 @@ fn close_window(kind: Kind, window: &Window, cx: &mut App) {
         .and_then(|_| manager.control.hide(window))
     {
         eprintln!("[auxiliary-windows] {error}");
+    }
+}
+
+fn suspend_settings_inputs(kind: Kind, cx: &mut App) {
+    let settings = cx
+        .global::<AuxiliaryWindows>()
+        .entries
+        .get(&kind)
+        .and_then(|entry| entry.view.read(cx).settings.clone());
+    if let Some(settings) = settings {
+        settings.update(cx, |settings, cx| settings.set_inputs_visible(false, cx));
     }
 }
 
@@ -340,7 +356,9 @@ impl AuxiliaryView {
         if let Some(manage) = &self.manage {
             manage.update(cx, |manage, cx| manage.shown(cx));
         }
-        if self.kind == Kind::Settings && self.panel != panel {
+        if self.kind == Kind::Settings
+            && (self.panel != panel || panel == crate::settings::VIDEO_INPUTS_PANEL)
+        {
             self.panel = panel.to_string();
             if let Some(settings) = &self.settings {
                 settings.update(cx, |settings, cx| settings.select(panel, cx));

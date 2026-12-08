@@ -49,6 +49,44 @@ impl Host {
             .pick_files()
     }
 
+    pub fn select_video_input_thumbnail(&self) -> Result<Option<Vec<u8>>, String> {
+        use std::io::Read as _;
+
+        let Some(path) = FileDialog::new()
+            .set_title("Choose thumbnail")
+            .add_filter(
+                "Images",
+                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+            )
+            .pick_file()
+        else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        const MAX_BYTES: u64 = 16 * 1024 * 1024;
+        std::fs::File::open(path)
+            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("The thumbnail image exceeds 16 MiB.".into());
+        }
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|error| error.to_string())?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let image = reader.decode().map_err(|error| error.to_string())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image
+            .thumbnail(320, 180)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(png.into_inner()))
+    }
+
     /// A bounded bin thumbnail from the UI's current media snapshot, without rereading workspace files.
     pub fn render_media_thumbnail(
         &self,
@@ -509,12 +547,9 @@ impl Host {
                 &args,
             )
         } else if method == "listNdiSources" {
-            ndi_input::discover_with(&ndi_find_options::from_settings(
-                &settings::normalize_general_settings_value(
-                    &read_settings(self)?["generalSettings"],
-                ),
-            ))
-            .and_then(|sources| serde_json::to_value(sources).map_err(|error| error.to_string()))
+            self.list_ndi_sources().and_then(|sources| {
+                serde_json::to_value(sources).map_err(|error| error.to_string())
+            })
         } else if method == "resolveCaptureStart" {
             capture_commands::resolve_capture_start(self, state, &args)
         } else if method == "readCaptureStreamKey" {
@@ -533,6 +568,16 @@ impl Host {
         } else if method == "listCameraDevices" {
             camera_devices::list_devices().and_then(|devices| {
                 serde_json::to_value(devices).map_err(|error| error.to_string())
+            })
+        } else if method == "listCameraFormats" {
+            let [device] = args.as_slice() else {
+                return Err("Listing camera formats requires one device name.".into());
+            };
+            let device = device
+                .as_str()
+                .ok_or("Camera device name must be a string.")?;
+            camera_devices::list_formats(device).and_then(|formats| {
+                serde_json::to_value(formats).map_err(|error| error.to_string())
             })
         } else {
             bridge_invoke_inner(self, state, method, args)
@@ -558,14 +603,17 @@ impl Host {
         )
     }
 
-    pub fn render_ndi_input_frame(&self, source: ndi_input::NdiSource) -> Result<Vec<u8>, String> {
-        ndi_input::preview_packet(source)
+    pub fn list_audio_input_devices(&self) -> Result<Value, String> {
+        native_audio::inputs::list_devices()
     }
 
-    pub fn render_camera_input_frame(
-        &self,
-        source: camera_devices::CameraSource,
-    ) -> Result<Vec<u8>, String> {
-        camera_input::preview_packet(source)
+    pub fn list_ndi_sources(&self) -> Result<Vec<ndi_input::NdiSource>, String> {
+        ndi_input::discover_with(&ndi_find_options::from_settings(
+            &settings::normalize_general_settings_value(&read_settings(self)?["generalSettings"]),
+        ))
+    }
+
+    pub fn render_ndi_input_frame(&self, source: ndi_input::NdiSource) -> Result<Vec<u8>, String> {
+        ndi_input::preview_packet(source)
     }
 }

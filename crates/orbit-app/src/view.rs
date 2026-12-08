@@ -772,6 +772,10 @@ impl AppView {
         self.commands.register("toggle-media", false, move |_, cx| {
             let _ = weak.update(cx, |view, cx| {
                 view.media_visible = !view.media_visible;
+                if !view.media_visible {
+                    view.media
+                        .update(cx, |media, cx| media.hide_video_inputs(cx));
+                }
                 cx.notify();
             });
         });

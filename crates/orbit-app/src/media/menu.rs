@@ -212,12 +212,7 @@ impl MediaBin {
                 (
                     "backgroundScale",
                     "media.scaling",
-                    vec![
-                        ("fit", "media.scale.fit"),
-                        ("fill", "media.scale.fill"),
-                        ("stretch", "media.scale.stretch"),
-                        ("blur", "media.scale.blur"),
-                    ],
+                    model::MEDIA_SCALES.to_vec(),
                 ),
                 (
                     "backgroundPlayback",
@@ -245,33 +240,27 @@ impl MediaBin {
                     continue;
                 }
                 let current = option_value(item, &live, field);
-                let choices = options
-                    .into_iter()
-                    .map(|(value, label)| {
+                visual_options.push(choice_submenu(
+                    t.t(label).into(),
+                    options,
+                    &current,
+                    self.busy,
+                    |value, label| {
                         let weak = cx.weak_entity();
-                        MenuItem::new(t.t(label))
-                            .checked(current == value)
-                            .disabled(self.busy)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.menu_position = None;
-                                    let id = this.selected.clone();
-                                    this.take(&id, cx);
-                                    this.runtime.output.update(cx, |output, cx| {
-                                        output.edit_live(|live| live[field] = json!(value));
-                                        cx.notify();
-                                    });
-                                    this.patch_asset(field, json!(value), cx);
+                        MenuItem::new(t.t(label)).on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.menu_position = None;
+                                let id = this.selected.clone();
+                                this.take(&id, cx);
+                                this.runtime.output.update(cx, |output, cx| {
+                                    output.edit_live(|live| live[field] = json!(value));
+                                    cx.notify();
                                 });
-                            })
-                            .into()
-                    })
-                    .collect();
-                visual_options.push(MenuEntry::Submenu {
-                    label: t.t(label).into(),
-                    disabled: self.busy,
-                    entries: choices,
-                });
+                                this.patch_asset(field, json!(value), cx);
+                            });
+                        })
+                    },
+                ));
                 if field == "backgroundTransition" {
                     visual_options.push(MenuEntry::Separator);
                 }
@@ -348,6 +337,28 @@ impl MediaBin {
             })
             .into_any_element(),
         )
+    }
+}
+
+pub(in crate::media) fn choice_submenu(
+    label: SharedString,
+    choices: impl IntoIterator<Item = (&'static str, &'static str)>,
+    selected: &str,
+    disabled: bool,
+    mut entry: impl FnMut(&'static str, &'static str) -> MenuItem,
+) -> MenuEntry {
+    MenuEntry::Submenu {
+        label,
+        disabled,
+        entries: choices
+            .into_iter()
+            .map(|(value, label)| {
+                entry(value, label)
+                    .checked(value == selected)
+                    .disabled(disabled)
+                    .into()
+            })
+            .collect(),
     }
 }
 

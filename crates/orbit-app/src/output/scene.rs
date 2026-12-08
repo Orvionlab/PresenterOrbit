@@ -56,7 +56,7 @@ impl Default for Output {
                 "livePlaylistId": null, "livePlaylistEntryId": null, "liveCueInstanceId": null,
                 "presentationNextAnchor": null,
                 "liveBuildStep": 0, "liveBuildStepStartedAtMsByStep": {}, "timelineStartedAtMs": null,
-                "timelineTransport": null, "livePropIds": [], "liveVideoInputId": null,
+                "timelineTransport": null, "livePropIds": [], "liveVideoInputId": null, "liveVideoInputMediaId": null,
                 "announcements": null, "activeActionSlide": null, "activeAudienceLookId": null,
                 "backgroundId": null, "backgroundScale": "fit", "backgroundBehavior": "foreground",
                 "backgroundPlayback": "stop", "backgroundEndBehavior": "hold", "backgroundTransition": "none",
@@ -434,6 +434,9 @@ impl SceneInput {
                 .ok_or("Output settings have no audio settings.")?
                 .clone(),
         );
+        if let Some(duration) = self.settings["generalSettings"].get("inputAudioTransitionMs") {
+            scene.insert("inputAudioTransitionMs".into(), duration.clone());
+        }
         let groups = self.workspace["groupSettings"]
             .as_object()
             .ok_or("The workspace has no group settings.")?;

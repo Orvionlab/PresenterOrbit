@@ -32,6 +32,32 @@ fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) 
         .debug_bounds("button-general-ccli-layout")
         .is_some());
 
+    let original_size = settings.update(|window, _| window.viewport_size());
+    settings.simulate_resize(gpui::size(gpui::px(1120.), gpui::px(320.)));
+    settings.run_until_parked();
+    let field_y = settings
+        .debug_bounds("general-continuous-playlist")
+        .unwrap()
+        .top();
+    let page_scroll = settings
+        .debug_bounds("button-settings-page-scroll-down")
+        .unwrap();
+    let nav_scroll = settings
+        .debug_bounds("button-settings-nav-scroll-down")
+        .unwrap();
+    assert!(page_scroll.left() > nav_scroll.right());
+    click(&mut settings, "button-settings-page-scroll-down");
+    assert!(
+        settings
+            .debug_bounds("general-continuous-playlist")
+            .unwrap()
+            .top()
+            < field_y
+    );
+    click(&mut settings, "button-settings-page-scroll-up");
+    settings.simulate_resize(original_size);
+    settings.run_until_parked();
+
     click(&mut settings, "settings-search-input");
     settings.simulate_input("BIT depth");
     settings.run_until_parked();
@@ -50,6 +76,9 @@ fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) 
     settings.simulate_input("no setting matches this");
     settings.run_until_parked();
     assert!(settings.debug_bounds("settings-search-empty").is_some());
+    assert!(settings
+        .debug_bounds("button-settings-search-scroll-down")
+        .is_none());
     click(&mut settings, "button-settings-search-clear");
     assert!(settings.debug_bounds("settings-search-empty").is_none());
     assert!(settings
@@ -125,6 +154,699 @@ fn timecode_settings_save_the_chosen_playlist_without_opening_an_input(cx: &mut 
     let devices = app.host.invoke("listTimecodeDevices", vec![]).unwrap();
     assert!(devices["audioInputs"].is_array());
     assert!(devices.get("midiInputs").is_none());
+}
+
+#[gpui::test]
+fn video_input_sources_share_a_menu_and_keep_the_selected_camera_format(cx: &mut TestAppContext) {
+    use orbit_host::camera_devices::{parse_avfoundation_formats, parse_dshow_formats};
+
+    let mut app = Scenario::new(cx, false, |host| {
+        assert!(host.invoke("listCameraFormats", vec![]).is_err());
+        assert!(host.invoke("listCameraFormats", vec![json!(30)]).is_err());
+        assert!(host.invoke("listCameraFormats", vec![json!(" ")]).is_err());
+        assert!(host.invoke("previewAudioInput", vec![]).is_err());
+        assert_eq!(
+            host.invoke("previewAudioInput", vec![Value::Null, json!(false)])
+                .unwrap(),
+            Value::Null
+        );
+        assert!(host
+            .invoke("previewAudioInput", vec![Value::Null, json!("yes")])
+            .is_err());
+        assert!(host
+            .invoke(
+                "previewAudioInput",
+                vec![json!({"deviceName":"Fixture"}), json!(false)]
+            )
+            .is_err());
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke("saveWorkspaceContent", vec![
+            path,
+            json!({"audioInputs":[{"id":"logical-mic","title":"Configured microphone","behaviorMode":"off",
+                "videoOnly":false,"linkedVideoInputIds":[],
+                "capture":{"deviceName":"USB microphone","channels":[1,1],"levelDb":0,"delayMs":0,"latencyMs":30}
+            }]}),
+            snapshot["revision"].clone(),
+        ]).unwrap();
+    });
+    let preview = orbit_host::CameraPreview::default();
+    let reader = preview.reader(
+        orbit_host::camera_devices::CameraMode {
+            width: 320,
+            height: 180,
+            fps: 30.0,
+        }
+        .source("A stopped preview must never open this camera".into()),
+    );
+    drop(preview);
+    assert_eq!(
+        reader.frame_packet().unwrap_err(),
+        "The camera preview has stopped."
+    );
+
+    let runtime = app.runtime(cx);
+    let lanes = runtime.lanes.clone();
+    let window = cx.add_window(move |window, cx| {
+        let cameras = vec![
+            ("USB camera".to_string(), parse_dshow_formats(concat!(
+                "[dshow @ ab]   pixel_format=yuyv422  min s=320x180 fps=15 max s=320x180 fps=30\n",
+                "[dshow @ ab]   vcodec=mjpeg  min s=800x448 fps=29.97 max s=800x448 fps=29.97\n",
+                "[dshow @ ab]   pixel_format=yuyv422  min s=800x448 fps=29.97 max s=800x448 fps=29.97\n",
+            ))),
+            ("Capture card".to_string(), parse_avfoundation_formats(
+                "[avfoundation @ cd] 1920x1080@[24.000000 59.940000]fps",
+            )),
+        ];
+        let mut cameras = cameras;
+        let long_list = (16..=80).map(|height| orbit_host::camera_devices::CameraMode {
+            width: 160, height, fps: 30.0
+        }).collect();
+        cameras.push(("Long format list".into(), long_list));
+        assert_eq!(cameras[0].1.len(), 3);
+        assert_eq!(cameras[1].1.len(), 1);
+        let sources = vec![json!({"name":"Studio (OBS)", "urlAddress":"127.0.0.1:5961"})];
+        let view = cx.new(|cx| crate::media::VideoInputs::for_settings_with_formats(runtime, cameras, sources, vec![json!({"name":"USB microphone", "channels":1})], cx));
+        orbit_ui::controls::Root::new(view, window, cx)
+    });
+    let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
+    settings.run_until_parked();
+    click(&mut settings, "button-video-inputs-list-add");
+    assert!(settings.debug_bounds("menu-item-Studio (OBS)").is_some());
+    let long_menu = settings
+        .debug_bounds("menu-item-Long format list")
+        .unwrap()
+        .center();
+    settings.simulate_mouse_move(long_menu, None, Default::default());
+    settings.run_until_parked();
+    assert!(settings
+        .debug_bounds("button-context-menu-scroll-down")
+        .is_some());
+    let point = settings
+        .debug_bounds("menu-item-USB camera")
+        .unwrap()
+        .center();
+    settings.simulate_mouse_move(point, None, Default::default());
+    settings.run_until_parked();
+    assert!(settings
+        .debug_bounds("menu-item-320 x 180 @ 15 fps")
+        .is_none());
+    assert!(settings
+        .debug_bounds("menu-item-320 x 180 @ 30 fps")
+        .is_some());
+    assert!(settings
+        .debug_bounds("menu-item-1920 x 1080 @ 59.94 fps")
+        .is_none());
+    assert!(settings
+        .debug_bounds("menu-item-1280 x 720 @ 30 fps")
+        .is_none());
+    let lower_rates = settings
+        .debug_bounds("menu-item-320 x 180 @ 30 fps")
+        .unwrap()
+        .center();
+    settings.simulate_mouse_move(lower_rates, None, Default::default());
+    settings.run_until_parked();
+    assert!(settings
+        .debug_bounds("menu-item-320 x 180 @ 15 fps")
+        .is_none());
+    click(&mut settings, "menu-item-800 x 448 @ 29.97 fps");
+    app.wait(cx, |app, _| {
+        app.snapshot()["videoInputs"][0]["cameraSource"]
+            == json!({
+                "deviceName": "USB camera", "width": 800, "height": 448, "fps": 29.97
+            })
+    });
+    assert!(app.snapshot()["videoInputs"][0].get("scale").is_none());
+    assert_eq!(app.snapshot()["videoInputs"][0]["title"], "");
+    assert!(settings
+        .debug_bounds("select-video-input-scale-trigger")
+        .is_none());
+    assert!(settings
+        .debug_bounds("video-input-audio-delay-row")
+        .is_some());
+    assert!(settings
+        .debug_bounds("video-input-audio-volume-row")
+        .is_some());
+    assert!(settings
+        .debug_bounds("video-input-audio-channel-1")
+        .is_none());
+    let id = app.snapshot()["videoInputs"][0]["id"].clone();
+    let (release, queued) = std::sync::mpsc::channel();
+    let path = app.workspace.0.join("workspace.sqlite3");
+    let _hold_save = lanes.workspace(&path.to_string_lossy(), move |_| {
+        queued
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .map_err(|error| error.to_string())?;
+        Ok(json!({}))
+    });
+    click(&mut settings, "button-video-input-audio-source");
+    assert!(settings
+        .debug_bounds("menu-item-Configured microphone")
+        .is_none());
+    assert!(settings.debug_bounds("menu-header-Audio Inputs").is_some());
+    assert!(settings.debug_bounds("menu-header-Video Inputs").is_some());
+    assert!(settings.debug_bounds("menu-item-Studio (OBS)").is_some());
+    click(&mut settings, "menu-item-USB microphone");
+    assert!(settings
+        .debug_bounds("button-video-input-preview-audio")
+        .is_some());
+    assert!(settings
+        .debug_bounds("button-video-input-channels-monitor")
+        .is_some());
+    click(&mut settings, "number-stepper-video-input-audio-delay-up");
+    click(&mut settings, "video-input-audio-volume");
+    support::primary_shortcut(&mut settings, "a");
+    settings.simulate_input("-12,5");
+    settings.simulate_keystrokes("enter");
+    click(&mut settings, "video-input-audio-channel-1");
+    click(&mut settings, "button-video-input-audio-source");
+    assert!(settings
+        .debug_bounds("menu-item-- No audio source -")
+        .is_some());
+    settings.simulate_keystrokes("escape");
+    release.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        let snapshot = app
+            .host
+            .invoke(
+                "readWorkspaceSnapshot",
+                vec![json!(app.workspace.0.join("workspace.sqlite3"))],
+            )
+            .unwrap();
+        let original = &snapshot["effectiveAudioInputs"][0];
+        let audio = &snapshot["effectiveAudioInputs"][1];
+        original["id"] == "logical-mic"
+            && original["capture"]["levelDb"] == 0
+            && audio["videoOnly"] == true
+            && snapshot["workspace"]["videoInputs"][0]["audioInputId"] == audio["id"]
+            && audio["capture"]["deviceName"] == "USB microphone"
+            && audio["capture"]["delayMs"] == 1
+            && audio["capture"]["levelDb"].as_f64() == Some(-12.5)
+            && audio["capture"]["routing"]["routes"][0]["muted"] == true
+            && audio["capture"]["routing"]["routes"][1]["muted"] == true
+    });
+    click(&mut settings, "button-video-input-routing");
+    assert!(settings
+        .debug_bounds("video-input-routing-matrix")
+        .is_some());
+    click(&mut settings, "video-input-route-1-1");
+    app.wait(cx, |app, _| {
+        let snapshot = app
+            .host
+            .invoke(
+                "readWorkspaceSnapshot",
+                vec![json!(app.workspace.0.join("workspace.sqlite3"))],
+            )
+            .unwrap();
+        let routes = &snapshot["effectiveAudioInputs"][1]["capture"]["routing"]["routes"];
+        routes
+            .as_array()
+            .is_some_and(|routes| routes.len() == 1 && routes[0]["bus"] == 1)
+    });
+    click(&mut settings, "button-video-input-routing");
+    click(&mut settings, "button-video-input-audio-source");
+    click(&mut settings, "menu-item-Studio (OBS)");
+    app.wait(cx, |app, _| {
+        let snapshot = app
+            .host
+            .invoke(
+                "readWorkspaceSnapshot",
+                vec![json!(app.workspace.0.join("workspace.sqlite3"))],
+            )
+            .unwrap();
+        snapshot["effectiveAudioInputs"]
+            .as_array()
+            .is_some_and(|inputs| inputs.len() == 2)
+            && snapshot["effectiveAudioInputs"][1]["capture"]["ndiSource"]["name"] == "Studio (OBS)"
+    });
+    click(&mut settings, "button-video-input-audio-source");
+    click(&mut settings, "menu-item-- No audio source -");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        snapshot["videoInputs"][0]["audioInputId"].is_null()
+            && snapshot["audioInputs"]
+                .as_array()
+                .is_some_and(|inputs| inputs.len() == 1)
+            && snapshot["audioInputs"][0]["id"] == "logical-mic"
+    });
+    click(&mut settings, "button-video-input-source");
+    click(&mut settings, "menu-item-Studio (OBS)");
+    app.wait(cx, |app, _| {
+        let input = &app.snapshot()["videoInputs"][0];
+        input["id"] == id
+            && input.get("cameraSource").is_none()
+            && input["ndiSource"] == json!({"name":"Studio (OBS)", "urlAddress":"127.0.0.1:5961"})
+    });
+    click(&mut settings, "button-video-input-source");
+    click(&mut settings, "menu-item-No video source");
+    app.wait(cx, |app, _| {
+        let input = &app.snapshot()["videoInputs"][0];
+        input["id"] == id && input.get("ndiSource").is_none()
+    });
+}
+
+#[gpui::test]
+fn media_bin_can_add_one_video_input_twice_with_independent_scaling(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, true, |host| {
+        use base64::Engine as _;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(16, 9)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let thumbnail = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        let source = json!({"id":"studio", "title":"Studio camera", "thumbnailPng":thumbnail, "audioInputId":"studio-mic",
+            "cameraSource":{"deviceName":"Orbit E2E placeholder camera", "width":320,"height":180,"fps":30}});
+        let mut malformed = source.clone();
+        malformed["mediaItems"] = json!([{"id":"invalid","scale":"zoom","order":1}]);
+        assert!(host
+            .invoke(
+                "saveWorkspaceContent",
+                vec![
+                    path.clone(),
+                    json!({"videoInputs":[malformed]}),
+                    snapshot["revision"].clone()
+                ]
+            )
+            .is_err());
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path,
+                json!({
+                    "videoInputs":[source, {"id":"spare","title":""}],
+                    "mediaEffectPresets":[{"id":"studio-tint","title":"Studio tint","effects":{
+                        "mediaHue":20,"mediaSaturation":1,"mediaBrightness":0,"mediaContrast":1
+                    }}],
+                    "audioInputs":[{"id":"studio-mic","title":"Studio microphone","behaviorMode":"off","linkedVideoInputIds":[],"capture":{
+                        "deviceName":"Orbit E2E missing microphone","channels":[1,2],"levelDb":0,"delayMs":0,"latencyMs":30
+                    }}]
+                }),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let media_runtime = runtime.clone();
+    let window = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| crate::media::MediaBin::new(media_runtime, cx));
+        orbit_ui::controls::Root::new(view, window, cx)
+    });
+    let mut media = gpui::VisualTestContext::from_window(window.into(), cx);
+    media.run_until_parked();
+    click(&mut media, "media-library-video-inputs");
+    for count in 1..=2 {
+        click(&mut media, "button-video-input-media-add");
+        assert!(media
+            .debug_bounds("menu-item-Video input settings")
+            .is_some());
+        click(&mut media, "menu-item-Studio camera");
+        app.wait(cx, |app, _| {
+            app.snapshot()["videoInputs"][0]["mediaItems"]
+                .as_array()
+                .is_some_and(|items| items.len() == count)
+        });
+    }
+
+    let inputs = app.snapshot()["videoInputs"].clone();
+    let items = inputs[0]["mediaItems"].as_array().unwrap();
+    let first = items[0]["id"].as_str().unwrap();
+    let second = items[1]["id"].as_str().unwrap();
+    assert_ne!(first, second);
+    let first_tile = format!("video-input-media-{first}");
+    let second_tile = format!("video-input-media-{second}");
+    context(&mut media, &first_tile);
+    click(&mut media, "menu-item-Scaling");
+    click(&mut media, "menu-item-Scale to Fill");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let source = &snapshot["videoInputs"][0];
+        source.get("scale").is_none()
+            && source["mediaItems"][0]["scale"] == "fill"
+            && source["mediaItems"][1]["scale"] == "fit"
+    });
+    let from = media
+        .debug_bounds(Box::leak(first_tile.clone().into_boxed_str()))
+        .unwrap()
+        .center();
+    let target = media
+        .debug_bounds(Box::leak(second_tile.clone().into_boxed_str()))
+        .unwrap();
+    let to = target.center();
+    media.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+    media.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+    media.run_until_parked();
+    media.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+    media.run_until_parked();
+    assert!(media.debug_bounds("video-input-drag-thumbnail").is_some());
+    let insertion = media.debug_bounds("video-input-drop-line").unwrap();
+    assert!(insertion.left() < target.right() && insertion.right() > target.right());
+    assert!(insertion.size.height > insertion.size.width);
+    media.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+    media.run_until_parked();
+    app.wait(cx, |app, _| {
+        let items = &app.snapshot()["videoInputs"][0]["mediaItems"];
+        items[0]["order"] == 2 && items[1]["order"] == 1
+    });
+
+    context(&mut media, &second_tile);
+    click(&mut media, "menu-item-Behaviour");
+    click(&mut media, "menu-item-Foreground");
+    context(&mut media, &second_tile);
+    click(&mut media, "menu-item-Scaling");
+    click(&mut media, "menu-item-Scale + Blur");
+    context(&mut media, &second_tile);
+    click(&mut media, "menu-item-Inspector...");
+    for selector in [
+        "media-inspector-tabs-0",
+        "media-inspector-tabs-1",
+        "media-inspector-tabs-2",
+        "media-inspector-preview",
+        "inspector-audio-meters",
+        "button-video-inspector-source",
+    ] {
+        assert!(media.debug_bounds(selector).is_some(), "{selector}");
+    }
+    let meters = media.debug_bounds("inspector-audio-meters").unwrap();
+    assert!(meters.size.width < gpui::px(30.));
+    assert!(media.debug_bounds("media-inspector-tabs-3").is_none());
+    click(&mut media, "inspector-action-name");
+    support::primary_shortcut(&mut media, "a");
+    media.simulate_input("Studio close-up");
+    media.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        app.snapshot()["videoInputs"][0]["mediaItems"][1]["title"] == "Studio close-up"
+    });
+    click(&mut media, "media-inspector-tabs-1");
+    click(&mut media, "select-mediaAlignment-trigger");
+    click(&mut media, "select-option-2");
+    click(&mut media, "delaySeconds");
+    support::primary_shortcut(&mut media, "a");
+    media.simulate_input("2.5");
+    media.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let item = &snapshot["videoInputs"][0]["mediaItems"][1];
+        item["mediaAlignment"] == "Top Right" && item["delaySeconds"] == 2.5
+    });
+    click(&mut media, "media-inspector-tabs-2");
+    click(&mut media, "button-media-preset");
+    click(&mut media, "menu-item-Studio tint");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let item = &snapshot["videoInputs"][0]["mediaItems"][1];
+        item["mediaEffectPresetId"] == "studio-tint" && item["mediaHue"] == 20
+    });
+    click(&mut media, "button-effect-add");
+    click(&mut media, "menu-item-Blur");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        let item = &snapshot["videoInputs"][0]["mediaItems"][1];
+        item["behavior"] == "foreground" && item["mediaEffects"][0]["enabled"] == true
+    });
+    media.simulate_keystrokes("escape");
+    media.run_until_parked();
+    assert!(media.debug_bounds("media-inspector-tabs-0").is_none());
+
+    let screen = cx.update(|cx| {
+        crate::output::view::screens(runtime.output.read(cx).snapshot.as_ref().unwrap())[0]
+            .0
+            .clone()
+    });
+    for (tile, item, scale) in [
+        (first_tile, first, "Scale to Fill"),
+        (second_tile, second, "Scale + Blur"),
+    ] {
+        support::click_animated(&mut media, Box::leak(tile.into_boxed_str()));
+        let started_at = cx.update(|cx| {
+            let live = &runtime.output.read(cx).live;
+            assert_eq!(live["liveVideoInputId"], "studio");
+            assert_eq!(live["liveVideoInputMediaId"], item);
+            live["liveVideoInputStartedAtMs"].as_u64().unwrap()
+        });
+        app.wait_animated(cx, |app, _| {
+            crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+                .is_ok_and(|scene| {
+                    let slide = &scene["videoInputSlide"];
+                    slide["layers"][0]["mediaScale"] == scale
+                        && (item != second
+                            || (slide["videoInputBehavior"] == "foreground"
+                                && slide["videoInputVisibleAtMs"] == started_at + 2500
+                                && slide["layers"][0]["mediaAlignment"] == "Top Right"
+                                && slide["layers"][0]["mediaHue"] == 20
+                                && slide["layers"][0]["mediaEffects"][0]["enabled"] == true))
+                })
+        });
+    }
+    let mut operator = app.visual(cx);
+    support::click_animated(&mut operator, "cue-clear-all");
+    app.wait_animated(cx, |app, _| {
+        crate::state::runtime::output_call(&app.host, "getOutputContent", vec![json!(screen)])
+            .is_ok_and(|scene| scene["videoInputSlide"].is_null())
+    });
+    click(&mut media, "button-video-input-media-add");
+    click(&mut media, "menu-item-Input 2");
+    app.wait(cx, |app, _| {
+        app.snapshot()["videoInputs"][1]["mediaItems"][0]["id"].is_string()
+    });
+    let placeholder = app.snapshot()["videoInputs"][1]["mediaItems"][0]["id"].clone();
+    let placeholder = placeholder.as_str().unwrap();
+    let tile = format!("video-input-media-{placeholder}");
+    let indicator = Box::leak(format!("video-input-placeholder-{placeholder}").into_boxed_str());
+    assert!(media.debug_bounds(indicator).is_some());
+    click(&mut media, &tile);
+    cx.update(|cx| assert!(runtime.output.read(cx).live["liveVideoInputId"].is_null()));
+    context(&mut media, &tile);
+    click(&mut media, "menu-item-Inspector...");
+    click(&mut media, "button-video-inspector-source");
+    assert!(media.debug_bounds("menu-item-Input 2").is_some());
+    assert!(media
+        .debug_bounds("menu-item-Video input settings")
+        .is_some());
+    click(&mut media, "menu-item-Studio camera");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        snapshot["videoInputs"][0]["mediaItems"][2]["id"] == placeholder
+            && snapshot["videoInputs"][1]["mediaItems"][0].is_null()
+    });
+}
+
+#[gpui::test]
+fn input_settings_reorder_and_delete_without_changing_the_other_input(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        let path = settings["presenterOrbitWorkspacePath"].clone();
+        let loaded = host.invoke("loadWorkspace", vec![path.clone()]).unwrap();
+        let invalid = host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path.clone(),
+                json!({"videoInputs":[{"id":"invalid","title":"Invalid","thumbnailPng":true}]}),
+                loaded["revision"].clone(),
+            ],
+        );
+        assert!(invalid.unwrap_err().contains("thumbnail"));
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![
+                path,
+                json!({
+                    "videoInputs":[{"id":"v1","title":"Camera"},{"id":"v2","title":"Laptop"},
+                        {"id":"v3","title":"Guest"},{"id":"v4","title":"Wide"},{"id":"v5","title":"Spare"}],
+                    "audioInputs":[{"id":"a1","title":"Mic"},
+                        {"id":"a2","title":"Mixer","behaviorMode":"auto-on","linkedVideoInputIds":[],
+                         "capture":{"deviceName":"Orbit E2E missing microphone","channels":[1,2],"levelDb":0,"delayMs":0,"latencyMs":30}},
+                        {"id":"private-audio","title":"Video microphone","videoOnly":true}],
+                }),
+                loaded["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let window = cx.add_window(move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = crate::settings::SettingsView::new(runtime, cx);
+            view.select("inputs", cx);
+            view
+        });
+        orbit_ui::controls::Root::new(view, window, cx)
+    });
+    let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
+    settings.run_until_parked();
+
+    click(&mut settings, "input-audio-transition");
+    app.wait(cx, |app, _| {
+        let settings = app.host.invoke("getSettings", vec![]).unwrap();
+        settings["generalSettings"]["inputAudioTransitionMs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    });
+
+    let height = settings
+        .debug_bounds("video-inputs-list-items")
+        .unwrap()
+        .size
+        .height;
+    let row_height = settings
+        .debug_bounds("video-inputs-list-item-v1")
+        .unwrap()
+        .size
+        .height;
+    assert_eq!(height, row_height * 4.);
+    click(&mut settings, "button-video-inputs-list-down");
+    click(&mut settings, "button-video-inputs-list-up");
+
+    for (field, list, first_id, second_id, title, remaining) in [
+        (
+            "videoInputs",
+            "video-inputs-list",
+            "v1",
+            "v2",
+            "Operator laptop",
+            4,
+        ),
+        (
+            "audioInputs",
+            "audio-inputs-list",
+            "a1",
+            "a2",
+            "Main mixer",
+            1,
+        ),
+    ] {
+        if field == "audioInputs" {
+            click(&mut settings, "inputs-type-1");
+            assert!(settings
+                .debug_bounds("audio-inputs-list-item-private-audio")
+                .is_none());
+            assert_eq!(
+                height,
+                settings
+                    .debug_bounds("audio-inputs-list-items")
+                    .unwrap()
+                    .size
+                    .height
+            );
+            assert!(settings
+                .debug_bounds("button-audio-inputs-list-down")
+                .is_none());
+        }
+        let first = Box::leak(format!("{list}-item-{first_id}").into_boxed_str());
+        let second = Box::leak(format!("{list}-item-{second_id}").into_boxed_str());
+        let from = settings.debug_bounds(first).unwrap().center();
+        let to = settings.debug_bounds(second).unwrap().center();
+        settings.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        settings.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+        settings.run_until_parked();
+        settings.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        settings.run_until_parked();
+        app.wait(cx, |app, _| app.snapshot()[field][0]["id"] == second_id);
+        let name_selector = Box::leak(format!("{list}-title-{second_id}").into_boxed_str());
+        let name = settings.debug_bounds(name_selector).unwrap().center();
+        settings.simulate_mouse_move(name, None, Default::default());
+        settings.simulate_event(gpui::MouseDownEvent {
+            position: name,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+            modifiers: Default::default(),
+        });
+        settings.simulate_event(gpui::MouseUpEvent {
+            position: name,
+            button: gpui::MouseButton::Left,
+            click_count: 2,
+            modifiers: Default::default(),
+        });
+        settings.run_until_parked();
+        let rename = Box::leak(format!("{list}-rename").into_boxed_str());
+        assert!(settings.debug_bounds(rename).is_some());
+        settings.simulate_input(title);
+        let list_bounds = settings
+            .debug_bounds(Box::leak(format!("{list}-items").into_boxed_str()))
+            .unwrap();
+        let outside = gpui::point(list_bounds.center().x, list_bounds.bottom() + gpui::px(10.));
+        settings.simulate_mouse_move(outside, None, Default::default());
+        settings.simulate_click(outside, Default::default());
+        settings.run_until_parked();
+        assert!(settings.debug_bounds(rename).is_none());
+        app.wait(cx, |app, _| app.snapshot()[field][0]["title"] == title);
+        context(&mut settings, first);
+        click(&mut settings, "menu-item-Delete");
+        app.wait(cx, |app, _| {
+            let snapshot = app.snapshot();
+            let inputs: Vec<_> = snapshot[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|input| input["videoOnly"] != true)
+                .collect();
+            inputs.len() == remaining && inputs[0]["id"] == second_id && inputs[0]["title"] == title
+        });
+        assert!(settings.debug_bounds(second).is_some());
+    }
+    click(&mut settings, "button-audio-input-links");
+    assert!(settings.debug_bounds("audio-input-links-list").is_some());
+    click(&mut settings, "button-audio-input-links");
+    assert!(settings
+        .debug_bounds("button-audio-input-channels-monitor")
+        .is_some());
+    assert!(settings
+        .debug_bounds("audio-input-audio-channel-2")
+        .is_some());
+    let source = settings.debug_bounds("button-audio-input-source").unwrap();
+    settings.simulate_click(
+        gpui::point(source.right() - gpui::px(8.), source.center().y),
+        Default::default(),
+    );
+    settings.run_until_parked();
+    let option = settings
+        .debug_bounds("menu-item-- No audio source -")
+        .unwrap();
+    assert!((option.left() - source.left()).abs() <= gpui::px(2.));
+    assert!((option.size.width - source.size.width).abs() <= gpui::px(2.));
+    settings.simulate_keystrokes("escape");
+    click(&mut settings, "audio-input-volume");
+    support::primary_shortcut(&mut settings, "a");
+    settings.simulate_input("-9");
+    settings.simulate_keystrokes("enter");
+    app.wait(cx, |app, _| {
+        let snapshot = app
+            .host
+            .invoke(
+                "readWorkspaceSnapshot",
+                vec![json!(app.workspace.0.join("workspace.sqlite3"))],
+            )
+            .unwrap();
+        snapshot["effectiveAudioInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|input| input["id"] == "a2" && input["capture"]["levelDb"].as_f64() == Some(-9.))
+    });
+    click(&mut settings, "button-audio-inputs-list-add");
+    click(&mut settings, "menu-item-- No audio source -");
+    app.wait(cx, |app, _| {
+        app.snapshot()["audioInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|input| {
+                input["videoOnly"] == false
+                    && input["behaviorMode"] == "off"
+                    && input["title"] == ""
+            })
+    });
+    assert!(settings.debug_bounds("button-audio-input-links").is_none());
 }
 
 #[gpui::test]

@@ -431,7 +431,7 @@ pub fn actions() -> Vec<Action> {
         ("video_input", "Create or edit a camera or NDI input. Switching sources replaces the old source. Set a source to null to disconnect it.", json!({
             "title":id,"scale":{"enum":["fit","fill","stretch"]},
             "ndiSource":{"type":["object","null"],"required":["name","urlAddress"],"properties":{"name":id,"urlAddress":id}},
-            "cameraSource":{"type":["object","null"],"required":["deviceName","width","height","fps"],"properties":{"deviceName":id,"width":integer,"height":integer,"fps":integer}}
+            "cameraSource":{"type":["object","null"],"required":["deviceName","width","height","fps"],"properties":{"deviceName":id,"width":integer,"height":integer,"fps":{"type":"number"}}}
         })),
     ] {
         add(&format!("{domain}.save"), Edit, description, &[("patch", &json!({

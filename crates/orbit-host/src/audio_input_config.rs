@@ -170,12 +170,8 @@ pub fn validate_collection(value: &Value) -> Result<(), String> {
             .as_str()
             .filter(|id| !id.trim().is_empty())
             .ok_or("Audio input ID is required.")?;
-        if !ids.insert(id)
-            || !input["title"]
-                .as_str()
-                .is_some_and(|title| !title.trim().is_empty())
-        {
-            return Err("Audio input names and unique IDs are required.".into());
+        if !ids.insert(id) || !input["title"].is_string() {
+            return Err("Audio input titles must be strings and IDs must be unique.".into());
         }
         if (input.get("capture").is_some() || input.get("behaviorMode").is_some())
             && !matches!(
@@ -204,6 +200,15 @@ pub fn validate_collection(value: &Value) -> Result<(), String> {
 }
 
 pub fn enabled(input: &Value, content: &Value) -> bool {
+    if input.get("capture").is_none() {
+        return false;
+    }
+    if content["audioInputContext"]["audioInputId"]
+        .as_str()
+        .is_some_and(|id| input["id"] == id)
+    {
+        return true;
+    }
     match input["behaviorMode"].as_str() {
         Some("on") => true,
         Some("auto-off") => content["foregroundAudioActive"] != true,

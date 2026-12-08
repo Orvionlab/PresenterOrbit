@@ -1,12 +1,46 @@
 //! `SettingsRows.tsx` and `settings-media.css`: the grouped rows of the Media, Import, Audio, Inputs, Video
 //! and Integrations panels, and the header of a subpage.
 
-use gpui::{div, prelude::*, px, AnyElement, App, Div, SharedString, Window};
-use orbit_ui::controls::{IconButton, Select, SelectOption, ToggleSwitch};
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{div, prelude::*, px, AnyElement, App, Bounds, Div, Pixels, SharedString, Window};
+use orbit_ui::controls::{
+    ActionButton, ButtonVariant, IconButton, Select, SelectOption, ToggleSwitch,
+};
 use orbit_ui::{icon, ActiveTheme};
 
 /// The widest a settings page grows; every panel and subpage is centred at most this wide.
 pub const CONTENT_MAX_WIDTH: f32 = 760.;
+
+pub(crate) fn source_menu_trigger(
+    id: &'static str,
+    label: String,
+    open: impl Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static,
+) -> Div {
+    let bounds = Rc::new(Cell::new(None));
+    let measured = bounds.clone();
+    div()
+        .relative()
+        .child(
+            gpui::canvas(
+                move |bounds, _, _| measured.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            ActionButton::new(id, label)
+                .compact()
+                .variant(ButtonVariant::Secondary)
+                .menu_trigger()
+                .on_click(move |_, window, cx| {
+                    if let Some(bounds) = bounds.get() {
+                        open(&bounds, window, cx);
+                    }
+                }),
+        )
+}
 
 /// `.media-settings`: a panel column at most 760 px wide, centred in the content area.
 pub fn column(cx: &App) -> Div {
@@ -40,7 +74,7 @@ pub fn group(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     group
 }
 
-fn row_frame(cx: &App) -> Div {
+pub(crate) fn row_frame(cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .flex()
@@ -100,6 +134,19 @@ pub fn setting_field_row(
                 .child(control),
         )
         .into_any_element()
+}
+
+pub(crate) fn blur_on_outside(
+    field: gpui::Stateful<Div>,
+    state: &gpui::Entity<orbit_ui::controls::InputState>,
+) -> gpui::Stateful<Div> {
+    let state = state.clone();
+    field.on_mouse_down_out(move |_, window, cx| {
+        use gpui::Focusable as _;
+        if state.read(cx).focus_handle(cx).is_focused(window) {
+            window.blur(cx);
+        }
+    })
 }
 
 /// `SettingToggle`.
@@ -196,82 +243,314 @@ pub fn subpage_header(
         .into_any_element()
 }
 
-/// `InputList`: the selectable inputs with add and remove under them.
+#[derive(Default)]
+pub struct InputListState {
+    menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    scroll: gpui::ScrollHandle,
+    rename: Option<InputRename>,
+}
+
+struct InputRename {
+    id: String,
+    initial: String,
+    allow_empty: bool,
+    field: gpui::Entity<orbit_ui::controls::InputState>,
+    _subscription: gpui::Subscription,
+}
+
+pub enum InputListAction {
+    Select,
+    Rename(String),
+}
+
+impl InputListState {
+    fn finish_rename(&mut self, cx: &mut gpui::Context<Self>) -> Option<(String, String)> {
+        let rename = self.rename.take()?;
+        let title = rename.field.read(cx).value().trim().to_owned();
+        cx.notify();
+        ((rename.allow_empty || !title.is_empty()) && title != rename.initial)
+            .then_some((rename.id, title))
+    }
+}
+
+#[derive(Clone)]
+struct InputDrag {
+    list: &'static str,
+    id: String,
+    label: SharedString,
+    position: usize,
+}
+
+impl gpui::Render for InputDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .bg(theme.colors.surface_raised_bg)
+            .px(theme.metrics.space_sm)
+            .h(theme.metrics.row_height)
+            .text_size(theme.metrics.font_sm)
+            .child(self.label.clone())
+    }
+}
+
 pub struct InputList {
     pub id: &'static str,
     pub items: Vec<(String, String)>,
     pub selected: String,
     pub empty: SharedString,
-    pub add: SharedString,
-    pub remove: SharedString,
+    pub glyph: &'static str,
     pub disabled: bool,
+    pub allow_empty_name: bool,
 }
 
 impl InputList {
     pub fn render(
         self,
-        on_select: impl Fn(String, &mut Window, &mut App) + 'static,
-        on_add: impl Fn(&mut Window, &mut App) + 'static,
-        on_remove: impl Fn(&mut Window, &mut App) + 'static,
+        owner: &gpui::Entity<InputListState>,
+        on_action: impl Fn(String, InputListAction, &mut Window, &mut App) + 'static,
+        add: impl IntoElement,
+        on_remove: impl Fn(String, &mut Window, &mut App) + 'static,
+        on_move: impl Fn(String, String, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
+        use gpui::{AppContext, MouseButton};
+        use orbit_ui::controls::{
+            input_state, list_row, ContextMenu, InputEvent, MenuItem, Scrollbar, TextInput,
+        };
+        use orbit_ui::Translator;
+        use std::rc::Rc;
+
         let theme = cx.theme();
-        let on_select = std::rc::Rc::new(on_select);
-        let (hover, border, strong) = (
-            theme.colors.accent_soft,
-            theme.colors.border,
-            theme.colors.text_strong,
-        );
-        let items = self.items.iter().map(|(id, label)| {
-            let (selected, pick, key) = (
-                *id == self.selected,
-                on_select.clone(),
-                SharedString::from(format!("{}-item-{id}", self.id)),
-            );
-            let id = id.clone();
-            div()
-                .id(key)
-                .px(theme.metrics.space_sm)
-                .py(theme.metrics.space_xs)
-                .rounded(theme.metrics.radius_sm)
-                .border_1()
-                .border_color(if selected {
-                    border
-                } else {
-                    theme.colors.panel_bg_strong
+        let t = cx.global::<Translator>();
+        let on_action = Rc::new({
+            let owner = owner.downgrade();
+            move |id: String, action: InputListAction, window: &mut Window, cx: &mut App| {
+                if matches!(action, InputListAction::Select) {
+                    if let Ok(Some((id, title))) = owner.update(cx, InputListState::finish_rename) {
+                        on_action(id, InputListAction::Rename(title), window, cx);
+                    }
+                }
+                on_action(id, action, window, cx);
+            }
+        });
+        let on_remove = Rc::new(on_remove);
+        let on_move = Rc::new(on_move);
+        let state = owner.read(cx);
+        let scroll = state.scroll.clone();
+        let rename = state.rename.as_ref();
+        let items = self.items.iter().enumerate().map(|(index, (id, name))| {
+            let selected = *id == self.selected;
+            let editing = rename.filter(|rename| rename.id == *id);
+            let number = format!("{} {}", t.t("inputs.slot"), index + 1);
+            let label: SharedString = if name.is_empty() {
+                number.clone().into()
+            } else {
+                format!("{number}: {name}").into()
+            };
+            let (select_id, menu_id, target) = (id.clone(), id.clone(), id.clone());
+            let (pick, reorder, state) = (on_action.clone(), on_move.clone(), owner.clone());
+            let list = self.id;
+            let key = SharedString::from(format!("{list}-item-{id}"));
+            let title_key = SharedString::from(format!("{list}-title-{id}"));
+            let allow_empty = self.allow_empty_name;
+            let name_area = div()
+                .id(title_key.clone())
+                .debug_selector(move || title_key.to_string())
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_center();
+            let name_area = if let Some(rename) = editing {
+                let owner = owner.clone();
+                let dismiss = owner.clone();
+                let commit = on_action.clone();
+                name_area
+                    .child(
+                        blur_on_outside(div().id("inline-name-field"), &rename.field)
+                            .w_full()
+                            .debug_selector(move || format!("{list}-rename"))
+                            .on_mouse_down_out(move |_, window, cx| {
+                                if let Some((id, title)) =
+                                    dismiss.update(cx, InputListState::finish_rename)
+                                {
+                                    commit(id, InputListAction::Rename(title), window, cx);
+                                }
+                            })
+                            .child(
+                                TextInput::new(
+                                    SharedString::from(format!("{list}-rename")),
+                                    &rename.field,
+                                )
+                                .compact()
+                                .label(t.t("common.name")),
+                            ),
+                    )
+                    .capture_key_down(move |event, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            owner.update(cx, |state, cx| {
+                                state.rename = None;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }
+                    })
+            } else {
+                let (owner, action, id, name) =
+                    (owner.clone(), on_action.clone(), id.clone(), name.clone());
+                name_area
+                    .child(div().min_w_0().truncate().italic().child(name.clone()))
+                    .when(!self.disabled, |area| {
+                        area.on_click(move |event, window, cx| {
+                            if event.click_count() < 2 {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            action(id.clone(), InputListAction::Select, window, cx);
+                            owner.update(cx, |state, cx| {
+                                let field = input_state(name.clone(), window, cx);
+                                let action = action.clone();
+                                let subscription = cx.subscribe_in(
+                                    &field,
+                                    window,
+                                    move |state, field, event, window, cx| {
+                                        if !matches!(
+                                            event,
+                                            InputEvent::PressEnter { .. } | InputEvent::Blur
+                                        ) || !state
+                                            .rename
+                                            .as_ref()
+                                            .is_some_and(|rename| &rename.field == field)
+                                        {
+                                            return;
+                                        }
+                                        if let Some((id, title)) = state.finish_rename(cx) {
+                                            action(id, InputListAction::Rename(title), window, cx);
+                                        }
+                                    },
+                                );
+                                field.update(cx, |input, cx| {
+                                    input.focus(window, cx);
+                                    input.select_all(window, cx);
+                                });
+                                state.rename = Some(InputRename {
+                                    id: id.clone(),
+                                    initial: name.clone(),
+                                    allow_empty,
+                                    field,
+                                    _subscription: subscription,
+                                });
+                                cx.notify();
+                            });
+                        })
+                    })
+            };
+            list_row(key.clone(), selected, cx)
+                .debug_selector(move || key.to_string())
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .child(icon(self.glyph))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(if name.is_empty() && editing.is_none() {
+                            number
+                        } else {
+                            format!("{number}:")
+                        }),
+                )
+                .child(name_area)
+                .when(editing.is_none(), |row| {
+                    row.on_click(move |_, window, cx| {
+                        pick(select_id.clone(), InputListAction::Select, window, cx);
+                    })
                 })
-                .text_color(if selected { strong } else { theme.colors.text })
-                .cursor_pointer()
-                .when(selected, |this| this.bg(hover))
-                .hover(move |style| style.bg(hover).border_color(border))
-                .on_click(move |_, window, cx| pick(id.clone(), window, cx))
-                .child(label.clone())
+                .when(!self.disabled && editing.is_none(), |row| {
+                    row.on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.menu = Some((menu_id.clone(), event.position));
+                            cx.notify();
+                        });
+                    })
+                    .on_drag(
+                        InputDrag {
+                            list,
+                            id: id.clone(),
+                            label,
+                            position: index,
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    )
+                    .can_drop(move |drag, _, _| {
+                        drag.downcast_ref::<InputDrag>()
+                            .is_some_and(|drag| drag.list == list)
+                    })
+                    .drag_over::<InputDrag>(move |style, drag, _, cx| {
+                        if drag.position == index || drag.list != list {
+                            return style;
+                        }
+                        let border = style.border_color(cx.theme().colors.accent);
+                        if drag.position < index {
+                            border.border_b_2()
+                        } else {
+                            border.border_t_2()
+                        }
+                    })
+                    .on_drop::<InputDrag>(move |drag, _, cx| {
+                        if drag.list == list && drag.id != target {
+                            reorder(drag.id.clone(), target.clone(), cx);
+                        }
+                    })
+                })
+        });
+        let menu = owner.read(cx).menu.clone().map(|(target, position)| {
+            let close = owner.clone();
+            let remove = on_remove.clone();
+            ContextMenu::new(
+                format!("{}-menu", self.id),
+                position,
+                vec![MenuItem::new(t.t("inputs.delete"))
+                    .icon("trash")
+                    .on_click(move |_, window, cx| remove(target.clone(), window, cx))
+                    .into()],
+                move |_, _, cx| {
+                    close.update(cx, |state, cx| {
+                        state.menu = None;
+                        cx.notify();
+                    })
+                },
+            )
         });
         div()
             .id(self.id)
             .flex()
             .flex_col()
             .w_full()
-            .rounded(theme.metrics.radius_sm)
             .bg(theme.colors.panel_bg_strong)
             .text_size(theme.metrics.font_sm)
             .child(
                 div()
-                    .id(SharedString::from(format!("{}-items", self.id)))
-                    .flex()
-                    .flex_col()
-                    .gap(theme.metrics.space_2xs)
-                    .min_h(px(96.))
-                    .max_h(px(180.))
-                    .overflow_y_scroll()
-                    .p(theme.metrics.space_xs)
-                    .children(items)
-                    .children(self.items.is_empty().then(|| {
+                    .relative()
+                    .h(theme.metrics.row_height * 4.)
+                    .child(
                         div()
-                            .p(theme.metrics.space_sm)
-                            .text_color(theme.colors.text_muted)
-                            .child(self.empty.clone())
-                    })),
+                            .id(SharedString::from(format!("{}-items", self.id)))
+                            .debug_selector(move || format!("{}-items", self.id))
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .when(self.items.len() > 4, |list| list.pr(theme.metrics.space_lg))
+                            .children(items)
+                            .children(self.items.is_empty().then(|| {
+                                div()
+                                    .p(theme.metrics.space_sm)
+                                    .text_color(theme.colors.text_muted)
+                                    .child(self.empty)
+                            })),
+                    )
+                    .child(Scrollbar::vertical(self.id, &scroll)),
             )
             .child(
                 div()
@@ -280,17 +559,32 @@ impl InputList {
                     .p(theme.metrics.space_xs)
                     .border_t_1()
                     .border_color(theme.colors.border)
+                    .child(add)
                     .child(
-                        IconButton::new(format!("{}-add", self.id), "plus", self.add)
-                            .disabled(self.disabled)
-                            .on_click(move |_, window, cx| on_add(window, cx)),
-                    )
-                    .child(
-                        IconButton::new(format!("{}-remove", self.id), "minus", self.remove)
-                            .disabled(self.disabled || self.selected.is_empty())
-                            .on_click(move |_, window, cx| on_remove(window, cx)),
+                        IconButton::new(
+                            format!("{}-remove", self.id),
+                            "minus",
+                            t.t("inputs.remove"),
+                        )
+                        .disabled(self.disabled || self.selected.is_empty())
+                        .on_click(move |_, window, cx| {
+                            on_remove(self.selected.clone(), window, cx)
+                        }),
                     ),
             )
+            .children(menu)
             .into_any_element()
     }
+}
+
+pub fn move_input(inputs: &[serde_json::Value], id: &str, target: &str) -> Vec<serde_json::Value> {
+    let mut next = inputs.to_vec();
+    if let (Some(from), Some(to)) = (
+        inputs.iter().position(|input| input["id"] == id),
+        inputs.iter().position(|input| input["id"] == target),
+    ) {
+        let input = next.remove(from);
+        next.insert(to, input);
+    }
+    next
 }

@@ -326,6 +326,7 @@ impl RenderOnce for IconButton {
         let foreground = self.foreground_hover.is_some();
         let text = match self.foreground_hover {
             Some(_) if self.disabled => theme.colors.disabled_text,
+            Some(_) if self.selected => theme.colors.accent,
             Some(true) => theme.colors.text_strong,
             Some(false) => theme.colors.text_muted,
             None => colors.text,
@@ -343,7 +344,9 @@ impl RenderOnce for IconButton {
             .debug_selector(move || selector.clone())
             .disabled(self.disabled)
             .selected(self.selected)
-            .styles(|styles| styles.selected(|style| style.bg(theme.colors.selected)))
+            .when(!foreground, |button| {
+                button.styles(|styles| styles.selected(|style| style.bg(theme.colors.selected)))
+            })
             .accessibility_label(self.label.clone())
             .tooltip(tooltip_text(self.label))
             .size(size)
@@ -416,7 +419,7 @@ impl RenderOnce for IconButton {
                     })
                     .when(self.inline, |icon| icon.size(theme.metrics.space_md))
                     .text_color(text)
-                    .when(foreground && !self.disabled, |icon| {
+                    .when(foreground && !self.disabled && !self.selected, |icon| {
                         icon.group_hover("icon-button-foreground", |style| {
                             style.text_color(theme.colors.text_strong)
                         })

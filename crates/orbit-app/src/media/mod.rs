@@ -1,6 +1,8 @@
+pub(crate) mod audio_channels;
 pub mod foreground_audio;
 pub(crate) mod model;
 pub mod video_inputs;
+mod video_inputs_audio;
 mod video_inputs_settings;
 mod video_inputs_view;
 mod view;

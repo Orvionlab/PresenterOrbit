@@ -4,18 +4,20 @@ use std::{
     collections::HashMap,
     io::Read,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
 const MAX_CAMERAS: usize = 4;
 const IDLE_LIMIT: Duration = Duration::from_secs(5);
 const STALE_FRAME: Duration = Duration::from_secs(2);
+const CAMERA_RETRY: Duration = Duration::from_secs(1);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Shared {
     frame: Option<(Arc<DynamicImage>, Instant)>,
-    error: Option<String>,
+    error: Option<(String, Instant)>,
 }
 
 /// One FFmpeg process per device; the reader thread keeps only the newest decoded frame.
@@ -24,10 +26,16 @@ struct Camera {
     child: Child,
     shared: Arc<Mutex<Shared>>,
     used: Instant,
+    started: Instant,
+    preview: Option<Weak<()>>,
 }
 
 impl Camera {
-    fn start(source: &CameraSource, input_args: Vec<String>) -> Result<Self, String> {
+    fn start(
+        source: &CameraSource,
+        input_args: Vec<String>,
+        preview: Option<Weak<()>>,
+    ) -> Result<Self, String> {
         camera_devices::validate_source(source)?;
         if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
             return Err(
@@ -40,7 +48,15 @@ impl Camera {
             .args(&input_args)
             .args(["-an", "-s"])
             .arg(format!("{}x{}", source.width, source.height))
-            .args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
+            .args([
+                "-pix_fmt",
+                "rgba",
+                "-threads:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -68,17 +84,43 @@ impl Camera {
             child,
             shared,
             used: Instant::now(),
+            started: Instant::now(),
+            preview,
         })
     }
 
+    fn expired(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|owner| owner.strong_count() == 0)
+            || self.used.elapsed() >= IDLE_LIMIT
+            || self.shared.lock().is_ok_and(|shared| {
+                shared
+                    .error
+                    .as_ref()
+                    .is_some_and(|(_, failed)| failed.elapsed() >= CAMERA_RETRY)
+            })
+    }
+
     fn frame(&mut self) -> Result<Option<Arc<DynamicImage>>, String> {
-        let shared = self
+        let mut shared = self
             .shared
             .lock()
             .map_err(|_| "Camera state is unavailable.")?;
-        if let Some(error) = &shared.error {
-            // A failed capture is not "used", so it is released and retried after the idle limit.
+        if let Some((error, _)) = &shared.error {
             return Err(error.clone());
+        }
+        let no_frames_for = shared.frame.as_ref().map_or_else(
+            || self.started.elapsed(),
+            |(_, received)| received.elapsed(),
+        );
+        if no_frames_for >= FIRST_FRAME_TIMEOUT {
+            let error = format!(
+                "Camera \"{}\" stopped delivering frames.",
+                self.source.device_name
+            );
+            shared.error = Some((error.clone(), Instant::now()));
+            return Err(error);
         }
         self.used = Instant::now();
         Ok(shared
@@ -128,29 +170,30 @@ fn read_frames(
         }
     );
     if let Ok(mut shared) = shared.lock() {
-        shared.error = Some(message);
+        shared.error = Some((message, Instant::now()));
     }
 }
 
 static CAMERAS: OnceLock<Mutex<HashMap<String, Camera>>> = OnceLock::new();
 
 pub fn frame(source: &CameraSource) -> Result<Option<Arc<DynamicImage>>, String> {
-    frame_with(source, || {
+    frame_with(source, None, || {
         camera_devices::input_args(camera_devices::host(), source)
     })
 }
 
 /// `input_args` is evaluated only when no capture for this device is running yet.
-pub(crate) fn frame_with(
+fn frame_with(
     source: &CameraSource,
+    preview: Option<Weak<()>>,
     input_args: impl FnOnce() -> Vec<String>,
 ) -> Result<Option<Arc<DynamicImage>>, String> {
     static REAPER: OnceLock<()> = OnceLock::new();
     REAPER.get_or_init(|| {
         std::thread::spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(250));
             if let Some(Ok(mut cameras)) = CAMERAS.get().map(Mutex::lock) {
-                cameras.retain(|_, camera| camera.used.elapsed() < IDLE_LIMIT);
+                cameras.retain(|_, camera| !camera.expired());
             }
         });
     });
@@ -159,7 +202,13 @@ pub(crate) fn frame_with(
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .map_err(|_| "Cameras are unavailable.")?;
-    cameras.retain(|_, camera| camera.used.elapsed() < IDLE_LIMIT);
+    cameras.retain(|_, camera| !camera.expired());
+    if preview
+        .as_ref()
+        .is_some_and(|owner| owner.strong_count() == 0)
+    {
+        return Err("The camera preview has stopped.".into());
+    }
     match cameras.get(&source.device_name) {
         Some(running) if running.source != *source => {
             return Err(format!(
@@ -176,11 +225,17 @@ pub(crate) fn frame_with(
             }
             cameras.insert(
                 source.device_name.clone(),
-                Camera::start(source, input_args())?,
+                Camera::start(source, input_args(), preview.clone())?,
             );
         }
     }
-    cameras.get_mut(&source.device_name).unwrap().frame()
+    let camera = cameras
+        .get_mut(&source.device_name)
+        .ok_or("Camera capture is unavailable.")?;
+    if preview.is_none() {
+        camera.preview = None;
+    }
+    camera.frame()
 }
 
 /// Stops every capture process; called at app exit.
@@ -190,6 +245,31 @@ pub fn shutdown() {
     }
 }
 
-pub fn preview_packet(source: CameraSource) -> Result<Vec<u8>, String> {
-    crate::ndi_input::encode_preview(frame(&source)?)
+/// A preview owns its camera while its lease is alive. Workers hold only a weak lease, so a stopped
+/// preview cannot reopen the graph while a new mode is being selected.
+#[derive(Default)]
+pub struct CameraPreview(Arc<()>);
+
+impl CameraPreview {
+    pub fn reader(&self, source: CameraSource) -> CameraPreviewReader {
+        CameraPreviewReader {
+            source,
+            lease: Arc::downgrade(&self.0),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CameraPreviewReader {
+    source: CameraSource,
+    lease: Weak<()>,
+}
+
+impl CameraPreviewReader {
+    pub fn frame_packet(&self) -> Result<Vec<u8>, String> {
+        let frame = frame_with(&self.source, Some(self.lease.clone()), || {
+            camera_devices::input_args(camera_devices::host(), &self.source)
+        })?;
+        crate::ndi_input::encode_preview(frame)
+    }
 }

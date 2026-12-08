@@ -20,6 +20,7 @@ mod maintenance;
 mod markers;
 #[path = "menu.rs"]
 mod menu;
+pub(super) use menu::choice_submenu;
 pub(crate) use menu::reveal_asset;
 #[path = "motion_background.rs"]
 mod motion_background;
@@ -31,6 +32,8 @@ mod preview_timeline;
 mod routing;
 #[path = "tree.rs"]
 mod tree;
+#[path = "video_inputs_inspector.rs"]
+mod video_inputs_inspector;
 use super::model::{self, text, Playlist};
 use crate::state::runtime::Runtime;
 use gpui::{
@@ -85,6 +88,9 @@ pub struct MediaBin {
     selected_marker: Option<String>,
     marker_clipboard: Option<Value>,
     inspector_open: bool,
+    inspector_video_input: bool,
+    inspector_rename: bool,
+    video_inspector_source: Option<(gpui::Bounds<gpui::Pixels>, Option<gpui::FocusHandle>)>,
     inspector_tab: usize,
     inspector_waveform: Option<inspector::Waveform>,
     routing_open: bool,
@@ -118,7 +124,7 @@ pub struct MediaBin {
     pending_thumbnail: Option<(String, Option<std::sync::Arc<gpui::RenderImage>>)>,
     maintenance: Option<(bool, Value)>,
     maintenance_request: u64,
-    effect_menu: Option<(effects::EffectMenu, gpui::Point<gpui::Pixels>)>,
+    effect_menu: Option<effects::OpenEffectMenu>,
     effect_preset_dialog: Option<effects::PresetDialog>,
     motion_editor: Option<motion_background::MotionEditor>,
     effect_catalog: Vec<Value>,
@@ -285,6 +291,18 @@ impl MediaBin {
                 cx.notify();
             },
         );
+        let video_inputs = cx.new(|cx| super::VideoInputs::new(runtime.clone(), cx));
+        let video_inspector_request = cx.subscribe(
+            &video_inputs,
+            |this, _, request: &super::video_inputs::InspectVideoTile, cx| {
+                this.open_video_inspector(&request.0, request.1, cx);
+            },
+        );
+        let video_inputs_subscription = cx.observe(&video_inputs, |this, _, cx| {
+            if this.inspector_open && this.inspector_video_input {
+                cx.notify();
+            }
+        });
         Self {
             asset_preview_busy: false,
             preview_playing: false,
@@ -310,6 +328,9 @@ impl MediaBin {
             selected_marker: None,
             marker_clipboard: None,
             inspector_open: false,
+            inspector_video_input: false,
+            inspector_rename: false,
+            video_inspector_source: None,
             inspector_tab: 0,
             inspector_waveform: None,
             routing_open: false,
@@ -344,7 +365,7 @@ impl MediaBin {
             motion_menu_anchor: None,
             clipboard: None,
             graphics_drop: None,
-            video_inputs: cx.new(|cx| super::VideoInputs::new(runtime.clone(), cx)),
+            video_inputs: video_inputs.clone(),
             effect_preview: cx.new(|cx| orbit_ui::FrameView::new(|_, _| {}, cx)),
             effect_preview_key: Value::Null,
             rendered_media_preview: None,
@@ -393,6 +414,8 @@ impl MediaBin {
                 output_subscription,
                 grid_subscription,
                 cue_media_subscription,
+                video_inspector_request,
+                video_inputs_subscription,
             ],
         }
     }
@@ -509,6 +532,7 @@ impl MediaBin {
         cx.notify();
     }
     pub(crate) fn open_inspector(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.stop_video_inspection(cx);
         self.select_asset(id, cx);
         self.menu_position = None;
         self.inspector_tab = 0;
@@ -520,6 +544,11 @@ impl MediaBin {
         self.open_inspector(id, cx);
         self.inspector_tab = 3;
         cx.notify();
+    }
+
+    pub(crate) fn hide_video_inputs(&mut self, cx: &mut Context<Self>) {
+        self.stop_video_inspection(cx);
+        self.video_inputs.update(cx, |panel, cx| panel.hide(cx));
     }
 
     fn select_asset(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -752,6 +781,9 @@ impl MediaBin {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let original_video_inputs = (method == "saveWorkspaceContent"
+            && args[0].get("videoInputs").is_some())
+        .then(|| self.video_inputs.read(cx).inputs(cx));
         let motion_progress = self
             .motion_editor
             .as_ref()
@@ -770,6 +802,7 @@ impl MediaBin {
                     ("media", Some(&original_media)),
                     ("mediaLibraries", original_libraries.as_ref()),
                     ("mediaEffectPresets", Some(&original_presets)),
+                    ("videoInputs", original_video_inputs.as_ref()),
                 ] {
                     if let Some(requested) = patch.get(field) {
                         patch[field] = json!(model::merge_media(
@@ -2089,6 +2122,11 @@ impl Render for MediaBin {
             )
             .into_any_element()
         });
+        let video_inputs = self.library == super::video_inputs::VIDEO_INPUT_LIBRARY;
+        if !video_inputs {
+            self.stop_video_inspection(cx);
+        }
+        let workspace_open = !self.runtime.content.read(cx).workspace_path.is_empty();
         let mut footer = div()
             .flex()
             .items_center()
@@ -2105,21 +2143,38 @@ impl Render for MediaBin {
             .any(|library| library["id"] == self.library && library["type"] == "smart");
         let orbit_content = self.library == orbit_host::motion_background::LIBRARY_ID;
         footer = footer
-            .when(!smart_playlist && !orbit_content, |footer| {
+            .when(video_inputs, |footer| {
                 footer.child(
-                    IconButton::new(
-                        "media-add-files",
-                        "plus",
-                        t.t(if self.can_add_media() {
-                            "media.action.addFiles"
-                        } else {
-                            "media.import.selectPlaylist"
-                        }),
-                    )
-                    .disabled(self.busy || !self.can_add_media())
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_media(cx))),
+                    IconButton::new("video-input-media-add", "plus", t.t("videoInputs.add"))
+                        .disabled(!workspace_open)
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.video_inputs.update(cx, |panel, cx| {
+                                panel.media_menu = Some(super::video_inputs::VideoMediaMenu::Add(
+                                    event.position(),
+                                ));
+                                cx.notify();
+                            });
+                        })),
                 )
             })
+            .when(
+                !video_inputs && !smart_playlist && !orbit_content,
+                |footer| {
+                    footer.child(
+                        IconButton::new(
+                            "media-add-files",
+                            "plus",
+                            t.t(if self.can_add_media() {
+                                "media.action.addFiles"
+                            } else {
+                                "media.import.selectPlaylist"
+                            }),
+                        )
+                        .disabled(self.busy || !self.can_add_media())
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_media(cx))),
+                    )
+                },
+            )
             .when(orbit_content, |footer| {
                 footer.child(self.motion_menu_button(cx))
             })
@@ -2147,7 +2202,6 @@ impl Render for MediaBin {
         let maintenance = self.maintenance_dialog(cx);
         let menu = self.library_menu(cx).or_else(|| self.menu(cx));
         let sidebar = (!self.sidebar_collapsed).then(|| self.sidebar(cx));
-        let video_inputs = self.library == super::video_inputs::VIDEO_INPUT_LIBRARY;
         let crumb = if video_inputs {
             t.t("videoInputs.title")
         } else if self.library == orbit_host::motion_background::LIBRARY_ID && !self.can_add_media()
@@ -2160,6 +2214,15 @@ impl Render for MediaBin {
                 .map(|item| text(item, "title").to_string())
                 .unwrap_or_else(|| t.t("media.graphicsFiles"))
         };
+        self.video_inputs.update(cx, |panel, cx| {
+            if video_inputs {
+                panel.media_columns = self.grid.then_some(self.grid_columns);
+                panel.media_filter = self.filter_query.trim().to_lowercase();
+                panel.show(cx);
+            } else {
+                panel.hide(cx);
+            }
+        });
         let body = div()
             .flex()
             .flex_col()
@@ -2198,7 +2261,6 @@ impl Render for MediaBin {
                     .child(div().truncate().child(crumb)),
             )
             .child(if video_inputs {
-                self.video_inputs.update(cx, |panel, cx| panel.show(cx));
                 self.video_inputs.clone().into_any_element()
             } else if self.rows.is_empty()
                 && self.library == orbit_host::motion_background::LIBRARY_ID
@@ -2238,14 +2300,15 @@ impl Render for MediaBin {
                     .into_any_element()
             })
             .child(footer);
-        let inspector = self.inspector(window, cx);
+        let inspector =
+            (video_inputs == self.inspector_video_input).then(|| self.inspector(window, cx));
         let content = div()
             .flex()
             .flex_1()
             .min_h_0()
             .children(sidebar)
             .child(body)
-            .child(inspector);
+            .children(inspector);
         div()
             .id("media-bin")
             .flex()

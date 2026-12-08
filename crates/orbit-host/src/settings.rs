@@ -668,6 +668,16 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
     let configured = value.as_object().cloned().unwrap_or_default();
     let mut normalized = configured.clone();
     normalized.insert(
+        "inputAudioTransitionMs".into(),
+        Value::from(
+            configured
+                .get("inputAudioTransitionMs")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+                .min(10_000),
+        ),
+    );
+    normalized.insert(
         "ccliDisplayEnabled".into(),
         Value::Bool(
             configured

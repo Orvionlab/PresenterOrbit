@@ -1,6 +1,25 @@
 use super::input_capture::{Capture, InputSource};
 use super::*;
 
+struct GainTransition {
+    start: Instant,
+    duration: Duration,
+    from: f32,
+    to: f32,
+}
+
+impl GainTransition {
+    fn at(&self, now: Instant) -> f32 {
+        if self.duration.is_zero() {
+            return self.to;
+        }
+        let progress = (now.saturating_duration_since(self.start).as_secs_f32()
+            / self.duration.as_secs_f32())
+        .min(1.0);
+        self.from + (self.to - self.from) * progress
+    }
+}
+
 struct Track {
     config: crate::audio_input_config::CaptureConfig,
     main_delay_ms: u32,
@@ -8,6 +27,8 @@ struct Track {
     player: Option<Player>,
     sink_key: String,
     pending: VecDeque<NativePcmBlock>,
+    gain: GainTransition,
+    main_gain: f32,
 }
 
 #[derive(Default)]
@@ -31,6 +52,7 @@ impl Inputs {
         content: &Value,
         sink: Option<&MixerDeviceSink>,
         sink_key: &str,
+        now: Instant,
     ) -> Result<(), String> {
         let inputs = content
             .get("audioInputs")
@@ -49,6 +71,13 @@ impl Inputs {
         let main_delay_ms = u32::try_from(delay_from_settings(main).as_millis())
             .map_err(|_| "Live audio output delay is out of range.")?;
         let ndi_enabled = ndi_audio_enabled(&settings);
+        let transition = Duration::from_millis(
+            content["audioInputContext"]["transitionMs"]
+                .as_u64()
+                .unwrap_or_default()
+                .min(10_000),
+        );
+        let main_gain = gain_from_settings(main);
         for input in inputs.as_array().unwrap() {
             let id = input["id"].as_str().unwrap();
             let key = format!("{prefix}{id}");
@@ -80,10 +109,26 @@ impl Inputs {
                             player: None,
                             sink_key: String::new(),
                             pending: VecDeque::new(),
+                            gain: GainTransition {
+                                start: now,
+                                duration: transition,
+                                from: 0.0,
+                                to: 1.0,
+                            },
+                            main_gain,
                         },
                     );
                 }
                 let track = self.tracks.get_mut(&key).unwrap();
+                track.main_gain = main_gain;
+                if track.gain.to == 0.0 {
+                    track.gain = GainTransition {
+                        start: now,
+                        duration: transition,
+                        from: track.gain.at(now),
+                        to: 1.0,
+                    };
+                }
                 let mode = track.capture.shared.ndi_mode.load(Ordering::Acquire);
                 if mode & 1 != u64::from(ndi_enabled) {
                     track.capture.shared.ndi_mode.store(
@@ -100,7 +145,7 @@ impl Inputs {
                 if main_enabled && track.player.is_none() {
                     let sink = sink.ok_or("Audio input output device is unavailable.")?;
                     let player = Player::connect_new(sink.mixer());
-                    player.set_volume(gain_from_settings(main));
+                    player.set_volume(main_gain * track.gain.at(now));
                     track
                         .capture
                         .shared
@@ -124,7 +169,7 @@ impl Inputs {
                     track.sink_key = route_key;
                 }
                 if let Some(player) = &track.player {
-                    player.set_volume(gain_from_settings(main));
+                    player.set_volume(main_gain * track.gain.at(now));
                 }
                 Ok(())
             })();
@@ -137,8 +182,35 @@ impl Inputs {
                 }
             }
         }
-        self.tracks
-            .retain(|key, _| !key.starts_with(&prefix) || active.contains(key));
+        self.tracks.retain(|key, track| {
+            if !key.starts_with(&prefix) || active.contains(key) {
+                return true;
+            }
+            if transition.is_zero() || (!main_enabled && !ndi_enabled) {
+                return false;
+            }
+            if track.gain.to != 0.0 {
+                track.gain = GainTransition {
+                    start: now,
+                    duration: transition,
+                    from: track.gain.at(now),
+                    to: 0.0,
+                };
+            }
+            if !main_enabled {
+                track.player = None;
+            }
+            if !ndi_enabled {
+                track
+                    .capture
+                    .shared
+                    .ndi_mode
+                    .fetch_and(!1, Ordering::Release);
+                track.capture.ndi.reset();
+                track.pending.clear();
+            }
+            track.gain.at(now) > 0.0
+        });
         self.errors
             .retain(|key, _| !key.starts_with(&prefix) || active.contains(key));
         match self.errors.iter().find(|(key, _)| key.starts_with(&prefix)) {
@@ -160,6 +232,16 @@ impl Inputs {
                 None => Ok(()),
             },
         }
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        self.tracks.retain(|_, track| {
+            let gain = track.gain.at(now);
+            if let Some(player) = &track.player {
+                player.set_volume(track.main_gain * gain);
+            }
+            track.gain.to != 0.0 || gain > 0.0
+        });
     }
 
     pub fn clear(&mut self, source: &str) {
@@ -197,7 +279,12 @@ impl Inputs {
                 .front()
                 .is_some_and(|block| block.start_time() <= now)
             {
-                due.push_back(track.pending.pop_front().unwrap());
+                let mut block = track.pending.pop_front().unwrap();
+                let gain = track.gain.at(block.start_time());
+                for sample in &mut block.samples {
+                    *sample *= gain;
+                }
+                due.push_back(block);
             }
             mixed = mix_ndi_pending(&mut mixed, &mut due, 512).into();
         }
@@ -207,7 +294,13 @@ impl Inputs {
     pub fn status(&self) -> Value {
         let mut status = serde_json::Map::new();
         for (key, track) in &self.tracks {
-            status.insert(key.clone(), json!({"running":track.capture.shared.running.load(Ordering::Acquire),"peak":f32::from_bits(track.capture.shared.peak.load(Ordering::Relaxed)),"error":track.capture.shared.error.lock().ok().and_then(|error| error.clone())}));
+            let shared = &track.capture.shared;
+            let peaks = shared
+                .channel_peaks
+                .iter()
+                .map(|peak| f32::from_bits(peak.load(Ordering::Relaxed)))
+                .collect::<Vec<_>>();
+            status.insert(key.clone(), json!({"running":shared.running.load(Ordering::Acquire),"peak":f32::from_bits(shared.peak.load(Ordering::Relaxed)),"channelPeaks":peaks,"error":shared.error.lock().ok().and_then(|error| error.clone())}));
         }
         for (key, error) in &self.errors {
             status.insert(key.clone(), json!({"running":false,"error":error}));
@@ -216,22 +309,41 @@ impl Inputs {
     }
 }
 
+pub(super) fn device_name(description: &cpal::DeviceDescription) -> &str {
+    // WASAPI exposes the endpoint's full friendly name in the first extended line.
+    if cfg!(windows) {
+        if let Some(name) = description.extended().first() {
+            return name;
+        }
+    }
+    description.name()
+}
+
 pub(crate) fn list_devices() -> Result<Value, String> {
     let devices = cpal::default_host()
         .input_devices()
-        .map_err(|error| error.to_string())?
-        .map(|device| {
-            let name = device
-                .description()
-                .map_err(|error| error.to_string())?
-                .name()
-                .to_string();
-            let channels = device
-                .default_input_config()
-                .map_err(|error| error.to_string())?
-                .channels();
-            Ok(json!({"name":name,"channels":channels}))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(json!(devices))
+        .map_err(|error| error.to_string())?;
+    let mut available = Vec::new();
+    let mut first_error = None;
+    for device in devices {
+        match (device.description(), device.default_input_config()) {
+            (Ok(description), Ok(config)) => {
+                available.push(
+                    json!({"name": device_name(&description), "channels": config.channels()}),
+                );
+            }
+            (Err(error), _) => {
+                first_error.get_or_insert_with(|| error.to_string());
+            }
+            (_, Err(error)) => {
+                first_error.get_or_insert_with(|| error.to_string());
+            }
+        }
+    }
+    if available.is_empty() {
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+    }
+    Ok(json!(available))
 }

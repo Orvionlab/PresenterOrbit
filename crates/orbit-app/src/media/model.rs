@@ -2,6 +2,13 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+pub(super) const MEDIA_SCALES: [(&str, &str); 4] = [
+    ("fit", "media.scale.fit"),
+    ("fill", "media.scale.fill"),
+    ("stretch", "media.scale.stretch"),
+    ("blur", "media.scale.blur"),
+];
+
 pub fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }

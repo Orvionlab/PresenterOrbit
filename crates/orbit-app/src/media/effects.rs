@@ -1,4 +1,10 @@
 use super::*;
+
+pub(super) type OpenEffectMenu = (
+    EffectMenu,
+    gpui::Point<gpui::Pixels>,
+    Option<gpui::FocusHandle>,
+);
 use orbit_ui::controls::{
     range_state, CheckboxField, ColorPicker, ContextMenu, Field, InputEvent, MenuEntry, MenuItem,
     RangeInput, SliderEvent,
@@ -93,12 +99,8 @@ impl MediaBin {
             return;
         };
         let mut chain = self
-            .media
-            .iter()
-            .find(|item| item["id"] == self.selected)
-            .and_then(|item| item["mediaEffects"].as_array())
-            .cloned()
-            .unwrap_or_default();
+            .inspected_item(cx)
+            .map_or_else(Vec::new, |item| chain(&item).to_vec());
         let Some(effect) = chain.get_mut(index).and_then(Value::as_object_mut) else {
             return;
         };
@@ -137,8 +139,9 @@ impl MediaBin {
                     .compact()
                     .variant(ButtonVariant::Soft)
                     .disabled(self.edits_blocked())
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        this.effect_menu = Some((EffectMenu::Presets, event.position()));
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        this.effect_menu =
+                            Some((EffectMenu::Presets, event.position(), window.focused(cx)));
                         cx.notify();
                     })),
             )
@@ -163,9 +166,9 @@ impl MediaBin {
                 index,
                 title: title.clone(),
             };
-            let menu = move |this: &mut Self, position, cx: &mut Context<Self>| {
+            let menu = move |this: &mut Self, position, window: &Window, cx: &mut Context<Self>| {
                 if !this.edits_blocked() {
-                    this.effect_menu = Some((EffectMenu::Row(index), position));
+                    this.effect_menu = Some((EffectMenu::Row(index), position, window.focused(cx)));
                     cx.notify();
                 }
             };
@@ -180,8 +183,8 @@ impl MediaBin {
                     .border_color(theme.colors.border_soft)
                     .on_mouse_down(
                         gpui::MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            menu(this, event.position, cx);
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            menu(this, event.position, window, cx);
                             cx.stop_propagation();
                         }),
                     )
@@ -193,10 +196,8 @@ impl MediaBin {
                             return;
                         }
                         let mut effects = this
-                            .media
-                            .iter()
-                            .find(|item| item["id"] == drag.owner)
-                            .map_or_else(Vec::new, |item| chain(item).to_vec());
+                            .inspected_item(cx)
+                            .map_or_else(Vec::new, |item| chain(&item).to_vec());
                         if index < effects.len() && drag.index < effects.len() {
                             let effect = effects.remove(drag.index);
                             effects.insert(index, effect);
@@ -220,12 +221,10 @@ impl MediaBin {
                                     move |enabled, _, cx| {
                                         let _ = weak.update(cx, |this, cx| {
                                             let mut chain = this
-                                                .media
-                                                .iter()
-                                                .find(|item| item["id"] == this.selected)
-                                                .and_then(|item| item["mediaEffects"].as_array())
-                                                .cloned()
-                                                .unwrap_or_default();
+                                                .inspected_item(cx)
+                                                .map_or_else(Vec::new, |item| {
+                                                    chain(&item).to_vec()
+                                                });
                                             if let Some(effect) = chain.get_mut(index) {
                                                 effect["enabled"] = json!(enabled);
                                                 this.patch_asset("mediaEffects", json!(chain), cx);
@@ -254,8 +253,8 @@ impl MediaBin {
                         )
                         .disabled(self.edits_blocked())
                         .on_click(cx.listener(
-                            move |this, event: &gpui::ClickEvent, _, cx| {
-                                menu(this, event.position(), cx)
+                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                menu(this, event.position(), window, cx)
                             },
                         )),
                     ),
@@ -318,8 +317,9 @@ impl MediaBin {
                     .full_height()
                     .large_icon()
                     .disabled(self.edits_blocked() || self.effect_catalog.is_empty())
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        this.effect_menu = Some((EffectMenu::Add, event.position()));
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        this.effect_menu =
+                            Some((EffectMenu::Add, event.position(), window.focused(cx)));
                         cx.notify();
                     })),
             ),
@@ -415,7 +415,7 @@ impl MediaBin {
     }
 
     pub(super) fn effect_menu(&self, item: &Value, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let (menu, point) = self.effect_menu?;
+        let (menu, point, previous_focus) = self.effect_menu.clone()?;
         let t = *cx.global::<Translator>();
         let owner = cx.weak_entity();
         let action = |label: String, command| {
@@ -502,11 +502,14 @@ impl MediaBin {
             "media-effect-menu",
             point,
             entries,
-            move |_, _, cx| {
+            move |_, window, cx| {
                 let _ = owner.update(cx, |this, cx| {
                     this.effect_menu = None;
                     cx.notify();
                 });
+                if let Some(focus) = &previous_focus {
+                    focus.focus(window, cx);
+                }
             },
         ))
     }
@@ -528,27 +531,30 @@ impl MediaBin {
                 cx.notify();
             }
             EffectAction::Save => self.save_effect_preset(cx),
-            _ => {
-                let mut media = self.media.clone();
-                let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
+            EffectAction::Add(..) | EffectAction::Remove(_) => {
+                let Some(item) = self.inspected_item(cx) else {
                     return;
                 };
+                let mut effects = chain(&item).to_vec();
                 match action {
                     EffectAction::Add(id, after) => {
-                        let mut effects = chain(item).to_vec();
                         let index =
                             after.map_or(effects.len(), |index| (index + 1).min(effects.len()));
                         effects.insert(index, json!({"effectId":id,"enabled":true}));
-                        item["mediaEffects"] = json!(effects);
                     }
-                    EffectAction::Remove(index) => {
-                        let mut effects = chain(item).to_vec();
-                        if *index >= effects.len() {
-                            return;
-                        }
+                    EffectAction::Remove(index) if *index < effects.len() => {
                         effects.remove(*index);
-                        item["mediaEffects"] = json!(effects);
                     }
+                    _ => return,
+                }
+                self.inputs.retain(|key, _| !key.starts_with("effect:"));
+                self.patch_asset("mediaEffects", json!(effects), cx);
+            }
+            _ => {
+                let Some(mut item) = self.inspected_item(cx) else {
+                    return;
+                };
+                match action {
                     EffectAction::Apply(id) => {
                         let Some(preset) = self
                             .effect_presets()
@@ -557,12 +563,12 @@ impl MediaBin {
                         else {
                             return;
                         };
-                        apply_preset(item, preset);
+                        apply_preset(&mut item, preset);
                         item["mediaEffectPresetId"] = json!(id);
                     }
                     EffectAction::Clear | EffectAction::Unlink => {
                         if matches!(action, EffectAction::Clear) {
-                            apply_preset(item, &Value::Null);
+                            apply_preset(&mut item, &Value::Null);
                         }
                         if let Some(item) = item.as_object_mut() {
                             item.remove("mediaEffectPresetId");
@@ -571,7 +577,36 @@ impl MediaBin {
                     _ => unreachable!(),
                 }
                 self.inputs.retain(|key, _| !key.starts_with("effect:"));
-                self.mutate("saveMediaSettings", vec![json!(media)], cx);
+                if self.inspector_video_input {
+                    let id = self.selected.clone();
+                    self.video_inputs.update(cx, |panel, cx| {
+                        panel.edit_media_item(
+                            id,
+                            move |items, index| {
+                                let target = &mut items[index];
+                                for key in COLOR_FIELDS
+                                    .map(|(key, _)| key)
+                                    .into_iter()
+                                    .chain(["mediaEffects", "mediaEffectPresetId"])
+                                {
+                                    if let Some(value) = item.get(key) {
+                                        target[key] = value.clone();
+                                    } else if let Some(object) = target.as_object_mut() {
+                                        object.remove(key);
+                                    }
+                                }
+                            },
+                            cx,
+                        );
+                    });
+                } else {
+                    let mut media = self.media.clone();
+                    if let Some(target) = media.iter_mut().find(|target| target["id"] == item["id"])
+                    {
+                        *target = item;
+                        self.mutate("saveMediaSettings", vec![json!(media)], cx);
+                    }
+                }
             }
         }
     }
@@ -635,34 +670,30 @@ impl MediaBin {
                     };
                     preset["title"] = json!(title);
                 } else {
-                    let mut media = self.media.clone();
-                    let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected)
-                    else {
+                    let Some(item) = self.inspected_item(cx) else {
                         return;
                     };
                     let id = uuid::Uuid::new_v4().to_string();
-                    let mut preset = preset_payload(item);
+                    let mut preset = preset_payload(&item);
                     preset["id"] = json!(id);
                     preset["title"] = json!(title);
                     presets.push(preset);
-                    item["mediaEffectPresetId"] = json!(id);
-                    patch["media"] = json!(media);
+                    self.edit_preset_references(&mut patch, cx, |target| {
+                        if target["id"] == item["id"] {
+                            target["mediaEffectPresetId"] = json!(id);
+                        }
+                    });
                 }
             }
             Some(PresetDialog::Delete(id)) => {
                 presets.retain(|preset| preset["id"] != *id);
-                let mut media = self.media.clone();
-                for item in media
-                    .iter_mut()
-                    .filter(|item| item["mediaEffectPresetId"] == *id)
-                {
-                    if let Some(item) = item.as_object_mut() {
-                        item.remove("mediaEffectPresetId");
+                self.edit_preset_references(&mut patch, cx, |item| {
+                    if item["mediaEffectPresetId"] == *id {
+                        if let Some(item) = item.as_object_mut() {
+                            item.remove("mediaEffectPresetId");
+                        }
                     }
-                }
-                if media != self.media {
-                    patch["media"] = json!(media);
-                }
+                });
             }
             None => return,
         }
@@ -672,29 +703,47 @@ impl MediaBin {
     }
 
     fn save_effect_preset(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspected_item(cx) else {
             return;
         };
-        let Some(preset) = self.effect_preset(item) else {
+        let Some(preset) = self.effect_preset(&item) else {
             return;
         };
-        let next = preset_payload(item);
+        let next = preset_payload(&item);
         let mut presets = self.effect_presets().to_vec();
         if let Some(saved) = presets.iter_mut().find(|saved| saved["id"] == preset["id"]) {
             saved["effects"] = next["effects"].clone();
             saved["mediaEffects"] = next["mediaEffects"].clone();
         }
-        let mut media = self.media.clone();
-        for linked in &mut media {
+        let mut patch = json!({"mediaEffectPresets":presets});
+        self.edit_preset_references(&mut patch, cx, |linked| {
             if linked["mediaEffectPresetId"] == preset["id"] && matches_preset(linked, preset) {
                 apply_preset(linked, &next);
             }
-        }
-        let mut patch = json!({"mediaEffectPresets":presets});
+        });
+        self.mutate("saveWorkspaceContent", vec![patch], cx);
+    }
+
+    fn edit_preset_references(
+        &self,
+        patch: &mut Value,
+        cx: &gpui::App,
+        mut edit: impl FnMut(&mut Value),
+    ) {
+        let mut media = self.media.clone();
+        media.iter_mut().for_each(&mut edit);
         if media != self.media {
             patch["media"] = json!(media);
         }
-        self.mutate("saveWorkspaceContent", vec![patch], cx);
+        let inputs = self.video_inputs.read(cx).inputs(cx);
+        let mut next = inputs.clone();
+        next.iter_mut()
+            .filter_map(|input| input["mediaItems"].as_array_mut())
+            .flatten()
+            .for_each(edit);
+        if next != inputs {
+            patch["videoInputs"] = json!(next);
+        }
     }
 
     pub(super) fn effect_preset_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {

@@ -48,6 +48,7 @@ mod bible_commands;
 mod bible_presentation;
 pub mod camera_devices;
 mod camera_input;
+pub use camera_input::CameraPreview;
 mod capture;
 pub use capture::{CaptureCodec, CapturePreset};
 mod capture_commands;
@@ -148,6 +149,9 @@ pub mod timecode_input;
 mod timecode_ltc;
 mod trigger_bindings;
 mod video_input;
+pub use video_input::{
+    media_scale as video_input_media_scale, VISUAL_FIELDS as VIDEO_INPUT_VISUAL_FIELDS,
+};
 pub mod web_capture;
 mod workspace;
 pub use workspace::{
@@ -213,12 +217,33 @@ fn bridge_invoke_inner(
         ),
         "windowCommand" => window_command(&app, argument(&args, 0)?),
         "openExternalUrl" => open_external_url(argument(&args, 0)?),
-        "listAudioInputDevices" => native_audio::inputs::list_devices(),
+        "listAudioInputDevices" => app.list_audio_input_devices(),
         "getAudioInputStatus" => Ok(state
             .native_audio
             .lock()
             .map_err(|_| "Native audio state is unavailable.")?
             .input_status()),
+        "previewAudioInput" => {
+            let capture =
+                serde_json::from_value(argument(&args, 0)?).map_err(|error| error.to_string())?;
+            let monitor = argument(&args, 1)?
+                .as_bool()
+                .ok_or("Audio monitoring must be boolean.")?;
+            let inspector = monitor
+                .then(|| {
+                    read_settings(app).map(|settings| {
+                        output_playback::normalize_audio_settings_value(&settings["audioSettings"])
+                            ["inspector"]
+                            .clone()
+                    })
+                })
+                .transpose()?;
+            state
+                .native_audio
+                .lock()
+                .map_err(|_| "Native audio state is unavailable.")?
+                .preview_audio_input(capture, inspector)
+        }
         "openSettingsWindow" => open_settings_window(&app, argument(&args, 0)?),
         "openAuxiliaryWindow" => app.windows().open_auxiliary_window(argument(&args, 0)?),
         "prepareAuxiliaryWindows" => app.windows().prepare_auxiliary_windows(),
@@ -8897,6 +8922,7 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                         let _ = tick_native_outputs(state);
                         if let Ok(mut audio) = state.native_audio.lock() {
                             audio.tick_crossfades(now);
+                            audio.expire_audio_input_preview(now);
                         }
                         next_native_output_frame += native_frame_interval;
                         if next_native_output_frame <= now {

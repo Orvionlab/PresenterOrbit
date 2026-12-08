@@ -35,6 +35,8 @@ use crate::output_playback::{normalize_audio_settings_value, PlaybackLayer, Play
 const DEFAULT_DEVICE: &str = "system";
 #[path = "native_audio_input_capture.rs"]
 mod input_capture;
+#[path = "native_audio_input_preview.rs"]
+mod input_preview;
 #[path = "native_audio_inputs.rs"]
 pub(crate) mod inputs;
 const NONE_DEVICE: &str = "none";
@@ -355,6 +357,7 @@ impl NdiDecoderTrack {
 /// the decoder opens them; Tauri asset URLs remain renderer-only values.
 pub struct NativeAudioRegistry {
     inputs: inputs::Inputs,
+    input_preview: Option<input_preview::InputPreview>,
     input_media_probe: Option<(PathBuf, std::time::SystemTime, bool)>,
     sink: Option<MixerDeviceSink>,
     device_key: String,
@@ -374,6 +377,7 @@ impl Default for NativeAudioRegistry {
     fn default() -> Self {
         Self {
             inputs: inputs::Inputs::default(),
+            input_preview: None,
             input_media_probe: None,
             sink: None,
             device_key: String::new(),
@@ -515,6 +519,7 @@ impl NativeAudioRegistry {
             &input_content,
             self.sink.as_ref(),
             &self.device_key,
+            now,
         ) {
             status.error.get_or_insert(error);
         }

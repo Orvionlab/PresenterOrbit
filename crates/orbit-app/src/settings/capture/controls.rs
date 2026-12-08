@@ -1,7 +1,7 @@
-use gpui::{div, prelude::*, Context, Entity, Pixels, SharedString, Window};
+use gpui::{div, prelude::*, Context, Entity, Pixels, Window};
 use orbit_ui::controls::{
-    password_state, ActionButton, ButtonVariant, CheckboxField, IconButton, InputState, Popover,
-    Select, SelectOption, TextInput,
+    password_state, ActionButton, ButtonVariant, IconButton, InputState, Popover, Select,
+    SelectOption, TextInput,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -218,8 +218,7 @@ impl SettingsView {
     }
 
     fn capture_routing_matrix(&self, draft: &Value, cx: &Context<Self>) -> impl IntoElement {
-        let t = *cx.global::<Translator>();
-        let theme = *cx.theme();
+        let t = cx.global::<Translator>();
         let auto = !draft["audioMap"].is_array();
         let map = if auto {
             json!([[1], [2]])
@@ -227,112 +226,67 @@ impl SettingsView {
             draft["audioMap"].clone()
         };
         let channels = map.as_array().map(Vec::as_slice).unwrap_or_default();
-        let cell = theme.metrics.control_height_compact;
-        let label_width = theme.metrics.control_height * 4.5;
-        let heading = |index| match index {
-            0 => "L".to_owned(),
-            1 => "R".to_owned(),
-            _ => (index + 1).to_string(),
-        };
-        let row = || div().flex().items_center().gap(theme.metrics.space_xs);
-        let mut matrix = div()
-            .debug_selector(|| "capture-routing-matrix".into())
-            .flex()
-            .flex_col()
-            .gap(theme.metrics.space_xs)
-            .p(theme.metrics.panel_padding)
-            .bg(theme.colors.popover_bg)
-            .border_1()
-            .border_color(theme.colors.border)
-            .rounded(theme.metrics.radius_md)
-            .shadow(theme.shadow_soft())
-            .text_size(theme.metrics.font_sm)
-            .child(
-                row().child(
-                    ActionButton::new("capture-routing-auto", t.t("capture.routingAuto"))
-                        .compact()
-                        .selected(auto)
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.capture_edit(
-                                |draft| {
-                                    if let Some(object) = draft.as_object_mut() {
-                                        object.remove("audioMap");
-                                    }
-                                },
-                                cx,
-                            );
-                        })),
-                ),
-            )
-            .child(
-                row()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(label_width)
-                            .child(t.t("capture.audioMap.recordingChannel")),
-                    )
-                    .children((0..channels.len()).map(|index| {
-                        div()
-                            .flex_none()
-                            .w(cell)
-                            .text_center()
-                            .child(heading(index))
-                    })),
-            );
-        for source in [1u64, 2] {
-            let label = format!("{} {}", t.t("capture.audioMap.screenChannel"), source);
-            let mut channel_row =
-                row().child(div().flex_none().w(label_width).child(label.clone()));
-            for (channel, sources) in channels.iter().enumerate() {
-                let checked = sources
-                    .as_array()
-                    .is_some_and(|sources| sources.contains(&json!(source)));
-                let weak = cx.weak_entity();
-                let selector = format!("capture-map-{channel}-{source}");
-                channel_row = channel_row.child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .w(cell)
-                        .debug_selector({
-                            let selector = selector.clone();
-                            move || selector.clone()
+        let reset = cx.weak_entity();
+        let edit = reset.clone();
+        crate::settings::routing_matrix::RoutingMatrix {
+            id: "capture-routing-matrix",
+            cell_id: "capture-map",
+            auto,
+            destination_label: t.t("capture.audioMap.recordingChannel"),
+            destinations: (0..channels.len())
+                .map(|index| match index {
+                    0 => "L".to_owned(),
+                    1 => "R".to_owned(),
+                    _ => (index + 1).to_string(),
+                })
+                .collect(),
+            sources: (1..=2)
+                .map(|source| format!("{} {source}", t.t("capture.audioMap.screenChannel")))
+                .collect(),
+            selected: (1..=2)
+                .map(|source| {
+                    channels
+                        .iter()
+                        .map(|sources| {
+                            sources
+                                .as_array()
+                                .is_some_and(|sources| sources.contains(&json!(source)))
                         })
-                        .child(
-                            CheckboxField::new(
-                                SharedString::from(selector),
-                                format!(
-                                    "{label} → {} {}",
-                                    t.t("capture.audioMap.recordingChannel"),
-                                    heading(channel)
-                                ),
-                                checked,
-                            )
-                            .bare()
-                            .on_change(move |_, _, cx| {
-                                let _ = weak.update(cx, |view, cx| {
-                                    view.capture_edit(
-                                        |draft| {
-                                            if !draft["audioMap"].is_array() {
-                                                draft["audioMap"] = json!([[1], [2]]);
-                                            }
-                                            draft["audioMap"] = toggle_map_source(
-                                                &draft["audioMap"],
-                                                channel,
-                                                source,
-                                            );
-                                        },
-                                        cx,
-                                    );
-                                });
-                            }),
-                        ),
-                );
-            }
-            matrix = matrix.child(channel_row);
+                        .collect()
+                })
+                .collect(),
         }
-        matrix
+        .render(
+            move |cx| {
+                let _ = reset.update(cx, |view, cx| {
+                    view.capture_edit(
+                        |draft| {
+                            if let Some(object) = draft.as_object_mut() {
+                                object.remove("audioMap");
+                            }
+                        },
+                        cx,
+                    );
+                });
+            },
+            move |source, destination, cx| {
+                let _ = edit.update(cx, |view, cx| {
+                    view.capture_edit(
+                        |draft| {
+                            if !draft["audioMap"].is_array() {
+                                draft["audioMap"] = json!([[1], [2]]);
+                            }
+                            draft["audioMap"] = toggle_map_source(
+                                &draft["audioMap"],
+                                destination,
+                                (source + 1) as u64,
+                            );
+                        },
+                        cx,
+                    );
+                });
+            },
+            cx,
+        )
     }
 }

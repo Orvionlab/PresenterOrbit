@@ -205,6 +205,8 @@ fn handle(
                 return Err("videoInputs.missing".into());
             }
             live["liveVideoInputId"] = json!(target);
+            live["liveVideoInputMediaId"] = Value::Null;
+            live["liveVideoInputStartedAtMs"] = Value::Null;
         }
         "clear" => clear(live, action),
         "clear-group" => clear_group(live, action)?,
@@ -363,13 +365,19 @@ pub(super) fn clear(live: &mut Value, action: &Value) {
         "all" => {
             clear_slide(live);
             live["liveVideoInputId"] = Value::Null;
+            live["liveVideoInputMediaId"] = Value::Null;
+            live["liveVideoInputStartedAtMs"] = Value::Null;
             live["livePropIds"] = json!([]);
             live["audioId"] = Value::Null;
             live["selectedAudio"] = Value::Null;
             clear_message(live);
         }
         "prop" => live["livePropIds"] = json!([]),
-        "video-input" => live["liveVideoInputId"] = Value::Null,
+        "video-input" => {
+            live["liveVideoInputId"] = Value::Null;
+            live["liveVideoInputMediaId"] = Value::Null;
+            live["liveVideoInputStartedAtMs"] = Value::Null;
+        }
         "audio" => {
             live["audioId"] = Value::Null;
             live["selectedAudio"] = Value::Null;

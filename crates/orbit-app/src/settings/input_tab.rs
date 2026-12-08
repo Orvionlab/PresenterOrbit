@@ -3,10 +3,16 @@
 //! subpage. Edits save at once when the input is valid. The video side is the media bin's input state in rows
 //! (`media::video_inputs_settings`).
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Entity, SharedString, Subscription, Window};
+use std::rc::Rc;
+
+use gpui::{
+    div, prelude::*, px, Anchor, AnyElement, Bounds, Context, Entity, Pixels, Point, SharedString,
+    Subscription, Window,
+};
 use orbit_ui::controls::{
-    range_state, ActionButton, ButtonVariant, CheckboxField, RangeInput, SegmentedControl,
-    SegmentedOption, SelectOption, SliderEvent, SliderState,
+    range_state, ActionButton, ButtonVariant, CheckboxField, ContextMenu, IconButton, MenuEntry,
+    MenuItem, Popover, RangeInput, SegmentedControl, SegmentedOption, SliderEvent, SliderState,
+    TabItem, TabList, TextInput,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -14,23 +20,172 @@ use serde_json::{json, Value};
 use super::audio_inputs::MODES;
 use super::audio_routing as routing;
 use super::rows::{
-    column, group, link_row, select_row, setting_row, subpage_header, toggle_row, InputList,
+    blur_on_outside, column, group, link_row, setting_field_row, setting_row, source_menu_trigger,
+    subpage_header, toggle_row, InputList, InputListAction, InputListState,
 };
 use super::ui::heading;
 use super::view::SettingsView;
-use crate::media::VideoInputs;
+use crate::media::{
+    audio_channels::{apply_capture_fields, AudioCaptureEdit, AudioChannels},
+    VideoInputs,
+};
 
 pub const NDI_PAGE: &str = "ndiDiscovery";
-const NDI: &str = "__ndi__";
+#[derive(Clone)]
+pub(crate) enum AudioSource {
+    None,
+    Device(String, u64),
+    Ndi(Value),
+}
+
+impl AudioSource {
+    pub fn name(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Device(name, _) => Some(name.clone()),
+            Self::Ndi(source) => source["name"].as_str().map(str::to_owned),
+        }
+    }
+
+    pub fn apply(self, input: &mut Value) {
+        let mut capture =
+            routing::select_source_type(&input["capture"], matches!(self, Self::Ndi(_)));
+        match self {
+            Self::None => capture["deviceName"] = json!(""),
+            Self::Device(name, channels) => {
+                capture["deviceName"] = json!(name);
+                let used = capture["routing"]["sourceChannels"].as_u64().or_else(|| {
+                    capture["channels"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .max()
+                });
+                if channels > 0
+                    && (Self::None.selected(&input["capture"])
+                        || used.is_none_or(|used| used > channels))
+                {
+                    if let Some(fields) = capture.as_object_mut() {
+                        fields.remove("routing");
+                    }
+                    capture["channels"] = json!([1, channels.min(2)]);
+                }
+            }
+            Self::Ndi(source) => capture["ndiSource"] = source,
+        }
+        input["capture"] = capture;
+    }
+
+    pub(crate) fn selected(&self, capture: &Value) -> bool {
+        match self {
+            Self::None => {
+                capture["deviceName"].as_str().unwrap_or("").is_empty()
+                    && capture["ndiSource"].is_null()
+            }
+            Self::Device(name, _) => capture["deviceName"] == name.as_str(),
+            Self::Ndi(source) => capture["ndiSource"] == *source,
+        }
+    }
+}
+
+pub(crate) fn audio_source_label(capture: &Value, t: &Translator) -> String {
+    capture["ndiSource"]["name"]
+        .as_str()
+        .or_else(|| {
+            capture["deviceName"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+        })
+        .map_or_else(|| t.t("inputs.audio.noSource"), str::to_owned)
+}
+
+pub(crate) fn audio_source_entries<'a>(
+    selected: Option<&Value>,
+    devices: impl IntoIterator<Item = (&'a str, u64)>,
+    sources: &[Value],
+    devices_status: &str,
+    ndi_loading: bool,
+    t: &Translator,
+    select: impl Fn(AudioSource, &mut gpui::App) + 'static,
+) -> Vec<MenuEntry> {
+    let select = Rc::new(select);
+    let item = |source: AudioSource| {
+        let label = source
+            .name()
+            .unwrap_or_else(|| t.t("inputs.audio.noSource"));
+        let checked = selected.is_some_and(|capture| source.selected(capture));
+        let select = select.clone();
+        MenuItem::new(label)
+            .checked(checked)
+            .on_click(move |_, _, cx| select(source.clone(), cx))
+            .into()
+    };
+    let mut devices: Vec<_> = devices
+        .into_iter()
+        .filter(|(_, channels)| *channels > 0)
+        .collect();
+    if let Some(name) = selected
+        .and_then(|capture| capture["deviceName"].as_str())
+        .filter(|name| !name.is_empty())
+    {
+        if !devices.iter().any(|(device, _)| *device == name) {
+            devices.insert(0, (name, 0));
+        }
+    }
+    let mut entries = vec![
+        item(AudioSource::None),
+        MenuEntry::Separator,
+        MenuEntry::Header(t.t("audioInputs.title").into()),
+    ];
+    if devices.is_empty() {
+        entries.push(MenuItem::new(t.t(devices_status)).disabled(true).into());
+    }
+    entries.extend(
+        devices
+            .into_iter()
+            .map(|(name, channels)| item(AudioSource::Device(name.to_owned(), channels))),
+    );
+    entries.extend([
+        MenuEntry::Separator,
+        MenuEntry::Header(t.t("videoInputs.title").into()),
+    ]);
+    let sources = crate::media::video_inputs::ndi_source_options(
+        selected.and_then(|capture| capture.get("ndiSource")),
+        sources,
+    );
+    if sources.is_empty() {
+        let key = if ndi_loading {
+            "ndi.discovering"
+        } else {
+            "ndi.noSources"
+        };
+        entries.push(MenuItem::new(t.t(key)).disabled(true).into());
+    }
+    entries.extend(
+        sources
+            .into_iter()
+            .map(|source| item(AudioSource::Ndi(source))),
+    );
+    entries
+}
 
 pub struct InputTab {
     side: &'static str,
     video: Option<Entity<VideoInputs>>,
+    audio_channels: Option<Entity<AudioChannels>>,
     routing_open: bool,
-    /// The level slider of the selected audio input.
-    level: Option<(String, Entity<SliderState>, Subscription)>,
+    links_open: bool,
+    audio_menu: Option<AudioMenu>,
+    audio_list: Option<Entity<InputListState>>,
+    transition: Option<(u64, Entity<SliderState>, Subscription)>,
     /// What is wrong with the extra hosts that were typed, `settings.ndiDiscovery.extraIpsInvalid`.
     pub ndi_error: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum AudioMenu {
+    Add(Point<Pixels>),
+    Source(Bounds<Pixels>),
 }
 
 impl Default for InputTab {
@@ -38,8 +193,12 @@ impl Default for InputTab {
         Self {
             side: "video",
             video: None,
+            audio_channels: None,
             routing_open: false,
-            level: None,
+            links_open: false,
+            audio_menu: None,
+            audio_list: None,
+            transition: None,
             ndi_error: None,
         }
     }
@@ -52,9 +211,66 @@ impl InputTab {
 }
 
 impl SettingsView {
-    fn select_side(&mut self, side: &'static str, cx: &mut Context<Self>) {
-        self.input_tab.side = side;
+    pub(super) fn select_side(&mut self, side: &'static str, cx: &mut Context<Self>) {
+        if self.input_tab.side != side {
+            self.hide_input_previews(cx);
+            self.input_tab.side = side;
+        }
         cx.notify();
+    }
+
+    pub(super) fn hide_input_previews(&mut self, cx: &mut Context<Self>) {
+        if let Some(video) = &self.input_tab.video {
+            video.update(cx, |video, cx| video.hide(cx));
+        }
+        if let Some(channels) = &self.input_tab.audio_channels {
+            channels.update(cx, |channels, cx| channels.reset(cx));
+        }
+    }
+
+    fn input_audio_transition_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let saved = self.settings(cx)["generalSettings"]["inputAudioTransitionMs"]
+            .as_u64()
+            .unwrap_or_default();
+        let state = match &self.input_tab.transition {
+            Some((source, state, _)) if *source == saved => state.clone(),
+            _ => {
+                let state = range_state(0., 10., 0.1, saved as f32 / 1000., cx);
+                let subscription =
+                    cx.subscribe(&state, |view, _, event: &SliderEvent, cx| match event {
+                        SliderEvent::Change(_) => cx.notify(),
+                        SliderEvent::Release(value) => {
+                            let ms = (value.end() * 1000.).round() as u64;
+                            let settings = view.settings(cx);
+                            let payload = super::persist::general_payload(
+                                &settings,
+                                &json!({"inputAudioTransitionMs": ms}),
+                            );
+                            view.save(payload, cx);
+                        }
+                    });
+                self.input_tab.transition = Some((saved, state.clone(), subscription));
+                state
+            }
+        };
+        let value = state.read(cx).value().end();
+        setting_field_row(
+            "input-audio-transition",
+            t.t("inputs.audio.transitionDuration"),
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.metrics.space_sm)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        RangeInput::new(&state).label(t.t("inputs.audio.transitionDuration")),
+                    ),
+                )
+                .child(format!("{value:.1} s")),
+            cx,
+        )
     }
 
     fn video_inputs_entity(&mut self, cx: &mut Context<Self>) -> Entity<VideoInputs> {
@@ -64,198 +280,91 @@ impl SettingsView {
             .video
             .get_or_insert_with(|| cx.new(|cx| VideoInputs::for_settings(runtime, cx)))
             .clone();
-        entity.update(cx, |video, cx| video.show(cx));
+        if self.inputs_visible {
+            entity.update(cx, |video, cx| video.show(cx));
+        }
         entity
     }
 
-    fn audio_level_state(&mut self, draft: &Value, cx: &mut Context<Self>) -> Entity<SliderState> {
-        let id = draft["id"].as_str().unwrap_or("").to_string();
-        if let Some((owner, state, _)) = &self.input_tab.level {
-            if *owner == id {
-                return state.clone();
-            }
+    fn show_audio_menu(&mut self, menu: AudioMenu, cx: &mut Context<Self>) {
+        self.input_tab.audio_menu = Some(menu);
+        if !self.audio_inputs.ndi_loading {
+            self.audio_input_ndi_refresh(cx);
         }
-        let level = draft["capture"]["levelDb"]
-            .as_f64()
-            .unwrap_or(0.)
-            .clamp(-60., 6.);
-        let state = range_state(-60., 6., 1., level as f32, cx);
-        let owner = id.clone();
-        let subscription = cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
-            let SliderEvent::Change(value) = event else {
-                return;
-            };
-            let level = f64::from(value.end().round());
-            if this
-                .audio_inputs
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft["id"] == owner.as_str())
-            {
-                this.audio_input_change(|d| d["capture"]["levelDb"] = json!(level), cx);
-            }
-        });
-        self.input_tab.level = Some((id, state.clone(), subscription));
-        state
+        cx.notify();
     }
 
-    fn audio_source_rows(&mut self, draft: &Value, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = *cx.global::<Translator>();
-        let weak = cx.weak_entity();
-        let capture = draft["capture"].clone();
-        let device = capture["deviceName"].as_str().unwrap_or("").to_string();
-        let ndi = !capture["ndiSource"].is_null();
-        let mut options = vec![SelectOption::new(
-            String::new(),
-            t.t("inputs.audio.noSource"),
-        )];
-        if !device.is_empty()
-            && !self
-                .audio_inputs
+    fn audio_source_row(&self, capture: &Value, cx: &Context<Self>) -> AnyElement {
+        let t = cx.global::<Translator>();
+        setting_row(
+            t.t("inputs.video.audioSource"),
+            None,
+            source_menu_trigger(
+                "audio-input-source",
+                audio_source_label(capture, t),
+                cx.listener(move |view, bounds: &Bounds<Pixels>, _, cx| {
+                    view.show_audio_menu(AudioMenu::Source(*bounds), cx);
+                }),
+            )
+            .w(cx.theme().metrics.control_height * 8.),
+            cx,
+        )
+    }
+
+    fn audio_source_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
+        let (position, anchor) = match self.input_tab.audio_menu? {
+            AudioMenu::Add(position) => (position, None),
+            AudioMenu::Source(bounds) => (bounds.bottom_left(), Some(bounds)),
+        };
+        let add = anchor.is_none();
+        let t = cx.global::<Translator>();
+        let capture = self
+            .audio_inputs
+            .draft
+            .as_ref()
+            .map_or(&Value::Null, |draft| &draft["capture"]);
+        let owner = cx.weak_entity();
+        let weak = owner.clone();
+        let entries = audio_source_entries(
+            (!add).then_some(capture),
+            self.audio_inputs
                 .devices
                 .iter()
-                .any(|(name, _)| *name == device)
-        {
-            options.push(SelectOption::new(device.clone(), device.clone()));
-        }
-        options.extend(self.audio_inputs.devices.iter().map(|(name, channels)| {
-            SelectOption::new(name.clone(), format!("{name} ({channels})"))
-        }));
-        options.push(SelectOption::new(NDI.to_string(), t.t("inputs.audio.ndi")));
-        let mut rows = vec![select_row(
-            "audio-input-source",
-            t.t("ndi.source"),
-            options,
-            if ndi { NDI.to_string() } else { device },
-            move |value, _, cx| {
+                .map(|(name, channels)| (name.as_str(), *channels)),
+            &self.audio_inputs.ndi_sources,
+            "inputs.audio.noDevices",
+            self.audio_inputs.ndi_loading,
+            t,
+            move |source, cx| {
                 weak.update(cx, |view, cx| {
-                    let to_ndi = value == NDI;
-                    view.audio_input_change(
-                        |d| {
-                            let mut next = routing::select_source_type(&d["capture"], to_ndi);
-                            if !to_ndi {
-                                next["deviceName"] = json!(value);
-                            }
-                            d["capture"] = next;
-                        },
-                        cx,
-                    );
-                    if to_ndi {
-                        view.audio_input_ndi_refresh(cx);
+                    if add {
+                        view.input_tab.routing_open = false;
+                        view.input_tab.links_open = false;
+                        view.audio_input_add(source, cx);
+                    } else {
+                        view.audio_input_change(|draft| source.apply(draft), cx);
                     }
                 })
                 .ok();
             },
-            cx,
-        )];
-        if ndi {
-            rows.extend(self.audio_ndi_rows(&capture, cx));
-        }
-        rows
-    }
-
-    /// `AudioInputNdiSourceBridge`.
-    fn audio_ndi_rows(&mut self, capture: &Value, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = *cx.global::<Translator>();
-        let found = self.audio_inputs.ndi_sources.clone();
-        let current = Some(&capture["ndiSource"])
-            .filter(|source| source["name"].as_str().is_some_and(|name| !name.is_empty()));
-        let options = crate::media::video_inputs::ndi_source_options(current, &found);
-        let by_key: Vec<(String, Value)> = options
-            .iter()
-            .map(|source| (source.to_string(), source.clone()))
-            .collect();
-        let mut choices =
-            vec![SelectOption::new(String::new(), t.t("ndi.chooseSource")).disabled(true)];
-        choices.extend(options.iter().map(|source| {
-            SelectOption::new(
-                source.to_string(),
-                source["name"].as_str().unwrap_or("").to_string(),
-            )
-        }));
-        let weak = cx.weak_entity();
-        let loading = self.audio_inputs.ndi_loading;
-        let status = if loading {
-            Some(t.t("ndi.discovering"))
-        } else if found.is_empty() {
-            Some(t.t("ndi.noSources"))
-        } else {
-            None
-        };
-        vec![
-            select_row(
-                "audio-input-ndi",
-                t.t("ndi.source"),
-                choices,
-                current.map(Value::to_string).unwrap_or_default(),
-                move |key, _, cx| {
-                    let Some((_, source)) = by_key.iter().find(|(k, _)| *k == key) else {
-                        return;
-                    };
-                    let source = source.clone();
-                    weak.update(cx, |view, cx| {
-                        view.audio_input_change(|d| d["capture"]["ndiSource"] = source, cx)
+        );
+        let menu = ContextMenu::new(
+            "audio-input-source-menu",
+            position,
+            entries,
+            move |_, _, cx| {
+                owner
+                    .update(cx, |view, cx| {
+                        view.input_tab.audio_menu = None;
+                        cx.notify();
                     })
                     .ok();
-                },
-                cx,
-            ),
-            setting_row(
-                t.t("ndi.refresh"),
-                status.map(Into::into),
-                ActionButton::new("audio-input-ndi-refresh", t.t("ndi.refresh"))
-                    .variant(ButtonVariant::Secondary)
-                    .disabled(loading)
-                    .on_click(cx.listener(|v, _, _, cx| v.audio_input_ndi_refresh(cx))),
-                cx,
-            ),
-        ]
-    }
-
-    fn audio_status_rows(&self, draft: &Value, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = *cx.global::<Translator>();
-        let theme = *cx.theme();
-        let suffix = format!("\0{}", draft["id"].as_str().unwrap_or(""));
-        self.audio_inputs
-            .status
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| key.ends_with(&suffix))
-            .map(|(_, status)| {
-                let peak = status["peak"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32;
-                setting_row(
-                    t.t("inputs.audio.signal"),
-                    status["error"]
-                        .as_str()
-                        .map(|error| error.to_string().into()),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme.metrics.space_sm)
-                        .child(t.t(if status["running"] == json!(true) {
-                            "audioInputs.running"
-                        } else {
-                            "audioInputs.waiting"
-                        }))
-                        .child(
-                            div()
-                                .w(px(80.))
-                                .h(theme.metrics.space_sm)
-                                .rounded(theme.metrics.radius_xs)
-                                .bg(theme.colors.field_bg)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(peak))
-                                        .rounded(theme.metrics.radius_xs)
-                                        .bg(theme.colors.accent),
-                                ),
-                        ),
-                    cx,
-                )
-            })
-            .collect()
+            },
+        );
+        Some(match anchor {
+            Some(bounds) => menu.attached_to(bounds).width(bounds.size.width),
+            None => menu,
+        })
     }
 
     fn audio_fields(
@@ -269,171 +378,219 @@ impl SettingsView {
         let id = draft["id"].as_str().unwrap_or("").to_string();
         let capture = draft["capture"].clone();
         let mode = draft["behaviorMode"].as_str().unwrap_or("off").to_string();
-        let name = self.text_control(
+        let name = self.field_state(
             &format!("audio-input-name-{id}"),
             draft["title"].as_str().unwrap_or(""),
             window,
             cx,
-            |view, name, cx| view.audio_input_change(|d| d["title"] = json!(name), cx),
+            std::rc::Rc::new(|view, name, cx| {
+                view.audio_input_change(|d| d["title"] = json!(name), cx)
+            }),
+            false,
         );
-        let mut rows = vec![setting_row(
+        let name_field = blur_on_outside(div().id("audio-input-name-field"), &name)
+            .debug_selector(|| "audio-input-name-field".into())
+            .child(TextInput::new("audio-input-name", &name).label(t.t("common.name")));
+        let mut rows = vec![setting_field_row(
+            "audio-input-name-row",
             t.t("common.name"),
-            None,
-            div().w(px(420.)).child(name),
+            name_field,
             cx,
         )];
-        rows.extend(self.audio_source_rows(draft, cx));
-        rows.extend(self.audio_status_rows(draft, cx));
+        rows.push(self.audio_source_row(&capture, cx));
+
         let weak = cx.weak_entity();
         rows.push(setting_row(
             t.t("audioInputs.mode"),
             Some(t.t(&format!("inputs.audio.mode.hint.{mode}")).into()),
-            SegmentedControl::new(
-                "audio-input-mode",
-                t.t("audioInputs.mode"),
-                MODES
-                    .iter()
-                    .map(|value| {
-                        SegmentedOption::text(
-                            value.to_string(),
-                            t.t(&format!("audioInputs.mode.{value}")),
-                        )
-                    })
-                    .collect(),
-                mode.clone(),
-            )
-            .on_change(move |value, _, cx| {
-                weak.update(cx, |view, cx| {
-                    view.audio_input_change(|d| d["behaviorMode"] = json!(value), cx)
-                })
-                .ok();
-            }),
-            cx,
-        ));
-        if mode.starts_with("auto") {
-            let links = draft["linkedVideoInputIds"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let videos: Vec<(String, String)> = self.runtime.content.read(cx).workspace
-                ["videoInputs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| {
-                    (
-                        v["id"].as_str().unwrap_or("").to_string(),
-                        v["title"].as_str().unwrap_or("").to_string(),
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.metrics.space_xs)
+                .child(
+                    SegmentedControl::new(
+                        "audio-input-mode",
+                        t.t("audioInputs.mode"),
+                        MODES
+                            .iter()
+                            .map(|value| {
+                                SegmentedOption::text(
+                                    value.to_string(),
+                                    t.t(&format!("audioInputs.mode.{value}")),
+                                )
+                            })
+                            .collect(),
+                        mode.clone(),
                     )
-                })
-                .collect();
-            let boxes = videos.into_iter().map(|(video, title)| {
-                let linked = links.iter().any(|x| *x == video.as_str());
-                let weak = cx.weak_entity();
-                CheckboxField::new(
-                    SharedString::from(format!("audio-link-{id}-{video}")),
-                    title,
-                    linked,
+                    .on_change(move |value, _, cx| {
+                        weak.update(cx, |view, cx| {
+                            view.input_tab.links_open = false;
+                            view.audio_input_change(|d| d["behaviorMode"] = json!(value), cx)
+                        })
+                        .ok();
+                    }),
                 )
-                .on_change(move |on, _, cx| {
-                    let video = video.clone();
-                    weak.update(cx, |v, cx| {
-                        v.audio_input_change(
-                            |d| {
-                                let mut list = d["linkedVideoInputIds"]
-                                    .as_array()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                list.retain(|x| *x != video.as_str());
-                                if on {
-                                    list.push(json!(video));
-                                }
-                                d["linkedVideoInputIds"] = Value::Array(list);
-                            },
-                            cx,
-                        )
-                    })
-                    .ok();
-                })
-            });
-            rows.push(setting_row(
-                t.t("audioInputs.links"),
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme.metrics.space_xs)
-                    .children(boxes),
-                cx,
-            ));
-        }
-        let delay = self.number_control(
-            &format!("audio-input-delayMs-{id}"),
-            &capture["delayMs"].as_f64().unwrap_or(0.).to_string(),
-            (0., 2000.),
-            1.,
-            window,
-            cx,
-            |view, text, cx| {
-                if let Ok(n) = text.trim().parse::<f64>() {
-                    if n.is_finite() && n.fract() == 0. {
-                        view.audio_input_change(|d| d["capture"]["delayMs"] = json!(n), cx)
-                    }
-                }
-            },
-        );
-        rows.push(setting_row(
-            t.t("settings.audio.delay"),
-            None,
-            div()
-                .flex()
-                .items_center()
-                .gap(theme.metrics.space_sm)
-                .child(div().w(px(110.)).child(delay))
-                .child(div().child("ms")),
+                .children((mode == "auto-on").then(|| self.audio_links_button(draft, cx))),
             cx,
         ));
-        let level = self.audio_level_state(draft, cx);
-        let shown = level.read(cx).value().end().round();
-        rows.push(setting_row(
-            t.t("settings.audio.level"),
-            None,
-            div()
-                .flex()
-                .items_center()
-                .gap(theme.metrics.space_sm)
-                .child(
-                    div()
-                        .w(px(190.))
-                        .child(RangeInput::new(&level).label(t.t("audioInputs.level"))),
-                )
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex()
-                        .justify_end()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("{shown}dB")),
-                ),
-            cx,
-        ));
-        let open = self.input_tab.routing_open;
-        rows.push(setting_row(
-            t.t("inputs.audio.channels"),
-            None,
+        let source_group = group(std::mem::take(&mut rows), cx);
+        let source_ready = capture["deviceName"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+            || capture["ndiSource"]["name"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty());
+        let open = self.input_tab.routing_open && source_ready;
+        let routing_button =
             ActionButton::new("audio-input-routing", t.t("settings.audio.routing"))
+                .compact()
                 .variant(ButtonVariant::Secondary)
+                .disabled(!source_ready)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.input_tab.routing_open = !open;
                     cx.notify();
-                })),
-            cx,
-        ));
+                }));
+        let channels = self.audio_channels_entity(cx);
+        let device_channels = self
+            .audio_inputs
+            .devices
+            .iter()
+            .find_map(|(name, channels)| {
+                (capture["deviceName"] == name.as_str()).then_some(*channels)
+            });
+        let capture = if source_ready { &capture } else { &Value::Null };
+        rows.extend(channels.update(cx, |channels, cx| {
+            channels.set_source(
+                (Value::Null, draft["id"].clone()),
+                capture,
+                device_channels,
+                self.inputs_visible,
+                cx,
+            );
+            let mut rows = Vec::from(channels.render_levels(window, cx));
+            rows.push(channels.render_block(Some(routing_button.into_any_element()), cx));
+            rows
+        }));
         let routing_fields = open.then(|| self.audio_input_routing_fields(draft, window, cx));
         column(cx)
+            .child(source_group)
             .child(group(rows, cx))
             .children(routing_fields)
             .into_any_element()
+    }
+
+    fn audio_links_button(&self, draft: &Value, cx: &Context<Self>) -> Popover {
+        let t = cx.global::<Translator>();
+        let theme = *cx.theme();
+        let open = self.input_tab.links_open;
+        let weak = cx.weak_entity();
+        let popover = Popover::new(
+            "audio-input-links",
+            IconButton::new("audio-input-links", "settings", t.t("audioInputs.links"))
+                .inline()
+                .selected(open)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.input_tab.links_open = !open;
+                    cx.notify();
+                })),
+        )
+        .anchor(Anchor::TopRight)
+        .on_dismiss(move |_, _, cx| {
+            weak.update(cx, |view, cx| {
+                view.input_tab.links_open = false;
+                cx.notify();
+            })
+            .ok();
+        });
+        if open {
+            let video_inputs = self.runtime.content.read(cx).workspace["videoInputs"].as_array();
+            let links = draft["linkedVideoInputIds"].as_array();
+            let checkboxes =
+                video_inputs
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(index, input)| {
+                        let id = input["id"].as_str()?.to_owned();
+                        let title = crate::media::video_inputs::video_input_label(input, index, t);
+                        let linked =
+                            links.is_some_and(|links| links.iter().any(|entry| entry == &id));
+                        let weak = cx.weak_entity();
+                        Some(
+                            CheckboxField::new(
+                                SharedString::from(format!("audio-link-{id}")),
+                                title,
+                                linked,
+                            )
+                            .on_change(move |on, _, cx| {
+                                weak.update(cx, |view, cx| {
+                                    view.audio_input_change(
+                                        |draft| {
+                                            let mut links = draft["linkedVideoInputIds"]
+                                                .as_array()
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            links.retain(|entry| entry != &id);
+                                            if on {
+                                                links.push(json!(id));
+                                            }
+                                            draft["linkedVideoInputIds"] = json!(links);
+                                        },
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                            }),
+                        )
+                    });
+            popover.content(
+                div()
+                    .id("audio-input-links-list")
+                    .debug_selector(|| "audio-input-links-list".into())
+                    .flex()
+                    .flex_col()
+                    .gap(theme.metrics.space_xs)
+                    .min_w(theme.metrics.control_height * 8.)
+                    .max_h(theme.metrics.row_height * 12.)
+                    .overflow_y_scroll()
+                    .p(theme.metrics.panel_padding)
+                    .rounded(theme.metrics.radius_md)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.popover_bg)
+                    .shadow(theme.shadow_soft())
+                    .child(div().child(t.t("videoInputs.title")))
+                    .children(checkboxes),
+            )
+        } else {
+            popover
+        }
+    }
+
+    fn audio_channels_entity(&mut self, cx: &mut Context<Self>) -> Entity<AudioChannels> {
+        self.input_tab
+            .audio_channels
+            .get_or_insert_with(|| {
+                let host = self.runtime.host.clone();
+                let channels = cx.new(|_| AudioChannels::new(host, "audio-input"));
+                cx.observe(&channels, |_, _, cx| cx.notify()).detach();
+                cx.subscribe(&channels, |view, _, edit: &AudioCaptureEdit, cx| {
+                    if view
+                        .audio_inputs
+                        .draft
+                        .as_ref()
+                        .is_some_and(|draft| draft["id"] == edit.0 .1)
+                    {
+                        view.audio_input_change(
+                            |draft| apply_capture_fields(&mut draft["capture"], &edit.1),
+                            cx,
+                        );
+                    }
+                })
+                .detach();
+                channels
+            })
+            .clone()
     }
 
     fn audio_side(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -441,10 +598,22 @@ impl SettingsView {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let available = !self.runtime.content.read(cx).workspace_path.is_empty();
-        let saved = self.runtime.content.read(cx).workspace["audioInputs"]
+        let workspace = &self.runtime.content.read(cx).workspace;
+        let video_inputs = workspace["videoInputs"]
             .as_array()
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
+        let inputs = orbit_host::effective_workspace_audio_inputs(
+            workspace,
+            &self.runtime.output.read(cx).settings,
+        );
+        let saved: Vec<_> = inputs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|input| !crate::media::video_inputs::video_only_audio(input, video_inputs))
+            .cloned()
+            .collect();
         let draft = self.audio_inputs.draft.clone();
         let mut items: Vec<(String, String)> = saved
             .iter()
@@ -465,8 +634,17 @@ impl SettingsView {
                 ));
             }
         }
-        let (select_weak, add_weak, remove_weak) =
+        let (select_weak, remove_weak, move_weak) =
             (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let list_state = self
+            .input_tab
+            .audio_list
+            .get_or_insert_with(|| {
+                let state = cx.new(|_| InputListState::default());
+                cx.observe(&state, |_, _, cx| cx.notify()).detach();
+                state
+            })
+            .clone();
         let list = InputList {
             id: "audio-inputs-list",
             items,
@@ -476,38 +654,72 @@ impl SettingsView {
                 .unwrap_or("")
                 .to_string(),
             empty: t.t("inputs.audio.empty").into(),
-            add: t.t("inputs.add").into(),
-            remove: t.t("inputs.remove").into(),
+            glyph: "audio-waveform",
             disabled: !available,
+            allow_empty_name: true,
         }
         .render(
-            move |id, _, cx| {
+            &list_state,
+            move |id, action, _, cx| {
                 select_weak
                     .update(cx, |view, cx| {
-                        view.audio_input_select(&id, cx);
-                        view.input_tab.routing_open = false;
-                        if view
+                        let selected = view
                             .audio_inputs
                             .draft
                             .as_ref()
-                            .is_some_and(|d| !d["capture"]["ndiSource"].is_null())
-                        {
-                            view.audio_input_ndi_refresh(cx);
+                            .is_some_and(|draft| draft["id"] == id);
+                        if let InputListAction::Rename(title) = action {
+                            if selected {
+                                view.audio_input_edit(|draft| draft["title"] = json!(title), cx);
+                            }
+                            let saved = view.runtime.content.read(cx).workspace["audioInputs"]
+                                .as_array()
+                                .is_some_and(|inputs| inputs.iter().any(|input| input["id"] == id));
+                            if saved {
+                                view.audio_inputs_persist(
+                                    move |current| {
+                                        let mut inputs = current.to_vec();
+                                        if let Some(input) =
+                                            inputs.iter_mut().find(|input| input["id"] == id)
+                                        {
+                                            input["title"] = json!(title);
+                                        }
+                                        inputs
+                                    },
+                                    cx,
+                                );
+                            } else if selected {
+                                view.audio_input_autosave(cx);
+                            }
+                            return;
                         }
-                    })
-                    .ok();
-            },
-            move |_, cx| {
-                add_weak
-                    .update(cx, |view, cx| {
+                        if selected {
+                            return;
+                        }
+                        view.audio_input_select(&id, cx);
                         view.input_tab.routing_open = false;
-                        view.audio_input_add(cx);
+                        view.input_tab.links_open = false;
                     })
                     .ok();
             },
-            move |_, cx| {
+            IconButton::new("audio-inputs-list-add", "plus", t.t("inputs.add"))
+                .disabled(!available)
+                .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
+                    view.show_audio_menu(AudioMenu::Add(event.position()), cx)
+                })),
+            move |id, _, cx| {
                 remove_weak
-                    .update(cx, |view, cx| view.audio_input_remove_selected(cx))
+                    .update(cx, |view, cx| view.audio_input_remove(id, cx))
+                    .ok();
+            },
+            move |id, target, cx| {
+                move_weak
+                    .update(cx, |view, cx| {
+                        view.audio_inputs_persist(
+                            move |current| super::rows::move_input(current, &id, &target),
+                            cx,
+                        )
+                    })
                     .ok();
             },
             cx,
@@ -516,7 +728,8 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(theme.metrics.control_gap)
-            .child(list);
+            .child(list)
+            .children(self.audio_source_menu(cx));
         if let Some(draft) = draft.filter(|draft| draft["capture"].is_object()) {
             body = body.child(self.audio_fields(&draft, window, cx));
             if let Some(error) = super::audio_inputs::input_error(&draft) {
@@ -527,6 +740,11 @@ impl SettingsView {
                         .text_color(theme.colors.text_muted)
                         .child(t.t(error)),
                 );
+            }
+        }
+        if self.audio_inputs.draft.is_none() {
+            if let Some(channels) = &self.input_tab.audio_channels {
+                channels.update(cx, |channels, cx| channels.reset(cx));
             }
         }
         body.children(self.audio_inputs.error.clone().map(|error| {
@@ -564,25 +782,22 @@ impl SettingsView {
             .id("settings-inputs")
             .child(heading(t.t("settings.nav.inputs"), cx))
             .child(
-                div().flex().child(
-                    SegmentedControl::new(
-                        "inputs-type",
-                        t.t("inputs.type"),
-                        vec![
-                            SegmentedOption::text("video", t.t("videoInputs.title")),
-                            SegmentedOption::text("audio", t.t("audioInputs.title")),
-                        ],
-                        if video { "video" } else { "audio" },
-                    )
-                    .on_change(move |side, _, cx| {
-                        weak.update(cx, |view, cx| {
-                            view.select_side(if side == "audio" { "audio" } else { "video" }, cx)
-                        })
-                        .ok();
-                    }),
-                ),
+                TabList::new(
+                    "inputs-type",
+                    t.t("inputs.type"),
+                    vec![
+                        TabItem::new("video", t.t("videoInputs.title")),
+                        TabItem::new("audio", t.t("audioInputs.title")),
+                    ],
+                    if video { "video" } else { "audio" },
+                )
+                .equal_width()
+                .on_change(move |side, _, cx| {
+                    weak.update(cx, |view, cx| view.select_side(side, cx)).ok();
+                }),
             )
             .child(body)
+            .child(group([self.input_audio_transition_row(cx)], cx))
             .child(group(
                 [link_row(
                     "ndi-discovery-link",

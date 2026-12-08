@@ -97,6 +97,8 @@ pub fn clear_patch(live: &mut Value, layer: &str) {
         }
         "videoInput" | "video-input" => {
             live["liveVideoInputId"] = Value::Null;
+            live["liveVideoInputMediaId"] = Value::Null;
+            live["liveVideoInputStartedAtMs"] = Value::Null;
         }
         "stage-messages" => {
             live["stageMessage"] = json!({"text":"","state":"cleared"});

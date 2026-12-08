@@ -54,6 +54,7 @@ pub struct NumberInput {
     max: Option<f64>,
     stepper: bool,
     disabled: bool,
+    focus_ring: bool,
     on_step: Option<Handler<f64>>,
 }
 
@@ -69,6 +70,7 @@ impl NumberInput {
             max: None,
             stepper: false,
             disabled: false,
+            focus_ring: true,
             on_step: None,
         }
     }
@@ -101,6 +103,12 @@ impl NumberInput {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Keep a neutral border and visible caret when editing this field.
+    pub fn focus_ring(mut self, enabled: bool) -> Self {
+        self.focus_ring = enabled;
         self
     }
 
@@ -213,6 +221,9 @@ impl RenderOnce for NumberInput {
             true,
             cx,
         )
+        .when(!self.focus_ring, |field| {
+            field.styles(|styles| styles.focused(|style| style.shadow(Vec::new())))
+        })
         .h(theme.metrics.control_height_compact)
         .child(div().flex_1().min_w_0().child(Input::new(&self.state)))
         .when_some(self.suffix, |field, suffix| {

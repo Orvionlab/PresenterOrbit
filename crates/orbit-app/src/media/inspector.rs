@@ -166,6 +166,18 @@ impl MediaBin {
     }
 
     pub(super) fn patch_asset(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        if self.inspector_video_input {
+            if matches!(key, "title" | "scale" | "behavior" | "delaySeconds")
+                || orbit_host::VIDEO_INPUT_VISUAL_FIELDS.contains(&key)
+            {
+                let key = key.to_owned();
+                let id = self.selected.clone();
+                self.video_inputs.update(cx, |panel, cx| {
+                    panel.edit_media_item(id, move |items, index| items[index][key] = value, cx);
+                });
+            }
+            return;
+        }
         let mut media = self.media.clone();
         let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
             return;
@@ -332,16 +344,17 @@ impl MediaBin {
                     {
                         return;
                     }
-                    let Some(item) = this.media.iter().find(|item| item["id"] == owner) else {
+                    let Some(item) = this.inspected_item(cx) else {
                         return;
                     };
                     let duration = this.preview_duration();
                     let range = duration.map(|duration| {
-                        super::preview_timeline::TrimRange::from_asset(item, duration)
+                        super::preview_timeline::TrimRange::from_asset(&item, duration)
                     });
                     let current = match key {
                         "preview-in-point" => range.map(|range| range.start),
                         "preview-out-point" => range.map(|range| range.end),
+                        "delaySeconds" => Some(item["delaySeconds"].as_f64().unwrap_or(0.)),
                         _ => Some(
                             item["mediaTransport"]["delaySeconds"]
                                 .as_f64()
@@ -355,7 +368,9 @@ impl MediaBin {
                     }
                     let requested = if text.is_empty() && key == "preview-out-point" {
                         duration
-                    } else if text.is_empty() && key == "mediaTransport.delaySeconds" {
+                    } else if text.is_empty()
+                        && matches!(key, "delaySeconds" | "mediaTransport.delaySeconds")
+                    {
                         Some(0.)
                     } else {
                         parse_property_time(&text)
@@ -366,7 +381,7 @@ impl MediaBin {
                             seconds > range.start
                                 && duration.is_some_and(|duration| seconds <= duration)
                         }
-                        ("mediaTransport.delaySeconds", _) => true,
+                        ("delaySeconds" | "mediaTransport.delaySeconds", _) => true,
                         _ => false,
                     });
                     if !valid {
@@ -381,7 +396,7 @@ impl MediaBin {
                         return;
                     }
                     let Some(seconds) = requested else { return };
-                    if key == "mediaTransport.delaySeconds" {
+                    if matches!(key, "delaySeconds" | "mediaTransport.delaySeconds") {
                         this.patch_asset(key, json!(seconds), cx);
                         input.update(cx, |state, cx| {
                             state.set_value(property_clock(seconds), window, cx)
@@ -455,21 +470,33 @@ impl MediaBin {
         .label_width(m.space_lg * 7.)
     }
 
-    fn inspector_info(
+    pub(super) fn inspected_item(&self, cx: &gpui::App) -> Option<Value> {
+        if self.inspector_video_input {
+            return self.video_inspector_item(cx).map(|(_, _, item)| item);
+        }
+        self.media
+            .iter()
+            .find(|item| item["id"] == self.selected)
+            .cloned()
+    }
+
+    fn inspector_name(
         &mut self,
         item: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let t = *cx.global::<Translator>();
+    ) -> Field {
         let theme = *cx.theme();
-        let m = theme.metrics;
-        let label_width = m.space_lg * 6.;
-        let action_name = t.t("media.inspector.actionName");
+        let action_name = cx.global::<Translator>().t("media.inspector.actionName");
         let input = if let Some((input, _)) = self.inputs.get("inspector-action-name") {
             input.clone()
         } else {
-            let input = input_state(text(item, "title").to_owned(), window, cx);
+            let name = if self.inspector_video_input {
+                inspector_title(item)
+            } else {
+                text(item, "title").to_owned()
+            };
+            let input = input_state(name, window, cx);
             let owner = self.selected.clone();
             let subscription = cx.subscribe_in(
                 &input,
@@ -480,13 +507,16 @@ impl MediaBin {
                     {
                         return;
                     }
-                    let Some(item) = this.media.iter().find(|item| item["id"] == owner) else {
+                    let Some(item) = this.inspected_item(cx) else {
                         return;
                     };
-                    let current = text(item, "title");
+                    let current = if this.inspector_video_input {
+                        inspector_title(&item)
+                    } else {
+                        text(&item, "title").to_owned()
+                    };
                     let name = input.read(cx).value().trim().to_owned();
-                    if name.is_empty() {
-                        let current = current.to_owned();
+                    if name.is_empty() && !this.inspector_video_input {
                         input.update(cx, |state, cx| state.set_value(current, window, cx));
                     } else if name != current {
                         this.patch_asset("title", json!(name), cx);
@@ -499,6 +529,38 @@ impl MediaBin {
             );
             input
         };
+        if self.inspector_rename {
+            input.update(cx, |field, cx| field.select_all(window, cx));
+        }
+        Field::new(
+            action_name.clone(),
+            crate::settings::rows::blur_on_outside(
+                div()
+                    .id("media-inspector-name-field")
+                    .debug_selector(|| "inspector-action-name".into()),
+                &input,
+            )
+            .child(
+                TextInput::new("inspector-action-name", &input)
+                    .label(action_name)
+                    .compact(),
+            ),
+        )
+        .inline()
+        .label_width(theme.metrics.space_lg * 6.)
+    }
+
+    fn inspector_info(
+        &mut self,
+        item: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let m = theme.metrics;
+        let label_width = m.space_lg * 6.;
+        let name = self.inspector_name(item, window, cx);
         let details = self.details.get(&self.selected);
         let metadata = |key: &str| {
             details
@@ -530,20 +592,7 @@ impl MediaBin {
             .flex()
             .flex_col()
             .gap(m.space_sm)
-            .child(
-                Field::new(
-                    action_name.clone(),
-                    div()
-                        .debug_selector(|| "inspector-action-name".into())
-                        .child(
-                            TextInput::new("inspector-action-name", &input)
-                                .label(action_name)
-                                .compact(),
-                        ),
-                )
-                .inline()
-                .label_width(label_width),
-            )
+            .child(name)
             .child(row(
                 t.t("media.inspector.filePath"),
                 div()
@@ -740,14 +789,19 @@ impl MediaBin {
         }
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
-        let Some(item) = self
-            .media
-            .iter()
-            .find(|item| item["id"] == self.selected)
-            .cloned()
-        else {
+        let video = self
+            .inspector_video_input
+            .then(|| self.video_inspector_item(cx))
+            .flatten();
+        let item = match &video {
+            Some((_, _, item)) => Some(item.clone()),
+            None if self.inspector_video_input => None,
+            None => self.inspected_item(cx),
+        };
+        let Some(item) = item else {
             // React keeps the inspector closed when the selected asset no longer exists.
             self.inspector_open = false;
+            self.stop_video_inspection(cx);
             self.audition(false, cx);
             return div().into_any_element();
         };
@@ -764,7 +818,9 @@ impl MediaBin {
         let height = (viewport.height * 0.80).min(metrics.row_height * 23.);
         let settings_width = metrics.control_height * 11.;
         let split = width >= settings_width * 2.;
-        self.request_details(&item, cx);
+        if video.is_none() {
+            self.request_details(&item, cx);
+        }
 
         let weak = cx.weak_entity();
         let tabs = orbit_ui::controls::TabList::new(
@@ -772,7 +828,15 @@ impl MediaBin {
             t.t("media.inspector.tabs"),
             [
                 (0, "media.inspector.info", "info-circle"),
-                (1, "media.inspector.properties", "settings"),
+                (
+                    1,
+                    if video.is_some() {
+                        "settings.title"
+                    } else {
+                        "media.inspector.properties"
+                    },
+                    "settings",
+                ),
                 (5, "transition.picker.title", "transition-right"),
                 (2, "media.effects.title", "icons"),
                 (4, "media.audio", "music"),
@@ -804,19 +868,35 @@ impl MediaBin {
             .gap(metrics.space_xs)
             .p(metrics.space_sm);
         if tab == 0 {
-            body = body.child(self.inspector_info(&item, window, cx));
+            if let Some((inputs, source, _)) = &video {
+                body = body
+                    .child(self.inspector_name(&item, window, cx))
+                    .child(self.video_inspector_info(inputs, source, window, cx));
+            } else {
+                body = body.child(self.inspector_info(&item, window, cx));
+            }
         }
-        if tab == 1 && visual {
+        if tab == 1 && (visual || video.is_some()) {
+            let (field, default) = if video.is_some() {
+                ("scale", "fit")
+            } else {
+                ("mediaScale", "Scale to Fit")
+            };
+            let scales = model::MEDIA_SCALES.map(|(value, label)| {
+                (
+                    if video.is_some() {
+                        value
+                    } else {
+                        orbit_host::video_input_media_scale(value)
+                    },
+                    label,
+                )
+            });
             body = body.child(self.choice(
-                "mediaScale",
+                field,
                 "media.scaling",
-                item["mediaScale"].as_str().unwrap_or("Scale to Fit"),
-                &[
-                    ("Scale to Fit", "media.scale.fit"),
-                    ("Scale to Fill", "media.scale.fill"),
-                    ("Stretch to Fill", "media.scale.stretch"),
-                    ("Scale + Blur", "media.scale.blur"),
-                ],
+                item[field].as_str().unwrap_or(default),
+                &scales,
                 cx,
             ));
             body = body.child(self.choice(
@@ -841,6 +921,9 @@ impl MediaBin {
                 ("mediaFlipY", "media.flipVertical"),
                 ("mediaCrop", "media.crop"),
             ] {
+                if key == "mediaCrop" && !visual {
+                    continue;
+                }
                 let weak = cx.weak_entity();
                 body = body.child(
                     CheckboxField::new(key, t.t(label), item[key] == true)
@@ -851,6 +934,31 @@ impl MediaBin {
                         }),
                 );
             }
+        }
+        if tab == 1 && video.is_some() {
+            body = body
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(theme.colors.border_soft)
+                        .my(metrics.space_xs),
+                )
+                .child(
+                    Field::new(
+                        t.t("media.inspector.duration"),
+                        div()
+                            .text_color(theme.colors.disabled_text)
+                            .child(property_clock(0.)),
+                    )
+                    .inline()
+                    .label_width(metrics.space_lg * 7.),
+                )
+                .child(self.property_time(
+                    ("delaySeconds", "media.transport.delayTime"),
+                    item["delaySeconds"].as_f64().unwrap_or(0.),
+                    window,
+                    cx,
+                ));
         }
         if tab == 1 && visual {
             if item["mediaCrop"] == true {
@@ -886,7 +994,7 @@ impl MediaBin {
         if tab == 5 {
             body = body.child(self.transition_field(&item, cx));
         }
-        if tab == 2 && (item["type"] == "image" || item["type"] == "video") {
+        if tab == 2 {
             body = body.child(self.effects(&item, window, cx));
         }
         if tab == 4 {
@@ -1018,7 +1126,9 @@ impl MediaBin {
                 .bg(theme.colors.preview_matte_bg)
                 .when(split, |surface| surface.flex_1())
                 .when(!split, |surface| surface.h(height * 0.26));
-            let surface = if visual {
+            let surface = if let Some((_, source, _)) = &video {
+                surface.child(self.video_inspector_preview(source, window, cx))
+            } else if visual {
                 self.request_effect_preview(&item, cx);
                 #[cfg(test)]
                 let current_frame = self.rendered_media_preview.as_ref().is_some_and(|frame| {
@@ -1091,13 +1201,14 @@ impl MediaBin {
             .overflow_y_scroll()
             .child(body);
         let weak = cx.weak_entity();
-        let inspector = orbit_ui::controls::Dialog::new(
+        let mut inspector = orbit_ui::controls::Dialog::new(
             "media-asset-inspector",
             inspector_title(&item),
             t.t("media.inspector.close"),
             move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.inspector_open = false;
+                    this.stop_video_inspection(cx);
                     this.marker_menu = None;
                     this.marker_editor = None;
                     this.effect_menu = None;
@@ -1138,6 +1249,12 @@ impl MediaBin {
                 .child(preview)
                 .child(settings),
         );
+        if self.inspector_rename {
+            if let Some((input, _)) = self.inputs.get("inspector-action-name") {
+                inspector = inspector.initial_focus(input.read(cx).focus_handle(cx));
+            }
+            self.inspector_rename = false;
+        }
         div()
             .child(inspector)
             .children(self.effect_menu(&item, cx))
@@ -1147,7 +1264,11 @@ impl MediaBin {
 }
 pub(super) fn inspector_tab_offered(item: &Value, tab: usize) -> bool {
     match tab {
-        2 | 5 => matches!(item["type"].as_str(), Some("image" | "video")),
+        2 => matches!(
+            item["type"].as_str(),
+            Some("image" | "video" | "video-input")
+        ),
+        5 => matches!(item["type"].as_str(), Some("image" | "video")),
         3 | 4 => matches!(item["type"].as_str(), Some("audio" | "video")),
         _ => tab < 2,
     }

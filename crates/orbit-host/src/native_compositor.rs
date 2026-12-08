@@ -1183,6 +1183,7 @@ impl NativeCompositor {
         let dynamic_media = transitioning
             || build_animation_pending
             || media_download_pending
+            || video_input_pending(content)
             || layers.iter().any(|layer| layer.dynamic_media);
         Ok(NativeLayeredFrame {
             width,
@@ -3180,26 +3181,32 @@ fn compose_layered_frame(
         |target| paint_css_background(&mut target.pixels, width, height, &background),
     ));
 
-    if let Some(slide) = content
-        .get("videoInputSlide")
-        .and_then(|value| parse_scene_slide(value).ok())
-    {
-        push_scene_layers(
-            &mut layers,
-            "video-input",
-            namespace,
-            &slide,
-            "",
-            &Value::Null,
-            false,
-            width,
-            height,
-            scroll_elapsed_seconds,
-            media_download_pending,
-            renderer,
-            cache,
-        );
-    }
+    let video_input = video_input_layer(content);
+    let push_video_input = |behavior,
+                            layers: &mut Vec<NativeLayerFrame>,
+                            renderer: &mut NativeRenderRuntime,
+                            cache: &mut NativeLayerCache| {
+        if let Some((placement, slide)) = &video_input {
+            if *placement == behavior {
+                push_scene_layers(
+                    layers,
+                    "video-input",
+                    namespace,
+                    slide,
+                    "",
+                    &Value::Null,
+                    false,
+                    width,
+                    height,
+                    scroll_elapsed_seconds,
+                    media_download_pending,
+                    renderer,
+                    cache,
+                );
+            }
+        }
+    };
+    push_video_input("video-input", &mut layers, renderer, cache);
     let media_is_foreground = content
         .get("backgroundBehavior")
         .and_then(Value::as_str)
@@ -3219,6 +3226,8 @@ fn compose_layered_frame(
             cache,
         );
     }
+
+    push_video_input("background", &mut layers, renderer, cache);
 
     let text = content
         .get("text")
@@ -3396,6 +3405,8 @@ fn compose_layered_frame(
             |target| draw_fallback_text(&mut target.pixels, width, height, text, renderer),
         ));
     }
+
+    push_video_input("foreground", &mut layers, renderer, cache);
 
     if let Some(slide) = content
         .get("ccliSlide")
@@ -3682,6 +3693,24 @@ fn push_scene_layers(
     }
 }
 
+fn video_input_layer(content: &Value) -> Option<(&str, SceneSlide)> {
+    if video_input_pending(content) {
+        return None;
+    }
+    let source = content.get("videoInputSlide")?;
+    let slide = parse_scene_slide(source).ok()?;
+    let placement = source["videoInputBehavior"]
+        .as_str()
+        .unwrap_or("video-input");
+    Some((placement, slide))
+}
+
+fn video_input_pending(content: &Value) -> bool {
+    content["videoInputSlide"]["videoInputVisibleAtMs"]
+        .as_u64()
+        .is_some_and(|visible| visible > crate::output_playback::unix_time_millis())
+}
+
 fn compose_frame(
     output: &mut RenderTarget,
     content: &Value,
@@ -3701,13 +3730,16 @@ fn compose_frame(
         .unwrap_or_else(|| "#000000".to_string());
     paint_css_background(&mut output.pixels, output.width, output.height, &background);
 
-    if let Some(slide) = content
-        .get("videoInputSlide")
-        .and_then(|value| parse_scene_slide(value).ok())
-    {
-        draw_scene_slide(output, &slide, "", &Value::Null, false, renderer);
-    }
-
+    let video_input = video_input_layer(content);
+    let draw_video_input =
+        |behavior, output: &mut RenderTarget, renderer: &mut NativeRenderRuntime| {
+            if let Some((placement, slide)) = &video_input {
+                if *placement == behavior {
+                    draw_scene_slide(output, slide, "", &Value::Null, false, renderer);
+                }
+            }
+        };
+    draw_video_input("video-input", output, renderer);
     let media_is_foreground = content
         .get("backgroundBehavior")
         .and_then(Value::as_str)
@@ -3715,6 +3747,8 @@ fn compose_frame(
     if !media_is_foreground {
         paint_background_media(output, content, renderer, background_image_cache, None);
     }
+
+    draw_video_input("background", output, renderer);
 
     let text = content
         .get("text")
@@ -3761,6 +3795,8 @@ fn compose_frame(
             renderer,
         );
     }
+
+    draw_video_input("foreground", output, renderer);
 
     if let Some(slide) = content
         .get("ccliSlide")
@@ -4495,10 +4531,7 @@ fn render_background_layers(
     let width_u32 = width as u32;
     let height_u32 = height as u32;
     if scale.eq_ignore_ascii_case("blur") {
-        let blurred = image
-            .resize_to_fill(width_u32, height_u32, filter)
-            .blur(22.0)
-            .to_rgba8();
+        let blurred = scale_blur_backdrop(image, width_u32, height_u32, filter);
         let fitted = image.resize(width_u32, height_u32, filter).to_rgba8();
         let left = width.saturating_sub(fitted.width() as usize) / 2;
         let top = height.saturating_sub(fitted.height() as usize) / 2;
@@ -4528,6 +4561,19 @@ fn render_background_layers(
         left as isize,
         top as isize,
     )]
+}
+
+fn scale_blur_backdrop(
+    image: &DynamicImage,
+    width: u32,
+    height: u32,
+    filter: image::imageops::FilterType,
+) -> image::RgbaImage {
+    image
+        .resize_to_fill(width.div_ceil(4), height.div_ceil(4), filter)
+        .blur(5.5)
+        .resize_exact(width, height, image::imageops::FilterType::Triangle)
+        .to_rgba8()
 }
 
 fn rendered_background_layer(
@@ -5417,7 +5463,7 @@ fn paint_image_in_rect(
     let normalized_scale = scale.to_ascii_lowercase();
     let fit = if normalized_scale.contains("stretch") {
         "stretch"
-    } else if normalized_scale.contains("fill") || normalized_scale == "blur" {
+    } else if normalized_scale.contains("fill") {
         "fill"
     } else {
         "fit"
@@ -5445,20 +5491,23 @@ fn paint_image_in_rect(
         rendered_height as u32,
         filter,
     );
-    if layer
+    let flip_x = layer
         .get("mediaFlipX")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        rendered = image::imageops::flip_horizontal(&rendered);
-    }
-    if layer
+        .unwrap_or(false);
+    let flip_y = layer
         .get("mediaFlipY")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    if flip_x {
+        rendered = image::imageops::flip_horizontal(&rendered);
+    }
+    if flip_y {
         rendered = image::imageops::flip_vertical(&rendered);
     }
+    let backdrop = (normalized_scale.contains("blur")
+        && (rendered_width < target_width || rendered_height < target_height))
+        .then(|| scale_blur_backdrop(image, target_width as u32, target_height as u32, filter));
     let alignment_x = alignment_factor(alignment, false);
     let alignment_y = alignment_factor(alignment, true);
     let rendered_left = left
@@ -5542,18 +5591,35 @@ fn paint_image_in_rect(
             }
             let dx = edge_x as f32 + 0.5 - center_x;
             let dy = edge_y as f32 + 0.5 - center_y;
-            let source_x =
-                (dx * cos + dy * sin + center_x).floor() as isize - (rendered_left - left);
-            let source_y =
-                (-dx * sin + dy * cos + center_y).floor() as isize - (rendered_top - top);
-            if source_x < 0
-                || source_y < 0
-                || source_x >= rendered.width() as isize
-                || source_y >= rendered.height() as isize
-            {
-                continue;
-            }
-            let [red, green, blue, alpha] = rendered.get_pixel(source_x as u32, source_y as u32).0;
+            let rotated_x = (dx * cos + dy * sin + center_x).floor() as isize;
+            let rotated_y = (-dx * sin + dy * cos + center_y).floor() as isize;
+            let background = backdrop
+                .as_ref()
+                .filter(|_| {
+                    (0..target_width as isize).contains(&rotated_x)
+                        && (0..target_height as isize).contains(&rotated_y)
+                })
+                .map(|backdrop| {
+                    let x = rotated_x as u32;
+                    let y = rotated_y as u32;
+                    let x = if flip_x { backdrop.width() - 1 - x } else { x };
+                    let y = if flip_y { backdrop.height() - 1 - y } else { y };
+                    *backdrop.get_pixel(x, y)
+                });
+            let source_x = rotated_x - (rendered_left - left);
+            let source_y = rotated_y - (rendered_top - top);
+            let foreground = ((0..rendered.width() as isize).contains(&source_x)
+                && (0..rendered.height() as isize).contains(&source_y))
+            .then(|| *rendered.get_pixel(source_x as u32, source_y as u32));
+            let color = match (background, foreground) {
+                (Some(mut background), Some(foreground)) => {
+                    image::Pixel::blend(&mut background, &foreground);
+                    background
+                }
+                (Some(pixel), None) | (None, Some(pixel)) => pixel,
+                (None, None) => continue,
+            };
+            let [red, green, blue, alpha] = color.0;
             blend_pixel(
                 pixels,
                 width,

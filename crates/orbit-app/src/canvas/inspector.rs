@@ -1290,10 +1290,11 @@ impl SlideCanvas {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|input| {
+                .enumerate()
+                .filter_map(|(index, input)| {
                     Some((
                         format!("input:{}", input["id"].as_str()?),
-                        input["title"].as_str()?.to_string(),
+                        crate::media::video_inputs::video_input_label(input, index, &t),
                     ))
                 }),
         );

@@ -1,8 +1,8 @@
 use gpui::{
-    div, prelude::*, AnyElement, Context, Entity, IntoElement, Role, SharedString, Subscription,
-    Window,
+    div, prelude::*, AnyElement, Context, Div, Entity, IntoElement, Role, ScrollHandle,
+    SharedString, Stateful, Subscription, Window,
 };
-use orbit_ui::controls::{EmptyState, InputState, SegmentedControl, SegmentedOption};
+use orbit_ui::controls::{EmptyState, InputState, Scrollbar, SegmentedControl, SegmentedOption};
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::Value;
 
@@ -16,6 +16,7 @@ use super::{initial_panel, persist, PANELS};
 pub struct SettingsView {
     pub(super) runtime: Runtime,
     pub(super) panel: &'static str,
+    pub(super) inputs_visible: bool,
     /// The last failure of a save, shown above the panel until the next successful one.
     pub(super) status: Option<SharedString>,
     pub(super) general: super::general::General,
@@ -70,6 +71,7 @@ impl SettingsView {
         Self {
             runtime,
             panel: PANELS[0].0,
+            inputs_visible: true,
             status: None,
             general: Default::default(),
             appearance: None,
@@ -136,10 +138,15 @@ impl SettingsView {
             "video"
         } else if clear {
             "groups"
+        } else if panel == super::VIDEO_INPUTS_PANEL {
+            self.select_side("video", cx);
+            self.close_page(cx);
+            "inputs"
         } else {
             panel
         });
         if self.panel != panel {
+            self.hide_input_previews(cx);
             self.mask_capture_key(cx);
             self.panel = panel;
             self.page = None;
@@ -154,6 +161,7 @@ impl SettingsView {
     }
 
     pub(super) fn open_page(&mut self, page: &'static str, cx: &mut Context<Self>) {
+        self.hide_input_previews(cx);
         self.page = Some(page);
         self.status = None;
         cx.notify();
@@ -161,6 +169,14 @@ impl SettingsView {
 
     pub(super) fn close_page(&mut self, cx: &mut Context<Self>) {
         self.page = None;
+        cx.notify();
+    }
+
+    pub(crate) fn set_inputs_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.inputs_visible = visible;
+        if !visible {
+            self.hide_input_previews(cx);
+        }
         cx.notify();
     }
 
@@ -411,9 +427,6 @@ impl Render for SettingsView {
             .debug_selector(|| "settings-nav".into())
             .role(Role::TabList)
             .aria_label(t.t("settings.nav.sections"))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(gpui::px(1.))
@@ -424,11 +437,8 @@ impl Render for SettingsView {
             let body = self.body(window, cx);
             let capture = self.capture_panel(window, cx);
             let patterns = self.patterns_panel(window, cx);
-            return div()
+            let content = div()
                 .id("screens-content")
-                .children(overlays)
-                .size_full()
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .children(status.map(|status| {
@@ -448,12 +458,16 @@ impl Render for SettingsView {
                         .child(capture)
                         .child(patterns)
                         .into_any_element(),
-                ))
+                ));
+            return scroll_area("screens-scroll", content, window, cx)
+                .size_full()
+                .children(overlays)
                 .into_any_element();
         }
         let (search, query) = self.search_control(window, cx);
         let searching = !query.trim().is_empty();
         let body = if searching {
+            self.hide_input_previews(cx);
             self.search_results(&query, cx)
         } else {
             self.body(window, cx)
@@ -465,10 +479,6 @@ impl Render for SettingsView {
             } else {
                 "settings-content"
             })
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
             .bg(theme.colors.surface_bg)
             .when(searching || self.panel != "video", |this| this.p(padding))
             .flex()
@@ -481,6 +491,13 @@ impl Render for SettingsView {
                     .child(status)
             }))
             .child(content_column(body));
+        let content_scroll = if searching {
+            "settings-search-scroll"
+        } else {
+            "settings-page-scroll"
+        };
+        let nav = scroll_area("settings-nav-scroll", nav, window, cx);
+        let content = scroll_area(content_scroll, content, window, cx).bg(theme.colors.surface_bg);
         div()
             .size_full()
             .flex()
@@ -504,6 +521,31 @@ impl Render for SettingsView {
             .child(content)
             .into_any_element()
     }
+}
+
+fn scroll_area(
+    id: &'static str,
+    content: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Div {
+    let handle = window
+        .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .pr(cx.theme().metrics.space_lg)
+        .child(
+            content
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&handle),
+        )
+        .child(Scrollbar::vertical(id, &handle))
 }
 
 /// Every panel sits in one centred column, and it never shrinks below its content so sections stack and the window scrolls.

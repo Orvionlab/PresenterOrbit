@@ -8230,7 +8230,6 @@
   "videoInputs.delete": "Delete",
   "videoInputs.nameRequired": "Enter a video input name.",
   "videoInputs.sourceRequired": "Select exactly one source: an NDI source or a camera.",
-  "videoInputs.scaleRequired": "Select a scaling mode.",
   "videoInputs.missing": "The video input is unavailable. Reload its configuration.",
   "videoInputs.workspaceRequired": "Open a workspace before editing video inputs.",
   "videoInputs.sourceType": "Source type",
@@ -8286,9 +8285,6 @@
   },
   "@videoInputs.sourceRequired": {
     "description": "Video input playlist sourceRequired label, action, guidance or validation message."
-  },
-  "@videoInputs.scaleRequired": {
-    "description": "Video input playlist scaleRequired label, action, guidance or validation message."
   },
   "@videoInputs.missing": {
     "description": "Video input playlist missing label, action, guidance or validation message."
@@ -10954,6 +10950,44 @@
   "@inputs.add": {
     "description": "Settings inputs panel text."
   },
+  "inputs.slot": "Input",
+  "@inputs.slot": {"description": "Fixed input position label shown before its name."},
+  "inputs.delete": "Delete",
+  "@inputs.delete": {"description": "Context menu action that deletes an input."},
+  "inputs.video.formatsLoading": "Reading camera formats…",
+  "@inputs.video.formatsLoading": {"description": "Status while the app reads supported camera formats."},
+  "inputs.video.noFormats": "No supported formats found",
+  "@inputs.video.noFormats": {"description": "Status when a camera reports no usable capture formats."},
+  "inputs.video.formatsUnavailable": "Camera formats unavailable",
+  "@inputs.video.formatsUnavailable": {"description": "Status when the app could not read formats from a camera."},
+  "inputs.video.source": "Source",
+  "inputs.video.behavior": "Video Input",
+  "@inputs.video.behavior": {"description": "Use the dedicated video input layer for this media tile."},
+  "@inputs.video.source": {"description": "Selector for the camera or NDI source of a video input."},
+  "inputs.video.configure": "Video input settings",
+  "@inputs.video.configure": {"description": "Opens video input configuration from a video input media item."},
+  "inputs.video.format": "Format",
+  "@inputs.video.format": {"description": "Color range of the video input pipeline."},
+  "inputs.audio.devicesLoading": "Reading audio devices...",
+  "@inputs.audio.devicesLoading": {"description": "Status while enumerating audio input hardware."},
+  "inputs.audio.devicesUnavailable": "Audio devices unavailable",
+  "@inputs.audio.devicesUnavailable": {"description": "Status when reading audio input devices failed."},
+  "inputs.audio.noDevices": "No audio devices found",
+  "@inputs.audio.noDevices": {"description": "Status when no audio inputs or local capture devices are available."},
+  "inputs.video.noSource": "No video source",
+  "@inputs.video.noSource": {"description": "Menu item creating a video input without an attached source."},
+  "inputs.video.previewUpdates": "Update preview",
+  "@inputs.video.previewUpdates": {"description": "Toggles live video preview updates."},
+  "inputs.video.captureThumbnail": "Capture thumbnail",
+  "@inputs.video.captureThumbnail": {"description": "Saves the current preview frame as the video input thumbnail."},
+  "inputs.video.chooseThumbnail": "Choose thumbnail…",
+  "@inputs.video.chooseThumbnail": {"description": "Opens the image picker for a video input thumbnail."},
+  "inputs.video.clearThumbnail": "Clear thumbnail",
+  "@inputs.video.clearThumbnail": {"description": "Removes the saved video input thumbnail."},
+  "inputs.video.audioSource": "Audio source",
+  "@inputs.video.audioSource": {"description": "Configured audio input attached to a video input."},
+  "inputs.audio.transitionDuration": "Input audio transition duration",
+  "@inputs.audio.transitionDuration": {"description": "Duration of fades when input audio is enabled or disabled."},
   "inputs.remove": "Remove selected input",
   "@inputs.remove": {
     "description": "Settings inputs panel text."
@@ -10982,6 +11016,19 @@
   "@inputs.audio.channels": {
     "description": "Settings inputs panel text."
   },
+  "inputs.audio.channel": "Channel {channel}",
+  "inputs.audio.selectChannels": "Select:",
+  "@inputs.audio.selectChannels": {"description": "Label before the actions for selecting audio channels."},
+  "inputs.audio.selectAll": "All",
+  "@inputs.audio.selectAll": {"description": "Select every channel of this audio source."},
+  "inputs.audio.monitor": "Listen through the Inspector audio output",
+  "@inputs.audio.monitor": {"description": "Toggle local listening for the selected video input."},
+  "@inputs.audio.channel": {
+    "description": "Label for an individual audio input channel.",
+    "placeholders": {
+      "channel": {}
+    }
+  },
   "inputs.audio.mode.hint.off": "Off until manually enabled",
   "@inputs.audio.mode.hint.off": {
     "description": "Settings inputs panel text."
@@ -10990,7 +11037,7 @@
   "@inputs.audio.mode.hint.on": {
     "description": "Settings inputs panel text."
   },
-  "inputs.audio.mode.hint.auto-off": "Turns off while a linked video input is live",
+  "inputs.audio.mode.hint.auto-off": "Turns off while foreground media with audio is playing",
   "@inputs.audio.mode.hint.auto-off": {
     "description": "Settings inputs panel text."
   },

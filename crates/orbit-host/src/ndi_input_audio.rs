@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio_input_config::MAX_AUDIO_SOURCE_CHANNELS;
 use crate::ndi::NDIlibAudioFrameV3;
 
 type FreeAudioFn = unsafe extern "C" fn(*mut c_void, *const NDIlibAudioFrameV3);
@@ -6,6 +7,12 @@ type FreeAudioFn = unsafe extern "C" fn(*mut c_void, *const NDIlibAudioFrameV3);
 pub(crate) struct AudioReceiver {
     receiver: Receiver,
     free: FreeAudioFn,
+}
+
+pub(crate) struct RoutedAudio {
+    pub rate: u32,
+    pub samples: Vec<f32>,
+    pub peaks: [f32; MAX_AUDIO_SOURCE_CHANNELS],
 }
 
 impl AudioReceiver {
@@ -18,7 +25,7 @@ impl AudioReceiver {
     pub(crate) fn poll_routed(
         &mut self,
         routing: &crate::audio_input_config::InputRoutingPlan,
-    ) -> Result<Option<(u32, Vec<f32>)>, String> {
+    ) -> Result<Option<RoutedAudio>, String> {
         self.poll_with(|audio| unsafe { copy_audio(audio, routing) })
     }
 
@@ -51,24 +58,34 @@ impl AudioReceiver {
 unsafe fn copy_audio(
     frame: &NDIlibAudioFrameV3,
     routing: &crate::audio_input_config::InputRoutingPlan,
-) -> Result<(u32, Vec<f32>), String> {
+) -> Result<RoutedAudio, String> {
     validate_audio_frame(frame)?;
     if frame.no_channels < routing.source_channels as i32 {
         return Err("Selected NDI audio source channel is unavailable.".into());
     }
     let mut samples = Vec::with_capacity(frame.no_samples as usize * routing.bus_channels);
     let mut output = [0.0; crate::audio_input_config::MAX_AUDIO_INPUT_BUSES];
+    let mut peaks = [0.0f32; MAX_AUDIO_SOURCE_CHANNELS];
+    let sample = |channel, index| {
+        let offset = channel * frame.channel_stride_in_bytes as usize + index * 4;
+        frame.p_data.add(offset).cast::<f32>().read_unaligned()
+    };
     for index in 0..frame.no_samples as usize {
-        routing.map_channel_frame(
-            |channel| {
-                let offset = channel * frame.channel_stride_in_bytes as usize + index * 4;
-                frame.p_data.add(offset).cast::<f32>().read_unaligned()
-            },
-            &mut output,
-        );
+        for (channel, peak) in peaks
+            .iter_mut()
+            .take(frame.no_channels as usize)
+            .enumerate()
+        {
+            *peak = peak.max(sample(channel, index).abs());
+        }
+        routing.map_channel_frame(|channel| sample(channel, index), &mut output);
         samples.extend_from_slice(&output[..routing.bus_channels]);
     }
-    Ok((frame.sample_rate as u32, samples))
+    Ok(RoutedAudio {
+        rate: frame.sample_rate as u32,
+        samples,
+        peaks,
+    })
 }
 
 unsafe fn validate_audio_frame(frame: &NDIlibAudioFrameV3) -> Result<(), String> {
