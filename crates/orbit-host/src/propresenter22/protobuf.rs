@@ -29,6 +29,21 @@ pub(super) fn encode(
     Ok((bytes, encoder.omitted))
 }
 
+pub(super) fn encode_rows(
+    name: &str,
+    rows: &[Value],
+    source: &Path,
+) -> Result<(Vec<u8>, BTreeSet<String>), String> {
+    let mut bytes = Vec::new();
+    let mut omitted = BTreeSet::new();
+    for row in rows {
+        let (fields, missing) = encode(name, row, source)?;
+        write_bytes(1, &fields, &mut bytes);
+        omitted.extend(missing);
+    }
+    Ok((bytes, omitted))
+}
+
 struct Encoder<'a> {
     source: &'a Path,
     omitted: BTreeSet<String>,

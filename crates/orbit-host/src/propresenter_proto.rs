@@ -2327,8 +2327,10 @@ fn decode_graphics_element(fields: &[Field], index: usize, is_text: bool) -> Map
     note_unsupported(&mut layer, unsupported);
     if let Some(media) = media {
         decode_media_style(&media, &mut layer, "media");
-        if layer.get("mediaType").and_then(Value::as_str) == Some("web") {
-            decode_web_fill(&media, &mut layer);
+        match layer.get("mediaType").and_then(Value::as_str) {
+            Some("web") => decode_web_fill(&media, &mut layer),
+            Some("live-video") => decode_live_video_fill(&media, &mut layer),
+            _ => {}
         }
     }
     layer
@@ -3086,14 +3088,9 @@ fn live_video_drawing_is_mapped(drawing: &[Field]) -> bool {
     varint_field(drawing, 1) != Some(3)
         && bool_field(drawing, 9) != Some(true)
         && varint_field(drawing, 10).unwrap_or(0) == 0
-        && !has_nonempty_field(drawing, 7)
 }
 
-fn has_nonempty_field(fields: &[Field], number: u32) -> bool {
-    nested_field(fields, number).is_some_and(|nested| !nested.is_empty())
-}
-
-/// What ProPresenter writes for untouched live video audio: unity volume and eight channels
+/// What ProPresenter writes for untouched live video audio: unity volume and channels
 /// that alternate between its two outputs, none muted, limited or with a volume of its own.
 fn live_video_audio_is_default(audio: &[Field]) -> bool {
     finite_f64_field(audio, 1).is_none_or(|volume| volume == 1.0)
@@ -3105,7 +3102,8 @@ fn live_video_audio_is_default(audio: &[Field]) -> bool {
                 .collect::<Vec<_>>();
             !bool_field(&channel, 2).unwrap_or(false)
                 && !bool_field(&channel, 4).unwrap_or(false)
-                && !channel.iter().any(|field| field.number == 3)
+                && (!channel.iter().any(|field| field.number == 3)
+                    || finite_f64_field(&channel, 3) == Some(0.0))
                 && outputs == [index % 2]
         })
 }
@@ -3164,12 +3162,13 @@ fn live_video_source_losses(fields: &[Field]) -> Vec<String> {
                 }
             }
         }
-        if live_video.iter().any(|field| field.number == 3) {
-            if varint_field(&live_video, 3).is_some() {
-                unsupported.push("live video source index has no Orbit representation".into());
-            } else {
-                unsupported.push("live video source index has an invalid wire type".into());
-            }
+        if live_video.iter().any(|field| field.number == 3)
+            && !matches!(
+                varint_field(&live_video, 3).map(|value| value as i64),
+                Some(-1..=2147483647)
+            )
+        {
+            unsupported.push("live video source index is invalid".into());
         }
         for field in &live_video {
             if !(1..=3).contains(&field.number) {
@@ -3181,6 +3180,25 @@ fn live_video_source_losses(fields: &[Field]) -> Vec<String> {
         }
     }
     unsupported
+}
+
+fn decode_live_video_fill(fields: &[Field], layer: &mut Map<String, Value>) {
+    let source_index = nested_field(fields, 7)
+        .and_then(|properties| nested_field(&properties, 3))
+        .and_then(|source| {
+            if source.iter().any(|field| field.number == 3) {
+                varint_field(&source, 3)
+            } else {
+                Some(0)
+            }
+        })
+        .and_then(|index| i32::try_from(index).ok())
+        .and_then(|index| u32::try_from(index).ok());
+    if let Some(index) = source_index
+        .filter(|_| layer.get("fillType").and_then(Value::as_str) == Some("video-input"))
+    {
+        layer.insert("proPresenterVideoInputIndex".into(), json!(index));
+    }
 }
 
 fn decode_media_style(fields: &[Field], layer: &mut Map<String, Value>, prefix: &str) {
@@ -4888,10 +4906,15 @@ fn decode_recording_presets(
             warnings.push(format!("Capture preset {title} has multiple streams or destinations. Orbit imports its first stream and destination."));
         }
         let (draft, needs_setup) = decode_capture_draft(&stream, destination.as_deref().unwrap_or(&[]), screen_ids, &id, &title, warnings);
-        if !needs_setup && serde_json::from_value::<crate::capture::CapturePreset>(draft.clone()).is_ok_and(|preset| preset.validate().is_ok()) {
+        let validation = serde_json::from_value::<crate::capture::CapturePreset>(draft.clone())
+            .map_err(|error| error.to_string())
+            .and_then(|preset| preset.validate());
+        if !needs_setup && validation.is_ok() {
             entry["capture"] = draft;
         } else {
-            warnings.push(format!("Review Capture Settings for imported preset {title} before starting it."));
+            if let Some(error) = validation.err().filter(|_| !needs_setup) {
+                warnings.push(format!("Capture preset {title} needs setup: {error}"));
+            }
             entry["captureDraft"] = draft;
         }
         entry
@@ -5014,7 +5037,8 @@ fn decode_capture_draft(
 
 fn recording_directory(url: &[Field]) -> Option<std::path::PathBuf> {
     use std::path::{Component, PathBuf};
-    let path = if let Some(local) = nested_field(url, 4) {
+    let relative_path = || {
+        let local = nested_field(url, 4)?;
         let base = match varint_field(&local, 1) {
             Some(2) => dirs::home_dir(),
             Some(3) => dirs::document_dir(),
@@ -5036,16 +5060,18 @@ fn recording_directory(url: &[Field]) -> Option<std::path::PathBuf> {
         {
             return None;
         }
-        base.join(relative)
-    } else {
+        let path = base.join(relative);
+        (path.is_absolute() && path.is_dir()).then_some(path)
+    };
+    relative_path().or_else(|| {
         let absolute = string_field(url, 1)?;
-        if absolute.starts_with("file:") {
+        let path = if absolute.starts_with("file:") {
             url::Url::parse(&absolute).ok()?.to_file_path().ok()?
         } else {
             PathBuf::from(absolute)
-        }
-    };
-    (path.is_absolute() && path.is_dir()).then_some(path)
+        };
+        (path.is_absolute() && path.is_dir()).then_some(path)
+    })
 }
 
 pub fn decode_messages(bytes: &[u8]) -> Option<Vec<Value>> {
@@ -5463,11 +5489,15 @@ pub fn decode_clear_groups(bytes: &[u8]) -> Option<(Vec<Value>, Vec<String>)> {
                 layers.push(value);
             }
         }
-        if layers.is_empty() {
+        let timelines = varint_fields(&group, 9).collect::<Vec<_>>();
+        let clear_next = bool_field(&group, 10).unwrap_or(false);
+        if layers.is_empty()
+            && !timelines.iter().any(|target| matches!(target, 0 | 1))
+            && !clear_next
+        {
             findings.push(format!("clear group {title}: no supported layers"));
             continue;
         }
-        let timelines = varint_fields(&group, 9).collect::<Vec<_>>();
         let mut value = json!({
             "id": id,
             "title": title,
@@ -5475,7 +5505,7 @@ pub fn decode_clear_groups(bytes: &[u8]) -> Option<(Vec<Value>, Vec<String>)> {
             "hiddenInPreview": bool_field(&group, 4).unwrap_or(false),
             "stopPresentationTimeline": timelines.contains(&0),
             "stopAnnouncementsTimeline": timelines.contains(&1),
-            "clearPresentationNext": bool_field(&group, 10).unwrap_or(false),
+            "clearPresentationNext": clear_next,
         });
         let image_type = varint_field(&group, 6).unwrap_or(0);
         match CLEAR_GROUP_IMAGE_TYPES.get(image_type as usize) {

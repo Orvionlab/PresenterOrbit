@@ -801,11 +801,6 @@ fn shape_settings_losses(layer: &Value) -> Vec<(String, String)> {
                     format!("shapeSettings/{key}"),
                     "Orbit runtime geometry supports a star inner radius from 0 through 1 and 3 through 256 points; the ProPresenter value is still exported".into(),
                 ))
-            } else if valid && shape == 10 && key == "arrowCorner" {
-                Some((
-                    "shapeSettings/arrowCorner".into(),
-                    "Orbit has no verified double-arrow corner mapping; the ProPresenter value is still exported".into(),
-                ))
             } else if valid {
                 None
             } else if shape == 7
@@ -890,19 +885,24 @@ fn decode_point(fields: &[Field]) -> Option<Value> {
 }
 
 fn is_canonical_rectangle_points(points: &[Value], closed: bool) -> bool {
-    if !closed || points.len() != 4 {
-        return false;
-    }
     let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-    points.iter().zip(corners).all(|(point, expected)| {
-        point_pair(point) == Some(expected)
-            && ["q0", "q1"].into_iter().all(|key| {
-                point
-                    .get(key)
-                    .is_none_or(|handle| point_pair(handle) == Some(expected))
+    closed && matches_straight_points(points, &corners)
+}
+
+fn matches_straight_points(points: &[Value], expected: &[(f64, f64)]) -> bool {
+    points.len() == expected.len()
+        && points
+            .iter()
+            .zip(expected.iter().copied())
+            .all(|(point, expected)| {
+                point_pair(point) == Some(expected)
+                    && ["q0", "q1"].into_iter().all(|key| {
+                        point
+                            .get(key)
+                            .is_none_or(|handle| point_pair(handle) == Some(expected))
+                    })
+                    && point.get("curved").is_none_or(|curved| curved == false)
             })
-            && point.get("curved").is_none_or(|curved| curved == false)
-    })
 }
 
 fn is_canonical_ellipse_points(points: &[Value], closed: bool) -> bool {
@@ -1003,12 +1003,7 @@ fn decode_shape_settings(
         }
         9 | 10 => match nested_field(&settings, 1).and_then(|point| decode_point(&point)) {
             Some(point) => {
-                if shape_number == 10 {
-                    unsupported.push(
-                        "double-arrow corner is retained but has no verified Orbit runtime mapping"
-                            .into(),
-                    );
-                } else if point_pair(&point)
+                if point_pair(&point)
                     .is_some_and(|(x, y)| !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y))
                 {
                     unsupported.push(
@@ -1069,7 +1064,13 @@ pub(super) fn decode_path(fields: &[Field], layer: &mut Map<String, Value>) -> V
     let shape_id = shape_fields
         .as_deref()
         .and_then(|shape| varint_field(shape, 1));
-    if has_field(fields, 3) {
+    // ProPresenter 22 writes a default shape into otherwise empty text-object paths.
+    let empty_shape = shape_fields.as_deref().is_some_and(|shape| {
+        shape.is_empty() || (shape_id == Some(0) && shape.iter().all(|field| field.number == 1))
+    });
+    if has_field(fields, 3)
+        && !(empty_shape && !has_field(fields, 2) && bool_field(fields, 1) != Some(true))
+    {
         if let Some(number) = shape_id {
             if let Some(name) = shape_name(Some(number)) {
                 layer.insert("shape".into(), json!(name));
@@ -1167,6 +1168,15 @@ pub(super) fn decode_path(fields: &[Field], layer: &mut Map<String, Value>) -> V
                         &points,
                         bool_field(fields, 1) == Some(true),
                     ) => {}
+            Some(points)
+                if shape_id == Some(10)
+                    && bool_field(fields, 1) == Some(true)
+                    && layer
+                        .get("shapeSettings")
+                        .and_then(|settings| {
+                            crate::native_compositor::double_arrow_points(&settings["arrowCorner"])
+                        })
+                        .is_some_and(|expected| matches_straight_points(&points, &expected)) => {}
             // A single point is kept as written; ProPresenter draws nothing for it either.
             Some(points) if !points.is_empty() => {
                 if points.iter().any(|point| {

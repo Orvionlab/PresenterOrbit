@@ -134,6 +134,31 @@ fn apply(live: &mut Value, group: &Value, all: bool) -> Result<(), String> {
     let layers = group["layers"]
         .as_array()
         .ok_or("The clear group has no layer list.")?;
+    if group["stopPresentationTimeline"] == true {
+        live["timelineStartedAtMs"] = Value::Null;
+        live["timelineTransport"] = Value::Null;
+    }
+    if group["clearPresentationNext"] == true {
+        live["presentationNextAnchor"] = Value::Null;
+    }
+    if group["stopAnnouncementsTimeline"] == true
+        && !layers.iter().any(|layer| layer == "announcements")
+        && live["announcements"]["player"]["status"] == "playing"
+    {
+        let now = chrono::Utc::now().timestamp_millis() as f64;
+        let announcements = &mut live["announcements"];
+        let player = &mut announcements["player"];
+        let elapsed = player["elapsedMs"].as_f64().unwrap_or(0.0)
+            + player["startedAt"]
+                .as_f64()
+                .map_or(0.0, |started| (now - started).max(0.0));
+        player["status"] = json!("paused");
+        player["startedAt"] = Value::Null;
+        player["elapsedMs"] = json!(elapsed);
+        announcements["paused"] = json!(true);
+        announcements["currentTime"] = json!(elapsed / 1000.0);
+        announcements["capturedAt"] = json!(now);
+    }
     for layer in layers {
         match layer
             .as_str()

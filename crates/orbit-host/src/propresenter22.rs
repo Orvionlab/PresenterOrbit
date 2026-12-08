@@ -193,6 +193,15 @@ impl Projection {
                 document_path("Themes", path.as_deref(), None)?,
                 "Template.Document",
             ),
+            "Effect" => {
+                let mut path = path
+                    .as_deref()
+                    .and_then(relative_path)
+                    .ok_or("ProPresenter effect preset has an invalid core path.")?
+                    .into_os_string();
+                path.push(".effectpreset");
+                (Path::new("Presets/Effect").join(path), "Effect.Preset")
+            }
             "PlaylistLibrary" => ("Playlists/Library".into(), "PlaylistDocument"),
             "PlaylistMedia" => ("Playlists/Media".into(), "PlaylistDocument"),
             "PlaylistAudio" => ("Playlists/Audio".into(), "PlaylistDocument"),
@@ -204,10 +213,9 @@ impl Projection {
             "Macros" => ("Configuration/Macros".into(), "MacrosDocument"),
             "Messages" => ("Configuration/Messages".into(), "MessageDocument"),
             "ClearGroups" => ("Configuration/ClearGroups".into(), "ClearGroupsDocument"),
-            "CommunicationDevices" => (
-                "Configuration/Communications".into(),
-                "ProPresenterCommunications",
-            ),
+            "CommunicationDevices" => {
+                ("Configuration/Communications".into(), "CommunicationDevice")
+            }
             "KeyMappings" => ("Configuration/KeyMappings".into(), "KeyMappingDocument"),
             "Labels" | "TestPatterns" | "Ccli" | "Calendar" | "PlaylistTemplates" => return Ok(()),
             _ => {
@@ -254,14 +262,27 @@ impl Projection {
             }
             "Workspace" => {
                 merge(&mut data, &local);
+                if let Some(settings) = data.get_mut("record_settings") {
+                    merge_active_recording_preset(settings);
+                }
                 self.empty_masks = empty_list(&data["masks"]);
             }
-            "Timers" => merge_rows(&mut data["timers"], &local["timers"]),
-            "Messages" => merge_rows(&mut data["messages"], &local["messages"]),
-            "CommunicationDevices" => merge_rows(&mut data["devices"], &local["devices"]),
+            "Timers" => merge_rows(&mut data["timers"], &local["timers"], "uuid"),
+            "Messages" => merge_rows(&mut data["messages"], &local["messages"], "uuid"),
+            "CommunicationDevices" => merge_rows(&mut data["devices"], &local["devices"], "id"),
             _ => {}
         }
-        let (bytes, omitted) = protobuf::encode(message, &data, source)?;
+        let (bytes, omitted) = if kind == "CommunicationDevices" {
+            protobuf::encode_rows(
+                message,
+                data["devices"]
+                    .as_array()
+                    .ok_or("ProPresenter communication devices are invalid.")?,
+                source,
+            )?
+        } else {
+            protobuf::encode(message, &data, source)?
+        };
         if !omitted.is_empty() {
             let fields = omitted.into_iter().collect::<Vec<_>>().join(", ");
             self.warn(
@@ -341,6 +362,7 @@ fn empty_document(kind: &str, shared: &Value, local: &Value) -> bool {
 fn selected(selection: &ImportSelection, kind: &str) -> bool {
     let category = match kind {
         "Theme" => "themes",
+        "Effect" => "presets",
         "PlaylistLibrary" => "playlists",
         "PlaylistMedia" | "PlaylistAudio" => "media",
         "Stage" => "stageLayouts",
@@ -434,11 +456,60 @@ fn merge(value: &mut Value, fields: &Value) {
     }
 }
 
-fn merge_rows(shared: &mut Value, local: &Value) {
+fn merge_active_recording_preset(settings: &mut Value) {
+    let local = &settings["active_local_preset"];
+    if local["id"].as_str().is_none() || local["id"] != settings["active_preset"]["id"] {
+        return;
+    }
+    let local_streams = local["streams"].clone();
+    let Some(streams) = settings["active_preset"]["streams"].as_array_mut() else {
+        return;
+    };
+    for stream in streams {
+        let Some(id) = stream["id"].as_str() else {
+            continue;
+        };
+        let Some(mut local) = local_streams
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|local| local["id"] == id)
+            .and_then(Value::as_object)
+            .cloned()
+        else {
+            continue;
+        };
+        if let Some(Value::Array(destinations)) = local.remove("destinations") {
+            for (shared, local) in stream["destinations"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(destinations)
+            {
+                let local = &local["Destination"];
+                let Some(tag) = local["__tag"]
+                    .as_str()
+                    .filter(|tag| shared["Destination"]["__tag"] == *tag)
+                else {
+                    continue;
+                };
+                if let Some(fields) = shared
+                    .get_mut("Destination")
+                    .and_then(|value| value.get_mut(tag))
+                {
+                    merge(fields, &local[tag]);
+                }
+            }
+        }
+        merge(stream, &Value::Object(local));
+    }
+}
+
+fn merge_rows(shared: &mut Value, local: &Value, id: &str) {
     if let (Some(rows), Some(supplements)) = (shared.as_array_mut(), local.as_array()) {
         for row in rows {
-            if let Some(uuid) = row["uuid"].as_str() {
-                if let Some(supplement) = supplements.iter().find(|other| other["uuid"] == uuid) {
+            if let Some(uuid) = row[id].as_str() {
+                if let Some(supplement) = supplements.iter().find(|other| other[id] == uuid) {
                     merge(row, supplement);
                 }
             }

@@ -6255,6 +6255,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
  "open",
+ "png 0.18.1",
  "pollster 0.4.0",
  "prost",
  "prost-reflect",

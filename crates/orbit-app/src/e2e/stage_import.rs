@@ -173,7 +173,12 @@ fn propresenter_settings_import_capture_presets(cx: &mut TestAppContext) {
     // ProRes 422 LT, 64x36, 29.97 fps and 128 kbit/s AAC.
     stream.extend(message(3, &[8, 4, 16, 64, 24, 36, 40, 3, 56, 128, 232, 7]));
     let url = url::Url::from_directory_path(&fixture.0).unwrap();
-    let mut disk = message(1, &message(1, url.as_str().as_bytes()));
+    let mut location = message(1, url.as_str().as_bytes());
+    // The portable Videos subdirectory is unavailable, but the saved absolute directory exists.
+    let mut local_path = vec![8, 7];
+    local_path.extend(message(2, uuid::Uuid::new_v4().to_string().as_bytes()));
+    location.extend(message(4, &local_path));
+    let mut disk = message(1, &location);
     disk.extend([16, 1]);
     let mut disk_stream = stream.clone();
     disk_stream.extend(message(4, &message(1, &disk)));
@@ -253,6 +258,29 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     let database = store.join("workspace-v1.sqlite3");
     let bytes = include_bytes!("../../../../tests/fixtures/propresenter/workspace-v22.sqlite3");
     std::fs::write(&database, bytes).unwrap();
+    seed_prop_content_sticker(&assets);
+    assert!(std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=16x16:d=0.1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc",
+            "-shortest",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac"
+        ])
+        .arg(assets.join("audio-from-video.mp4"))
+        .status()
+        .unwrap()
+        .success());
     std::fs::write(
         assets.join("orbit-int12-image.png"),
         include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-image.png"),
@@ -309,7 +337,7 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
                 json!({
                     "libraries": ["Empty", "Fixture"],
                     "categories": ["playlists", "timers", "themes", "stageLayouts", "media",
-                        "settings", "masks", "messages", "props"],
+                        "settings", "masks", "messages", "props", "presets"],
                     "items": {"presentations": [presentation]}
                 }),
             ],
@@ -369,12 +397,34 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(walk_in["parentId"], graphics["id"]);
     let media = reopened["workspace"]["media"].as_array().unwrap();
-    assert_eq!(media.len(), 2);
-    for (item, title) in media.iter().zip(["Migrated background", "New background"]) {
+    assert_eq!(media.len(), 4);
+    let missing = media
+        .iter()
+        .find(|item| item["title"] == "Missing countdown")
+        .unwrap();
+    assert_eq!(missing["missing"], true);
+    let report = crate::settings::report_from(workspace);
+    assert_eq!(report.missing.len(), 1);
+    assert!(report.missing[0].ends_with("countdown (missing).mp4"));
+    assert!(report
+        .groups
+        .iter()
+        .all(|group| !group.reason.contains("countdown (missing).mp4")));
+    for (item, title) in media
+        .iter()
+        .filter(|item| item["type"] == "image")
+        .zip(["Migrated background", "New background"])
+    {
         assert_eq!(item["title"], title);
         assert_eq!(item["libraryId"], walk_in["id"]);
         assert_ne!(item["missing"], true);
     }
+    let audio = media
+        .iter()
+        .find(|item| item["title"] == "Audio from video")
+        .unwrap();
+    assert_eq!(audio["type"], "audio");
+    assert_eq!(audio["libraryId"], "default-audio");
     assert_eq!(workspace["playlist"][1]["items"][0]["itemId"], item["id"]);
     assert_eq!(workspace["playlist"][0]["title"], "Services");
     assert_eq!(workspace["playlist"][0]["parentId"], "");
@@ -413,7 +463,64 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
             .as_str()
             .is_some_and(|color| color.trim_start_matches('#').eq_ignore_ascii_case("00ffff")));
     }
-    assert_imported_text_reveals(&theme_layers.as_array().unwrap()[3..]);
+    assert_imported_text_reveals(&theme_layers.as_array().unwrap()[3..9]);
+    let imported_layers = &theme_layers[9]["layers"];
+    assert_eq!(
+        imported_layers[0]["textStyle"]["linkedTextSource"],
+        "Slide Timer"
+    );
+    assert_eq!(imported_layers[1]["fillType"], "video-input");
+    assert_eq!(
+        imported_layers[1]["videoInputId"],
+        workspace["videoInputs"][0]["id"]
+    );
+    assert!(imported_layers[1]["videoInputId"].is_string());
+    assert_eq!(imported_layers[2]["mediaType"], "image");
+    let sticker = url::Url::parse(imported_layers[2]["mediaUrl"].as_str().unwrap())
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    assert!(sticker
+        .canonicalize()
+        .unwrap()
+        .starts_with(app.workspace.0.canonicalize().unwrap()));
+    use image::AnimationDecoder;
+    let png = image::codecs::png::PngDecoder::new(std::io::BufReader::new(
+        std::fs::File::open(sticker).unwrap(),
+    ))
+    .unwrap();
+    let frames = png.apng().unwrap().into_frames().collect_frames().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].buffer().dimensions(), (2, 2));
+    assert_eq!(frames[0].buffer().get_pixel(0, 0).0, [255, 0, 0, 160]);
+    assert_eq!(frames[1].buffer().get_pixel(0, 0).0, [0, 255, 0, 80]);
+    assert_eq!(frames[1].delay().numer_denom_ms(), (100, 3));
+    assert_eq!(imported_layers[3]["shape"], "double-arrow");
+    assert_eq!(
+        imported_layers[3]["shapeSettings"]["arrowCorner"],
+        json!({"x":0.75,"y":0.25})
+    );
+    assert_eq!(workspace["mediaEffectPresets"][0]["title"], "Fixture lens");
+    assert_eq!(workspace["communicationDevices"][0]["transport"], "tcp");
+    assert_eq!(workspace["communicationDevices"][0]["port"], 4321);
+    assert_eq!(workspace["communicationDevices"][1]["transport"], "midi");
+    assert!(workspace["communicationDevices"][1].get("midi").is_none());
+    let recording = &workspace["recordingPresets"][0];
+    assert_eq!(recording["title"], "Fixture split recording");
+    assert_eq!(recording["captureDraft"]["container"], "mp4");
+    assert_eq!(recording["captureDraft"]["audioMap"], json!([[1]]));
+    let group = &workspace["clearGroups"][0];
+    assert_eq!(group["layers"], json!([]));
+    assert_eq!(group["clearPresentationNext"], true);
+    let mut live = json!({"liveSlideId":"current","timelineStartedAtMs":123,
+        "presentationNextAnchor":{"slideId":"previous"},
+        "announcements":{"slide":{"id":"announcements"}, "player":{"status":"playing"}}});
+    orbit_host::clear_groups::apply_group(&mut live, group).unwrap();
+    assert_eq!(live["liveSlideId"], "current");
+    assert!(live["timelineStartedAtMs"].is_null());
+    assert!(live["presentationNextAnchor"].is_null());
+    assert_eq!(live["announcements"]["player"]["status"], "paused");
+    assert_eq!(live["announcements"]["slide"]["id"], "announcements");
     let warnings = workspace["importWarnings"].as_array().unwrap();
     assert_eq!(
         warnings
@@ -428,6 +535,8 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
             warning.contains("child build missing")
                 || warning.contains("file is not a supported")
                 || warning.contains("Reveal")
+                || warning.contains("path shape type 0")
+                || warning.contains("live video")
         }),
         "{warnings:?}"
     );
@@ -470,6 +579,33 @@ fn propresenter22_imports_a_database_workspace(cx: &mut TestAppContext) {
     assert!(orbit_host::scan_pro_presenter_workspace_at(&rehearsal)
         .unwrap_err()
         .contains("invalid core path"));
+}
+
+fn seed_prop_content_sticker(assets: &std::path::Path) {
+    let frames = [
+        "UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAEAcQ/Y+CBiKi/wEA",
+        "UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAEAfQ/4hCBSKi/wEA",
+    ];
+    let asset = |index: usize| {
+        json!({"id":index.to_string(),"e":1,"u":"","w":2,"h":2,
+        "p":format!("data:image/webp;base64,{}", frames[index])})
+    };
+    let layer = |index: usize, opacity: Value| {
+        json!({
+            "ty":2,"ddd":0,"bm":0,"ip":0,"op":2,"sr":1,"st":0,"refId":index.to_string(),
+        "ks":{"a":{"a":0,"k":[1,1]},"p":{"a":0,"k":[2,2]},"r":{"a":0,"k":0},
+            "s":{"a":0,"k":[200,200]},"o":{"a":1,"k":opacity}}
+        })
+    };
+    let animation = json!({"w":4,"h":4,"ip":0,"op":2,"fr":30,"ddd":0,
+    "meta":{"g":"ProContent Sticker Studio","renderMode":"image",
+        "generator":"ai-image-sequence-compiler@1","loop":"seamless"},
+    "assets":[asset(0),asset(1)],
+    "layers":[
+        layer(1,json!([{"h":1,"s":[0],"t":0},{"h":1,"s":[100],"t":1},{"h":1,"s":[0],"t":2}])),
+        layer(0,json!([{"h":1,"s":[100],"t":0},{"h":1,"s":[0],"t":1}]))
+    ]});
+    std::fs::write(assets.join("sticker.json"), animation.to_string()).unwrap();
 }
 
 fn seed_stale_grouped_canvas(app: &Scenario) -> Value {

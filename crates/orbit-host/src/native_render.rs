@@ -4556,8 +4556,30 @@ fn decode_native_image_asset(
     }
     let bytes = fs::read(path)
         .map_err(|error| format!("Could not read media {}: {error}", path.display()))?;
-    let is_gif = bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a");
-    if !is_gif {
+    let read_error = |error| format!("Could not decode image {}: {error}", path.display());
+    let animation = if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes.as_slice()))
+            .map_err(read_error)?;
+        decoder
+            .set_limits(image_limits(budget))
+            .map_err(read_error)?;
+        Some((decoder.loop_count(), decoder.into_frames()))
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes.as_slice()))
+            .map_err(read_error)?;
+        decoder
+            .set_limits(image_limits(budget))
+            .map_err(read_error)?;
+        if decoder.is_apng().map_err(read_error)? {
+            let decoder = decoder.apng().map_err(read_error)?;
+            Some((decoder.loop_count(), decoder.into_frames()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let Some((loop_count, animation)) = animation else {
         let image = decode_image_bytes_bounded(path, &bytes, budget)?;
         let decoded_bytes = image.as_bytes().len();
         return Ok(NativeImageAsset {
@@ -4571,28 +4593,19 @@ fn decode_native_image_asset(
             started_at: Instant::now(),
             last_used_frame: current_frame,
         });
-    }
-
-    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes.as_slice()))
-        .map_err(|error| format!("Could not decode GIF {}: {error}", path.display()))?;
-    decoder
-        .set_limits(image_limits(budget))
-        .map_err(|error| format!("GIF dimensions are invalid for {}: {error}", path.display()))?;
-    let loop_count = decoder.loop_count();
+    };
     let mut frames = Vec::new();
     let mut frame_ends_seconds = Vec::new();
     let mut total_duration_seconds = 0.0;
     let mut decoded_bytes = 0_usize;
-    for (index, frame) in decoder.into_frames().enumerate() {
+    for (index, frame) in animation.enumerate() {
         if index >= MAX_ANIMATED_IMAGE_FRAMES {
             return Err(format!(
-                "GIF {} exceeds the native limit of {MAX_ANIMATED_IMAGE_FRAMES} frames.",
+                "Image {} exceeds the native limit of {MAX_ANIMATED_IMAGE_FRAMES} frames.",
                 path.display()
             ));
         }
-        let frame = frame.map_err(|error| {
-            format!("Could not decode GIF frame for {}: {error}", path.display())
-        })?;
+        let frame = frame.map_err(read_error)?;
         let (delay_numerator, delay_denominator) = frame.delay().numer_denom_ms();
         let delay_seconds = if delay_denominator == 0 {
             MIN_ANIMATED_FRAME_SECONDS
@@ -4610,7 +4623,7 @@ fn decode_native_image_asset(
         frames.push(Arc::new(image));
     }
     if frames.is_empty() {
-        return Err(format!("GIF {} contains no frames.", path.display()));
+        return Err(format!("Image {} contains no frames.", path.display()));
     }
     Ok(NativeImageAsset {
         frames,

@@ -1,4 +1,6 @@
 use serde_json::{json, Value};
+#[path = "propresenter_assets/sticker.rs"]
+mod sticker;
 use std::{
     collections::HashMap,
     fs,
@@ -92,29 +94,73 @@ impl<'a> Capture<'a> {
         Ok(target)
     }
 
+    fn copy_sticker(&mut self, source: PathBuf) -> Result<PathBuf, String> {
+        if let Some(target) = self.paths.get(&source) {
+            return Ok(target.clone());
+        }
+        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
+        let target = self.root.join(format!("{}.png", self.paths.len()));
+        sticker::convert(&source, &target)?;
+        self.paths.insert(source, target.clone());
+        Ok(target)
+    }
+
     pub fn rewrite(&mut self, value: &mut Value, location: &str) -> Result<(), String> {
         match value {
             Value::Object(object) => {
                 let provenance = object.contains_key("sourceType");
-                for (key, value) in object {
+                let mut sticker_types = Vec::new();
+                let mut missing = Vec::new();
+                for (key, value) in object.iter_mut() {
                     if ASSET_KEYS.contains(&key.as_str()) && !(key == "sourcePath" && provenance) {
                         if let Some(reference) = value
                             .as_str()
                             .filter(|value| !value.is_empty() && !value.starts_with("data:"))
                         {
                             let Some(source) = self.resolve(reference)? else {
-                                self.warnings.push(format!(
-                                    "{location}/{key}: media {reference} is unavailable on this system; the original reference was retained"
-                                ));
+                                if !missing.iter().any(|entry| entry == reference) {
+                                    self.warnings.push(format!(
+                                        "{location}/{key}: media {reference} is unavailable on this system; the original reference was retained"
+                                    ));
+                                    missing.push(reference.to_owned());
+                                }
                                 continue;
                             };
-                            if crate::portable_bundle::bundle_asset_kind(&source).is_none() {
+                            let sticker_type = match key.as_str() {
+                                "mediaUrl" | "mediaSourcePath" => Some("mediaType"),
+                                "mediaFillUrl" | "mediaFillSourcePath" => Some("mediaFillType"),
+                                "backgroundMediaUrl" | "backgroundMediaPath" => {
+                                    Some("backgroundMediaType")
+                                }
+                                _ => None,
+                            };
+                            let target = if crate::portable_bundle::bundle_asset_kind(&source)
+                                .is_some()
+                            {
+                                self.copy(source)?
+                            } else if let Some(type_key) = sticker_type.filter(|_| {
+                                source
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                            }) {
+                                match self.copy_sticker(source) {
+                                    Ok(target) => {
+                                        sticker_types.push(type_key);
+                                        target
+                                    }
+                                    Err(error) => {
+                                        self.warnings.push(format!(
+                                            "{location}/{key}: unsupported media format for {reference} ({error}); the original reference was retained"
+                                        ));
+                                        continue;
+                                    }
+                                }
+                            } else {
                                 self.warnings.push(format!(
                                     "{location}/{key}: unsupported media format for {reference}; the original reference was retained"
                                 ));
                                 continue;
-                            }
-                            let target = self.copy(source)?;
+                            };
                             *value = if key.ends_with("Url") {
                                 json!(url::Url::from_file_path(target)
                                     .map_err(|_| "Imported media path is invalid.")?
@@ -125,6 +171,14 @@ impl<'a> Capture<'a> {
                         }
                     } else {
                         self.rewrite(value, &format!("{location}/{key}"))?;
+                    }
+                }
+                for type_key in sticker_types {
+                    object.insert(type_key.into(), json!("image"));
+                    if type_key == "mediaType"
+                        && object.get("type").is_some_and(|kind| kind == "Video")
+                    {
+                        object.insert("type".into(), json!("Media"));
                     }
                 }
             }

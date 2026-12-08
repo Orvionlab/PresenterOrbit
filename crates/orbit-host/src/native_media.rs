@@ -542,7 +542,7 @@ fn asset_kind_name(kind: RemoteAssetKind) -> &'static str {
     }
 }
 
-fn validate_audio_file(path: &Path) -> Result<(), String> {
+pub(crate) fn validate_audio_file(path: &Path) -> Result<(), String> {
     let file = File::open(path)
         .map_err(|error| format!("Native media audio could not be inspected: {error}"))?;
     rodio::Decoder::try_from(file)

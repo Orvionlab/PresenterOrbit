@@ -283,11 +283,23 @@ fn partly_imported(groups: &[Group]) -> usize {
         .len()
 }
 
-/// The reference in a `media <reference> is unavailable on this system` diagnostic.
+/// The file referenced by a missing-media diagnostic from a layer or a playlist.
 fn missing_file(warning: &str) -> Option<&str> {
     let (_, message) = warning.split_once(": ")?;
-    let rest = message.strip_prefix("media ")?;
-    Some(&rest[..rest.find(" is unavailable on this system")?])
+    let rest = message
+        .strip_prefix("media ")
+        .or_else(|| message.strip_prefix("Media "))?;
+    if let Some((reference, _)) = rest.split_once(" is unavailable on this system") {
+        return Some(reference);
+    }
+    let (reference, location) =
+        rest.split_once(" is unavailable; its playlist entry was retained")?;
+    Some(
+        location
+            .strip_prefix(" (")
+            .and_then(|path| path.strip_suffix(')'))
+            .unwrap_or(reference),
+    )
 }
 
 pub fn report_from(workspace: &Value) -> Report {

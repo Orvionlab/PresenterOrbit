@@ -2498,6 +2498,11 @@ impl ShapeGeometry {
                     ]))
                 }
             }
+            "double-arrow" if layer["shapeSettings"].get("arrowCorner").is_some() => {
+                let points = double_arrow_points(&layer["shapeSettings"]["arrowCorner"])
+                    .map(|points| points.map(|(x, y)| (x as f32, y as f32)).to_vec());
+                Self::Polygon(points.unwrap_or_default())
+            }
             "double-arrow" => Self::Polygon(normalized_polygon(&[
                 (0.0, 50.0),
                 (28.0, 15.0),
@@ -2587,6 +2592,25 @@ fn normalized_arrow(corner: &Value) -> Option<Vec<(f32, f32)>> {
         (x, 1.0),
         (x, 1.0 - y),
         (0.0, 1.0 - y),
+    ])
+}
+
+pub(crate) fn double_arrow_points(corner: &Value) -> Option<[(f64, f64); 10]> {
+    let (x, y) = layer_point(corner)?;
+    if !(0.5..=1.0).contains(&x) || !(0.0..=0.5).contains(&y) {
+        return None;
+    }
+    Some([
+        (0.0, 0.5),
+        (1.0 - x, 0.0),
+        (1.0 - x, y),
+        (x, y),
+        (x, 0.0),
+        (1.0, 0.5),
+        (x, 1.0),
+        (x, 1.0 - y),
+        (1.0 - x, 1.0 - y),
+        (1.0 - x, 1.0),
     ])
 }
 

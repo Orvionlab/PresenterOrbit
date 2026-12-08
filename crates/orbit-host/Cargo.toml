@@ -33,6 +33,7 @@ arboard = "3"
 open = "5"
 ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+png = "0.18"
 cosmic-text = "0.16.0"
 # Portable PDF rasterizer for stage chord charts (docs/dependency-policy.md).
 hayro = "0.8.0"

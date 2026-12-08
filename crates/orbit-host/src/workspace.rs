@@ -10925,7 +10925,7 @@ fn read_pro_presenter_content(
         &props,
         workspace_config.get("screenConfig"),
     );
-    let imported_content = json!({
+    let mut imported_content = json!({
         "title": original.file_name().and_then(|value| value.to_str()).unwrap_or("Imported Workspace"),
         "libraries": libraries,
         "library": items,
@@ -10984,7 +10984,58 @@ fn read_pro_presenter_content(
         "importWarnings": import_stats.warnings,
         "importedFrom": original
     });
+    let video_inputs = imported_content["videoInputs"].clone();
+    let mut warnings = Vec::new();
+    for key in [
+        "library",
+        "themes",
+        "props",
+        "masks",
+        "stageLayouts",
+        "messages",
+    ] {
+        bind_imported_video_inputs(&mut imported_content[key], &video_inputs, &mut warnings);
+    }
+    if let Some(import_warnings) = imported_content["importWarnings"].as_array_mut() {
+        import_warnings.extend(warnings);
+    }
     Ok(imported_content)
+}
+
+fn bind_imported_video_inputs(value: &mut Value, inputs: &Value, warnings: &mut Vec<Value>) {
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                bind_imported_video_inputs(value, inputs, warnings);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(index) = fields
+                .remove("proPresenterVideoInputIndex")
+                .and_then(|value| value.as_u64())
+            {
+                if let Some(id) = inputs
+                    .get(index as usize)
+                    .and_then(|input| input["id"].as_str())
+                {
+                    fields.insert("videoInputId".into(), json!(id));
+                } else {
+                    let name = fields
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Video input layer");
+                    warnings.push(json!(format!(
+                        "{name}: ProPresenter video input {} is missing from the imported settings",
+                        index + 1
+                    )));
+                }
+            }
+            for value in fields.values_mut() {
+                bind_imported_video_inputs(value, inputs, warnings);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn playlist_parents(playlists: &[Value]) -> HashMap<String, String> {
@@ -12078,8 +12129,14 @@ fn import_native_media(
                     .extension()
                     .and_then(|extension| extension.to_str())
                     .and_then(|extension| propresenter_media_type(&extension.to_ascii_lowercase()));
-                let Some(media_type) =
-                    media_type.filter(|kind| (*kind == "audio") == (category == "audio"))
+                let Some(media_type) = media_type
+                    .filter(|kind| (*kind == "audio") == (category == "audio"))
+                    .or_else(|| {
+                        (category == "audio"
+                            && media_type == Some("video")
+                            && crate::native_media::validate_audio_file(&path).is_ok())
+                        .then_some("audio")
+                    })
                 else {
                     stats.warn(
                         &file,
@@ -12096,10 +12153,14 @@ fn import_native_media(
                 }
                 let exists = path.is_file();
                 if !exists {
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
                     stats.warn(
                         &file,
                         &format!(
-                            "Media {} is unavailable; its playlist entry was retained",
+                            "Media {name} is unavailable; its playlist entry was retained ({})",
                             path.display()
                         ),
                     );
@@ -12406,17 +12467,19 @@ fn import_native_communications(
         );
         return Ok(Vec::new());
     };
-    devices.retain(|device| match crate::communication::validate(device) {
-        Ok(()) => true,
-        Err(error) => {
-            let name = device["title"].as_str().unwrap_or("Communication device");
-            stats.warn(
-                &source_file,
-                &format!("Device {name:?} was not imported: {error}"),
-            );
-            false
-        }
-    });
+    devices.retain(
+        |device| match crate::communication::validate_configuration(device) {
+            Ok(()) => true,
+            Err(error) => {
+                let name = device["title"].as_str().unwrap_or("Communication device");
+                stats.warn(
+                    &source_file,
+                    &format!("Device {name:?} was not imported: {error}"),
+                );
+                false
+            }
+        },
+    );
     Ok(devices)
 }
 

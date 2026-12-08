@@ -1295,7 +1295,9 @@ fn decode_link_payload(
             Ok(())
         }
         19 => {
-            if !only_fields(fields, &[2]) {
+            if !only_fields(fields, &[1, 2])
+                || (has_field(fields, 1) && varint_field(fields, 1) != Some(0))
+            {
                 return Err("slide timer link contains unsupported settings".into());
             }
             let style = set_text_source(layer, "Slide Timer");

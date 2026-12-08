@@ -30,6 +30,8 @@ mod network_link;
 mod patterns;
 pub mod persist;
 mod pro_presenter_import;
+#[cfg(test)]
+pub(crate) use pro_presenter_import::report_from;
 pub(crate) use pro_presenter_import::ImportReport;
 mod remote;
 pub(crate) mod rows;

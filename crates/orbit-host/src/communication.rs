@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) fn validate(device: &Value) -> Result<(), String> {
+fn validate(device: &Value) -> Result<(), String> {
     crate::communication_input_config::validate(device)?;
     if device["transport"] == "midi" {
         return validate_midi(device);
@@ -12,7 +12,7 @@ pub(crate) fn validate(device: &Value) -> Result<(), String> {
         return validate_serial(device);
     }
     if !matches!(device["transport"].as_str(), Some("tcp" | "udp")) {
-        return Err("Only TCP, UDP, and serial devices are supported.".into());
+        return Err("A supported TCP, UDP, serial, or MIDI transport is required.".into());
     }
     let address = device["address"]
         .as_str()
@@ -28,6 +28,16 @@ pub(crate) fn validate(device: &Value) -> Result<(), String> {
         return Err("Communication device port must be between 1 and 65535.".into());
     }
     Ok(())
+}
+
+pub(crate) fn validate_configuration(device: &Value) -> Result<(), String> {
+    if device["transport"] == "midi"
+        && device.get("midi").is_none()
+        && device.get("input").is_none()
+    {
+        return crate::communication_input_config::validate(device);
+    }
+    validate(device)
 }
 
 pub(crate) fn validate_changed(
@@ -58,7 +68,7 @@ pub(crate) fn validate_changed(
         {
             return Err("A device name is required.".into());
         }
-        validate(device)?;
+        validate_configuration(device)?;
     }
     Ok(())
 }
