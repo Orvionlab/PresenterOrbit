@@ -728,7 +728,20 @@ fn decoration_patterns() -> Kind {
         ("dash-dot-dot", "theme.text.decoration.dash-dot-dot"),
     ])
 }
-fn text_fields() -> Vec<(String, Kind)> {
+pub(crate) fn text_alignment_icon(value: &str) -> Option<(&'static str, &'static str)> {
+    Some(match value {
+        "left" => ("align-left", "theme.text.alignLeft"),
+        "center" => ("align-center", "theme.text.alignCenter"),
+        "right" => ("align-right", "theme.text.alignRight"),
+        "justify" => ("align-justified", "theme.text.justify"),
+        "top" => ("text-align-top", "theme.gpui.align.top"),
+        "middle" => ("text-align-middle", "theme.gpui.align.middle"),
+        "bottom" => ("text-align-bottom", "theme.gpui.align.bottom"),
+        _ => return None,
+    })
+}
+
+pub(crate) fn text_fields() -> Vec<(String, Kind)> {
     vec![
         ("fontFamily".into(), Kind::Text),
         ("fontWeight".into(), choices(&["Regular", "Bold"])),

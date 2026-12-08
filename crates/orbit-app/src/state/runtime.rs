@@ -416,7 +416,12 @@ impl Runtime {
                 content.apply_canonical(snapshot);
                 cx.notify();
             });
-            crate::cues::refresh_live(self, cx);
+            if self.output.read(cx).live["liveItemId"]
+                .as_str()
+                .is_some_and(|id| !self.content.read(cx).items.contains(id))
+            {
+                crate::cues::actions::clear(self, "slide", cx);
+            }
         });
     }
 

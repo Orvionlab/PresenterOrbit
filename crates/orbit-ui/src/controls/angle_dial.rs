@@ -13,17 +13,21 @@ use crate::ActiveTheme;
 pub struct AngleDial {
     id: ElementId,
     label: SharedString,
-    degrees: f64,
+    degrees: Option<f64>,
     disabled: bool,
     on_change: Option<Handler<f64>>,
 }
 
 impl AngleDial {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, degrees: f64) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        degrees: impl Into<Option<f64>>,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
-            degrees,
+            degrees: degrees.into(),
             disabled: false,
             on_change: None,
         }
@@ -70,7 +74,7 @@ impl RenderOnce for AngleDial {
         let measured = area.clone();
         let changed = self.on_change.clone();
         let disabled = self.disabled;
-        let (sin, cos) = self.degrees.to_radians().sin_cos();
+        let direction = self.degrees.map(|degrees| degrees.to_radians().sin_cos());
         div()
             .id(self.id)
             .debug_selector(move || selector.clone())
@@ -94,20 +98,22 @@ impl RenderOnce for AngleDial {
                 canvas(
                     move |bounds, _, _| measured.set(bounds),
                     move |bounds, _, window, _| {
-                        let dot = theme.metrics.space_xs;
-                        let radius = bounds.size.width * 0.29;
-                        let center =
-                            bounds.center() + point(radius * sin as f32, -radius * cos as f32);
-                        window.paint_quad(
-                            gpui::fill(
-                                Bounds {
-                                    origin: center - point(dot / 2., dot / 2.),
-                                    size: size(dot, dot),
-                                },
-                                theme.colors.text,
-                            )
-                            .corner_radii(dot / 2.),
-                        );
+                        if let Some((sin, cos)) = direction {
+                            let dot = theme.metrics.space_xs;
+                            let radius = bounds.size.width * 0.29;
+                            let center =
+                                bounds.center() + point(radius * sin as f32, -radius * cos as f32);
+                            window.paint_quad(
+                                gpui::fill(
+                                    Bounds {
+                                        origin: center - point(dot / 2., dot / 2.),
+                                        size: size(dot, dot),
+                                    },
+                                    theme.colors.text,
+                                )
+                                .corner_radii(dot / 2.),
+                            );
+                        }
                         if !disabled {
                             let drag = held.clone();
                             let release = held.clone();

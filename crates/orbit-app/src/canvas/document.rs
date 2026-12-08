@@ -278,6 +278,5 @@ impl ThemeDocument {
             content.apply_document(snapshot);
             cx.notify();
         });
-        crate::cues::refresh_live(runtime, cx);
     }
 }

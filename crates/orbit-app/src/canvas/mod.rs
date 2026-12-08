@@ -2,7 +2,7 @@
 //! Document adapters own loading and persistence; the interaction surface stays the same.
 
 mod builds;
-mod catalog;
+pub(crate) mod catalog;
 mod content_document;
 mod document;
 mod document_inspector;

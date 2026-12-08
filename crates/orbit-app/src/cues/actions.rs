@@ -775,7 +775,6 @@ pub fn set_selected_enabled(
         [id] => json!({"type":"setSlideEnabled","slideId":id,"enabled":enabled}),
         _ => json!({"type":"setSlidesEnabled","slideIds":ids,"enabled":enabled}),
     };
-    let refresh = runtime.output.read(cx).live["liveItemId"] == item;
     let item = item.to_string();
     let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
     runtime
@@ -798,9 +797,6 @@ pub fn set_selected_enabled(
             });
         })
         .detach();
-    if refresh {
-        refresh_live(runtime, cx);
-    }
 }
 
 /// `mutate` that first applies `change` to the item's local value, and puts the previous value back when the host
@@ -942,62 +938,4 @@ pub fn mutate_checked(
     );
     let runtime = runtime.clone();
     cx.spawn(async move |cx| runtime.persist(cx, request).await)
-}
-
-/// Authoring commits refresh a pinned live item and retain its exact arrangement occurrence where possible.
-pub fn refresh_live(runtime: &Runtime, cx: &mut App) {
-    let live = runtime.output.read(cx).live.clone();
-    let Some(id) = live["liveItemId"].as_str() else {
-        return;
-    };
-    let content = runtime.content.read(cx);
-    let Some(item) = content.items.get(id).cloned() else {
-        clear(runtime, "slide", cx);
-        return;
-    };
-    let entry = live["livePlaylistId"]
-        .as_str()
-        .and_then(|id| content.playlist(id))
-        .and_then(|playlist| {
-            playlist
-                .entries
-                .iter()
-                .find(|entry| Some(entry.id.as_str()) == live["livePlaylistEntryId"].as_str())
-        });
-    let arrangement = entry
-        .map(|entry| entry.arrangement_id.as_str())
-        .unwrap_or_else(|| model::selected_arrangement_id(&item.value));
-    let arrangement = arrangement.to_string();
-    let occurrence = entry.map(|entry| entry.id.clone());
-    let playlist = live["livePlaylistId"].clone();
-    let entry_id = live["livePlaylistEntryId"].clone();
-    edit_native(runtime, cx, move |current| {
-        if current["liveItemId"] != item.id
-            || current["livePlaylistId"] != playlist
-            || current["livePlaylistEntryId"] != entry_id
-        {
-            return Ok(());
-        }
-        let cues =
-            orbit_host::Host::presentation_cues(&item.value, &arrangement, occurrence.as_deref())?;
-        let cue = cues
-            .iter()
-            .find(|cue| {
-                !current["liveCueInstanceId"].is_null()
-                    && cue["arrangementInstanceId"] == current["liveCueInstanceId"]
-            })
-            .or_else(|| cues.iter().find(|cue| cue["id"] == current["liveSlideId"]))
-            .or_else(|| cues.iter().find(|cue| cue["disabled"] != true));
-        let mut item_value = (*item.value).clone();
-        item_value["selectedArrangementId"] = json!(arrangement);
-        orbit_host::Host::refresh_live_slide_media(current, cue.unwrap_or(&Value::Null))?;
-        current["liveItem"] = item_value;
-        current["liveSlide"] = cue.cloned().unwrap_or(Value::Null);
-        current["liveSlideId"] = cue.map_or(Value::Null, |cue| cue["id"].clone());
-        current["liveCueInstanceId"] = cue
-            .and_then(|cue| cue.get("arrangementInstanceId"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        Ok(())
-    });
 }

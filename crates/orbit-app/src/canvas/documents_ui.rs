@@ -494,8 +494,6 @@ impl SlideCanvas {
                     }
                     view.status = error;
                     view.report_background_save_error(cx);
-                } else {
-                    crate::cues::refresh_live(&view.runtime, cx);
                 }
                 cx.notify();
             },
@@ -1716,9 +1714,6 @@ impl SlideCanvas {
                             content.apply_document(snapshot);
                             cx.notify();
                         });
-                        if kind != DocumentKind::Slide {
-                            crate::cues::refresh_live(&runtime, cx);
-                        }
                         if previews_masks {
                             // Queued edits may target the ID assigned by the creation preview.
                             if created != expected_mask {

@@ -109,6 +109,7 @@ impl Cache {
 pub struct Frames {
     cache: Arc<Mutex<Cache>>,
     still_lane: Arc<futures::lock::Mutex<()>>,
+    cue_lanes: Arc<[futures::lock::Mutex<()>; 2]>,
 }
 
 struct Rendered {
@@ -136,6 +137,11 @@ pub struct Preview {
 }
 
 impl Preview {
+    #[cfg(test)]
+    pub(crate) fn presented_visual(&self) -> Option<u64> {
+        self.visual.filter(|_| self.ready)
+    }
+
     pub fn new(host: Host, frames: Frames, cx: &mut Context<Self>) -> Self {
         let owner = cx.weak_entity();
         let frame = cx.new(|cx| {
@@ -211,9 +217,10 @@ impl Preview {
         cx: &mut Context<Self>,
     ) {
         // The owner increments revision for content changes; unchanged views keep their image and request state.
-        if self.revision == revision
-            && source_id(self.source.as_ref()) == source_id(source.as_ref())
-            && self.source_size == resolution
+        if self.source_size == resolution
+            && ((self.revision == revision
+                && source_id(self.source.as_ref()) == source_id(source.as_ref()))
+                || same_cue_image(self.source.as_ref(), source.as_ref()))
         {
             return;
         }
@@ -272,16 +279,23 @@ impl Preview {
         cx.spawn(async move |owner, cx| {
             let rendered = cx
                 .background_spawn(async move {
-                    let _still_guard = if matches!(
-                        &source,
-                        Source::Cue { .. }
-                            | Source::Still { .. }
-                            | Source::StageLayout { .. }
-                            | Source::Mask { .. }
-                    ) {
-                        Some(frames.still_lane.lock().await)
-                    } else {
-                        None
+                    let _still_guard = match &source {
+                        Source::Cue { index, .. } => {
+                            let available =
+                                frames.cue_lanes.iter().find_map(|lane| lane.try_lock());
+                            Some(match available {
+                                Some(lane) => lane,
+                                None => {
+                                    frames.cue_lanes[index % frames.cue_lanes.len()]
+                                        .lock()
+                                        .await
+                                }
+                            })
+                        }
+                        Source::Still { .. } | Source::StageLayout { .. } | Source::Mask { .. } => {
+                            Some(frames.still_lane.lock().await)
+                        }
+                        Source::Output(_) => None,
                     };
                     if cancellation.load(Ordering::Relaxed) != version {
                         return Ok(None);
@@ -366,6 +380,44 @@ impl Preview {
         })
         .detach();
     }
+}
+
+// Global collection revisions can change while this cue and its rendering inputs stay the same.
+fn same_cue_image(current: Option<&Source>, next: Option<&Source>) -> bool {
+    let (
+        Some(Source::Cue {
+            snapshot,
+            item,
+            index,
+            edited_text,
+            playlist_id,
+            background,
+            ..
+        }),
+        Some(Source::Cue {
+            snapshot: next_snapshot,
+            item: next_item,
+            index: next_index,
+            edited_text: next_text,
+            playlist_id: next_playlist,
+            background: next_background,
+            ..
+        }),
+    ) = (current, next)
+    else {
+        return false;
+    };
+    index == next_index
+        && playlist_id == next_playlist
+        && background == next_background
+        && edited_text == next_text
+        && item.id == next_item.id
+        && (Arc::ptr_eq(&item.value, &next_item.value) || item.value == next_item.value)
+        && (Arc::ptr_eq(snapshot, next_snapshot)
+            || (snapshot["playbackWorkspacePath"] == next_snapshot["playbackWorkspacePath"]
+                && Host::CUE_PREVIEW_SCENE_FIELDS
+                    .iter()
+                    .all(|&key| snapshot.get(key) == next_snapshot.get(key))))
 }
 
 fn source_id(source: Option<&Source>) -> Option<(u8, &str)> {

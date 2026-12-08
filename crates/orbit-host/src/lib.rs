@@ -5085,14 +5085,24 @@ fn execute_native_remote_slide_navigation(
     {
         return Err("The output is switching workspaces.".into());
     }
-    let visible = presentation_preview.map(|preview| {
+    let latest = cached_snapshot["playbackWorkspacePath"]
+        .as_str()
+        .zip(cached_snapshot["liveItemId"].as_str())
+        .map(|(path, id)| remote_controls::committed_presentation(Path::new(path), id))
+        .transpose()?
+        .flatten();
+    let visible = (latest.is_some() || presentation_preview.is_some()).then(|| {
         let mut snapshot = cached_snapshot.clone();
+        if let Some(mut item) = latest {
+            item["selectedArrangementId"] = snapshot["liveItem"]["selectedArrangementId"].clone();
+            snapshot["liveItem"] = item;
+        }
         if let Some(item) = snapshot.get_mut("liveItem") {
-            remote_cues::apply_operator_slide_preview(item, Some(preview));
+            remote_cues::apply_operator_slide_preview(item, presentation_preview);
         }
         snapshot
     });
-    let Some((mut snapshot, mut renderer_patch)) = navigate_remote_slide_in_output_snapshot(
+    let Some((mut snapshot, renderer_patch)) = navigate_remote_slide_in_output_snapshot(
         visible.as_ref().unwrap_or(&cached_snapshot),
         direction,
     )?
@@ -5105,8 +5115,9 @@ fn execute_native_remote_slide_navigation(
             "error": "Native output has no live presentation to navigate."
         }));
     };
-    if snapshot["liveItem"] != cached_snapshot["liveItem"] {
-        renderer_patch["liveItem"] = snapshot["liveItem"].clone();
+    if renderer_patch.get("liveSlide").is_none() {
+        // Build steps and end-of-presentation navigation keep the on-air document pinned.
+        snapshot["liveItem"] = cached_snapshot["liveItem"].clone();
     }
     if let Some(transition) = slide_transition.filter(|_| renderer_patch.get("liveSlide").is_some())
     {
@@ -5182,12 +5193,15 @@ fn navigate_remote_slide_in_output_snapshot(
     let current_index =
         output_arrangement::live_slide_index(&slides, live_slide_id, live_instance_id);
     if direction > 0 {
-        if let Some(index) = current_index.filter(|&index| enabled(&slides[index])) {
+        if let Some(current) = snapshot_object
+            .get("liveSlide")
+            .filter(|_| current_index.is_some_and(|index| enabled(&slides[index])))
+        {
             let live_build_step = snapshot_object
                 .get("liveBuildStep")
                 .and_then(media_action_number_value)
                 .unwrap_or(0.0);
-            if let Some(next_step) = remote_slide_next_build_step(&slides[index], live_build_step) {
+            if let Some(next_step) = remote_slide_next_build_step(current, live_build_step) {
                 let started_at_ms = Utc::now().timestamp_millis();
                 let mut next = snapshot.clone();
                 let next_object = next.as_object_mut().expect("validated snapshot object");

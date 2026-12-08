@@ -116,6 +116,8 @@ impl SettingsView {
     }
 
     pub fn select(&mut self, panel: &str, cx: &mut Context<Self>) {
+        let check_updates = panel == super::CHECK_UPDATES_PANEL;
+        let panel = if check_updates { "updates" } else { panel };
         if self
             .search_input
             .as_ref()
@@ -152,6 +154,9 @@ impl SettingsView {
             self.page = None;
             self.status = None;
             cx.notify();
+        }
+        if check_updates {
+            self.run_update(false, cx);
         }
     }
 

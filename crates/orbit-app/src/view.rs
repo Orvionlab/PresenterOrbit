@@ -2,6 +2,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 #[path = "e2e/mod.rs"]
 mod e2e;
+mod slide_tools;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,7 +24,6 @@ use crate::collections::documents::{self, DocumentsView};
 use crate::collections::search::{self, SearchView};
 use crate::collections::tree_actions;
 use crate::collections::trees::TreesView;
-use crate::desktop::APP_NAME;
 use crate::keys::{
     dispatch_key_down, format_shortcut_label, Commands, KeyMappings, NEW_PRESENTATION,
 };
@@ -58,6 +58,7 @@ enum Status {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuId {
+    Application,
     File,
     Edit,
     Presentation,
@@ -74,7 +75,8 @@ enum MenuId {
 }
 
 impl MenuId {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
+        Self::Application,
         Self::File,
         Self::Edit,
         Self::Presentation,
@@ -86,6 +88,7 @@ impl MenuId {
 
     fn label_key(self) -> &'static str {
         match self {
+            Self::Application => "appMenu.application",
             Self::File => "appMenu.file",
             Self::Edit => "appMenu.edit",
             Self::Presentation => "appMenu.presentation",
@@ -104,6 +107,7 @@ impl MenuId {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Application => "application",
             Self::File => "file",
             Self::Edit => "edit",
             Self::Presentation => "presentation",
@@ -181,6 +185,8 @@ pub struct AppView {
     output_preview: Entity<crate::output::view::OutputView>,
     output_groups_live: [bool; 2],
     cue_thumbnails: Entity<crate::output::thumbnails::Thumbnails>,
+    slide_tools: Entity<slide_tools::SlideTools>,
+    logo: Arc<gpui::Image>,
     cue_forms: Entity<crate::cues::Forms>,
     canvas: Entity<crate::canvas::SlideCanvas>,
     canvas_open: bool,
@@ -571,6 +577,7 @@ impl AppView {
         ] {
             subscriptions.push(subscription);
         }
+        let slide_tools = slide_tools::SlideTools::install(&runtime, &cue_thumbnails, cx);
         let mut view = Self {
             host,
             runtime,
@@ -585,6 +592,11 @@ impl AppView {
             output_preview,
             output_groups_live: [false; 2],
             cue_thumbnails,
+            slide_tools,
+            logo: Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                include_bytes!("../packaging/icons/icon.png").to_vec(),
+            )),
             cue_forms,
             canvas,
             canvas_open: false,
@@ -1562,7 +1574,7 @@ impl AppView {
             )
     }
 
-    fn menu_entries(&self, id: MenuId, t: Translator, cx: &App) -> Vec<MenuEntry> {
+    fn menu_entries(&self, id: MenuId, t: Translator, cx: &Context<Self>) -> Vec<MenuEntry> {
         let editor = if self.canvas_open {
             match self.canvas.read(cx).kind() {
                 crate::canvas::DocumentKind::Theme => Some("open-theme-canvas"),
@@ -1738,6 +1750,40 @@ impl AppView {
                         .into()
                 })
                 .collect()
+            }
+            MenuId::Application => {
+                let settings = |panel: &'static str| {
+                    let host = self.host.clone();
+                    let owner = cx.weak_entity();
+                    move |_: (), _: &mut Window, cx: &mut App| {
+                        request_auxiliary(
+                            host.clone(),
+                            json!({"kind":"settings","panel":panel}),
+                            owner.clone(),
+                            cx,
+                        );
+                    }
+                };
+                vec![
+                    command(t.t("about.menuItem"), "open-about", None),
+                    MenuEntry::Submenu {
+                        label: t.t("settings.title").into(),
+                        disabled: false,
+                        entries: crate::settings::PANELS
+                            .iter()
+                            .map(|&(panel, _, label)| {
+                                MenuItem::new(t.t(label)).on_click(settings(panel)).into()
+                            })
+                            .collect(),
+                    },
+                    MenuItem::new(t.t("settings.updates.check"))
+                        .on_click(settings(crate::settings::CHECK_UPDATES_PANEL))
+                        .into(),
+                    MenuEntry::Separator,
+                    MenuItem::new(t.t("appMenu.quit"))
+                        .on_click(|_, _, cx| cx.quit())
+                        .into(),
+                ]
             }
             MenuId::File => vec![
                 command(
@@ -2242,7 +2288,7 @@ impl AppView {
         })
     }
 
-    fn tool_bar(&self, right: f32, t: Translator, cx: &Context<Self>) -> impl IntoElement {
+    fn tool_bar(&self, right: f32, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let commands = self.commands.clone();
         let group = || {
@@ -2261,6 +2307,8 @@ impl AppView {
         let authoring =
             motion_editing || self.canvas_open || self.cue_thumbnails.read(cx).song_editor_open();
         let reflowing = !authoring && self.cue_thumbnails.read(cx).reflow_open();
+        self.slide_tools
+            .update(cx, |tools, cx| tools.set_disabled(authoring, cx));
         let tool = |id: &'static str, icon: &'static str, label: String, command: &'static str| {
             assert!(
                 self.commands.is_registered(command),
@@ -2297,28 +2345,44 @@ impl AppView {
                 group()
                     .flex_1()
                     .items_center()
-                    .child(BrandButton::new("brand", APP_NAME, "settings").on_click(
-                        move |_, window, cx| {
-                            commands.run("open-settings", false, window, cx);
-                        },
-                    ))
                     .child(
-                        ToolButton::new("tool-search", "search", t.t("toolbar.search")).on_click({
-                            let commands = self.commands.clone();
-                            move |_, window, cx| {
-                                commands.run("open-search", false, window, cx);
-                            }
+                        BrandButton::new(
+                            "brand",
+                            t.t("settings.title"),
+                            self.logo.clone(),
+                            "settings",
+                        )
+                        .on_click(move |_, window, cx| {
+                            commands.run("open-settings", false, window, cx);
                         }),
                     )
                     .child(
-                        ToolButton::new("tool-show", "player-play", t.t("toolbar.show"))
-                            .active(!authoring && !reflowing)
-                            .on_click({
-                                let commands = self.commands.clone();
-                                move |_, window, cx| {
-                                    commands.run("show-workspace", false, window, cx);
-                                }
-                            }),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(theme.metrics.space_sm)
+                            .child(tool(
+                                "tool-search",
+                                "search",
+                                t.t("toolbar.search"),
+                                "open-search",
+                            ))
+                            .child(self.slide_tools.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .ml(theme.metrics.space_lg + theme.metrics.space_sm)
+                                    .child(
+                                        tool(
+                                            "tool-show",
+                                            "player-play",
+                                            t.t("toolbar.show"),
+                                            "show-workspace",
+                                        )
+                                        .active(!authoring && !reflowing),
+                                    ),
+                            ),
                     )
                     .child(
                         ToolButton::new("tool-edit", "edit", t.t("toolbar.edit"))

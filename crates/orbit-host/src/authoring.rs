@@ -279,7 +279,9 @@ pub fn store(source: &Value, edited: &Value, theme: Option<&Value>) -> Result<Va
         .and_then(|layer| layer["text"].as_str())
         .or_else(|| edited["content"].as_str())
         .unwrap_or("");
-    result = with_content(&result, content)?;
+    if result["content"].as_str() != Some(content) {
+        result = with_content(&result, content)?;
+    }
     if let Some(theme) = theme {
         for key in [
             "background",

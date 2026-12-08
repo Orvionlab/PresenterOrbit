@@ -1,8 +1,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    canvas, div, prelude::*, px, App, Bounds, ClickEvent, ElementId, FontWeight, MouseButton,
+    canvas, div, img, prelude::*, px, App, Bounds, ClickEvent, ElementId, Image, MouseButton,
     Pixels, Role, SharedString, Window,
 };
 use gpui_base::Button;
@@ -14,8 +15,6 @@ type BoundsHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
 const TOOL_BUTTON_MIN_WIDTH: Pixels = px(62.);
 const TOOL_ICON_SIZE: Pixels = px(26.);
-const BRAND_MIN_WIDTH: Pixels = px(164.);
-const BRAND_HEIGHT: Pixels = px(44.);
 
 /// A toolbar action: an icon above its label. `primary` and `active` share one look.
 #[derive(IntoElement)]
@@ -168,11 +167,12 @@ impl RenderOnce for ToolButton {
     }
 }
 
-/// The application button at the start of the toolbar: the product name and a trailing icon.
+/// The application logo with a badge identifying the action behind it.
 #[derive(IntoElement)]
 pub struct BrandButton {
     id: ElementId,
     title: SharedString,
+    logo: Arc<Image>,
     icon: SharedString,
     on_click: Option<Handler<()>>,
 }
@@ -181,11 +181,13 @@ impl BrandButton {
     pub fn new(
         id: impl Into<ElementId>,
         title: impl Into<SharedString>,
+        logo: Arc<Image>,
         icon: impl Into<SharedString>,
     ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
+            logo,
             icon: icon.into(),
             on_click: None,
         }
@@ -201,30 +203,43 @@ impl RenderOnce for BrandButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
         Button::new(self.id)
-            .accessibility_label(self.title.clone())
-            .gap(theme.metrics.control_gap)
-            .min_w(BRAND_MIN_WIDTH)
-            .h(BRAND_HEIGHT)
-            .px(theme.metrics.field_padding_x)
+            .accessibility_label(self.title)
+            .relative()
+            .flex_none()
+            .size(theme.metrics.control_height)
             .rounded(theme.metrics.radius_md)
-            .bg(theme.colors.panel_bg)
             .text_color(theme.colors.text)
-            .text_size(theme.metrics.font_md)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.colors.accent_soft))
+            .group("brand-button")
             .focus_visible(|style| focus_ring(style, cx))
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |_, window, cx| handler((), window, cx))
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.title),
+                img(self.logo)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(theme.metrics.control_height_compact + theme.metrics.space_2xs),
             )
-            .child(icon(&self.icon).text_color(theme.colors.text_muted))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(theme.metrics.font_lg)
+                    .child(
+                        icon(&self.icon)
+                            .size(theme.metrics.font_sm)
+                            .text_color(theme.colors.text)
+                            .group_hover("brand-button", |style| {
+                                style.text_color(theme.colors.text_strong)
+                            }),
+                    ),
+            )
     }
 }
 

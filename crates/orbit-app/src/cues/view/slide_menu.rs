@@ -325,7 +325,12 @@ pub(super) fn connected_visual_layers(workspace: &Value, slide: &Value) -> [bool
     layers
 }
 
-fn edit_slides(runtime: &Runtime, item_id: &str, cx: &mut App, edit: impl FnOnce(&mut [Value])) {
+pub(crate) fn edit_slides(
+    runtime: &Runtime,
+    item_id: &str,
+    cx: &mut App,
+    edit: impl FnOnce(&mut [Value]),
+) {
     let Some(item) = runtime.content.read(cx).items.get(item_id) else {
         return;
     };

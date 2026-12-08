@@ -93,6 +93,7 @@ pub const PANELS: [(&str, &str, &str); 16] = [
 pub const LOOKS_PANEL: &str = "video/looks";
 pub const CLEAR_GROUPS_PANEL: &str = "groups/clear";
 pub const VIDEO_INPUTS_PANEL: &str = "inputs/video";
+pub const CHECK_UPDATES_PANEL: &str = "updates/check";
 
 /// `getInitialPanel`: an unknown or missing panel opens General.
 pub fn initial_panel(requested: &str) -> &'static str {

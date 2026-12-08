@@ -54,6 +54,21 @@ fn cached_workspace(
         .clone())
 }
 
+pub(crate) fn committed_presentation(
+    path: &std::path::Path,
+    id: &str,
+) -> Result<Option<Value>, String> {
+    let cache = WORKSPACE_CATALOG
+        .lock()
+        .map_err(|_| "Remote catalog cache is unavailable.")?;
+    Ok(cache
+        .as_ref()
+        .filter(|workspace| workspace.path == path)
+        .and_then(|workspace| workspace.document["library"].as_array())
+        .and_then(|items| items.iter().find(|item| item["id"] == id))
+        .cloned())
+}
+
 fn cached_catalog(
     path: &std::path::Path,
     revision: u64,

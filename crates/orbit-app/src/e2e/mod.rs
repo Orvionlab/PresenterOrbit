@@ -1022,6 +1022,185 @@ fn sqlite_workspace_copy_keeps_media_and_a_failed_save_keeps_committed_content(
 }
 
 #[gpui::test]
+fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_playlists(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Scenario::new(cx, false, |host| {
+        seed(host);
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let loaded = host.invoke("loadWorkspace", vec![path.clone()]).unwrap();
+        let library = host
+            .invoke(
+                "mutatePresentationLibrary",
+                vec![
+                    path.clone(),
+                    json!({"type":"create","baseTitle":"Second library"}),
+                    loaded["revision"].clone(),
+                ],
+            )
+            .unwrap();
+        host.invoke(
+            "mutatePresentationLibrary",
+            vec![
+                path,
+                json!({"type":"createPresentation","libraryId":library["createdLibraryId"],
+                "title":"Second service","content":"Another line","splitMode":"paragraph",
+                "splitMarker":"","splitUnits":1,"playlistTitle":"Wednesday"}),
+                library["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let mut visual = app.visual(cx);
+    let runtime = app.runtime(cx);
+    let thumbnail = |app: &Scenario, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            app.main
+                .view
+                .read(cx)
+                .cue_thumbnails
+                .read(cx)
+                .presented_thumbnail(0, cx)
+        })
+    };
+    cx.update(|cx| {
+        let mark = app
+            .main
+            .view
+            .read(cx)
+            .logo
+            .to_image_data(cx.svg_renderer())
+            .unwrap();
+        let pixels = mark.as_bytes(0).unwrap();
+        assert_eq!(&pixels[..3], &[0, 0, 0]);
+        assert!(pixels[3] > 0);
+        assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
+    });
+    let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
+    visual.update(|window, cx| assert!(commands.run("view-grid", false, window, cx)));
+    app.wait(cx, |app, cx| thumbnail(app, cx).is_some());
+    click(&mut visual, "menu-application");
+    assert!(visual.debug_bounds("menu-item-Check for updates").is_some());
+    visual.simulate_keystrokes("escape");
+    click(&mut visual, "cue-thumbnail-0");
+    let before = app.snapshot();
+    click(&mut visual, "tool-text");
+    assert!(visual.debug_bounds("toolbar-text-panel").is_some());
+    assert!(visual.debug_bounds("button-toolbar-text-apply").is_none());
+    assert_eq!(app.snapshot()["library"], before["library"]);
+    let centered = thumbnail(&app, cx).unwrap();
+    let release = support::hold_workspace_writes(&app, cx);
+    let alignment = visual
+        .debug_bounds("toolbar-text-textHorizontalAlign")
+        .unwrap();
+    visual.simulate_click(
+        gpui::point(
+            alignment.left() + alignment.size.width / 8.,
+            alignment.center().y,
+        ),
+        Default::default(),
+    );
+    app.wait(cx, |app, cx| {
+        thumbnail(app, cx).is_some_and(|frame| frame != centered)
+    });
+    assert_eq!(app.snapshot()["library"], before["library"]);
+    assert!(cx.update(|cx| {
+        let content = runtime.content.read(cx);
+        let presentation = content
+            .items
+            .get(before["library"][0]["id"].as_str().unwrap())
+            .unwrap();
+        presentation.value["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|slide| slide["textStyle"]["textHorizontalAlign"] == "left")
+    }));
+    release.send(()).unwrap();
+    click(&mut visual, "toolbar-text-fontSize");
+    visual.simulate_input("111");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|slide| slide["textStyle"]["fontSize"] == 111)
+    });
+    let dial = visual
+        .debug_bounds("toolbar-text-shadow-angle-dial")
+        .unwrap();
+    visual.simulate_click(
+        dial.center() + gpui::point(gpui::px(6.), gpui::px(0.)),
+        Default::default(),
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|slide| slide["textStyle"]["shadowAngle"] == 90)
+    });
+    let snapshot = app.snapshot();
+    assert_eq!(snapshot["library"][1], before["library"][1]);
+    assert_eq!(
+        snapshot["library"][0]["slides"][0]["content"],
+        "Opening line"
+    );
+
+    click(&mut visual, "tool-text");
+    let playlist_selector = |title| {
+        let playlist = snapshot["playlist"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|playlist| playlist["title"] == title)
+            .unwrap();
+        format!("playlist-{}", playlist["id"].as_str().unwrap())
+    };
+    click(&mut visual, &playlist_selector("Sunday"));
+    let wednesday = Box::leak(playlist_selector("Wednesday").into_boxed_str());
+    let row = visual.debug_bounds(wednesday).unwrap().center();
+    visual.simulate_click(
+        row,
+        gpui::Modifiers {
+            control: !cfg!(target_os = "macos"),
+            platform: cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    );
+    visual.run_until_parked();
+    click(&mut visual, "tool-theme");
+    let first_theme = (0..5)
+        .map(|index| format!("theme-picker-all-{index}"))
+        .filter(|id| {
+            visual
+                .debug_bounds(Box::leak(id.clone().into_boxed_str()))
+                .is_some()
+        })
+        .nth(1)
+        .expect("A second theme is available");
+    click(&mut visual, &first_theme);
+    click(&mut visual, "theme-picker-slide-0");
+    let original_theme = &snapshot["library"][0]["slides"][0]["presentationThemeId"];
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["slides"].as_array().unwrap())
+            .all(|slide| {
+                slide["presentationThemeId"].is_string()
+                    && &slide["presentationThemeId"] != original_theme
+            })
+    });
+}
+
+#[gpui::test]
 fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, false, seed);
     let mut visual = app.visual(cx);
@@ -1325,6 +1504,49 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
             && scene["ccliSlide"] == saved_template
             && scene["linkedTextContext"]["ccli"]["title"] == "Sunday worship"
     });
+    let item = app.snapshot()["library"][0].clone();
+    let edit_lines = |cx: &mut TestAppContext, opening: &str, closing: &str| {
+        cx.update(|cx| {
+            crate::cues::actions::mutate(
+                &runtime,
+                item["id"].as_str().unwrap(),
+                json!({"type":"setSlideContents", "changes":[
+                    {"slideId":item["slides"][0]["id"],"content":opening},
+                    {"slideId":item["slides"][1]["id"],"content":closing}
+                ]}),
+                cx,
+            );
+        });
+    };
+    edit_lines(cx, "Edited opening", "Edited closing");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            let content = runtime.content.read(cx);
+            content
+                .items
+                .get(item["id"].as_str().unwrap())
+                .unwrap()
+                .value["slides"][0]["content"]
+                == "Edited opening"
+        })
+    });
+    assert_eq!(output(&app)["text"], "Opening line");
+    assert_eq!(
+        cx.update(
+            |cx| runtime.output.read(cx).snapshot.as_ref().unwrap()["liveSlide"]["content"].clone()
+        ),
+        "Opening line"
+    );
+    click(&mut visual, "cue-thumbnail-0");
+    app.wait(cx, |app, _| output(app)["text"] == "Edited opening");
+    visual.simulate_keystrokes("right");
+    app.wait(cx, |app, _| output(app)["text"] == "Edited closing");
+    edit_lines(cx, "Opening line", "Closing line");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][0]["content"] == "Opening line"
+    });
+    visual.simulate_keystrokes("left");
+    app.wait(cx, |app, _| output(app)["text"] == "Opening line");
     let mut scene = output(&app);
     scene["ccliSlide"]["layers"]
         .as_array_mut()
@@ -1528,10 +1750,24 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
         )
     });
     app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["transition"]["durationSeconds"] == 1.3
+    });
+    assert!(output(&app)["slideTransition"].is_null());
+    click(&mut visual, "cue-thumbnail-0");
+    app.wait(cx, |app, _| {
         output(app)["slideTransition"]["transition"]["durationSeconds"] == 1.3
     });
     cx.update(|cx| crate::cues::actions::mutate(&runtime, &item_id,
         json!({"type":"setTransition", "slideId":slide_id, "transition":{"effectId":orbit_host::native_transitions::CUT_ID, "durationSeconds":0}}), cx));
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][0]["transition"]["effectId"]
+            == orbit_host::native_transitions::CUT_ID
+    });
+    assert_eq!(
+        output(&app)["slideTransition"]["transition"]["durationSeconds"],
+        1.3
+    );
+    click(&mut visual, "cue-thumbnail-0");
     app.wait(cx, |app, _| {
         output(app)["slideTransition"]["transition"]["effectId"]
             == orbit_host::native_transitions::CUT_ID
@@ -1543,6 +1779,11 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
         }
         cx.update(|cx| crate::cues::actions::mutate(&runtime, &item_id, operation, cx));
     }
+    app.wait(cx, |app, _| {
+        let item = &app.snapshot()["library"][0];
+        item["transition"].is_null() && item["slides"][0]["transition"].is_null()
+    });
+    click(&mut visual, "cue-thumbnail-0");
     app.wait(cx, |app, _| output(app)["slideTransition"].is_null());
     visual.update(|window, cx| window.simulate_next_frame(cx));
     let controls = visual.debug_bounds("transition-mode-slide").unwrap();

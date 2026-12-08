@@ -42,6 +42,9 @@ pub fn is_text(layer: &Value) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("text"))
         || matches!(layer["role"].as_str(), Some("primary" | "slide-text"))
 }
+pub fn has_text(layer: &Value) -> bool {
+    is_text(layer) || layer["text"].as_str().is_some_and(|text| !text.is_empty())
+}
 pub fn style(slide: &Value, layer: Option<&Value>) -> Value {
     let mut result = defaults();
     for value in [
@@ -56,6 +59,42 @@ pub fn style(slide: &Value, layer: Option<&Value>) -> Value {
         }
     }
     result
+}
+
+pub fn apply_text_style(slide: &mut Value, patch: &Map<String, Value>) {
+    fn apply(owner: &mut Value, runs_key: &str, patch: &Map<String, Value>) {
+        if !owner["textStyle"].is_object() {
+            owner["textStyle"] = json!({});
+        }
+        let style = owner["textStyle"].as_object_mut().unwrap();
+        style.extend(patch.clone());
+        if let Some(align) = patch.get("textHorizontalAlign") {
+            if let Some(overrides) = style
+                .get_mut("textParagraphStyles")
+                .and_then(Value::as_array_mut)
+            {
+                for item in overrides.iter_mut().filter_map(Value::as_object_mut) {
+                    if let Some(value) = item.get_mut("textHorizontalAlign") {
+                        *value = align.clone();
+                    }
+                }
+            }
+        }
+        if let Some(runs) = owner.get_mut(runs_key).and_then(Value::as_array_mut) {
+            for run in runs {
+                if let Some(style) = run.get_mut("style").and_then(Value::as_object_mut) {
+                    style.retain(|key, _| !patch.contains_key(key));
+                }
+            }
+        }
+    }
+
+    if let Some(layers) = slide["layers"].as_array_mut() {
+        for layer in layers.iter_mut().filter(|layer| has_text(layer)) {
+            apply(layer, "textRuns", patch);
+        }
+    }
+    apply(slide, "contentRuns", patch);
 }
 fn degrees(value: &Value) -> Result<Value, String> {
     let n = number(value)?;

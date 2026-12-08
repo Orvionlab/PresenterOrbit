@@ -460,16 +460,7 @@ impl SlideCanvas {
         let options = options
             .iter()
             .filter_map(|(value, _)| {
-                let (icon, label) = match value.as_str() {
-                    "left" => ("align-left", "theme.text.alignLeft"),
-                    "center" => ("align-center", "theme.text.alignCenter"),
-                    "right" => ("align-right", "theme.text.alignRight"),
-                    "justify" => ("align-justified", "theme.text.justify"),
-                    "top" => ("text-align-top", "theme.gpui.align.top"),
-                    "middle" => ("text-align-middle", "theme.gpui.align.middle"),
-                    "bottom" => ("text-align-bottom", "theme.gpui.align.bottom"),
-                    _ => return None,
-                };
+                let (icon, label) = catalog::text_alignment_icon(value)?;
                 let mut option = SegmentedOption::icon(value.clone(), icon, t.t(label));
                 option.disabled = disabled;
                 Some(option)

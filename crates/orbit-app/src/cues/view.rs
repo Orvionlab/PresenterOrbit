@@ -3,6 +3,7 @@ mod preview_text;
 mod slide_menu;
 mod view_options;
 pub(super) use slide_menu::connected_media;
+pub(crate) use slide_menu::edit_slides;
 pub use slide_menu::SlideMenuRequest;
 
 use super::{
@@ -43,7 +44,7 @@ use orbit_ui::controls::{Backspace, Delete};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
@@ -233,6 +234,8 @@ pub struct CueView {
     show_selection: bool,
     selection_item: String,
     selection_entry: String,
+    pub(crate) selection_tools: Rc<Cell<gpui::Bounds<Pixels>>>,
+    pub(crate) selection_tool_open: Rc<Cell<bool>>,
     anchor: Option<usize>,
     theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
     menu: Option<Menu>,
@@ -279,6 +282,11 @@ pub struct CueView {
     _subscriptions: Vec<Subscription>,
 }
 impl CueView {
+    #[cfg(test)]
+    pub(crate) fn presented_thumbnail(&self, index: usize, cx: &App) -> Option<u64> {
+        self.visible.get(&(0, index))?.read(cx).presented_visual()
+    }
+
     fn open_timeline(&mut self, target: TimelineTarget, cx: &mut Context<Self>) {
         if !self.runtime.content.read(cx).items.contains(&target.item) {
             return;
@@ -407,6 +415,8 @@ impl CueView {
             show_selection: false,
             selection_item: String::new(),
             selection_entry: String::new(),
+            selection_tools: Rc::default(),
+            selection_tool_open: Rc::default(),
             anchor: None,
             menu: None,
             theme_picker: None,
@@ -1128,6 +1138,13 @@ impl CueView {
             self.show_selection = false;
             cx.notify();
         }
+    }
+
+    pub(crate) fn toolbar_presentation(&self) -> Option<&str> {
+        if self.reflow_open() {
+            return self.form.as_ref().map(|form| form.item.as_str());
+        }
+        (!self.loading && !self.selected.is_empty()).then_some(self.selection_item.as_str())
     }
 
     fn selected_for(&self, item: &Document, id: &str) -> Vec<String> {
@@ -2922,7 +2939,6 @@ impl CueView {
                                 } else if let Some(form) = view.form.as_mut() {
                                     form.saving = false;
                                 }
-                                actions::refresh_live(&runtime, cx);
                             }
                             Err(error) => {
                                 let t = *cx.global::<Translator>();
@@ -5190,8 +5206,11 @@ impl Render for CueView {
                     view.clear_slide_selection(cx);
                 }
             }))
-            .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-                if view.menu.is_none() {
+            .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                if view.menu.is_none()
+                    && !view.selection_tool_open.get()
+                    && !view.selection_tools.get().contains(&event.position)
+                {
                     view.clear_slide_selection(cx);
                 }
             }))

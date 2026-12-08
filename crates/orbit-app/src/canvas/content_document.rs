@@ -209,9 +209,6 @@ impl CanvasDocument for ContentDocument {
                     content.apply_document(snapshot);
                     cx.notify();
                 });
-                if kind != DocumentKind::Slide {
-                    crate::cues::refresh_live(&runtime, cx);
-                }
                 open_document(&runtime, kind, &owner, &slide_id, cx)
             })
         })

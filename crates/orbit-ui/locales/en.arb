@@ -1531,6 +1531,14 @@
   "@settings.audio.routeChannel": {
     "description": "User-facing route channel text in the settings interface."
   },
+  "toolbar.textStyle": "Text",
+  "@toolbar.textStyle": {
+    "description": "Toolbar button for formatting every slide in the active presentation or selected collections."
+  },
+  "toolbar.textStyle.invalid": "Enter a number within the allowed range.",
+  "@toolbar.textStyle.invalid": {
+    "description": "Validation message for an invalid number in the toolbar text formatting popup."
+  },
   "toolbar.search": "Search",
   "@toolbar.search": {
     "description": "User-facing search text in the toolbar interface."
@@ -1630,6 +1638,14 @@
   "appMenu.view": "View",
   "@appMenu.view": {
     "description": "View menu label."
+  },
+  "appMenu.application": "Presenter Orbit",
+  "@appMenu.application": {
+    "description": "Label of the application menu next to File."
+  },
+  "appMenu.quit": "Quit Presenter Orbit",
+  "@appMenu.quit": {
+    "description": "Application menu command to exit Presenter Orbit."
   },
   "appMenu.file": "File",
   "@appMenu.file": {

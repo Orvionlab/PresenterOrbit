@@ -11,7 +11,9 @@ use gpui::{
     div, prelude::*, px, relative, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     MouseMoveEvent, Pixels, Render, Role, ScrollHandle, SharedString, Window,
 };
-use orbit_ui::controls::{ActionButton, ButtonVariant, Dialog, NativeButton, Popover, Scrollbar};
+use orbit_ui::controls::{
+    ActionButton, ButtonVariant, Dialog, NativeButton, Popover, Scrollbar, ToolButton,
+};
 use orbit_ui::{ActiveTheme, FrameSize, Translator};
 
 use crate::collections::model::Theme;
@@ -266,6 +268,7 @@ pub struct ThemePicker {
     folder: Option<String>,
     empty_label: Option<String>,
     compact: bool,
+    toolbar: bool,
     /// `(thumbnail, slide)` while the pointer scrubs a thumbnail.
     scrub: Option<(usize, usize)>,
     bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
@@ -289,6 +292,7 @@ impl ThemePicker {
             folder: None,
             empty_label: None,
             compact: false,
+            toolbar: false,
             scrub: None,
             bounds: Rc::default(),
             scroll: ScrollHandle::new(),
@@ -312,6 +316,15 @@ impl ThemePicker {
 
     pub fn compact(&mut self) {
         self.compact = true;
+    }
+
+    pub fn toolbar(mut self) -> Self {
+        self.toolbar = true;
+        self
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
     pub fn allow_empty(&mut self, label: String) {
@@ -860,6 +873,7 @@ impl Render for ThemePicker {
         }
         let content = self.runtime.content.read(cx);
         let selected = position(&content.themes, &self.value)
+            .filter(|_| !self.toolbar)
             .map(|(index, slide)| (content.themes[index].clone(), slide));
         let label = selected.as_ref().map_or_else(
             || {
@@ -961,6 +975,24 @@ impl Render for ThemePicker {
                             .ok();
                     }
                 });
+        let trigger = if self.toolbar {
+            let toggle = owner.clone();
+            let button = ToolButton::new("tool-theme", "layout-grid", t.t("theme.theme"))
+                .active(self.open)
+                .disabled(self.disabled)
+                .on_click(move |_, window, cx| {
+                    let _ = toggle.update(cx, |picker, cx| {
+                        picker.set_open(!picker.open, window, cx);
+                    });
+                });
+            div()
+                .flex()
+                .debug_selector(|| "tool-theme".into())
+                .child(button)
+                .into_any_element()
+        } else {
+            trigger.into_any_element()
+        };
         let mut popover = Popover::new(SharedString::from(format!("{}-popover", self.id)), trigger)
             .on_dismiss(move |_, window, cx| {
                 owner
