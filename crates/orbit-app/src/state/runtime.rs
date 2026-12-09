@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering};
 
 use super::lane::Lanes;
-use super::slices::{Content, Status, Ui};
+use super::slices::{Content, ContentPreview, Status, Ui};
 use crate::collections::model::Snapshot;
 use crate::collections::search::Search;
 
@@ -45,6 +45,7 @@ pub struct Persist {
     pub mutation: Value,
     pub optimistic: Optimistic,
     pub content_preview: Option<u64>,
+    preview: Option<ContentPreview>,
 }
 
 impl Persist {
@@ -58,7 +59,13 @@ impl Persist {
             mutation,
             optimistic: Box::new(optimistic),
             content_preview: None,
+            preview: None,
         }
+    }
+
+    pub fn with_content_preview(mut self, change: impl Fn(&mut Content) + 'static) -> Self {
+        self.preview = Some(Rc::new(change));
+        self
     }
 }
 
@@ -535,11 +542,15 @@ impl Runtime {
             kind,
             mutation,
             optimistic,
-            content_preview,
+            mut content_preview,
+            preview,
         } = request;
         let (path, before, requested) = cx.update(|cx| {
             let before = self.ui.read(cx).clone();
             self.content.update(cx, |content, cx| {
+                if let Some(preview) = preview {
+                    content_preview = Some(content.preview_content(preview, false));
+                }
                 self.ui.update(cx, |ui, cx| {
                     optimistic(content, ui);
                     // `applyRequestedWorkspaceState` closes the context menu and the item rename on every request.

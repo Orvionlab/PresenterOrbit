@@ -2726,15 +2726,18 @@ impl AppView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(tab_list(
-                        &view,
-                        "utility-tabs",
-                        t.t("utilityPanels.label"),
-                        &UTILITY_PANELS,
-                        self.utility_tab,
-                        |view, tab| view.utility_tab = tab,
-                        t,
-                    ))
+                    .child(
+                        tab_list(
+                            &view,
+                            "utility-tabs",
+                            t.t("utilityPanels.label"),
+                            &UTILITY_PANELS,
+                            self.utility_tab,
+                            |view, tab| view.utility_tab = tab,
+                            t,
+                        )
+                        .arrow_navigation(false),
+                    )
                     .child(self.utility_content(t, cx)),
             )
     }

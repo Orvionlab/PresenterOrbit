@@ -1,5 +1,7 @@
 //! The audio bin of the utility panel: audio playlists above the tracks of the selected one (`AudioBinBridge`).
 use super::*;
+use crate::collections::selection::{adjacent_row, vertical_direction};
+use orbit_ui::controls::Scrollbar;
 
 pub(super) struct AudioFade {
     library: String,
@@ -36,6 +38,43 @@ impl Render for AudioBin {
 }
 
 impl MediaBin {
+    fn audio_items_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.audio_items_focus.is_focused(window) {
+            return;
+        }
+        let direction = vertical_direction(event);
+        let activate = matches!(event.keystroke.key.as_str(), "enter" | "space");
+        if direction.is_none() && !activate {
+            return;
+        }
+        let order = self.audio_item_order();
+        let current = self.audio_item_selection.anchor().unwrap_or(&self.selected);
+        let current = order.iter().position(|id| id == current);
+        let next = match direction {
+            Some(direction) => adjacent_row(current, order.len(), direction),
+            None => current,
+        };
+        cx.stop_propagation();
+        let Some(next) = next else { return };
+        let id = &order[next];
+        self.audio = true;
+        self.audio_item_selection
+            .select(&order, id, Default::default());
+        self.select_asset(id, cx);
+        if activate {
+            self.take(id, cx);
+        } else {
+            self.audio_scroll
+                .scroll_to_item(next, gpui::ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
     fn audio_option(&mut self, id: &str, key: &str, value: Value, cx: &mut Context<Self>) {
         let mut libraries = self.libraries.clone();
         if let Some(library) = libraries.iter_mut().find(|library| library["id"] == id) {
@@ -353,14 +392,24 @@ impl MediaBin {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.audio_library_scroll)
+                    .track_focus(&self.audio_library_focus)
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.library_key(true, event, window, cx)
+                    }))
                     .children(rows);
                 section.child(
                     div()
+                        .relative()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .child(self.library_surface(tree, cx)),
+                        .child(self.library_surface(tree, cx))
+                        .child(Scrollbar::vertical(
+                            "audio-libraries-scrollbar",
+                            &self.audio_library_scroll,
+                        )),
                 )
             });
         let library = self
@@ -441,6 +490,11 @@ impl MediaBin {
             .flex()
             .flex_1()
             .min_h_0()
+            .when(count > 0, |items| {
+                items.track_focus(&self.audio_items_focus).on_key_down(
+                    cx.listener(|this, event, window, cx| this.audio_items_key(event, window, cx)),
+                )
+            })
             .child(items)
             .child(
                 gpui::canvas(
@@ -450,6 +504,12 @@ impl MediaBin {
                 .absolute()
                 .size_full(),
             )
+            .when(count > 0, |items| {
+                items.child(Scrollbar::vertical(
+                    "audio-items-scrollbar",
+                    &self.audio_scroll,
+                ))
+            })
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 this.graphics_move(event.position, cx)
             }))

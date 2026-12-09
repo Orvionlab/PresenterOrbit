@@ -10493,16 +10493,6 @@
   "@media.audioImport": {
     "description": "Button in an empty audio playlist that opens the audio file picker."
   },
-  "media.library.deleteConfirm": "Delete \"{title}\" and remove its media from the bin?",
-  "@media.library.deleteConfirm": {
-    "description": "Question in the delete dialog of a media playlist or folder (Presenter Orbit GPUI)."
-  },
-  "media.library.deleteManyConfirm": "Delete {count} playlists or folders and remove their media from the bin?",
-  "@media.library.deleteManyConfirm": { "description": "Confirms removal of several selected media playlists or folders." },
-  "media.library.deletePlaying": "Media from this playlist is playing now and will stop.",
-  "@media.library.deletePlaying": {
-    "description": "Added to the delete dialog of a media playlist or folder while its media is live or playing."
-  },
   "media.noPlaylist": "Create a playlist first to add media.",
   "@media.noPlaylist": {
     "description": "Empty state of the media bin and the audio tab when no playlist exists (Presenter Orbit GPUI)."

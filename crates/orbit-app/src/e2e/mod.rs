@@ -48,6 +48,10 @@ fn timer_controls_keep_running_while_workspace_writes_are_queued(cx: &mut TestAp
         .contains("Unsupported timer action"));
     let mut visual = app.visual(cx);
     click(&mut visual, "utility-tabs-2");
+    visual.simulate_keystrokes("left");
+    assert_eq!(cx.update(|cx| app.main.view.read(cx).utility_tab), "timers");
+    visual.simulate_keystrokes("right up down");
+    assert_eq!(cx.update(|cx| app.main.view.read(cx).utility_tab), "timers");
     let start = format!("button-start-{id}");
     let release = support::hold_workspace_writes(&app, cx);
 
@@ -537,6 +541,97 @@ fn video_input_sources_share_a_menu_and_keep_the_selected_camera_format(cx: &mut
 }
 
 #[gpui::test]
+fn media_playlist_selection_deletes_only_selected_playlists_and_folders(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![path, json!({"mediaLibraries":[
+                {"id":"first","title":"First","type":"playlist","mediaType":"graphics"},
+                {"id":"middle","title":"Middle","type":"playlist","mediaType":"graphics"},
+                {"id":"last","title":"Last","type":"playlist","mediaType":"graphics"},
+                {"id":"audio-folder","title":"Audio folder","type":"folder","mediaType":"audio","collapsed":true},
+                {"id":"audio-child","title":"Nested playlist","type":"playlist","mediaType":"audio","parentId":"audio-folder"},
+                {"id":"audio-remove","title":"Remove audio","type":"playlist","mediaType":"audio"},
+                {"id":"audio-keep","title":"Keep audio","type":"playlist","mediaType":"audio"}
+            ]}), snapshot["revision"].clone()],
+        )
+        .unwrap();
+    });
+    let mut visual = app.visual(cx);
+    let contains = |app: &Scenario, id| {
+        app.snapshot()["mediaLibraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == id)
+    };
+    let modified_click = |visual: &mut gpui::VisualTestContext, selector, keys| {
+        let point = visual.debug_bounds(selector).unwrap().center();
+        visual.simulate_click(point, keys);
+        visual.run_until_parked();
+    };
+    let toggle = gpui::Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    click(&mut visual, "media-library-row-first");
+    modified_click(
+        &mut visual,
+        "media-library-row-last",
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    modified_click(&mut visual, "media-library-row-middle", toggle);
+    context(&mut visual, "media-library-row-last");
+    let release_media = support::hold_workspace_writes(&app, cx);
+    click(&mut visual, "menu-item-Delete");
+    assert!(visual.debug_bounds("media-library-row-first").is_none());
+    assert!(visual.debug_bounds("media-library-row-last").is_none());
+    assert!(contains(&app, "first"));
+
+    let release_audio = support::hold_workspace_writes(&app, cx);
+    click(&mut visual, "utility-tabs-0");
+    click(&mut visual, "media-library-label-audio-folder");
+    modified_click(&mut visual, "media-library-row-audio-remove", toggle);
+    context(&mut visual, "media-library-row-audio-remove");
+    click(&mut visual, "menu-item-Delete");
+    assert!(visual
+        .debug_bounds("media-library-row-audio-remove")
+        .is_none());
+    release_media.send(()).unwrap();
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["mediaLibraries"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .all(|row| row["id"] != "first" && row["id"] != "last")
+                })
+        })
+    });
+    assert!(contains(&app, "middle"));
+    assert!(contains(&app, "audio-remove"));
+    assert!(visual
+        .debug_bounds("media-library-row-audio-remove")
+        .is_none());
+    release_audio.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        !contains(app, "audio-folder") && !contains(app, "audio-remove")
+    });
+    assert!(!contains(&app, "audio-child"));
+    assert!(contains(&app, "audio-keep"));
+}
+
+#[gpui::test]
 fn media_bin_can_add_one_video_input_twice_with_independent_scaling(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, true, |host| {
         use base64::Engine as _;
@@ -591,6 +686,10 @@ fn media_bin_can_add_one_video_input_twice_with_independent_scaling(cx: &mut Tes
     let mut media = gpui::VisualTestContext::from_window(window.into(), cx);
     media.run_until_parked();
     click(&mut media, "media-library-video-inputs");
+    assert!(media.debug_bounds("button-video-input-media-add").is_some());
+    media.simulate_keystrokes("up");
+    assert!(media.debug_bounds("button-video-input-media-add").is_none());
+    media.simulate_keystrokes("down");
     for count in 1..=2 {
         click(&mut media, "button-video-input-media-add");
         assert!(media
@@ -1211,6 +1310,15 @@ fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_
     });
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     visual.update(|window, cx| assert!(commands.run("view-grid", false, window, cx)));
+    let libraries = app.snapshot()["libraries"].clone();
+    let first_library = libraries[0]["id"].as_str().unwrap();
+    let second_library = libraries[1]["id"].as_str().unwrap();
+    click(&mut visual, &format!("library-{first_library}"));
+    visual.simulate_keystrokes("down");
+    assert!(cx.update(|cx| runtime.ui.read(cx).selected_library_id == second_library));
+    visual.simulate_keystrokes("up");
+    assert!(cx.update(|cx| runtime.ui.read(cx).selected_library_id == first_library));
+    click(&mut visual, "document-0");
     app.wait(cx, |app, cx| thumbnail(app, cx).is_some());
     click(&mut visual, "menu-application");
     assert!(visual.debug_bounds("menu-item-Check for updates").is_some());
@@ -1295,6 +1403,12 @@ fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_
         format!("playlist-{}", playlist["id"].as_str().unwrap())
     };
     click(&mut visual, &playlist_selector("Sunday"));
+    visual.simulate_keystrokes("down");
+    assert_eq!(
+        cx.update(|cx| format!("playlist-{}", runtime.ui.read(cx).selected_playlist_id)),
+        playlist_selector("Wednesday"),
+    );
+    visual.simulate_keystrokes("up");
     let wednesday = Box::leak(playlist_selector("Wednesday").into_boxed_str());
     let row = visual.debug_bounds(wednesday).unwrap().center();
     visual.simulate_click(
@@ -1504,6 +1618,58 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let saved = app.snapshot()["library"].clone();
     app.restart(cx);
     assert_eq!(app.snapshot()["library"], saved);
+}
+
+#[gpui::test]
+fn deleted_playlist_stays_hidden_after_an_earlier_save(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, seed);
+    let runtime = app.runtime(cx);
+    let workspace = app.snapshot();
+    let index = workspace["playlist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|entry| entry["title"] == "Sunday")
+        .unwrap();
+    let playlist = workspace["playlist"][index]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let row = Box::leak(format!("playlist-{playlist}").into_boxed_str());
+    let mut visual = app.visual(cx);
+    click(&mut visual, row);
+    context(&mut visual, "document-0");
+    let release_entry = support::hold_workspace_writes(&app, cx);
+    click(&mut visual, "menu-item-Delete");
+    assert!(visual.debug_bounds("document-0").is_none());
+    assert_eq!(
+        app.snapshot()["playlist"][index]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let release_playlist = support::hold_workspace_writes(&app, cx);
+    context(&mut visual, row);
+    click(&mut visual, "menu-item-Delete");
+    assert!(visual.debug_bounds(row).is_none());
+    release_entry.send(()).unwrap();
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["playlist"][index]["items"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        })
+    });
+    assert_eq!(app.snapshot()["playlist"][index]["id"], playlist);
+    assert!(visual.debug_bounds(row).is_none());
+    release_playlist.send(()).unwrap();
+    app.wait(cx, |app, _| {
+        app.snapshot()["playlist"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().all(|entry| entry["id"] != playlist))
+    });
 }
 
 #[gpui::test]

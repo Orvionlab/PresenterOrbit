@@ -5,7 +5,7 @@
 //! Copies and new documents do not get a provisional document: the host allocates their identity and content, so
 //! the list shows them when it answers. Everything else changes the slices before the host answers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{App, Task};
 use serde_json::{json, Value};
@@ -488,17 +488,7 @@ pub fn delete_documents(
     let request = Persist::new(
         Kind::Library,
         json!({ "type": "deleteItems", "itemIds": ids }),
-        move |content: &mut Content, ui: &mut Ui| {
-            for library in &mut content.libraries {
-                library.item_ids.retain(|id| !deleted.contains(id));
-            }
-            let items = content.items.without(&deleted);
-            content.replace_items(items);
-            for playlist in &mut content.playlists {
-                playlist
-                    .entries
-                    .retain(|entry| entry.item_id.is_empty() || !deleted.contains(&entry.item_id));
-            }
+        |content: &mut Content, ui: &mut Ui| {
             ui.selected_library_item_id = content
                 .library(&ui.selected_library_id)
                 .and_then(|library| library.item_ids.first().cloned())
@@ -507,7 +497,19 @@ pub fn delete_documents(
             ui.selected_documents.clear();
             ui.document_anchor = None;
         },
-    );
+    )
+    .with_content_preview(move |content| {
+        for library in &mut content.libraries {
+            library.item_ids.retain(|id| !deleted.contains(id));
+        }
+        let items = content.items.without(&deleted);
+        content.replace_items(items);
+        for playlist in &mut content.playlists {
+            playlist
+                .entries
+                .retain(|entry| entry.item_id.is_empty() || !deleted.contains(&entry.item_id));
+        }
+    });
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
@@ -519,18 +521,21 @@ pub fn delete_entries_at(
     playlist_id: &str,
     indexes: &[usize],
 ) -> Option<Task<()>> {
-    let (entries, anchors) = {
+    let (entries, anchors, selected) = {
         let playlist = runtime.content.read(cx).playlist(playlist_id)?;
         if indexes.is_empty() || indexes.iter().any(|index| *index >= playlist.entries.len()) {
             close_document_menu(runtime, cx);
             return None;
         }
-        let selected: HashSet<usize> = indexes.iter().copied().collect();
+        let selected: HashMap<_, _> = indexes
+            .iter()
+            .map(|&index| (index, playlist.entries[index].raw.clone()))
+            .collect();
         let anchors: Vec<Value> = playlist
             .entries
             .iter()
             .enumerate()
-            .filter(|(index, _)| selected.contains(index))
+            .filter(|(index, _)| selected.contains_key(index))
             .map(|(index, entry)| {
                 json!({ "entryIndex": index, "entryId": entry.id, "expectedEntry": entry.raw })
             })
@@ -539,29 +544,32 @@ pub fn delete_entries_at(
             .entries
             .iter()
             .enumerate()
-            .filter(|(index, _)| selected.contains(index))
+            .filter(|(index, _)| selected.contains_key(index))
             .map(|(_, entry)| entry.id.clone())
             .collect();
-        (ids, anchors)
+        (ids, anchors, selected)
     };
-    let (id, selected): (String, HashSet<usize>) =
-        (playlist_id.to_string(), indexes.iter().copied().collect());
+    let id = playlist_id.to_owned();
+    let selected_playlist = id.clone();
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "deleteEntry", "playlistId": playlist_id, "entryIds": entries, "entryAnchors": anchors }),
-        move |content: &mut Content, ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                let mut index = 0;
-                playlist.entries.retain(|_| {
-                    index += 1;
-                    !selected.contains(&(index - 1))
-                });
-            }
-            ui.selected_playlist_id = id;
+        move |_, ui: &mut Ui| {
+            ui.selected_playlist_id = selected_playlist;
             ui.selected_documents.clear();
             ui.document_anchor = None;
         },
-    );
+    )
+    .with_content_preview(move |content| {
+            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
+                let mut index = 0;
+                playlist.entries.retain(|entry| {
+                    let keep = selected.get(&index) != Some(&entry.raw);
+                    index += 1;
+                    keep
+                });
+            }
+    });
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 

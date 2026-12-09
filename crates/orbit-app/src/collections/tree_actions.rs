@@ -246,15 +246,6 @@ pub fn delete_libraries(runtime: &Runtime, cx: &mut App, library_ids: Vec<String
         Kind::Library,
         json!({ "type": "delete", "libraryIds": library_ids }),
         move |content: &mut Content, ui: &mut Ui| {
-            content
-                .libraries
-                .retain(|library| !deleted_libraries.contains(&library.id));
-            for library in &mut content.libraries {
-                library.item_ids.retain(|id| !optimistic_items.contains(id));
-            }
-            let items = content.items.without(&optimistic_items);
-            content.replace_items(items);
-            remove_items_from_playlists(content, &optimistic_items);
             let selected_library =
                 if deleted_libraries_contains(&ui.selected_library_id, &content.libraries) {
                     ui.selected_library_id.clone()
@@ -293,7 +284,17 @@ pub fn delete_libraries(runtime: &Runtime, cx: &mut App, library_ids: Vec<String
             ui.library_menu = None;
             ui.rename_library_id.clear();
         },
-    );
+    )
+    .with_content_preview(move |content| {
+        content
+            .libraries
+            .retain(|library| !deleted_libraries.contains(&library.id));
+        for library in &mut content.libraries {
+            library.item_ids.retain(|id| !deleted_items.contains(id));
+        }
+        content.replace_items(content.items.without(&deleted_items));
+        remove_items_from_playlists(content, &deleted_items);
+    });
     spawn_persist(runtime, cx, request, |runtime, response, cx| {
         if response.is_none() {
             return;
@@ -779,12 +780,12 @@ pub fn delete_playlists(runtime: &Runtime, cx: &mut App, playlist_ids: Vec<Strin
             .flat_map(|id| descendant_ids(playlists, id))
             .collect()
     };
+    let remaining_preview = deleted.clone();
     let optimistic = deleted.clone();
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "delete", "playlistIds": playlist_ids }),
-        move |content: &mut Content, ui: &mut Ui| {
-            content.playlists.retain(|p| !optimistic.contains(&p.id));
+        move |_, ui: &mut Ui| {
             if optimistic.contains(&ui.selected_playlist_id) {
                 ui.selected_playlist_id.clear();
             }
@@ -798,7 +799,12 @@ pub fn delete_playlists(runtime: &Runtime, cx: &mut App, playlist_ids: Vec<Strin
             ui.document_anchor = None;
             ui.playlist_menu = None;
         },
-    );
+    )
+    .with_content_preview(move |content| {
+        content
+            .playlists
+            .retain(|playlist| !remaining_preview.contains(&playlist.id));
+    });
     spawn_persist(runtime, cx, request, move |runtime, response, cx| {
         if response.is_none() {
             return;

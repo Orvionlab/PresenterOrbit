@@ -42,8 +42,8 @@ use gpui::{
 };
 use orbit_ui::controls::Dialog;
 use orbit_ui::controls::{
-    input_state, ActionButton, ButtonVariant, IconButton, InputState, PanelHeader, Select,
-    SelectOption, TextInput,
+    input_state, ActionButton, ButtonVariant, IconButton, InputState, PanelHeader, Scrollbar,
+    Select, SelectOption, TextInput,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -73,10 +73,15 @@ pub struct MediaBin {
     >,
     grid_bounds: std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     grid_scroll: gpui::UniformListScrollHandle,
+    graphics_library_focus: gpui::FocusHandle,
+    graphics_library_scroll: gpui::ScrollHandle,
     audio_card_bounds: std::rc::Rc<
         std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>,
     >,
     audio_grid_bounds: std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    audio_library_focus: gpui::FocusHandle,
+    audio_library_scroll: gpui::ScrollHandle,
+    audio_items_focus: gpui::FocusHandle,
     audio_scroll: gpui::UniformListScrollHandle,
     thumbnail_status: String,
     maintenance_busy: bool,
@@ -140,7 +145,7 @@ pub struct MediaBin {
     pub audio_collapsed: bool,
     library: String,
     audio_library: String,
-    confirm_delete: Vec<String>,
+    graphics_library_selection: crate::collections::selection::RowSelection,
     audio_library_selection: crate::collections::selection::RowSelection,
     audio_item_selection: crate::collections::selection::RowSelection,
     audio_rows: Vec<Value>,
@@ -314,10 +319,15 @@ impl MediaBin {
             suppress_click: false,
             audio_card_bounds: Default::default(),
             audio_grid_bounds: Default::default(),
+            audio_library_focus: cx.focus_handle().tab_stop(true),
+            audio_library_scroll: gpui::ScrollHandle::new(),
+            audio_items_focus: cx.focus_handle().tab_stop(true),
             audio_scroll: gpui::UniformListScrollHandle::new(),
             card_bounds: Default::default(),
             grid_bounds: Default::default(),
             grid_scroll: gpui::UniformListScrollHandle::new(),
+            graphics_library_focus: cx.focus_handle().tab_stop(true),
+            graphics_library_scroll: gpui::ScrollHandle::new(),
             thumbnail_status: String::new(),
             maintenance_busy: false,
             maintenance_error: String::new(),
@@ -387,7 +397,7 @@ impl MediaBin {
             audio_collapsed: false,
             library: String::new(),
             audio_library: String::new(),
-            confirm_delete: Vec::new(),
+            graphics_library_selection: Default::default(),
             audio_library_selection: Default::default(),
             audio_item_selection: Default::default(),
             audio_rows: vec![],
@@ -430,6 +440,7 @@ impl MediaBin {
         if audio {
             &mut self.audio_library
         } else {
+            self.graphics_library_selection = Default::default();
             &mut self.library
         }
     }
@@ -459,7 +470,7 @@ impl MediaBin {
             self.marker_clipboard = None;
             self.library_rename = None;
             self.library_menu = None;
-            self.confirm_delete.clear();
+            self.graphics_library_selection = Default::default();
             self.audio_library_selection = Default::default();
             self.audio_item_selection = Default::default();
             self.rename = None;
@@ -719,7 +730,10 @@ impl MediaBin {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let previous_libraries = self.libraries.clone();
+        let previous_libraries = self.reorder.as_ref().map_or_else(
+            || self.libraries.clone(),
+            |reorder| reorder.libraries.clone(),
+        );
         self.busy = true;
         let thumbnail = matches!(method, "setVideoThumbnail" | "resetVideoThumbnail");
         let captured = if method == "setVideoThumbnail" {
@@ -906,17 +920,16 @@ impl MediaBin {
                                 details.transparent = false;
                             }
                         }
-                        if method == "mutateMediaLibrary" {
+                        if let Some(libraries) = response["workspace"]["mediaLibraries"]
+                            .as_array()
+                            .filter(|_| method == "mutateMediaLibrary" || light)
+                        {
                             let removed: Vec<_> = previous_libraries
                                 .iter()
                                 .filter(|library| {
-                                    !response["workspace"]["mediaLibraries"]
-                                        .as_array()
-                                        .is_some_and(|libraries| {
-                                            libraries
-                                                .iter()
-                                                .any(|current| current["id"] == library["id"])
-                                        })
+                                    !libraries
+                                        .iter()
+                                        .any(|current| current["id"] == library["id"])
                                 })
                                 .map(|library| library["id"].clone())
                                 .collect();
@@ -1850,23 +1863,21 @@ impl MediaBin {
             .role(gpui::Role::Button)
             .aria_label(title.clone())
             .aria_selected(selected)
-            .tab_index(0)
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.audio = audio;
-                    if audio {
-                        let order = this.audio_item_order();
-                        this.audio_item_selection
-                            .select(&order, &key_id, Default::default());
-                    } else {
+            .when(!audio, |row| {
+                row.tab_index(0).on_key_down(cx.listener(
+                    move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if !matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            return;
+                        }
+                        this.audio = false;
                         this.select_graphics(&key_id, Default::default());
-                    }
-                    this.select_asset(&key_id, cx);
-                    this.take(&key_id, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
+                        this.select_asset(&key_id, cx);
+                        this.take(&key_id, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    },
+                ))
+            })
             .when_some(marker, |tile, after| {
                 // Centred in the gap to the neighbour, like the slide drop marker.
                 let thickness = gpui::px(2.);
@@ -2056,6 +2067,10 @@ impl Render for MediaBin {
                 .absolute()
                 .size_full(),
             )
+            .child(Scrollbar::vertical(
+                "media-items-scrollbar",
+                &self.grid_scroll,
+            ))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 this.graphics_move(event.position, cx)
             }))
@@ -2332,9 +2347,6 @@ impl Render for MediaBin {
             .text_size(theme.metrics.font_sm)
             .when_some(maintenance, |element, dialog| element.child(dialog))
             .when_some(rename_dialog, |element, dialog| element.child(dialog))
-            .when_some(self.delete_dialog(cx), |element, dialog| {
-                element.child(dialog)
-            })
             .when_some(menu, |element, menu| element.child(menu))
             .when_some(self.motion_menu(cx), |element, menu| element.child(menu))
             .child(content)

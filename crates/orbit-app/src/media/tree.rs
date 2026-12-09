@@ -1,6 +1,9 @@
 use super::*;
+use crate::collections::selection::{adjacent_row, vertical_direction, Modifiers, RowSelection};
 use gpui::{Div, Stateful};
-use orbit_ui::controls::{list_row_without_hover as list_row, ContextMenu, InputEvent, MenuItem};
+use orbit_ui::controls::{
+    list_row_without_hover as list_row, ContextMenu, InputEvent, MenuItem, Scrollbar,
+};
 
 pub(super) struct LibraryRename {
     pub(super) id: String,
@@ -64,8 +67,103 @@ fn visible(libraries: &[Value], audio: bool) -> Vec<(Value, usize)> {
     rows
 }
 impl MediaBin {
-    fn mutate_library(&mut self, mutation: Value, audio: bool, cx: &mut Context<Self>) {
+    fn open_media_library(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
+        self.audio = audio;
+        self.library_menu_id = None;
+        if audio && self.audio_library != id {
+            self.audio_item_selection = Default::default();
+        }
+        if audio {
+            self.audio_library = id.to_owned();
+        } else {
+            self.library = id.to_owned();
+        }
+        self.selected.clear();
+        self.rebuild();
+        cx.notify();
+    }
+
+    fn library_selection(&self, audio: bool) -> &RowSelection {
+        if audio {
+            &self.audio_library_selection
+        } else {
+            &self.graphics_library_selection
+        }
+    }
+
+    fn library_selection_mut(&mut self, audio: bool) -> &mut RowSelection {
+        if audio {
+            &mut self.audio_library_selection
+        } else {
+            &mut self.graphics_library_selection
+        }
+    }
+
+    pub(super) fn library_key(
+        &mut self,
+        audio: bool,
+        event: &gpui::KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = if audio {
+            &self.audio_library_focus
+        } else {
+            &self.graphics_library_focus
+        };
+        if self.library_rename.is_some() || !focus.is_focused(window) {
+            return;
+        }
+        let direction = vertical_direction(event);
+        let activate = matches!(event.keystroke.key.as_str(), "enter" | "space");
+        if direction.is_none() && !activate {
+            return;
+        }
+        let mut order = library_order(&self.libraries, audio);
         if !audio {
+            if self.needs_orbit_content_row() {
+                order.push(orbit_host::motion_background::LIBRARY_ID.into());
+            }
+            order.push(crate::media::video_inputs::VIDEO_INPUT_LIBRARY.into());
+        }
+        let current = self
+            .library_selection(audio)
+            .anchor()
+            .and_then(|id| order.iter().position(|row| row == id))
+            .or_else(|| order.iter().position(|id| id == self.library_for(audio)));
+        let next = match direction {
+            Some(direction) => adjacent_row(current, order.len(), direction),
+            None => current,
+        };
+        cx.stop_propagation();
+        let Some(next) = next else { return };
+        let id = &order[next];
+        let folder = self
+            .libraries
+            .iter()
+            .any(|library| library["id"] == *id && library["type"] == "folder");
+        if activate {
+            if folder {
+                self.toggle_folder(id, audio, cx);
+            }
+            return;
+        }
+        self.library_selection_mut(audio)
+            .select(&order, id, Default::default());
+        if !folder {
+            self.open_media_library(id, audio, cx);
+        }
+        let scroll = if audio {
+            &self.audio_library_scroll
+        } else {
+            &self.graphics_library_scroll
+        };
+        scroll.scroll_to_item(next);
+        cx.notify();
+    }
+
+    fn mutate_library(&mut self, mutation: Value, audio: bool, cx: &mut Context<Self>) {
+        if !audio && mutation["type"] != "deleteMany" {
             self.mutate("mutateMediaLibrary", vec![mutation], cx);
             return;
         }
@@ -280,12 +378,12 @@ impl MediaBin {
             _subscription: subscription,
         });
     }
-    /// The user confirmed: the library and its media leave the bin; the asset files stay in the workspace.
-    pub(super) fn delete_confirmed(&mut self, cx: &mut Context<Self>) {
-        let ids = std::mem::take(&mut self.confirm_delete);
-        if ids.is_empty() {
+    fn delete_libraries(&mut self, library: &str, audio: bool, cx: &mut Context<Self>) {
+        if self.workspace.is_empty() {
             return;
         }
+        let order = library_order(&self.libraries, audio);
+        let ids = self.library_selection(audio).targets(library, &order);
         // Output must not keep pointing at media this delete removes.
         let family = ids
             .iter()
@@ -307,77 +405,7 @@ impl MediaBin {
             self.playlist.stop();
             self.audition(false, cx);
         }
-        self.mutate_library(
-            json!({"type":"deleteMany","libraryIds":ids}),
-            self.audio,
-            cx,
-        );
-        cx.notify();
-    }
-    /// Whether live output or the audition plays media the delete of this library removes.
-    pub(super) fn plays_from(&self, id: &str, cx: &gpui::App) -> bool {
-        let family = model::library_family(&self.libraries, id);
-        let live = &self.runtime.output.read(cx).live;
-        model::in_family(&self.media, &family, &live["backgroundId"])
-            || model::in_family(&self.backgrounds, &family, &live["backgroundId"])
-            || model::in_family(&self.media, &family, &live["audioId"])
-            || (self.preview_playing
-                && model::in_family(&self.media, &family, &json!(self.selected)))
-    }
-    /// Deleting a playlist or folder removes its media from the bin, so the user confirms first.
-    pub(super) fn delete_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let titles: Vec<_> = self
-            .libraries
-            .iter()
-            .filter(|library| self.confirm_delete.iter().any(|id| library["id"] == *id))
-            .map(|library| text(library, "title"))
-            .collect();
-        if titles.is_empty() {
-            return None;
-        }
-        let t = *cx.global::<Translator>();
-        let playing = self.confirm_delete.iter().any(|id| self.plays_from(id, cx));
-        let weak = cx.weak_entity();
-        let close = move |_: &mut Window, cx: &mut gpui::App| {
-            let _ = weak.update(cx, |this, cx| {
-                this.confirm_delete.clear();
-                cx.notify();
-            });
-        };
-        Some(
-            Dialog::new(
-                "media-delete-dialog",
-                t.t("app.name"),
-                t.t("common.cancel"),
-                move |_, window, cx| close(window, cx),
-            )
-            .child(if titles.len() == 1 {
-                t.format("media.library.deleteConfirm", &[("title", titles[0])])
-            } else {
-                t.format(
-                    "media.library.deleteManyConfirm",
-                    &[("count", &titles.len().to_string())],
-                )
-            })
-            .when(playing, |dialog| {
-                dialog.child(t.t("media.library.deletePlaying"))
-            })
-            .footer(
-                ActionButton::new("media-delete-cancel", t.t("common.cancel"))
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_delete.clear();
-                        cx.notify();
-                    })),
-            )
-            .footer(
-                ActionButton::new("media-delete-ok", t.t("common.delete"))
-                    .variant(ButtonVariant::Danger)
-                    .disabled(!self.audio && self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_confirmed(cx))),
-            )
-            .into_any_element(),
-        )
+        self.mutate_library(json!({"type":"deleteMany","libraryIds":ids}), audio, cx);
     }
     pub(super) fn library_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (position, create) = self.library_menu?;
@@ -406,8 +434,9 @@ impl MediaBin {
                     .library_menu_id
                     .clone()
                     .unwrap_or_else(|| self.context_library().clone());
+                let audio = self.audio;
                 MenuItem::new(t.t(key))
-                    .disabled(self.edits_blocked())
+                    .disabled(action != "delete" && self.edits_blocked())
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.library_menu = None;
@@ -417,13 +446,8 @@ impl MediaBin {
                                 this.smart_library(cx);
                             } else if create {
                                 this.create_library(action, &t.t(key), window, cx);
-                            } else if !create && action == "delete" {
-                                this.confirm_delete = if this.audio {
-                                    let order = audio_library_order(&this.libraries);
-                                    this.audio_library_selection.targets(&library, &order)
-                                } else {
-                                    vec![library.clone()]
-                                };
+                            } else if action == "delete" {
+                                this.delete_libraries(&library, audio, cx);
                             } else {
                                 this.mutate_library(
                                     json!({"type":action,"libraryId":library}),
@@ -462,11 +486,14 @@ impl MediaBin {
         let theme = *cx.theme();
         let mut rows_out = vec![];
         let rows = visible(&self.libraries, audio);
+        self.library_selection_mut(audio)
+            .retain(|id| rows.iter().any(|(library, _)| library["id"] == id));
         for (library, depth) in rows {
             let id = text(&library, "id").to_string();
             let title = text(&library, "title").to_string();
-            let selected = if audio && !self.audio_library_selection.is_empty() {
-                self.audio_library_selection.contains(&id)
+            let selection = self.library_selection(audio);
+            let selected = if !selection.is_empty() {
+                selection.contains(&id)
             } else {
                 self.library_for(audio) == &id
             };
@@ -480,7 +507,6 @@ impl MediaBin {
             let over = id.clone();
             let add = id.clone();
             let menu_id = id.clone();
-            let key_id = id.clone();
             let label_id = id.clone();
             let row_id = id.clone();
             let folder = library["type"] == "folder";
@@ -576,44 +602,11 @@ impl MediaBin {
                 .role(gpui::Role::Button)
                 .aria_label(text(&library, "title").to_string())
                 .aria_selected(selected)
-                .tab_index(0)
-                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.library_rename = None;
-                        cx.notify();
-                    }
-                    if this.library_rename.is_none()
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        if folder {
-                            this.toggle_folder(&key_id, audio, cx);
-                        } else {
-                            this.audio = audio;
-                            this.library_menu_id = None;
-                            if audio {
-                                let order = audio_library_order(&this.libraries);
-                                this.audio_library_selection.select(
-                                    &order,
-                                    &key_id,
-                                    Default::default(),
-                                );
-                                if this.audio_library != key_id {
-                                    this.audio_item_selection = Default::default();
-                                }
-                            }
-                            *this.library_for_mut(audio) = key_id.clone();
-                            this.rebuild();
-                            cx.notify();
-                        }
-                    }
-                }))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         this.audio = audio;
-                        if audio {
-                            this.audio_library_selection.context(&menu_id);
-                        }
+                        this.library_selection_mut(audio).context(&menu_id);
                         this.library_menu_id = Some(menu_id.clone());
                         this.menu_position = None;
                         this.library_menu = Some((event.position, false));
@@ -641,28 +634,29 @@ impl MediaBin {
                         .child(label),
                 )
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    if audio {
-                        let order = audio_library_order(&this.libraries);
-                        let modifiers = event.modifiers();
-                        this.audio_library_selection.select(&order, &id, modifiers);
-                        cx.notify();
-                        if modifiers.shift || modifiers.control || modifiers.platform {
-                            return;
-                        }
+                    let order = library_order(&this.libraries, audio);
+                    let keys = event.modifiers();
+                    let modifiers = Modifiers::from(keys);
+                    if (modifiers.range || modifiers.toggle)
+                        && this.library_selection(audio).is_empty()
+                    {
+                        let active = this.library_for(audio).clone();
+                        this.library_selection_mut(audio).select(
+                            &order,
+                            &active,
+                            Default::default(),
+                        );
+                    }
+                    this.library_selection_mut(audio).select(&order, &id, keys);
+                    cx.notify();
+                    if modifiers.range || modifiers.toggle {
+                        return;
                     }
                     if folder {
                         this.toggle_folder(&id, audio, cx);
                         return;
                     }
-                    this.audio = audio;
-                    this.library_menu_id = None;
-                    if audio && this.audio_library != id {
-                        this.audio_item_selection = Default::default();
-                    }
-                    *this.library_for_mut(audio) = id.clone();
-                    this.selected.clear();
-                    this.rebuild();
-                    cx.notify();
+                    this.open_media_library(&id, audio, cx);
                 }))
                 .on_drag(drag, |drag, _, _, cx| {
                     cx.new(|_| DragLabel(drag.title.clone()))
@@ -766,14 +760,15 @@ impl MediaBin {
             .debug_selector(|| "media-libraries".to_string())
             .flex()
             .flex_col()
+            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .w(gpui::px(self.sidebar_width))
-            .flex_none()
-            .border_r_1()
-            .border_color(theme.colors.border);
-        let key = "media.graphics";
-        body = body.child(PanelHeader::new(t.t(key)).action(
+            .track_scroll(&self.graphics_library_scroll)
+            .track_focus(&self.graphics_library_focus)
+            .on_key_down(
+                cx.listener(|this, event, window, cx| this.library_key(false, event, window, cx)),
+            );
+        let header = PanelHeader::new(t.t("media.graphics")).action(
             IconButton::new("create-false", "plus", t.t("media.action.createGraphics")).on_click(
                 cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                     this.audio = false;
@@ -782,20 +777,16 @@ impl MediaBin {
                     cx.notify();
                 }),
             ),
-        ));
+        );
         for row in self.library_rows(false, cx) {
             body = body.child(row);
         }
         let content_id = orbit_host::motion_background::LIBRARY_ID;
-        if !self
-            .libraries
-            .iter()
-            .any(|library| library["id"] == content_id)
-        {
+        if self.needs_orbit_content_row() {
             body = body.child(
                 list_row(
                     "media-library-orbit-content",
-                    self.library == content_id,
+                    self.graphics_library_selection.is_empty() && self.library == content_id,
                     cx,
                 )
                 .debug_selector(|| "media-library-orbit-content".to_string())
@@ -805,14 +796,15 @@ impl MediaBin {
                 .child(t.t("media.orbitContent.title"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.audio = false;
-                    this.library = content_id.to_owned();
+                    *this.library_for_mut(false) = content_id.to_owned();
                     this.rebuild();
                     cx.notify();
                 })),
             );
         }
         // Deliberately below the graphics libraries, unlike React: the maintainer asked for it here.
-        let video_inputs_selected = self.library == crate::media::video_inputs::VIDEO_INPUT_LIBRARY;
+        let video_inputs_selected = self.graphics_library_selection.is_empty()
+            && self.library == crate::media::video_inputs::VIDEO_INPUT_LIBRARY;
         body = body.child(
             list_row("media-library-video-inputs", video_inputs_selected, cx)
                 .debug_selector(|| "media-library-video-inputs".into())
@@ -829,17 +821,46 @@ impl MediaBin {
                 .child(t.t("videoInputs.title"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.audio = false;
-                    this.library = crate::media::video_inputs::VIDEO_INPUT_LIBRARY.to_string();
+                    *this.library_for_mut(false) =
+                        crate::media::video_inputs::VIDEO_INPUT_LIBRARY.to_string();
                     this.rebuild();
                     cx.notify();
                 })),
         );
-        self.library_surface(body, cx)
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .min_h_0()
+            .w(gpui::px(self.sidebar_width))
+            .border_r_1()
+            .border_color(theme.colors.border)
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.library_surface(body, cx))
+                    .child(Scrollbar::vertical(
+                        "media-libraries-scrollbar",
+                        &self.graphics_library_scroll,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn needs_orbit_content_row(&self) -> bool {
+        self.libraries
+            .iter()
+            .all(|library| library["id"] != orbit_host::motion_background::LIBRARY_ID)
     }
 }
 
-fn audio_library_order(libraries: &[Value]) -> Vec<String> {
-    visible(libraries, true)
+fn library_order(libraries: &[Value], audio: bool) -> Vec<String> {
+    visible(libraries, audio)
         .into_iter()
         .filter_map(|(library, _)| library["id"].as_str().map(str::to_owned))
         .collect()

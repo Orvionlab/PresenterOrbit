@@ -10,7 +10,7 @@ use gpui::{
 use orbit_ui::controls::{
     data_color, hex_alpha, list_row, list_row_without_hover, ActionButton, ButtonVariant,
     ColorPicker, ContextMenu, Dialog, EmptyState, Field, IconButton, InputEvent, InputState,
-    MenuEntry, MenuItem, PanelHeader, Select, SelectOption, TextInput,
+    MenuEntry, MenuItem, PanelHeader, Scrollbar, Select, SelectOption, TextInput,
 };
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::Value;
@@ -1983,7 +1983,18 @@ impl Render for DocumentsView {
                 }),
             )
             .child(PanelHeader::new(title).action(add))
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .when(!self.visible.is_empty(), |list| {
+                        list.child(Scrollbar::vertical("documents-scrollbar", &self.scroll))
+                    }),
+            )
             .children(hidden_button)
             .child(filter_bar)
             .children(hidden_menu)

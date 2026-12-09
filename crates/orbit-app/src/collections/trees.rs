@@ -3,12 +3,13 @@
 //! `CollectionMenuLayer.tsx`. The view only forwards events to the controllers in `tree_actions.rs`.
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, MouseButton,
-    MouseDownEvent, Render, SharedString, Subscription, Window,
+    div, prelude::*, px, AnyElement, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, Render, ScrollHandle, SharedString, Subscription,
+    Window,
 };
 use orbit_ui::controls::{
     list_row, ActionButton, ButtonVariant, ContextMenu, Dialog, IconButton, InputEvent, InputState,
-    MenuEntry, MenuItem, PanelHeader, TextInput,
+    MenuEntry, MenuItem, PanelHeader, Scrollbar, TextInput,
 };
 use orbit_ui::{icon, ActiveTheme, Translator};
 
@@ -17,8 +18,8 @@ use super::drag::{
 };
 use super::model::{parent_id, DropMode, Library, Playlist, ThemeAssignment};
 use super::selection::{
-    is_library_selected, is_playlist_selected, select_library, select_playlist,
-    selected_library_ids, selected_playlist_ids, Modifiers,
+    adjacent_row, is_library_selected, is_playlist_selected, select_library, select_playlist,
+    selected_library_ids, selected_playlist_ids, vertical_direction, Modifiers,
 };
 use super::tree_actions::{
     self, delete_libraries_message, deleted_item_ids, handle_library_menu_action,
@@ -68,6 +69,10 @@ struct Rename {
 
 pub struct TreesView {
     runtime: Runtime,
+    library_focus: FocusHandle,
+    playlist_focus: FocusHandle,
+    library_scroll: ScrollHandle,
+    playlist_scroll: ScrollHandle,
     rename: Option<Rename>,
     confirm_delete: Option<Vec<String>>,
     theme_picker: Option<Entity<ThemePicker>>,
@@ -110,12 +115,64 @@ impl TreesView {
         ];
         Self {
             runtime,
+            library_focus: cx.focus_handle().tab_stop(true),
+            playlist_focus: cx.focus_handle().tab_stop(true),
+            library_scroll: ScrollHandle::new(),
+            playlist_scroll: ScrollHandle::new(),
             rename: None,
             confirm_delete: None,
             theme_picker: None,
             indicator: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn navigate(
+        &mut self,
+        kind: TreeKind,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (focus, scroll) = match kind {
+            TreeKind::Library => (&self.library_focus, &self.library_scroll),
+            TreeKind::Playlist => (&self.playlist_focus, &self.playlist_scroll),
+        };
+        let Some(direction) = vertical_direction(event) else {
+            return;
+        };
+        if self.rename.is_some() || !focus.is_focused(window) {
+            return;
+        }
+        cx.stop_propagation();
+        let (content, ui) = (self.runtime.content.read(cx), self.runtime.ui.read(cx));
+        let (selected, rows): (_, Vec<_>) = match kind {
+            TreeKind::Library => (
+                &ui.selected_library_id,
+                content
+                    .libraries
+                    .iter()
+                    .map(|library| &library.id)
+                    .collect(),
+            ),
+            TreeKind::Playlist => (
+                &ui.selected_playlist_id,
+                playlist_rows(&content.playlists)
+                    .into_iter()
+                    .map(|(index, _)| &content.playlists[index].id)
+                    .collect(),
+            ),
+        };
+        let current = rows.iter().position(|id| *id == selected);
+        let Some(next) = adjacent_row(current, rows.len(), direction) else {
+            return;
+        };
+        let id = rows[next].clone();
+        self.runtime.edit_ui(cx, |content, ui| match kind {
+            TreeKind::Library => select_library(content, ui, &id, Some(next), Modifiers::default()),
+            TreeKind::Playlist => select_playlist(content, ui, &id, None, Modifiers::default()),
+        });
+        scroll.scroll_to_item(next);
     }
 
     /// Keeps the inline rename input in step with `rename_library_id` and `rename_playlist_id`.
@@ -868,14 +925,23 @@ impl Render for TreesView {
                 self.playlist_row(*index, *depth, has_children, playlist, t, cx)
             })
             .collect();
-        let section = |header: PanelHeader, body: AnyElement| {
+        let section = |header: PanelHeader, body: AnyElement, id, scroll: &ScrollHandle| {
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .child(header)
-                .child(body)
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .child(Scrollbar::vertical(id, scroll)),
+                )
         };
         let add_button =
             |id: &'static str, label: String, kind: CreateMenuKind, cx: &mut Context<Self>| {
@@ -958,8 +1024,15 @@ impl Render for TreesView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.library_scroll)
+                    .track_focus(&self.library_focus)
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.navigate(TreeKind::Library, event, window, cx)
+                    }))
                     .children(library_rows)
                     .into_any_element(),
+                "library-tree-scrollbar",
+                &self.library_scroll,
             ))
             .child(section(
                 playlist_header,
@@ -971,9 +1044,16 @@ impl Render for TreesView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.playlist_scroll)
+                    .track_focus(&self.playlist_focus)
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.navigate(TreeKind::Playlist, event, window, cx)
+                    }))
                     .on_drop::<TreeDrag>(root_drop)
                     .children(playlist_elements)
                     .into_any_element(),
+                "playlist-tree-scrollbar",
+                &self.playlist_scroll,
             ))
             .children(library_menu)
             .children(playlist_menu)

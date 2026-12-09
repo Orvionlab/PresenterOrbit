@@ -14,8 +14,8 @@ use gpui::{
 use orbit_ui::controls::{
     input_state, list_row, ActionButton, ButtonVariant, CheckboxField, CollectionAction,
     CollectionOption, CollectionPicker, ColorPicker, Dialog, Field, IconButton, InputEvent,
-    InputState, NumberInput, PanelHeader, Popover, Select, SelectOption, TabItem, TabList,
-    TextInput,
+    InputState, NumberInput, PanelHeader, Popover, Scrollbar, Select, SelectOption, TabItem,
+    TabList, TextInput,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -3226,15 +3226,28 @@ impl SlideCanvas {
             let count = self.runtime.content.read(cx).workspace["media"]
                 .as_array()
                 .map_or(0, Vec::len);
+            let scroll = window
+                .use_keyed_state("theme-media-picker-scroll", cx, |_, _| {
+                    gpui::UniformListScrollHandle::new()
+                })
+                .read(cx)
+                .clone();
             dialog = dialog.child(
-                gpui::uniform_list(
-                    "theme-media-picker",
-                    count,
-                    cx.processor(|view, range, window, cx| {
-                        view.media_picker_rows(range, window, cx)
-                    }),
-                )
-                .h(px(340.)),
+                div()
+                    .relative()
+                    .h(px(340.))
+                    .child(
+                        gpui::uniform_list(
+                            "theme-media-picker",
+                            count,
+                            cx.processor(|view, range, window, cx| {
+                                view.media_picker_rows(range, window, cx)
+                            }),
+                        )
+                        .track_scroll(&scroll)
+                        .size_full(),
+                    )
+                    .child(Scrollbar::vertical("theme-media-picker-scrollbar", &scroll)),
             );
         } else {
             if action.starts_with("delete-") {

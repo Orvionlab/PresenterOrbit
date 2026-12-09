@@ -69,6 +69,7 @@ pub struct TabList<T: Clone + PartialEq + 'static> {
     on_change: Option<Handler<T>>,
     equal_width: bool,
     centered_icons: bool,
+    arrow_navigation: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> TabList<T> {
@@ -86,6 +87,7 @@ impl<T: Clone + PartialEq + 'static> TabList<T> {
             on_change: None,
             equal_width: false,
             centered_icons: false,
+            arrow_navigation: true,
         }
     }
 
@@ -98,6 +100,11 @@ impl<T: Clone + PartialEq + 'static> TabList<T> {
     /// Center the tabs and indicate selection with the icon color.
     pub fn centered_icons(mut self) -> Self {
         self.centered_icons = true;
+        self
+    }
+
+    pub fn arrow_navigation(mut self, enabled: bool) -> Self {
+        self.arrow_navigation = enabled;
         self
     }
 
@@ -149,7 +156,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                 .selected(active)
                 .disabled(tab.disabled)
                 .track_focus(&handles[index])
-                .tab_stop(active)
+                .tab_stop(active || (!self.arrow_navigation && !tab.disabled))
                 .accessibility_label(tab.label.clone())
                 .gap(theme.metrics.space_xs)
                 .min_w_0()
@@ -187,6 +194,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                     this.on_click(move |_, window, cx| handler(value.clone(), window, cx))
                 })
                 .on_key_down(move |event, window, cx| {
+                    if !self.arrow_navigation
+                        && matches!(
+                            event.keystroke.key.as_str(),
+                            "left" | "right" | "up" | "down"
+                        )
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
                     let Some(position) = keys.iter().position(|(tab, _)| *tab == index) else {
                         return;
                     };

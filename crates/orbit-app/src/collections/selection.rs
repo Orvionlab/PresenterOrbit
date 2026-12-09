@@ -20,6 +20,26 @@ impl From<gpui::Modifiers> for Modifiers {
     }
 }
 
+pub(crate) fn vertical_direction(event: &gpui::KeyDownEvent) -> Option<isize> {
+    if event.keystroke.modifiers.modified() {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "up" => Some(-1),
+        "down" => Some(1),
+        _ => None,
+    }
+}
+
+pub(crate) fn adjacent_row(current: Option<usize>, len: usize, direction: isize) -> Option<usize> {
+    let next = match current {
+        Some(index) => index.checked_add_signed(direction)?,
+        None if direction > 0 => 0,
+        None => len.checked_sub(1)?,
+    };
+    (next < len).then_some(next)
+}
+
 /// The ids the document list shows, in order: a playlist's entries (presentation ids, entry ids otherwise), or
 /// the selected library's documents sorted by title.
 pub fn active_document_ids(content: &Content, ui: &Ui) -> Vec<String> {
@@ -222,6 +242,15 @@ impl RowSelection {
 
     pub fn contains(&self, id: &str) -> bool {
         self.ids.iter().any(|selected| selected == id)
+    }
+
+    pub fn anchor(&self) -> Option<&str> {
+        self.anchor.as_deref()
+    }
+
+    pub fn retain(&mut self, visible: impl Fn(&str) -> bool) {
+        self.ids.retain(|id| visible(id));
+        self.anchor.take_if(|id| !visible(id));
     }
 
     pub fn select(&mut self, order: &[String], id: &str, keys: gpui::Modifiers) {
