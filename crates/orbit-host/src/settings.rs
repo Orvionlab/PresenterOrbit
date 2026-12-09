@@ -710,7 +710,7 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
         Value::String(normalized_string_option(
             configured.get("appTheme"),
             &["system", "dark", "light", "red"],
-            "system",
+            "red",
         )),
     );
     normalized.insert(

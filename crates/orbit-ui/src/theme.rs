@@ -223,7 +223,7 @@ pub struct AppearanceSettings {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeSetting::System,
+            theme: ThemeSetting::Red,
             accent: AccentSetting::Blue,
             text_scale: TextScale::Default,
             density: UiDensity::Comfortable,

@@ -17,6 +17,14 @@ fn seed(host: &orbit_host::Host) {
 #[gpui::test]
 fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) {
     let app = Scenario::new(cx, false, |_| {});
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    assert_eq!(settings["generalSettings"]["appTheme"], "red");
+    cx.update(|cx| {
+        assert_eq!(
+            orbit_ui::appearance_settings(cx).theme,
+            orbit_ui::ThemeSetting::Red
+        );
+    });
     let runtime = app.runtime(cx);
     let window = cx.add_window(move |window, cx| {
         let view = cx.new(|cx| crate::settings::SettingsView::new(runtime, cx));
