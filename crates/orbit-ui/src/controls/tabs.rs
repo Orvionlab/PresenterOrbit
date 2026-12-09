@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{div, prelude::*, App, ElementId, FocusHandle, Role, SharedString, Window};
 use gpui_base::Button;
 
-use super::{child_id, focus_ring, tooltip_text, Handler};
+use super::{button::spaced_tooltip_text, child_id, focus_ring, tooltip_text, Handler};
 use crate::{icon, ActiveTheme};
 
 /// Which tab a key moves to, wrapping at the ends, as `handleTabKeyDown` does. `None` for any other key.
@@ -205,7 +205,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                 Some(name) if self.centered_icons => button
                     .w(theme.metrics.control_height)
                     .h(theme.metrics.tabbar_height)
-                    .tooltip(tooltip_text(tab.label))
+                    .tooltip(spaced_tooltip_text(tab.label))
                     .child(
                         icon(&name)
                             .size(theme.metrics.tabbar_height - theme.metrics.space_snug)
@@ -216,7 +216,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
                             } else {
                                 theme.colors.text_muted
                             })
-                            .when(!tab.disabled, |icon| {
+                            .when(!tab.disabled && !active, |icon| {
                                 icon.group_hover("centered-icon-tab", |style| {
                                     style.text_color(theme.colors.text_strong)
                                 })

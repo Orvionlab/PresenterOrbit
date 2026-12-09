@@ -155,7 +155,7 @@ pub fn select_operator_slide(
     selection_id: String,
     revision: u64,
 ) -> Result<Value, String> {
-    select_slide_from(
+    let mut player = select_slide_from(
         item,
         cues.to_vec(),
         slide_id,
@@ -163,7 +163,13 @@ pub fn select_operator_slide(
         now,
         selection_id,
         revision,
-    )
+    )?;
+    let interval = item["slides"]
+        .as_array()
+        .and_then(|slides| crate::cues::flow::read(slides));
+    player["player"]["intervalSeconds"] = json!(interval);
+    player["player"]["loop"] = json!(interval.is_some());
+    Ok(player)
 }
 
 fn select_slide_from(
@@ -236,48 +242,52 @@ pub fn toggle(player: &Value, now: f64, revision: u64) -> Value {
     next
 }
 
-/// Whether the timed rotation is due to advance.
-pub fn due(player: &Value, now: f64) -> bool {
-    playing(player)
-        && player["player"]["intervalSeconds"]
-            .as_f64()
-            .is_some_and(|seconds| elapsed(player, now) >= seconds * 1000.)
-}
-
-/// Whether the player rotates by itself and so needs the clock tick.
-pub fn timed(player: &Value) -> bool {
-    playing(player) && player["player"]["intervalSeconds"].is_number()
+/// The delay and time remaining on a running rotation, in seconds.
+pub fn countdown(player: &Value, now: f64) -> Option<(f64, f64)> {
+    let delay = player["player"]["intervalSeconds"].as_f64()?;
+    (playing(player) && delay > 0.).then(|| (delay, (delay - elapsed(player, now) / 1000.).max(0.)))
 }
 
 // ----- the dialog -----
 
 /// Advances a timed player whenever its interval has passed, for as long as one plays.
 pub fn tick(runtime: &Runtime, cx: &mut gpui::App) {
+    if !runtime.output.update(cx, |output, _| {
+        if output.announcement_clock_running {
+            return false;
+        }
+        let running = countdown(&output.live["announcements"], now_ms()).is_some();
+        output.announcement_clock_running = running;
+        running
+    }) {
+        return;
+    }
     let runtime = runtime.clone();
     cx.spawn(async move |cx| loop {
         cx.background_executor()
             .timer(Duration::from_millis(100))
             .await;
         let keep = cx.update(|cx| {
-            let timed_now = timed(&runtime.output.read(cx).live["announcements"]);
-            if timed_now {
+            runtime.output.update(cx, |output, cx| {
                 let now = now_ms();
-                runtime.output.update(cx, |output, cx| {
-                    let player = output.live["announcements"].clone();
-                    if due(&player, now) {
-                        let next = navigate(
-                            &player,
-                            1,
-                            now,
-                            uuid::Uuid::new_v4().to_string(),
-                            next_revision(),
-                        );
-                        output.edit_live(|live| live["announcements"] = next);
-                        cx.notify();
-                    }
-                });
-            }
-            timed_now
+                let player = &output.live["announcements"];
+                let Some((_, remaining)) = countdown(player, now) else {
+                    output.announcement_clock_running = false;
+                    return false;
+                };
+                if remaining <= 0. {
+                    let next = navigate(
+                        player,
+                        1,
+                        now,
+                        uuid::Uuid::new_v4().to_string(),
+                        next_revision(),
+                    );
+                    output.edit_live(|live| live["announcements"] = next);
+                }
+                cx.notify();
+                true
+            })
         });
         if !keep {
             break;

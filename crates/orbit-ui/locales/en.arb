@@ -5001,6 +5001,14 @@
   "@error.rss.requestFailed": {
     "description": "Error when fetching an RSS feed returns an unsuccessful HTTP response."
   },
+  "stage.messageHelp": "Appears in objects linked to Stage Message.",
+  "@stage.messageHelp": {
+    "description": "Help beneath the stage message field."
+  },
+  "stage.editSelectedLayout": "Edit Selected Layout",
+  "@stage.editSelectedLayout": {
+    "description": "Opens the assigned stage layout in the editor."
+  },
   "stage.message": "Stage message",
   "@stage.message": {
     "description": "Label for the message shown on Stage outputs."
@@ -7985,8 +7993,24 @@
   "@transition.picker.categoryAll": {
     "description": "Transition category filter entry that shows every category."
   },
+  "transition.picker.noFavorites": "Star a transition to add it to Favorites.",
+  "@transition.picker.noFavorites": {
+    "description": "Empty state of the favorite transitions section."
+  },
+  "transition.picker.noRecents": "No recent transitions.",
+  "@transition.picker.noRecents": {
+    "description": "Empty state of the recent transitions section."
+  },
+  "transition.picker.addFavorite": "Add to favorites",
+  "@transition.picker.addFavorite": {
+    "description": "Adds the highlighted transition to the workspace favorites."
+  },
+  "transition.picker.removeFavorite": "Remove from favorites",
+  "@transition.picker.removeFavorite": {
+    "description": "Removes the highlighted transition from the workspace favorites."
+  },
   "transition.picker.favorites": "Favorites",
-  "@transition.picker.favorites": {"description":"Media transition picker section for saved transition favorites."},
+  "@transition.picker.favorites": {"description":"Transition picker section for saved transition favorites."},
   "transition.picker.recents": "Recents",
   "@transition.picker.recents": {
     "description": "Heading of the recently picked transitions."

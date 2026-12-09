@@ -273,6 +273,29 @@ impl Host {
         Ok(response)
     }
 
+    /// Controls a published timer without waiting for workspace edits.
+    pub fn execute_operator_timer(
+        &self,
+        workspace: &str,
+        id: &str,
+        action: &str,
+    ) -> Result<Value, String> {
+        let response = remote_controls::execute_operator_timer(
+            self,
+            self.state::<AppState>(),
+            workspace,
+            id,
+            action,
+        )?;
+        if response["ok"] != true {
+            return Err(response["error"]
+                .as_str()
+                .unwrap_or("The timer command was not accepted.")
+                .to_owned());
+        }
+        Ok(response)
+    }
+
     /// Take or navigate the visible operator slides while workspace edits are queued.
     pub fn execute_operator_cue_before_save(
         &self,

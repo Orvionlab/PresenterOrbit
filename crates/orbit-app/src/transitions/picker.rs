@@ -4,7 +4,7 @@
 //! Previews are the host's own blend of two sample cards (`native_transitions::render_preview`), rendered off the
 //! UI thread and cached per effect. Port of `src/renderer/react/cue-editor/TransitionPicker.tsx`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -17,10 +17,12 @@ use gpui::{
 };
 use orbit_host::native_transitions::{render_preview, CUT_ID, LIBRARY_DURATION_SECONDS};
 use orbit_ui::controls::{
-    input_state, ActionButton, ButtonVariant, InputEvent, InputState, NumberInput, RangeInput,
-    Select, SelectOption, TextInput,
+    input_state, ActionButton, ButtonVariant, IconButton, InputEvent, InputState, NumberInput,
+    RangeInput, Scrollbar, Select, SelectOption, TextInput,
 };
 use orbit_ui::{bgra_image, ActiveTheme, FrameSize, Translator};
+
+use serde_json::{json, Value};
 
 use super::{mode, recents, seconds_of, Effect, Mode, TransitionDefaults};
 
@@ -348,42 +350,73 @@ impl TransitionDefaults {
 
     /// Makes `id` the default of this footer's kind, at the current duration, and the newest recent.
     pub(super) fn pick_effect(&mut self, id: &str, cx: &mut Context<Self>) {
-        let seconds = seconds_of(&self.duration, cx);
-        let workspace = self.runtime.content.read(cx).workspace.clone();
         let Some(effect) = self.effects.iter().find(|effect| effect.id == id) else {
             return;
         };
-        if self.has_override() {
-            // A presentation keeps a cut as an explicit override; no transition means the default.
-            let transition = if effect.id.eq_ignore_ascii_case(CUT_ID) {
-                serde_json::json!({"effectId": CUT_ID, "durationSeconds": 0})
-            } else {
-                super::effect_transition(effect, seconds)
-            };
-            if self.media_id.is_some() {
-                self.save_media_pick(transition, cx);
-            } else {
-                self.save(transition, cx);
-            }
+        self.pick_transition(id, self.effect_value(effect, cx), cx);
+    }
+
+    fn effect_value(&self, effect: &Effect, cx: &App) -> Value {
+        if effect.id.eq_ignore_ascii_case(CUT_ID) {
+            json!({"effectId": CUT_ID, "durationSeconds": 0})
         } else {
-            let patch = super::pick_patch(&workspace, self.kind, effect, seconds);
+            super::effect_transition(effect, seconds_of(&self.duration, cx))
+        }
+    }
+
+    fn pick_transition(&mut self, id: &str, transition: Value, cx: &mut Context<Self>) {
+        let workspace = &self.runtime.content.read(cx).workspace;
+        let recents = orbit_host::native_transitions::remember_recent(&recents(workspace), id);
+        if self.has_override() {
+            self.save_patch(json!({"recentTransitionEffectIds": recents}), cx);
+            self.save(transition, cx);
+        } else {
+            let transition = if id.eq_ignore_ascii_case(CUT_ID) {
+                Value::Null
+            } else {
+                transition
+            };
+            let mut patch = super::patch(workspace, self.kind, transition);
+            patch["recentTransitionEffectIds"] = json!(recents);
             self.save_patch(patch, cx);
         }
         self.highlight(id.to_string(), cx);
     }
 
-    fn save_media_pick(&mut self, transition: serde_json::Value, cx: &mut Context<Self>) {
-        if let Some(id) = transition["effectId"].as_str() {
-            let recents = orbit_host::native_transitions::remember_recent(
-                &recents(&self.runtime.content.read(cx).workspace),
-                id,
-            );
-            self.save_patch(
-                serde_json::json!({"recentTransitionEffectIds": recents}),
-                cx,
-            );
+    fn toggle_favorite(&mut self, transition: Value, name: &str, cx: &mut Context<Self>) {
+        let Some(mut presets) = self.runtime.content.read(cx).workspace["transitionPresets"]
+            .as_array()
+            .cloned()
+        else {
+            crate::cues::actions::error(&self.runtime, cx, "transition.saveFailed".into());
+            return;
+        };
+        if let Some(position) = presets
+            .iter()
+            .position(|preset| preset["transition"] == transition)
+        {
+            presets.remove(position);
+        } else {
+            let used: HashSet<_> = presets
+                .iter()
+                .filter_map(|preset| preset["name"].as_str())
+                .map(|name| name.trim().to_lowercase())
+                .collect();
+            let mut label = name.to_owned();
+            let mut suffix = 2;
+            while used.contains(&label.to_lowercase()) {
+                label = format!("{name} ({suffix})");
+                suffix += 1;
+            }
+            match orbit_host::new_transition_preset(&label, transition) {
+                Ok(preset) => presets.push(preset),
+                Err(error) => {
+                    crate::cues::actions::error(&self.runtime, cx, error);
+                    return;
+                }
+            }
         }
-        self.save(transition, cx);
+        self.save_patch(json!({"transitionPresets": presets}), cx);
     }
 
     pub(super) fn clear_recents(&mut self, cx: &mut Context<Self>) {
@@ -473,22 +506,31 @@ impl TransitionDefaults {
         self.picker.scroll.set_offset(offset);
     }
 
-    fn tile(&mut self, index: usize, active: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(
+        &self,
+        effect: &Effect,
+        active: &str,
+        selector: String,
+        preset: Option<(SharedString, Value)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = *cx.theme();
-        let effect = &self.effects[index];
-        let (id, name) = (effect.id.clone(), effect.name.clone());
+        let id = effect.id.clone();
+        let (name, transition) = match preset {
+            Some((name, transition)) => (name, Some(transition)),
+            None => (effect.name.clone(), None),
+        };
         let chosen = id.eq_ignore_ascii_case(active);
         let highlighted = id == self.picker.highlighted;
         let thumb = self.picker.thumbs.get(&id).cloned();
-        let area = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-        let (registry, key) = (self.picker.bounds.clone(), id.clone());
-        let pick = id.clone();
+        let registry = self.picker.bounds.clone();
+        let key = id.clone();
+        let all_index = selector
+            .strip_prefix("transition-effect-")
+            .map(str::to_owned);
         div()
-            .id(SharedString::from(format!("transition-effect-{index}")))
-            .debug_selector({
-                let selector = format!("transition-effect-{index}");
-                move || selector.clone()
-            })
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .role(Role::Button)
             .aria_label(name.clone())
             .aria_selected(chosen)
@@ -496,13 +538,21 @@ impl TransitionDefaults {
             .flex_none()
             .p(theme.metrics.space_xs)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_effect(&pick, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| match &transition {
+                Some(transition) => this.pick_transition(&id, transition.clone(), cx),
+                None => this.pick_effect(&id, cx),
+            }))
             .child(
                 div()
                     .relative()
-                    .when(thumb.is_some(), |tile| {
-                        tile.debug_selector(move || format!("transition-effect-preview-{index}"))
-                    })
+                    .when_some(
+                        all_index.clone().filter(|_| thumb.is_some()),
+                        |tile, index| {
+                            tile.debug_selector(move || {
+                                format!("transition-effect-preview-{index}")
+                            })
+                        },
+                    )
                     .w_full()
                     .aspect_ratio(16. / 9.)
                     .overflow_hidden()
@@ -516,17 +566,18 @@ impl TransitionDefaults {
                         theme.colors.border_soft
                     })
                     .bg(theme.colors.preview_matte_bg)
-                    .child(
-                        gpui::canvas(
-                            move |bounds, _, _| {
-                                area.set(bounds);
-                                registry.borrow_mut().insert(key.clone(), bounds);
-                            },
-                            |_, _, _, _| {},
+                    .when(all_index.is_some(), |tile| {
+                        tile.child(
+                            gpui::canvas(
+                                move |bounds, _, _| {
+                                    registry.borrow_mut().insert(key.clone(), bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
                         )
-                        .absolute()
-                        .size_full(),
-                    )
+                    })
                     .children(thumb.map(|image| {
                         gpui::img(image)
                             .absolute()
@@ -575,16 +626,45 @@ impl TransitionDefaults {
         let height = HEIGHT.min(window.viewport_size().height - px(48.));
         let owner = cx.weak_entity();
         let visible = self.visible(cx);
-        let recent_effects: Vec<(String, SharedString)> =
-            recents(&self.runtime.content.read(cx).workspace)
+        let workspace = &self.runtime.content.read(cx).workspace;
+        let presets = workspace["transitionPresets"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let find_effect = |id: &str| {
+            self.effects
                 .iter()
-                .filter_map(|id| {
-                    self.effects
-                        .iter()
-                        .find(|effect| effect.id.eq_ignore_ascii_case(id))
-                        .map(|effect| (effect.id.clone(), effect.name.clone()))
-                })
-                .collect();
+                .find(|effect| effect.id.eq_ignore_ascii_case(id))
+        };
+        let favorite_tiles: Vec<_> = presets
+            .iter()
+            .filter_map(|preset| {
+                let transition = &preset["transition"];
+                let effect = find_effect(transition["effectId"].as_str()?)?;
+                let name: SharedString = preset["name"].as_str()?.to_owned().into();
+                let id = preset["id"].as_str()?;
+                Some(self.tile(
+                    effect,
+                    &active_id,
+                    format!("transition-favorite-{id}"),
+                    Some((name, transition.clone())),
+                    cx,
+                ))
+            })
+            .collect();
+        let recent_tiles: Vec<_> = recents(workspace)
+            .iter()
+            .filter_map(|id| find_effect(id))
+            .enumerate()
+            .map(|(index, effect)| {
+                self.tile(
+                    effect,
+                    &active_id,
+                    format!("transition-recent-{index}"),
+                    None,
+                    cx,
+                )
+            })
+            .collect();
         let mut categories: Vec<SharedString> = Vec::new();
         for effect in &self.effects {
             if !categories.contains(&effect.category) {
@@ -614,7 +694,15 @@ impl TransitionDefaults {
         };
         let tiles: Vec<AnyElement> = visible
             .iter()
-            .map(|index| self.tile(*index, &active_id, cx))
+            .map(|index| {
+                self.tile(
+                    &self.effects[*index],
+                    &active_id,
+                    format!("transition-effect-{index}"),
+                    None,
+                    cx,
+                )
+            })
             .collect();
         let mut scroll = div()
             .id("transition-picker-scroll")
@@ -642,97 +730,57 @@ impl TransitionDefaults {
                     .child(t.t("transition.presentation.default")),
             );
         }
-        if self.media_id.is_some() {
-            let content = self.runtime.content.read(cx);
-            let favorites: Vec<_> = content.workspace["transitionPresets"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|preset| {
-                    let transition = &preset["transition"];
-                    let effect = orbit_host::native_transitions::catalog_entry(
-                        transition["effectId"].as_str()?,
-                    )?;
-                    if transition.get("variables").is_some()
-                        || transition["direction"].as_str().is_some_and(|direction| {
-                            orbit_host::native_transitions::direction_name(effect.default_direction)
-                                != Some(direction)
-                        })
-                    {
-                        return None;
-                    }
-                    Some((
-                        preset["id"].as_str()?.to_owned(),
-                        preset["name"].as_str()?.to_owned(),
-                        transition.clone(),
-                    ))
-                })
-                .collect();
-            if !favorites.is_empty() {
-                scroll = scroll
-                    .child(section(t.t("transition.picker.favorites")))
-                    .children(favorites.into_iter().map(|(id, name, transition)| {
-                        ActionButton::new(
-                            SharedString::from(format!("transition-favorite-{id}")),
-                            name,
-                        )
-                        .compact()
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.save_media_pick(transition.clone(), cx)
-                        }))
-                    }));
-            }
-        }
-        if !recent_effects.is_empty() {
-            scroll = scroll
-                .child(
-                    section(t.t("transition.picker.recents")).child(
-                        ActionButton::new("transition-clear", t.t("transition.picker.clear"))
-                            .compact()
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_recents(cx))),
-                    ),
-                )
-                .children(
-                    recent_effects
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (id, name))| {
-                            let chosen = id.eq_ignore_ascii_case(&active_id);
-                            div()
-                                .id(SharedString::from(format!("transition-recent-{index}")))
-                                .debug_selector({
-                                    let selector = format!("transition-recent-{index}");
-                                    move || selector.clone()
-                                })
-                                .role(Role::Button)
-                                .aria_label(name.clone())
-                                .px(theme.metrics.space_xs)
-                                .py(theme.metrics.space_2xs)
-                                .text_size(theme.metrics.font_sm)
-                                .text_color(theme.colors.text)
-                                .cursor_pointer()
-                                .when(chosen, |this| this.bg(theme.colors.accent_soft))
-                                .hover(|style| style.bg(theme.colors.accent_soft))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.pick_effect(&id, cx)),
-                                )
-                                .child(name)
-                        }),
-                );
-        }
-        scroll = scroll.child(section(t.t("transition.picker.all")));
-        scroll = if tiles.is_empty() {
-            scroll.child(
+        let grid = |tiles: Vec<AnyElement>, empty: &str| {
+            if tiles.is_empty() {
                 div()
                     .p(theme.metrics.space_sm)
                     .text_size(theme.metrics.font_sm)
                     .text_color(theme.colors.text_muted)
-                    .child(t.t("transition.picker.empty")),
+                    .child(t.t(empty))
+            } else {
+                div().flex().flex_wrap().w_full().children(tiles)
+            }
+        };
+        let clear_recents = (!recent_tiles.is_empty()).then(|| {
+            ActionButton::new("transition-clear", t.t("transition.picker.clear"))
+                .compact()
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(|this, _, _, cx| this.clear_recents(cx)))
+        });
+        scroll = scroll
+            .child(section(t.t("transition.picker.favorites")))
+            .child(grid(favorite_tiles, "transition.picker.noFavorites"))
+            .child(section(t.t("transition.picker.recents")).children(clear_recents))
+            .child(grid(recent_tiles, "transition.picker.noRecents"))
+            .child(section(t.t("transition.picker.all")))
+            .child(grid(tiles, "transition.picker.empty"));
+        let highlighted = find_effect(&self.picker.highlighted);
+        let favorite_button = highlighted.map(|effect| {
+            let value = if !transition.is_null() && effect.id.eq_ignore_ascii_case(&active_id) {
+                transition.clone()
+            } else {
+                self.effect_value(effect, cx)
+            };
+            let starred = presets.iter().any(|preset| preset["transition"] == value);
+            let name = effect.name.clone();
+            IconButton::new(
+                "transition-favorite",
+                "star",
+                t.t(if starred {
+                    "transition.picker.removeFavorite"
+                } else {
+                    "transition.picker.addFavorite"
+                }),
             )
+            .selected(starred)
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.toggle_favorite(value.clone(), &name, cx)),
+            )
+        });
+        let (detail_star, compact_star) = if width >= COMPACT_WIDTH {
+            (favorite_button, None)
         } else {
-            scroll.child(div().flex().flex_wrap().w_full().children(tiles))
+            (None, favorite_button)
         };
         let filters = div()
             .flex()
@@ -765,13 +813,10 @@ impl TransitionDefaults {
                         .label(t.t("transition.picker.filter"))
                         .compact(),
                 )
-            }));
-        let highlighted = self
-            .effects
-            .iter()
-            .find(|effect| effect.id == self.picker.highlighted)
-            .map(|effect| (effect.id.clone(), effect.name.clone()));
-        let detail = highlighted.map(|(id, name)| {
+            }))
+            .children(compact_star);
+        let detail = highlighted.map(|effect| {
+            let (id, name) = (effect.id.clone(), effect.name.clone());
             let frames = self.picker.frames.get(&id);
             let shown = frames.and_then(|frames| {
                 let at = if has_duration(&id) {
@@ -793,11 +838,19 @@ impl TransitionDefaults {
                 .border_color(theme.colors.border)
                 .child(
                     div()
-                        .truncate()
-                        .text_center()
-                        .text_size(theme.metrics.font_md)
-                        .text_color(theme.colors.text_strong)
-                        .child(name.clone()),
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_center()
+                                .text_size(theme.metrics.font_md)
+                                .text_color(theme.colors.text_strong)
+                                .child(name.clone()),
+                        )
+                        .children(detail_star),
                 )
                 .child(
                     div()
@@ -892,7 +945,20 @@ impl TransitionDefaults {
                     .flex_col()
                     .min_w_0()
                     .child(filters)
-                    .child(scroll),
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .pr(theme.metrics.space_sm)
+                            .child(scroll)
+                            .child(Scrollbar::vertical(
+                                "transition-picker-scrollbar",
+                                &self.picker.scroll,
+                            )),
+                    ),
             )
             .when(width >= COMPACT_WIDTH, |this| this.children(detail))
     }

@@ -288,13 +288,9 @@ impl RenderOnce for CollectionPicker {
             .disabled(self.disabled)
             .accessibility_label(self.label.clone())
             .h(theme.metrics.control_height)
-            .when(manages, |trigger| trigger.w_full().justify_between())
-            .when(!manages, |trigger| {
-                trigger
-                    .w_auto()
-                    .max_w(theme.metrics.space_lg * 11.)
-                    .justify_start()
-            })
+            .w_auto()
+            .max_w(theme.metrics.space_lg * 11.)
+            .justify_start()
             .px(theme.metrics.space_sm)
             .min_w_0()
             .gap(theme.metrics.space_xs)
@@ -302,15 +298,13 @@ impl RenderOnce for CollectionPicker {
             .text_color(theme.colors.text)
             .hover(|style| style.bg(theme.colors.control_bg_hover))
             .focus_visible(|style| super::focus_ring(style, cx))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(manages, |label| label.flex_1().text_left())
-                    .child(label),
-            )
+            .child(div().min_w_0().truncate().text_left().child(label))
             .when(manages, |button| {
-                button.child(icon("chevron-down").flex_none().size(theme.metrics.font_sm))
+                button.child(
+                    icon("chevron-down")
+                        .size(theme.metrics.font_md)
+                        .text_color(theme.colors.text),
+                )
             })
             .when(!manages, |button| {
                 button.child(
@@ -318,9 +312,16 @@ impl RenderOnce for CollectionPicker {
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .text_color(theme.colors.text_muted)
-                        .child(icon("chevron-up").size(theme.metrics.space_sm))
-                        .child(icon("chevron-down").size(theme.metrics.space_sm)),
+                        .child(
+                            icon("chevron-up")
+                                .size(theme.metrics.font_xs)
+                                .text_color(theme.colors.text),
+                        )
+                        .child(
+                            icon("chevron-down")
+                                .size(theme.metrics.font_xs)
+                                .text_color(theme.colors.text),
+                        ),
                 )
             })
             .on_click(move |_, window, cx| {

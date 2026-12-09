@@ -93,7 +93,6 @@ fn announce(runtime: &Runtime, document: &Document, index: usize, cx: &mut App) 
     let mut shown = (*document.item.value).clone();
     shown["selectedArrangementId"] = json!("");
     shown["arrangements"] = json!([]);
-    let (interval, looped) = super::flow::player_timing(&shown);
     match player::select_operator_slide(
         &shown,
         &document.cues,
@@ -104,8 +103,6 @@ fn announce(runtime: &Runtime, document: &Document, index: usize, cx: &mut App) 
         player::next_revision(),
     ) {
         Ok(mut started) => {
-            started["player"]["intervalSeconds"] = json!(interval);
-            started["player"]["loop"] = json!(looped);
             started["playlistId"] = json!(document.playlist);
             runtime.output.update(cx, |output, cx| {
                 if let Some((id, _)) = output.snapshot.as_ref().and_then(|snapshot| {

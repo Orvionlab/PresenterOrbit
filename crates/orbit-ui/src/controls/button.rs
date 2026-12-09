@@ -65,28 +65,50 @@ impl ButtonVariant {
     }
 }
 
-struct Tip(SharedString);
+struct Tip {
+    text: SharedString,
+    spaced: bool,
+}
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
-            .px(theme.metrics.space_snug)
-            .py(theme.metrics.space_2xs)
-            .rounded(theme.metrics.radius_sm)
-            .border_1()
-            .border_color(theme.colors.border)
-            .bg(theme.colors.popover_bg)
-            .text_color(theme.colors.text)
-            .text_size(theme.metrics.font_sm)
-            .child(self.0.clone())
+            .when(self.spaced, |tip| tip.pt(theme.metrics.tabbar_height))
+            .child(
+                div()
+                    .px(theme.metrics.space_snug)
+                    .py(theme.metrics.space_2xs)
+                    .rounded(theme.metrics.radius_sm)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.popover_bg)
+                    .text_color(theme.colors.text)
+                    .text_size(theme.metrics.font_sm)
+                    .child(self.text.clone()),
+            )
     }
 }
 
 /// A plain text tooltip for `.tooltip(...)`.
 pub fn tooltip_text(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+    text_tooltip(text.into(), false)
+}
+
+pub(super) fn spaced_tooltip_text(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    text_tooltip(text.into(), true)
+}
+
+fn text_tooltip(text: SharedString, spaced: bool) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| {
+        cx.new(|_| Tip {
+            text: text.clone(),
+            spaced,
+        })
+        .into()
+    }
 }
 
 /// A text action with an optional leading icon. One primary action per view.

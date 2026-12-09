@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::collections::selection::RowSelection;
 
-use gpui::{div, prelude::*, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, relative, Context, Entity, SharedString, Window};
 use orbit_ui::controls::{
     ActionButton, ButtonVariant, CollectionAction, CollectionOption, CollectionPicker, ContextMenu,
     Dialog, EmptyState, FilterInput, IconButton, InputEvent, InputState, MenuEntry, MenuItem,
@@ -105,8 +105,17 @@ pub struct PropsPanel {
     filter: Option<Entity<InputState>>,
     query: String,
     grid: bool,
+    timer_spans: HashMap<String, (f64, f64)>,
     size: Entity<SliderState>,
     transitions: Entity<crate::transitions::TransitionDefaults>,
+}
+
+fn timer_remaining(deadline: f64, now: f64) -> f64 {
+    if deadline < 0. {
+        -deadline / 1000.
+    } else {
+        ((deadline - now) / 1000.).max(0.)
+    }
 }
 
 fn name_form(panel: &mut PropsPanel) -> &mut Form {
@@ -145,11 +154,37 @@ impl PropsPanel {
                 this.selection = RowSelection::default();
                 this.menu = None;
                 this.renaming = None;
+                this.timer_spans.clear();
             }
             cx.notify();
         })
         .detach();
-        cx.observe(&runtime.output, |_, _, cx| cx.notify()).detach();
+        cx.observe(&runtime.output, |this, output, cx| {
+            let deadlines = output.read(cx).live["remotePropDeadlines"].as_object();
+            this.timer_spans.retain(|id, _| {
+                deadlines
+                    .and_then(|deadlines| deadlines.get(id)?.as_f64())
+                    .is_some()
+            });
+            let now = super::announcements::now_ms();
+            for (id, value) in deadlines.into_iter().flatten() {
+                if let Some(deadline) = value.as_f64() {
+                    let span = this
+                        .timer_spans
+                        .entry(id.clone())
+                        .or_insert_with(|| (deadline, timer_remaining(deadline, now)));
+                    // A change of sign pauses or resumes the same countdown.
+                    if deadline != span.0
+                        && deadline.is_sign_positive() == span.0.is_sign_positive()
+                    {
+                        span.1 = timer_remaining(deadline, now);
+                    }
+                    span.0 = deadline;
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
@@ -188,6 +223,7 @@ impl PropsPanel {
             filter: None,
             query: String::new(),
             grid: true,
+            timer_spans: HashMap::new(),
             size,
             transitions,
         }
@@ -219,73 +255,76 @@ impl PropsPanel {
             .border_color(theme.colors.border_soft)
             .bg(theme.colors.panel_bg)
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
             .gap(theme.metrics.space_xs)
-            .child(FilterInput::new("props-filter", &input))
+            .child(
+                div()
+                    .debug_selector(|| "props-transition-control".into())
+                    .flex_none()
+                    .child(self.transitions.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(theme.metrics.control_height * 2.)
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(theme.metrics.control_height * 5.)
+                            .child(FilterInput::new("props-filter", &input)),
+                    ),
+            )
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .justify_end()
+                    .flex_none()
                     .items_center()
                     .gap(theme.metrics.space_xs)
                     .child(
                         div()
-                            .debug_selector(|| "props-transition-control".into())
+                            .debug_selector(|| "props-view-controls".into())
                             .flex_none()
-                            .child(self.transitions.clone()),
+                            .child(
+                                SegmentedControl::new(
+                                    "props-view",
+                                    t.t("props.view.label"),
+                                    vec![
+                                        SegmentedOption::icon(
+                                            true,
+                                            "layout-grid",
+                                            t.t("media.view.grid"),
+                                        ),
+                                        SegmentedOption::icon(
+                                            false,
+                                            "list",
+                                            t.t("media.view.list"),
+                                        ),
+                                    ],
+                                    self.grid,
+                                )
+                                .on_change(move |grid, _, cx| {
+                                    owner
+                                        .update(cx, |this, cx| {
+                                            this.grid = grid;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }),
+                            ),
                     )
-                    .child(div().flex_1())
                     .child(
                         div()
-                            .flex()
+                            .debug_selector(|| "props-size-slider".into())
                             .flex_none()
-                            .items_center()
-                            .gap(theme.metrics.space_xs)
+                            .w(theme.metrics.space_lg * 4.)
                             .child(
-                                div()
-                                    .debug_selector(|| "props-view-controls".into())
-                                    .flex_none()
-                                    .child(
-                                        SegmentedControl::new(
-                                            "props-view",
-                                            t.t("props.view.label"),
-                                            vec![
-                                                SegmentedOption::icon(
-                                                    true,
-                                                    "layout-grid",
-                                                    t.t("media.view.grid"),
-                                                ),
-                                                SegmentedOption::icon(
-                                                    false,
-                                                    "list",
-                                                    t.t("media.view.list"),
-                                                ),
-                                            ],
-                                            self.grid,
-                                        )
-                                        .on_change(
-                                            move |grid, _, cx| {
-                                                owner
-                                                    .update(cx, |this, cx| {
-                                                        this.grid = grid;
-                                                        cx.notify();
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "props-size-slider".into())
-                                    .flex_none()
-                                    .w(theme.metrics.space_lg * 4.)
-                                    .child(
-                                        RangeInput::new(&self.size)
-                                            .disabled(!self.grid)
-                                            .label(t.t("props.size")),
-                                    ),
+                                RangeInput::new(&self.size)
+                                    .disabled(!self.grid)
+                                    .label(t.t("props.size")),
                             ),
                     ),
             )
@@ -798,6 +837,7 @@ impl Render for PropsPanel {
                     },
                 ))))
                 .child(filter)
+                .children(transition_editor)
                 .into_any_element();
         }
         let theme = *cx.theme();
@@ -849,59 +889,77 @@ impl Render for PropsPanel {
                 .is_some_and(|ids| ids.iter().any(|known| *known == prop["id"]));
             let idle = prop["autoClearSeconds"].as_f64().filter(|s| *s > 0.);
             let title = prop["title"].as_str().unwrap_or("").to_string();
-            let deadline = self.runtime.output.read(cx).live["remotePropDeadlines"][&id].as_f64();
-            let paused = deadline.is_some_and(|deadline| deadline < 0.);
-            let remaining = deadline
-                .filter(|_| on_air)
-                .map(|deadline| {
-                    if paused {
-                        -deadline / 1000.
-                    } else {
-                        ((deadline - super::announcements::now_ms()) / 1000.).max(0.)
-                    }
-                })
-                .or(idle);
-            let timer = remaining.map(|seconds| {
-                let target = id.clone();
-                let color = if paused {
-                    theme.colors.text_muted
-                } else {
-                    theme.colors.text_strong
-                };
-                NativeButton::new(SharedString::from(format!("prop-timer-{id}")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("prop-timer-{id}")
-                    })
-                    .accessibility_label(t.t(if paused {
-                        "automation.timeline.resume"
-                    } else {
-                        "timer.pause"
-                    }))
-                    .disabled(!on_air || deadline.is_none())
+            let deadline = self.runtime.output.read(cx).live["remotePropDeadlines"][&id]
+                .as_f64()
+                .filter(|_| on_air);
+            let remaining =
+                deadline.map(|deadline| timer_remaining(deadline, super::announcements::now_ms()));
+            let timer = remaining.or(idle).map(|seconds| {
+                let badge = div()
                     .flex()
                     .items_center()
-                    .when(self.grid, |button| {
-                        button
-                            .absolute()
-                            .top(gap)
-                            .left(gap)
-                            .h(theme.metrics.space_md)
-                            .gap(theme.metrics.space_2xs)
-                            .text_size(theme.metrics.font_xs)
-                            .child(
-                                orbit_ui::icon("clock-x")
-                                    .size(theme.metrics.space_md)
-                                    .text_color(color),
-                            )
-                    })
-                    .text_color(color)
-                    .child(format!("{seconds:.1}s"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_auto_clear(&target, cx);
-                    }))
-                    .into_any_element()
+                    .gap(theme.metrics.space_2xs)
+                    .text_color(theme.colors.text_strong)
+                    .child(
+                        orbit_ui::icon("clock")
+                            .size(theme.metrics.font_sm)
+                            .text_color(theme.colors.text_strong),
+                    )
+                    .child(format!("{seconds:.1}s"));
+                if self.grid {
+                    badge
+                        .absolute()
+                        .top(gap)
+                        .left(gap)
+                        .text_size(theme.metrics.font_xs)
+                } else {
+                    badge
+                }
+            });
+            let transport = deadline.zip(remaining).map(|(deadline, remaining)| {
+                let paused = deadline < 0.;
+                let total = self
+                    .timer_spans
+                    .get(&id)
+                    .map_or(remaining, |(_, total)| *total);
+                let fraction = if total > 0. {
+                    (1. - remaining / total).clamp(0., 1.) as f32
+                } else {
+                    0.
+                };
+                let target = id.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.metrics.space_xs)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(theme.metrics.space_xs)
+                            .bg(theme.colors.border_strong)
+                            .child(div().h_full().w(relative(fraction)).bg(theme.colors.accent)),
+                    )
+                    .child(
+                        IconButton::new(
+                            SharedString::from(format!("prop-timer-{id}")),
+                            if paused {
+                                "player-play-filled"
+                            } else {
+                                "player-pause-filled"
+                            },
+                            t.t(if paused {
+                                "automation.timeline.resume"
+                            } else {
+                                "timer.pause"
+                            }),
+                        )
+                        .inline()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_auto_clear(&target, cx);
+                        })),
+                    )
             });
             let background = (prop["slide"]["backgroundEnabled"] != false)
                 .then(|| {
@@ -930,11 +988,7 @@ impl Render for PropsPanel {
                 .aspect_ratio(16. / 9.)
                 .overflow_hidden()
                 .border_1()
-                .border_color(if on_air {
-                    theme.colors.live
-                } else {
-                    theme.colors.border_strong
-                })
+                .border_color(theme.colors.border_strong)
                 .rounded(theme.metrics.radius_sm)
                 .when(checker, |preview| {
                     preview.child(crate::media::transparency_background(
@@ -965,13 +1019,25 @@ impl Render for PropsPanel {
                             .absolute()
                             .bottom(gap)
                             .right(gap)
-                            .bg(theme.colors.popover_bg)
+                            .bg(theme.colors.cue_shortcut)
                             .rounded(theme.metrics.radius_xs)
-                            .child(orbit_ui::icon("square-half").text_color(theme.colors.accent)),
+                            .child(
+                                orbit_ui::icon("transition-right")
+                                    .text_color(theme.colors.cue_shortcut_text),
+                            ),
                     )
                 });
             if self.grid {
                 thumbnail = thumbnail.children(timer.take());
+            }
+            if on_air {
+                thumbnail = thumbnail.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(theme.colors.live),
+                );
             }
             let marker = self
                 .drop_target
@@ -1024,12 +1090,18 @@ impl Render for PropsPanel {
                 .child(thumbnail)
                 .child(div()
                     .id(SharedString::from(format!("prop-title-{id}")))
-                    .when(grid, |title| title.text_center())
+                    .when(grid, |title| {
+                        title.h(theme.metrics.row_height).flex().items_center().justify_center()
+                    })
                     .when(!grid, |title| title.flex_1().min_w_0())
-                    .truncate().child(title))
+                    .truncate()
+                    .child(match transport {
+                        Some(transport) => transport.w_full().into_any_element(),
+                        None => div().min_w_0().truncate().child(title).into_any_element(),
+                    }))
                 .when(!grid, |row| row.child(div().flex_none().w(theme.metrics.space_lg * 5.)
                     .text_size(theme.metrics.font_sm)
-                    .child(timer.unwrap_or_else(|| div().child(t.t("props.autoClear.never")).into_any_element()))))
+                    .child(timer.unwrap_or_else(|| div().child(t.t("props.autoClear.never"))))))
                 .when_some(marker, |row, (_, after)| row.child(div()
                     .debug_selector(|| "prop-drop-indicator".into())
                     .absolute().bg(theme.colors.accent)

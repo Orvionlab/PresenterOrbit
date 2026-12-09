@@ -300,12 +300,12 @@ pub(crate) fn execute(
         let mut workspace = (*workspace).clone();
         workspace["audioInputs"] =
             crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
-        return execute_resolved(app, state, command, payload, &workspace, None);
+        return execute_resolved(app, state, command, payload, Some(&workspace), None);
     }
-    execute_resolved(app, state, command, payload, &workspace, None)
+    execute_resolved(app, state, command, payload, Some(&workspace), None)
 }
 
-struct OperatorCuePreview<'a> {
+struct OperatorPreview<'a> {
     workspace: &'a std::path::Path,
     presentation: Option<&'a Value>,
     slide_transition: Option<&'a Value>,
@@ -338,11 +338,33 @@ pub(crate) fn execute_operator_cue_before_save(
         state,
         command,
         payload,
-        &workspace,
-        Some(OperatorCuePreview {
+        Some(&workspace),
+        Some(OperatorPreview {
             workspace: &path,
             presentation: presentation_preview,
             slide_transition,
+        }),
+    )
+}
+
+pub(crate) fn execute_operator_timer(
+    app: &Host,
+    state: &AppState,
+    workspace: &str,
+    id: &str,
+    action: &str,
+) -> Result<Value, String> {
+    let path = crate::active_workspace(state, json!(workspace))?;
+    execute_resolved(
+        app,
+        state,
+        "timer",
+        &json!({"id": id, "action": action}),
+        None,
+        Some(OperatorPreview {
+            workspace: &path,
+            presentation: None,
+            slide_transition: None,
         }),
     )
 }
@@ -352,8 +374,8 @@ fn execute_resolved(
     state: &AppState,
     command: &str,
     payload: &Value,
-    workspace: &Value,
-    operator: Option<OperatorCuePreview<'_>>,
+    workspace: Option<&Value>,
+    operator: Option<OperatorPreview<'_>>,
 ) -> Result<Value, String> {
     let rss = state
         .rss_output
@@ -376,6 +398,22 @@ fn execute_resolved(
         .native_timers
         .lock()
         .map_err(|_| "Native timer state is unavailable.")?;
+    let committed;
+    let workspace = if let Some(workspace) = workspace {
+        workspace
+    } else {
+        let operator = operator
+            .as_ref()
+            .ok_or("An operator workspace is required.")?;
+        committed = WORKSPACE_CATALOG
+            .lock()
+            .map_err(|_| "Remote catalog cache is unavailable.")?
+            .as_ref()
+            .filter(|cached| cached.path == operator.workspace)
+            .map(|cached| cached.document.clone())
+            .ok_or("The committed workspace for this timer is unavailable.")?;
+        &committed
+    };
     let mut staged = registry.clone();
     let (mut next, mut patch) = match mutate(
         &cached,
@@ -502,7 +540,7 @@ fn mutate(
     timers: &mut TimerRegistry,
     command: &str,
     payload: &Value,
-    retain_occurrence: bool,
+    before_save: bool,
     presentation_preview: Option<&Value>,
 ) -> Result<(Value, Value), String> {
     if command == "videoInputClear" {
@@ -519,7 +557,7 @@ fn mutate(
             snapshot,
             workspace,
             payload,
-            retain_occurrence,
+            before_save,
             presentation_preview,
         );
     }
@@ -529,7 +567,7 @@ fn mutate(
             workspace,
             payload,
             command == "operatorLibraryCue",
-            retain_occurrence,
+            before_save,
             presentation_preview,
         );
     }
@@ -569,7 +607,17 @@ fn mutate(
                     .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
             })
             .ok_or("Timer id is not available in the accepted output snapshot.")?;
-        crate::validate_current_timer_definition(workspace, accepted_timer)?;
+        let definition = if before_save {
+            if timer["type"].as_str().unwrap_or("countdown")
+                != accepted_timer["type"].as_str().unwrap_or("countdown")
+            {
+                return Err("The timer type changed before the action was applied.".into());
+            }
+            accepted_timer
+        } else {
+            crate::validate_current_timer_definition(workspace, accepted_timer)?;
+            timer
+        };
         let increment = if action == "increment" {
             payload
                 .get("seconds")
@@ -597,7 +645,7 @@ fn mutate(
             .and_then(Value::as_object)
             .cloned()
             .ok_or("Timer runs must be an object.")?;
-        let run = timers.control(timer, action, runs.get(id), increment)?;
+        let run = timers.control(definition, action, runs.get(id), increment)?;
         if !run.is_null() {
             runs.insert(id.to_string(), run);
         }

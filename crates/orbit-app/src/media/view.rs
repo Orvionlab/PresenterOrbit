@@ -1615,9 +1615,7 @@ impl MediaBin {
                 .justify_center()
                 .overflow_hidden()
                 .border_1()
-                .border_color(if on_air {
-                    theme.colors.live
-                } else if selected {
+                .border_color(if selected && !on_air {
                     theme.colors.selected
                 } else {
                     theme.colors.border
@@ -1707,16 +1705,22 @@ impl MediaBin {
                         theme.metrics.control_height + theme.metrics.space_sm
                     })
                     .px(theme.metrics.space_sm)
-                    .bg(if selected {
+                    .bg(if selected && !(audio && on_air) {
                         theme.colors.selected
                     } else {
                         theme.colors.panel_bg
                     })
-                    .hover(|row| row.bg(theme.colors.accent_soft))
-                    .when(on_air, |row| {
-                        row.border_l_2()
-                            .border_color(theme.colors.live)
-                            .when(audio, |row| row.text_color(theme.colors.live))
+                    .when(!(audio && on_air), |row| {
+                        row.hover(|row| row.bg(theme.colors.accent_soft))
+                    })
+                    .when(on_air && !audio, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_l_2()
+                                .border_color(theme.colors.live),
+                        )
                     })
             })
             .when(audio, |row| {
@@ -1757,6 +1761,15 @@ impl MediaBin {
                 .when_some(duration.clone().filter(|_| !audio), |row, duration| {
                     row.child(duration)
                 })
+            })
+            .when(on_air && audio, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(theme.colors.live),
+                )
             })
             .when(audio, |row| row.gap(theme.metrics.space_xs))
             .children(preview)

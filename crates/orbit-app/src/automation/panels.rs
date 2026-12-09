@@ -76,7 +76,6 @@ pub struct Panels {
     timer_drop: Option<(String, bool)>,
     timer_mutations: std::collections::VecDeque<TimerMutation>,
     timer_active: Option<Value>,
-    timer_control: Option<Value>,
     macro_selection: crate::collections::selection::RowSelection,
     macro_menu: Option<(Option<String>, gpui::Point<gpui::Pixels>)>,
     macro_editor: Option<MacroEditor>,
@@ -146,7 +145,6 @@ impl Panels {
                 this.timer_active = None;
                 this.timer_edits.clear();
                 this.timer_expanded = None;
-                this.timer_control = None;
                 this.timer_drop = None;
                 this.timer_menu = None;
                 if this
@@ -217,7 +215,6 @@ impl Panels {
             timer_drop: None,
             timer_mutations: Default::default(),
             timer_active: None,
-            timer_control: None,
             macro_selection: Default::default(),
             macro_menu: None,
             macro_editor: None,
@@ -704,7 +701,6 @@ impl Panels {
                         then(this, response, cx);
                     }
                     Err(error) => {
-                        this.timer_control = None;
                         this.status = error;
                     }
                 }

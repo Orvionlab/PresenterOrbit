@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{AnyElement, DragMoveEvent, MouseButton, MouseDownEvent};
-use orbit_ui::controls::{ContextMenu, MenuItem};
+use orbit_ui::controls::{list_row_without_hover, ContextMenu, MenuItem};
 
 type OnTimerSaved = Box<dyn FnOnce(&mut Panels, Value, &mut Context<Panels>)>;
 
@@ -123,10 +123,41 @@ impl Panels {
                 self.timer_expanded.as_ref() == Some(id)
                     || editors::timer_patch(&edit.original, &edit.form.draft).is_some()
             });
-            if let Some(action) = self.timer_control.take() {
-                self.run(vec![action], cx);
-            }
         }
+    }
+
+    fn control_timer(&mut self, id: &str, command: &'static str, cx: &mut Context<Self>) {
+        let runtime = self.runtime.clone();
+        let action = Self::action(Panel::Timers, id, command, &Value::Null);
+        super::super::timeline::record_operator(&runtime, &[action], cx);
+        super::super::timeline::suppress_operator(true, cx);
+        let path = runtime.content.read(cx).workspace_path.clone();
+        let (host, scope, id) = (runtime.host.clone(), path.clone(), id.to_owned());
+        let reply = runtime
+            .lanes
+            .operator(move || host.execute_operator_timer(&scope, &id, command));
+        cx.spawn(async move |_, cx| {
+            let result = reply
+                .await
+                .unwrap_or_else(|_| Err("The operator command worker stopped.".into()));
+            cx.update(|cx| {
+                super::super::timeline::suppress_operator(false, cx);
+                if runtime.content.read(cx).workspace_path != path {
+                    return;
+                }
+                match result {
+                    Ok(patch) => runtime.output.update(cx, |output, cx| {
+                        if let Err(error) = output.accept_native_patch(&patch) {
+                            output.error = Some(error);
+                        }
+                        cx.notify();
+                    }),
+                    Err(error) => crate::cues::actions::error(&runtime, cx, error),
+                }
+            });
+        })
+        .detach();
+        self.poll_timers(cx);
     }
 
     fn timer_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
@@ -313,7 +344,9 @@ impl Panels {
             } else {
                 None
             };
-            let mut row = list_row(SharedString::from(format!("timer-row-{id}")), expanded, cx)
+            let mut row = list_row_without_hover(SharedString::from(format!("timer-row-{id}")), expanded && !running, cx)
+                .when(running, |row| row.bg(theme.colors.panel_bg.blend(theme.colors.success.opacity(0.25))))
+                .when(!expanded && !running, |row| row.hover(|style| style.bg(theme.colors.accent_soft)))
                 .debug_selector({ let id = id.clone(); move || format!("timer-row-{id}") })
                 .relative().h_auto().py(m.space_xs).border_b_1().border_color(theme.colors.border_soft)
                 .cursor_grab()
@@ -386,9 +419,7 @@ impl Panels {
                         t.t(label),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.timer_control =
-                            Some(Self::action(Panel::Timers, &target, command, &Value::Null));
-                        this.poll_timers(cx);
+                        this.control_timer(&target, command, cx);
                     })),
                 );
             }

@@ -8,13 +8,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, relative, Context, Entity, Pixels, Point, Role, SharedString,
-    Subscription, Window,
+    div, prelude::*, Bounds, Context, Entity, Pixels, Point, SharedString, Subscription, Window,
 };
 use orbit_host::output_layout::DeviceTarget;
 use orbit_ui::controls::{
     textarea_state, ActionButton, ButtonVariant, ContextMenu, EmptyState, Field, IconButton,
-    InputEvent, MenuEntry, MenuItem, PanelHeader, Popover, Textarea, TextareaState,
+    InputEvent, MenuEntry, MenuItem, NativeButton, PanelHeader, Textarea, TextareaState,
 };
 use orbit_ui::{icon, ActiveTheme, FrameSize, Translator};
 use serde_json::{json, Value};
@@ -90,7 +89,7 @@ pub struct StagePanel {
     renaming: Option<String>,
     selection: RowSelection,
     menu: Option<(Option<String>, Point<Pixels>)>,
-    picker: Option<String>,
+    picker: Option<(String, Bounds<Pixels>)>,
     screen_scroll: gpui::ScrollHandle,
     /// Its own bitmap cache, so thumbnails never queue behind the cue grid's stills.
     frames: Frames,
@@ -104,17 +103,8 @@ fn title_form(panel: &mut StagePanel) -> &mut Form {
     &mut panel.form
 }
 
-const PICKER_COLUMNS: usize = 3;
-const PICKER_WIDTH: f32 = 396.;
-const PICKER_MAX_HEIGHT: f32 = 460.;
-const THUMB_WIDTH: f32 = 136.;
-
-/// A layout preview on a matte, outlined in the selection color when it is the assigned one.
-fn thumbnail(
-    preview: Option<Entity<Preview>>,
-    current: bool,
-    cx: &mut Context<StagePanel>,
-) -> gpui::Div {
+/// A layout preview on a matte.
+fn thumbnail(preview: Option<Entity<Preview>>, cx: &mut Context<StagePanel>) -> gpui::Div {
     let theme = *cx.theme();
     div()
         .relative()
@@ -123,11 +113,7 @@ fn thumbnail(
         .overflow_hidden()
         .rounded(theme.metrics.radius_xs)
         .border_1()
-        .border_color(if current {
-            theme.colors.selected
-        } else {
-            theme.colors.border_soft
-        })
+        .border_color(theme.colors.border_soft)
         .bg(theme.colors.preview_matte_bg)
         .children(preview.map(|preview| div().absolute().size_full().child(preview)))
 }
@@ -427,7 +413,7 @@ impl StagePanel {
         )
     }
 
-    fn set_picker(&mut self, picker: Option<String>, cx: &mut Context<Self>) {
+    fn set_picker(&mut self, picker: Option<(String, Bounds<Pixels>)>, cx: &mut Context<Self>) {
         self.previews.retain(|key, _| !key.starts_with("pick:"));
         self.picker = picker;
         cx.notify();
@@ -540,6 +526,7 @@ impl Render for StagePanel {
             .or_else(|| message["state"].as_str())
             == Some("visible");
         let workspace_open = !self.runtime.content.read(cx).workspace_path.is_empty();
+        let mut layout_menu = None;
         let mut column = div()
             .id("stage-panel")
             .debug_selector(|| "stage-panel".into())
@@ -547,19 +534,17 @@ impl Render for StagePanel {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(gap)
-            .p(gap)
             .flex_1()
             .min_h_0();
         column = column.child(
             PanelHeader::new(t.t("utilityPanels.stage"))
                 .prominent()
-                .contrast()
                 .action(
                     IconButton::new("stage-create", "plus", t.t("stage.addScreen"))
                         .large_icon()
                         .disabled(!workspace_open)
                         .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.set_picker(None, cx);
                             this.menu = Some((None, event.position()));
                             cx.notify();
                         })),
@@ -599,7 +584,8 @@ impl Render for StagePanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen_scroll);
+            .track_scroll(&self.screen_scroll)
+            .px(theme.metrics.space_sm);
         if screens.is_empty() {
             screen_list = screen_list.child(EmptyState::new(t.t("stage.noScreens")));
         }
@@ -620,103 +606,104 @@ impl Render for StagePanel {
             let title = chosen
                 .and_then(|layout| layout["title"].as_str())
                 .map_or_else(|| t.t("stage.noLayout"), str::to_string);
-            let open = chosen.is_some() && self.picker.as_deref() == Some(id.as_str());
             let shown = chosen.and_then(|layout| self.preview(format!("row:{id}"), layout, cx));
-            let trigger = div()
-                .id(SharedString::from(format!("stage-picker-{id}")))
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+            let measured = bounds.clone();
+            let trigger = NativeButton::new(SharedString::from(format!("stage-picker-{id}")))
                 .debug_selector(|| format!("stage-picker-{id}"))
-                .role(Role::Button)
-                .aria_label(t.t("stage.theme"))
+                .accessibility_label(t.t("stage.theme"))
+                .disabled(layouts.is_empty())
+                .relative()
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(theme.metrics.space_xs)
-                .when(chosen.is_some(), |trigger| {
-                    trigger
-                        .cursor_pointer()
-                        .on_click(cx.listener({
-                            let id = id.clone();
-                            move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let next = (this.picker.as_deref() != Some(id.as_str()))
-                                    .then(|| id.clone());
-                                this.set_picker(next, cx);
-                            }
-                        }))
-                        .child(
-                            icon("arrows-up-down")
-                                .text_color(theme.colors.text_muted)
-                                .flex_none(),
-                        )
-                })
-                .child(div().flex_1().min_w_0().child(thumbnail(shown, open, cx)));
-            let mut popover =
-                Popover::new(SharedString::from(format!("stage-popover-{id}")), trigger)
-                    .anchor(gpui::Anchor::TopRight)
-                    .on_dismiss({
-                        let weak = weak.clone();
-                        move |_, _, cx| {
-                            let _ = weak.update(cx, |this, cx| this.set_picker(None, cx));
-                        }
-                    });
-            if open {
-                let cells = layouts
-                    .iter()
-                    .filter(|layout| layout["slide"].is_object())
-                    .filter_map(|layout| {
-                        let value = layout["id"].as_str().filter(|id| !id.is_empty())?;
-                        let name = layout["title"].as_str().unwrap_or("").to_string();
-                        let preview = self.preview(format!("pick:{value}"), layout, cx);
-                        let current = Some(value) == selected;
-                        let (weak, screen_id, chosen) =
-                            (weak.clone(), id.clone(), value.to_string());
-                        Some(
+                .gap(gap)
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| measured.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(icon("arrows-up-down").text_color(theme.colors.text_muted))
+                .child(div().flex_1().min_w_0().child(thumbnail(shown, cx)))
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.menu = None;
+                        this.set_picker(bounds.get().map(|bounds| (id.clone(), bounds)), cx);
+                    }
+                }));
+            if let Some((_, bounds)) = self
+                .picker
+                .as_ref()
+                .filter(|(screen, _)| screen == &id)
+                .cloned()
+            {
+                let mut entries = Vec::new();
+                if let Some((layout, slide)) = chosen
+                    .and_then(|layout| layout["id"].as_str().zip(layout["slide"]["id"].as_str()))
+                {
+                    let (layout, slide, open) =
+                        (layout.to_owned(), slide.to_owned(), self.open.clone());
+                    entries.push(
+                        MenuItem::new(t.t("stage.editSelectedLayout"))
+                            .on_click(move |_, _, cx| {
+                                open(DocumentKind::Stage, &layout, &slide, cx)
+                            })
+                            .into(),
+                    );
+                    entries.push(MenuEntry::Separator);
+                }
+                entries.extend(layouts.iter().filter_map(|layout| {
+                    let value = layout["id"].as_str()?.to_owned();
+                    let name = layout["title"].as_str()?.to_owned();
+                    let preview = self.preview(format!("pick:{value}"), layout, cx);
+                    let current = Some(value.as_str()) == selected;
+                    let (runtime, screen_id) = (self.runtime.clone(), id.clone());
+                    let item = MenuItem::new(name.clone());
+                    let item = if current { item.icon("check") } else { item };
+                    Some(
+                        item.content(
                             div()
-                                .id(SharedString::from(format!("stage-pick-{id}-{value}")))
                                 .debug_selector(|| format!("stage-pick-{id}-{value}"))
-                                .role(Role::Button)
-                                .aria_label(name.clone())
-                                .aria_selected(current)
-                                .w(relative(1. / PICKER_COLUMNS as f32))
-                                .flex_none()
-                                .p(gap)
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    let (screen_id, chosen) = (screen_id.clone(), chosen.clone());
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.set_picker(None, cx);
-                                        assign_layout(&this.runtime, &screen_id, &chosen, cx)
-                                    });
-                                })
-                                .child(thumbnail(preview, current, cx))
+                                .flex()
+                                .items_center()
+                                .gap(theme.metrics.space_sm)
+                                .py(gap)
                                 .child(
                                     div()
-                                        .pt(theme.metrics.space_2xs)
-                                        .text_size(theme.metrics.font_sm)
-                                        .text_color(theme.colors.text)
+                                        .flex_none()
+                                        .w(theme.metrics.space_lg * 5.)
+                                        .child(thumbnail(preview, cx)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .pr(theme.metrics.space_sm)
                                         .truncate()
                                         .child(name),
                                 ),
                         )
-                    })
-                    .collect::<Vec<_>>();
-                popover = popover.content(
-                    div()
-                        .id(SharedString::from(format!("stage-picker-panel-{id}")))
-                        .role(Role::Dialog)
-                        .aria_label(t.t("stage.theme"))
-                        .w(px(PICKER_WIDTH))
-                        .max_h(px(PICKER_MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_wrap()
-                        .p(gap)
-                        .border_1()
-                        .border_color(theme.colors.border)
-                        .rounded(theme.metrics.radius_md)
-                        .bg(theme.colors.popover_bg)
-                        .shadow(theme.shadow_soft())
-                        .children(cells),
+                        .on_click(move |_, _, cx| assign_layout(&runtime, &screen_id, &value, cx))
+                        .into(),
+                    )
+                }));
+                layout_menu = Some(
+                    ContextMenu::new(
+                        "stage-layout-menu",
+                        bounds.bottom_left(),
+                        entries,
+                        move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| this.set_picker(None, cx));
+                        },
+                    )
+                    .attached_to(bounds)
+                    .width(theme.metrics.space_lg * 18.)
+                    .max_height(theme.metrics.control_height_compact * 14.),
                 );
             }
             let row = div()
@@ -758,7 +745,12 @@ impl Render for StagePanel {
                                 .child(title),
                         ),
                 )
-                .child(div().flex_none().w(px(THUMB_WIDTH)).child(popover));
+                .child(
+                    div()
+                        .flex_none()
+                        .w(theme.metrics.space_lg * 8.)
+                        .child(trigger),
+                );
             screen_list = screen_list.child(row);
             if self.renaming.as_deref() == Some(id.as_str()) {
                 screen_list = screen_list.child(
@@ -833,21 +825,33 @@ impl Render for StagePanel {
                     ),
                 ))
                 .child(
-                    div().flex().justify_end().gap(gap).child(
-                        small(
-                            "stage-message-toggle",
-                            t.t(if visible { "stage.hide" } else { "stage.show" }),
-                            if visible {
-                                ButtonVariant::Danger
-                            } else {
-                                ButtonVariant::Primary
-                            },
-                            cx,
-                            move |this, cx| this.set_message_visibility(!visible, cx),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(gap)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(theme.metrics.font_sm)
+                                .text_color(theme.colors.text_muted)
+                                .child(t.t("stage.messageHelp")),
                         )
-                        .compact()
-                        .disabled(!workspace_open),
-                    ),
+                        .child(
+                            small(
+                                "stage-message-toggle",
+                                t.t(if visible { "stage.hide" } else { "stage.show" }),
+                                if visible {
+                                    ButtonVariant::Danger
+                                } else {
+                                    ButtonVariant::Primary
+                                },
+                                cx,
+                                move |this, cx| this.set_message_visibility(!visible, cx),
+                            )
+                            .compact()
+                            .disabled(!workspace_open),
+                        ),
                 ),
         );
         if !self.status.is_empty() {
@@ -858,6 +862,6 @@ impl Render for StagePanel {
                     .child(t.t(&self.status)),
             );
         }
-        column.children(self.context_menu(cx))
+        column.children(self.context_menu(cx)).children(layout_menu)
     }
 }

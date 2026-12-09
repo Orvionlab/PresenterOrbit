@@ -1,5 +1,4 @@
-//! The footer controls of the slide grid, media bin and props for the global default transition: icon buttons for cut,
-//! fade and the picker of every library effect, and the duration of a transition that has one. Slides use the
+//! Transition controls for the slide grid, media bin and utility panels. Slides use the
 //! workspace's `slideTransition`, as does foreground media. Background media and props use
 //! their entries of `layerTransitions`. The output resolves individual overrides.
 
@@ -125,17 +124,6 @@ fn effect_transition(effect: &Effect, seconds: f64) -> Value {
         next["direction"] = json!(direction);
     }
     next
-}
-
-/// The `saveWorkspaceContent` patch of picking `effect` in the picker: it becomes the default of `kind` and the
-/// newest recent in one write.
-fn pick_patch(workspace: &Value, kind: Kind, effect: &Effect, seconds: f64) -> Value {
-    let mut patch = patch(workspace, kind, effect_transition(effect, seconds));
-    patch["recentTransitionEffectIds"] = json!(orbit_host::native_transitions::remember_recent(
-        &recents(workspace),
-        &effect.id
-    ));
-    patch
 }
 
 type InspectorChange = std::rc::Rc<dyn Fn(Value, &mut App)>;
@@ -463,9 +451,6 @@ impl Render for TransitionDefaults {
         let theme = *cx.theme();
         let transition = self.transition(cx);
         let active = mode(&transition);
-        if self.prop_id.is_some() || self.slide_id.is_some() && !self.inspector {
-            return self.picker_panel(active, window, cx).into_any_element();
-        }
         if let Some(stored) = transition["durationSeconds"]
             .as_f64()
             .filter(|_| active != Mode::Cut)
@@ -474,6 +459,9 @@ impl Render for TransitionDefaults {
                 self.duration
                     .update(cx, |slider, cx| slider.set_value(stored as f32, window, cx));
             }
+        }
+        if self.prop_id.is_some() || self.slide_id.is_some() && !self.inspector {
+            return self.picker_panel(active, window, cx).into_any_element();
         }
         if self.media_id.is_some() {
             let effect = transition["effectId"].as_str().unwrap_or_default();
@@ -744,6 +732,15 @@ impl Render for TransitionDefaults {
             } else {
                 button.into_any_element()
             }
+        } else if self.kind == Kind::Props {
+            orbit_ui::controls::IconButton::new(
+                "props-transition",
+                "transition-right",
+                t.t("transition.picker.title"),
+            )
+            .selected(active != Mode::Cut)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)))
+            .into_any_element()
         } else if self.kind == Kind::Messages {
             ActionButton::new("message-transition", t.t("transition.picker.title"))
                 .variant(ButtonVariant::Ghost)

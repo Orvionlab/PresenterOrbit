@@ -248,16 +248,21 @@ impl MediaBin {
             .child(
                 div()
                     .flex_1()
+                    .flex_grow(3.)
                     .min_w_0()
+                    .max_w(theme.metrics.control_height * 8.)
                     .child(orbit_ui::controls::FilterInput::new("audio-filter", &input)),
             )
             .when_some(fade, |bar, state| {
                 let seconds = state.read(cx).value().end();
-                bar.child(orbit_ui::icon("transition-right").text_color(theme.colors.text_muted))
+                bar.child(div().flex_1())
+                    .child(orbit_ui::icon("square-half").text_color(theme.colors.text_muted))
                     .child(
                         div()
                             .debug_selector(|| "audio-crossfade-control".into())
+                            .flex_none()
                             .w(theme.metrics.space_lg * 5.)
+                            .px(theme.metrics.space_md / 2.)
                             .child(
                                 orbit_ui::controls::RangeInput::new(&state)
                                     .label(t.t("media.audioPlaylist.crossfade")),

@@ -131,6 +131,7 @@ pub struct ContextMenu {
     entries: Vec<MenuEntry>,
     width: Pixels,
     submenu_width: Option<Pixels>,
+    max_height: Option<Pixels>,
     on_close: Handler<()>,
 }
 
@@ -148,6 +149,7 @@ impl ContextMenu {
             entries,
             width: MENU_WIDTH,
             submenu_width: None,
+            max_height: None,
             on_close: Rc::new(on_close),
         }
     }
@@ -162,6 +164,11 @@ impl ContextMenu {
     pub fn attached_to(mut self, bounds: Bounds<Pixels>) -> Self {
         self.position = bounds.bottom_left();
         self.trigger = Some(bounds);
+        self
+    }
+
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
         self
     }
 
@@ -643,13 +650,17 @@ impl RenderOnce for ContextMenu {
                             }),
                     ),
                 )
-                .child(positioner.margin(WINDOW_MARGIN).child(MenuPanel {
-                    id: self.id,
-                    width,
-                    max_height: context.max_height,
-                    entries,
-                    focus: Some((focus, key_close)),
-                })),
+                .child(
+                    positioner.margin(WINDOW_MARGIN).child(MenuPanel {
+                        id: self.id,
+                        width,
+                        max_height: self
+                            .max_height
+                            .map_or(context.max_height, |height| height.min(context.max_height)),
+                        entries,
+                        focus: Some((focus, key_close)),
+                    }),
+                ),
         )
         .priority(gpui_base::POPUP_PRIORITY)
     }

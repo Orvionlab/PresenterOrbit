@@ -3656,17 +3656,22 @@ fn mutate_countdown_timers(state: &AppState, args: &[Value]) -> Result<Value, St
     let path = active_workspace(state, argument(args, 0)?)?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
-    // Keep the native run registry locked across the persisted transaction.
-    // A delete or type change therefore clears an in-memory run only after
-    // the definition commit succeeds; failed writes leave the run intact.
-    let mut native_timers = state
-        .native_timers
-        .lock()
-        .map_err(|_| "Native timer state is unavailable.".to_string())?;
-    let result = workspace::mutate_countdown_timers(&path, &argument(args, 1)?)?;
-    if result.changed {
+    let mutation = argument(args, 1)?;
+    // Only deletion and type changes can invalidate a native run.
+    let may_remove_run = mutation["type"] == "delete"
+        || (mutation["type"] == "update" && mutation["patch"].get("type").is_some());
+    let mut native_timers = may_remove_run
+        .then(|| {
+            state
+                .native_timers
+                .lock()
+                .map_err(|_| "Native timer state is unavailable.")
+        })
+        .transpose()?;
+    let result = workspace::mutate_countdown_timers(&path, &mutation)?;
+    if let Some(timers) = &mut native_timers {
         for timer_id in &result.removed_timer_ids {
-            native_timers.remove(timer_id);
+            timers.remove(timer_id);
         }
     }
     let revision = if result.changed {

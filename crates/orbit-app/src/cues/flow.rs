@@ -85,23 +85,18 @@ fn eligible(slide: &Value) -> bool {
     slide["disabled"] != true && slide["completionAction"] != "ON_MEDIA_END"
 }
 
-/// The seconds and loop of a presentation whose slides advance by themselves: the first enabled slide's delay, and
-/// whether the last one returns to the first.
-pub fn read(slides: &[Value]) -> Option<(f64, bool)> {
-    let mut eligible = slides.iter().filter(|slide| eligible(slide));
-    let first = eligible.next()?;
-    if !timed(first) {
-        return None;
+/// The first eligible slide's auto-advance delay.
+pub fn read(slides: &[Value]) -> Option<f64> {
+    let first = slides.iter().find(|slide| eligible(slide))?;
+    if timed(first) {
+        first["completionTimeSeconds"].as_f64()
+    } else {
+        None
     }
-    let last = eligible.next_back().unwrap_or(first);
-    Some((
-        first["completionTimeSeconds"].as_f64()?,
-        timed(last) && last["completionTargetType"] == "FIRST",
-    ))
 }
 
-/// The slides with auto advance set (`Some((seconds, loop))`) or removed; media-end and disabled slides are kept.
-pub fn apply(slides: &[Value], advance: Option<(f64, bool)>) -> Vec<Value> {
+/// Sets or removes auto advance. The last timed slide returns to the first.
+pub fn choose(slides: &[Value], advance: Option<f64>) -> Vec<Value> {
     let last = slides.iter().rposition(eligible);
     slides
         .iter()
@@ -115,28 +110,16 @@ pub fn apply(slides: &[Value], advance: Option<(f64, bool)>) -> Vec<Value> {
                 for key in COMPLETION_FIELDS {
                     fields.remove(key);
                 }
-                if let Some((seconds, looped)) = advance {
+                if let Some(seconds) = advance {
                     fields.insert("completionAction".into(), json!("AFTER_TIME"));
                     fields.insert("completionTimeSeconds".into(), json!(seconds));
-                    let target = if looped && Some(index) == last {
-                        "FIRST"
-                    } else {
-                        "NEXT"
-                    };
+                    let target = if Some(index) == last { "FIRST" } else { "NEXT" };
                     fields.insert("completionTargetType".into(), json!(target));
                 }
             }
             slide
         })
         .collect()
-}
-
-/// The player settings an announcement-destination presentation starts with: its auto advance, else manual.
-pub fn player_timing(item: &Value) -> (Option<f64>, bool) {
-    match item["slides"].as_array().and_then(|slides| read(slides)) {
-        Some((seconds, looped)) => (Some(seconds), looped),
-        None => (None, false),
-    }
 }
 
 /// The delays the header menu offers besides none and a custom value.
@@ -152,13 +135,6 @@ pub fn parse_seconds(text: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|seconds| seconds.is_finite() && *seconds > 0.)
-}
-
-/// The slides after a menu choice: every enabled slide goes to the next one after `seconds` (`None` removes the
-/// timers). A presentation that already returns to its first slide after the last one keeps doing so.
-pub fn choose(slides: &[Value], seconds: Option<f64>) -> Vec<Value> {
-    let looped = read(slides).is_some_and(|(_, looped)| looped);
-    apply(slides, seconds.map(|seconds| (seconds, looped)))
 }
 
 /// The slide header's target button: the layer the presentation plays on, and the way to the Looks.
@@ -321,7 +297,7 @@ impl AutoAdvance {
     fn current(&self, cx: &Context<Self>) -> Option<f64> {
         let content = self.runtime.content.read(cx);
         let item = content.items.get(&self.item_id)?;
-        read(item.value["slides"].as_array()?).map(|(seconds, _)| seconds)
+        read(item.value["slides"].as_array()?)
     }
 
     fn choose(&mut self, seconds: Option<f64>, cx: &mut Context<Self>) {

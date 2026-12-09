@@ -1818,11 +1818,7 @@ impl CueView {
             .when(table, |el| el.h(row_height).flex_row())
             .when(!table, |el| el.rounded(theme.metrics.radius_xs))
             .border_1()
-            .border_color(if live {
-                theme.colors.live
-            } else {
-                theme.colors.border_soft
-            })
+            .border_color(theme.colors.border_soft)
             .when(dragging, |el| el.opacity(0.72).cursor_grabbing())
             .bg(background)
             .text_color(if disabled {
@@ -2012,7 +2008,7 @@ impl CueView {
                 )
             })
             .when(disabled, |el| el.opacity(0.55))
-            .when(selected && self.show_selection, |el| {
+            .when(selected && self.show_selection && !live, |el| {
                 el.child(
                     div()
                         .absolute()
@@ -2027,7 +2023,6 @@ impl CueView {
                     div()
                         .absolute()
                         .inset_0()
-                        .debug_selector(move || format!("cue-live-{index}"))
                         .border_2()
                         .border_color(theme.colors.live),
                 )
@@ -2038,7 +2033,7 @@ impl CueView {
                         .absolute()
                         .inset_0()
                         .when(live, |frame| {
-                            let inset = theme.metrics.space_2xs;
+                            let inset = gpui::px(2.);
                             frame.top(inset).right(inset).bottom(inset).left(inset)
                         })
                         .debug_selector(move || format!("cue-announcement-live-{index}"))

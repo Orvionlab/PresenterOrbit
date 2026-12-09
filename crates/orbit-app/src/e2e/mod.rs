@@ -15,6 +15,126 @@ fn seed(host: &orbit_host::Host) {
 }
 
 #[gpui::test]
+fn timer_controls_keep_running_while_workspace_writes_are_queued(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, true, |host| {
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke(
+            "mutateCountdownTimers",
+            vec![
+                path,
+                json!({"type": "create", "baseName": "Service countdown"}),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let id = app.snapshot()["countdownTimers"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = cx.update(|cx| runtime.content.read(cx).workspace_path.clone());
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+    });
+    assert!(app
+        .host
+        .execute_operator_timer(&path, &id, "invalid")
+        .unwrap_err()
+        .contains("Unsupported timer action"));
+    let mut visual = app.visual(cx);
+    click(&mut visual, "utility-tabs-2");
+    let start = format!("button-start-{id}");
+    let release = support::hold_workspace_writes(&app, cx);
+
+    click(&mut visual, &start);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["countdownTimerRuns"][&id]["paused"] == false)
+    });
+    click(&mut visual, &start);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["countdownTimerRuns"][&id]["paused"] == true)
+    });
+    release.send(()).unwrap();
+}
+
+#[gpui::test]
+fn announcement_auto_advance_uses_its_own_transport_and_returns_to_first_slide(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Scenario::new(cx, true, |host| {
+        seed(host);
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let snapshot = host
+            .invoke("readWorkspaceSnapshot", vec![path.clone()])
+            .unwrap();
+        host.invoke(
+            "mutatePresentationLibrary",
+            vec![
+                path,
+                json!({
+                    "type": "mutateItem",
+                    "itemId": snapshot["workspace"]["library"][0]["id"],
+                    "operation": {"type": "setDestination", "destination": "announcements"},
+                }),
+                snapshot["revision"].clone(),
+            ],
+        )
+        .unwrap();
+    });
+    let runtime = app.runtime(cx);
+    let mut visual = app.visual(cx);
+    click(&mut visual, "document-0");
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-thumbnail-1").is_some()
+            && cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+    });
+    click(&mut visual, "button-cue-auto-advance");
+    click(&mut visual, "menu-item-5s");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"][0]["slides"][1]["completionTargetType"] == "FIRST"
+    });
+    let slides = app.snapshot()["library"][0]["slides"].clone();
+    click(&mut visual, "cue-thumbnail-1");
+    assert_eq!(
+        cx.update(|cx| runtime.output.read(cx).live["announcements"]["slide"]["id"].clone()),
+        slides[1]["id"],
+    );
+    assert!(visual.debug_bounds("transport-advance").is_none());
+    click(&mut visual, "transport-tabs-1");
+    assert!(visual.debug_bounds("transport-advance").is_some());
+    assert!(visual.debug_bounds("transport-title").is_none());
+    assert!(visual.debug_bounds("transport-player-pause").is_none());
+
+    cx.update(|cx| {
+        runtime.output.update(cx, |output, _| {
+            output.edit_live(|live| live["announcements"]["player"]["elapsedMs"] = json!(5000));
+        })
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.output.read(cx).live["announcements"]["slide"]["id"] == slides[0]["id"]
+        })
+    });
+
+    click(&mut visual, "transport-advance");
+    assert!(
+        cx.update(
+            |cx| runtime.output.read(cx).live["announcements"]["player"]["intervalSeconds"]
+                .is_null()
+        )
+    );
+    assert!(visual.debug_bounds("transport-advance").is_none());
+}
+
+#[gpui::test]
 fn settings_search_filters_and_opens_matching_sections(cx: &mut TestAppContext) {
     let app = Scenario::new(cx, false, |_| {});
     let settings = app.host.invoke("getSettings", vec![]).unwrap();
@@ -1083,7 +1203,11 @@ fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_
         let pixels = mark.as_bytes(0).unwrap();
         assert_eq!(&pixels[..3], &[0, 0, 0]);
         assert!(pixels[3] > 0);
-        assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
+        assert!(pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] == 255));
     });
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     visual.update(|window, cx| assert!(commands.run("view-grid", false, window, cx)));

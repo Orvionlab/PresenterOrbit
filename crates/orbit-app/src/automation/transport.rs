@@ -586,14 +586,14 @@ impl Render for Transport {
         }
         let announcement = &live["announcements"];
         let duration = self.duration(cx);
-        let playing = if layer == "announcements" {
-            announcement["player"]["status"] == "playing"
-        } else {
-            has_playback
-                && playback_key.as_ref() == Some(&self.playback_key)
-                && self.playback["status"] == "playing"
-                && live["transportPlaybackPaused"][layer] != true
-        };
+        let playing = has_playback
+            && playback_key.as_ref() == Some(&self.playback_key)
+            && self.playback["status"] == "playing"
+            && if layer == "announcements" {
+                announcement["player"]["status"] == "playing"
+            } else {
+                live["transportPlaybackPaused"][layer] != true
+            };
         let start = self.playback["inSeconds"].as_f64().unwrap_or(0.);
         let end = duration.map(|duration| self.playback["outSeconds"].as_f64().unwrap_or(duration));
         let current = end
@@ -638,11 +638,7 @@ impl Render for Transport {
                         IconButton::new(id, icon, label)
                             .large_icon()
                             .foreground_hover(true)
-                            .disabled(if layer == "announcements" {
-                                !announcement.is_object()
-                            } else {
-                                !has_playback
-                            })
+                            .disabled(!has_playback)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if layer == "announcements" {
                                     announcements::edit_player(
@@ -764,16 +760,16 @@ impl Render for Transport {
                     .h(theme.metrics.row_height)
                     .text_center()
                     .truncate()
-                    .child(
+                    .children(
                         asset
+                            .filter(|_| layer != "announcements" || has_playback)
                             .and_then(|asset| asset["title"].as_str())
-                            .or_else(|| {
-                                (layer == "announcements")
-                                    .then(|| announcement["item"]["title"].as_str())
-                                    .flatten()
-                            })
-                            .unwrap_or("")
-                            .to_string(),
+                            .map(|title| {
+                                div()
+                                    .debug_selector(|| "transport-title".into())
+                                    .truncate()
+                                    .child(title.to_owned())
+                            }),
                     ),
             )
             .child(
@@ -829,17 +825,33 @@ impl Render for Transport {
                     ),
             )
             .children(self.transport_menu(marker_asset, markers, t, cx));
-        if let Some(countdown) = self.countdown.as_ref().filter(|_| counting) {
+        let countdown = if layer == "announcements" {
+            announcements::countdown(announcement, announcements::now_ms()).and_then(
+                |(delay, remaining)| {
+                    Some(Countdown {
+                        live_key: announcement["selectionId"].as_str()?.to_owned(),
+                        delay,
+                        remaining,
+                    })
+                },
+            )
+        } else {
+            self.countdown.clone().filter(|_| counting)
+        };
+        if let Some(countdown) = countdown {
+            let selection = countdown.live_key.clone();
             column = column.child(
                 div()
                     .id("transport-advance")
+                    .debug_selector(|| "transport-advance".into())
                     .role(gpui::Role::Button)
                     .aria_label(t.t("transport.advance.cancel"))
                     .tooltip(orbit_ui::controls::tooltip_text(
                         t.t("transport.advance.cancel"),
                     ))
                     .relative()
-                    .w_full()
+                    .w(gpui::relative(0.5))
+                    .self_start()
                     .h(theme.metrics.control_height_compact)
                     .mt(theme.metrics.space_sm)
                     .flex()
@@ -852,7 +864,23 @@ impl Render for Transport {
                     .bg(theme.colors.panel_bg_soft)
                     .text_size(theme.metrics.font_sm)
                     .text_color(theme.colors.text_strong)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_countdown(cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if layer == "announcements" {
+                            announcements::edit_player(
+                                &this.runtime,
+                                |player, _| {
+                                    let mut next = player.clone();
+                                    if next["selectionId"] == selection {
+                                        next["player"]["intervalSeconds"] = Value::Null;
+                                    }
+                                    next
+                                },
+                                cx,
+                            );
+                        } else {
+                            this.cancel_countdown(cx);
+                        }
+                    }))
                     .child(
                         div()
                             .absolute()
