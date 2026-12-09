@@ -1673,6 +1673,54 @@ fn deleted_playlist_stays_hidden_after_an_earlier_save(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn slide_arrows_refresh_the_program_preview_after_it_has_been_idle(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, true, seed);
+    let runtime = app.runtime(cx);
+    let preview = cx.update(|cx| {
+        app.main
+            .view
+            .read(cx)
+            .output_preview
+            .read(cx)
+            .program_preview()
+            .clone()
+    });
+    let shown = |app: &Scenario, cx: &mut TestAppContext| {
+        app.visual(cx)
+            .update(|window, cx| window.simulate_next_frame(cx));
+        cx.update(|cx| preview.read(cx).presented_visual())
+    };
+    let mut visual = app.visual(cx);
+    click(&mut visual, "document-0");
+    app.wait(cx, |app, cx| {
+        cx.update(|cx| runtime.output.read(cx).committed_revision > 0)
+            && app.visual(cx).debug_bounds("cue-thumbnail-1").is_some()
+            && shown(app, cx).is_some()
+    });
+    let blank = shown(&app, cx).unwrap();
+    click(&mut visual, "cue-thumbnail-0");
+    app.wait(cx, |app, cx| {
+        shown(app, cx).is_some_and(|frame| frame != blank)
+    });
+    let opening = shown(&app, cx).unwrap();
+    for (key, text, frame_change) in [
+        ("right", "Closing line", true),
+        ("left", "Opening line", false),
+    ] {
+        app.wait(cx, |_, cx| {
+            cx.update(|cx| !preview.read(cx).frame.read(cx).is_visible())
+        });
+        visual.simulate_keystrokes(key);
+        app.wait(cx, |_, cx| {
+            cx.update(|cx| runtime.output.read(cx).live["liveSlide"]["content"] == text)
+        });
+        app.wait(cx, |app, cx| {
+            shown(app, cx).is_some_and(|frame| frame != blank && (frame != opening) == frame_change)
+        });
+    }
+}
+
+#[gpui::test]
 fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, true, |host| {
         seed(host);

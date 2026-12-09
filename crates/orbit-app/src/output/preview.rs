@@ -127,6 +127,7 @@ pub struct Preview {
     size: Option<FrameSize>,
     generation: Arc<AtomicU64>,
     revision: u64,
+    rendered_revision: Option<u64>,
     busy: bool,
     visual: Option<u64>,
     pub ready: bool,
@@ -157,7 +158,7 @@ impl Preview {
                         view.size = Some(size);
                         // Visibility can expire during a slow render. A painted still does not need
                         // another frame merely because its next paint arrives after that interval.
-                        if resized || (!view.ready && view.failures < 3) || view.dynamic {
+                        if resized || view.needs_frame() || view.dynamic {
                             view.start_request(cx);
                         }
                     });
@@ -189,6 +190,7 @@ impl Preview {
             size: None,
             generation,
             revision: 0,
+            rendered_revision: None,
             busy: false,
             visual: None,
             ready: false,
@@ -231,6 +233,8 @@ impl Preview {
             self.revision = revision;
             self.error = None;
             self.failures = 0;
+            // A still preview may have stopped painting before this scene arrived.
+            self.frame.update(cx, |_, cx| cx.notify());
             self.request(cx);
             return;
         }
@@ -240,6 +244,7 @@ impl Preview {
         self.source = source;
         self.source_size = resolution;
         self.revision = revision;
+        self.rendered_revision = None;
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.ready = false;
         first_page::changed(Asset::Preview(cx.entity_id()), self.source.is_none(), cx);
@@ -255,6 +260,10 @@ impl Preview {
         });
         self.request(cx);
         cx.notify();
+    }
+
+    fn needs_frame(&self) -> bool {
+        self.failures < 3 && (!self.ready || self.rendered_revision != Some(self.revision))
     }
 
     fn request(&mut self, cx: &mut Context<Self>) {
@@ -312,6 +321,7 @@ impl Preview {
                 let changed = view.revision != revision;
                 match rendered {
                     Ok(Some(rendered)) => {
+                        view.rendered_revision = Some(revision);
                         view.visual = Some(rendered.visual);
                         view.dynamic = rendered.dynamic;
                         view.failures = 0;
@@ -336,7 +346,7 @@ impl Preview {
                         if view.failures >= 3 {
                             first_page::changed(Asset::Preview(cx.entity_id()), true, cx);
                         }
-                        if view.dynamic || (!view.ready && view.failures < 3) {
+                        if view.dynamic || view.needs_frame() {
                             view.schedule(
                                 Instant::now()
                                     + if view.dynamic {

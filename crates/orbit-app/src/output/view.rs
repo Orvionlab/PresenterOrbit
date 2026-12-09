@@ -127,6 +127,11 @@ impl OutputView {
 }
 
 impl OutputView {
+    #[cfg(test)]
+    pub(crate) fn program_preview(&self) -> &Entity<Preview> {
+        &self.preview
+    }
+
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.focus.focus(window, cx);
