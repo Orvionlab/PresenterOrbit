@@ -349,25 +349,6 @@ impl Panels {
         }
         let mods = event.keystroke.modifiers;
         let primary = mods.control || mods.platform;
-        if primary && event.keystroke.key == "a" {
-            let ids = self
-                .rows(cx)
-                .0
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>();
-            if self.editor.is_none() {
-                if let Some(id) = ids.first() {
-                    self.edit(id, cx);
-                    self.message_anchor = Some(id.clone());
-                }
-            }
-            self.message_selected = ids;
-            cx.stop_propagation();
-            window.prevent_default();
-            cx.notify();
-            return;
-        }
         let id = self.form.draft["id"]
             .as_str()
             .map(str::to_owned)

@@ -6,8 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, KeyDownEvent, Keystroke, Window};
-use orbit_ui::controls::text_entry_focused;
+use gpui::{App, Keystroke, Window};
 use serde_json::Value;
 
 /// `THEME_TOOL_SHAPES`: the shape ids with their default keys.
@@ -265,7 +264,10 @@ impl Commands {
 }
 
 /// What a key press means: `Ctrl+N` is a fixed command, everything else goes through the mappings.
-fn command_for_keystroke(mappings: &KeyMappings, keystroke: &Keystroke) -> Option<String> {
+pub(crate) fn command_for_keystroke(
+    mappings: &KeyMappings,
+    keystroke: &Keystroke,
+) -> Option<String> {
     let shortcut = shortcut_from_keystroke(keystroke)?;
     if shortcut == "Ctrl+N" || shortcut == "Meta+N" {
         return Some(NEW_PRESENTATION.to_string());
@@ -273,6 +275,9 @@ fn command_for_keystroke(mappings: &KeyMappings, keystroke: &Keystroke) -> Optio
     let command = mappings
         .command_for(&shortcut)
         .or_else(|| match shortcut.as_str() {
+            "Meta+A" => mappings
+                .command_for("Ctrl+A")
+                .filter(|action| *action == "selectAll"),
             "Meta+Z" => mappings
                 .command_for("Ctrl+Z")
                 .filter(|action| *action == "undo"),
@@ -282,22 +287,4 @@ fn command_for_keystroke(mappings: &KeyMappings, keystroke: &Keystroke) -> Optio
             _ => None,
         });
     command.map(str::to_string)
-}
-
-/// The shell's key handler. It never runs while a text field has focus, so typing is never taken for a command.
-/// Returns whether a command ran, in which case the caller stops the event.
-pub fn dispatch_key_down(
-    commands: &Commands,
-    mappings: &KeyMappings,
-    event: &KeyDownEvent,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    if text_entry_focused(window) {
-        return false;
-    }
-    match command_for_keystroke(mappings, &event.keystroke) {
-        Some(command) => commands.run(&command, event.is_held, window, cx),
-        None => false,
-    }
 }

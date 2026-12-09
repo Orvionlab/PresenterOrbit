@@ -18,8 +18,9 @@ use super::drag::{
 };
 use super::model::{parent_id, DropMode, Library, Playlist, ThemeAssignment};
 use super::selection::{
-    adjacent_row, is_library_selected, is_playlist_selected, select_library, select_playlist,
-    selected_library_ids, selected_playlist_ids, vertical_direction, Modifiers,
+    adjacent_row, dismiss_on_click_outside, is_library_selected, is_playlist_selected,
+    select_library, select_playlist, selected_library_ids, selected_playlist_ids,
+    vertical_direction, Modifiers,
 };
 use super::tree_actions::{
     self, delete_libraries_message, deleted_item_ids, handle_library_menu_action,
@@ -108,6 +109,51 @@ pub fn playlist_rows(playlists: &[Playlist]) -> Vec<(usize, usize)> {
 }
 
 impl TreesView {
+    pub(crate) fn select_all(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let kind = if self.library_focus.contains_focused(window, cx) {
+            TreeKind::Library
+        } else if self.playlist_focus.contains_focused(window, cx) {
+            TreeKind::Playlist
+        } else {
+            return false;
+        };
+        self.runtime.edit_ui(cx, |content, ui| match kind {
+            TreeKind::Library => {
+                if content.library(&ui.selected_library_id).is_none()
+                    || !ui.selected_playlist_id.is_empty()
+                {
+                    if let Some(first) = content.libraries.first() {
+                        select_library(content, ui, &first.id, Some(0), Modifiers::default());
+                    }
+                }
+                ui.selected_library_ids =
+                    content.libraries.iter().map(|row| row.id.clone()).collect();
+            }
+            TreeKind::Playlist => {
+                let rows = playlist_rows(&content.playlists);
+                if !rows
+                    .iter()
+                    .any(|(index, _)| content.playlists[*index].id == ui.selected_playlist_id)
+                {
+                    if let Some(&(index, _)) = rows.first() {
+                        select_playlist(
+                            content,
+                            ui,
+                            &content.playlists[index].id,
+                            Some(index),
+                            Modifiers::default(),
+                        );
+                    }
+                }
+                ui.selected_playlist_ids = rows
+                    .into_iter()
+                    .map(|(index, _)| content.playlists[index].id.clone())
+                    .collect();
+            }
+        });
+        true
+    }
+
     pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&runtime.content, |_, _, cx| cx.notify()),
@@ -125,6 +171,27 @@ impl TreesView {
             indicator: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn dismiss_selection(&self, kind: TreeKind, cx: &mut Context<Self>) {
+        let ui = self.runtime.ui.read(cx);
+        let ids = match kind {
+            TreeKind::Library => &ui.selected_library_ids,
+            TreeKind::Playlist => &ui.selected_playlist_ids,
+        };
+        if ids.is_empty() {
+            return;
+        }
+        self.runtime.edit_ui(cx, |_, ui| match kind {
+            TreeKind::Library => {
+                ui.selected_library_ids.clear();
+                ui.library_anchor = None;
+            }
+            TreeKind::Playlist => {
+                ui.selected_playlist_ids.clear();
+                ui.playlist_anchor = None;
+            }
+        });
     }
 
     fn navigate(
@@ -909,6 +976,12 @@ impl Render for TreesView {
                 }),
             )
         };
+        let dismiss_library = dismiss_on_click_outside(cx, |this, cx| {
+            this.dismiss_selection(TreeKind::Library, cx);
+        });
+        let dismiss_playlist = dismiss_on_click_outside(cx, |this, cx| {
+            this.dismiss_selection(TreeKind::Playlist, cx);
+        });
         let library_rows: Vec<AnyElement> = libraries
             .iter()
             .enumerate()
@@ -925,24 +998,25 @@ impl Render for TreesView {
                 self.playlist_row(*index, *depth, has_children, playlist, t, cx)
             })
             .collect();
-        let section = |header: PanelHeader, body: AnyElement, id, scroll: &ScrollHandle| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(header)
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .child(body)
-                        .child(Scrollbar::vertical(id, scroll)),
-                )
-        };
+        let section =
+            |header: PanelHeader, body: AnyElement, id: &'static str, scroll: &ScrollHandle| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(header)
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(body)
+                            .child(Scrollbar::vertical(id, scroll)),
+                    )
+            };
         let add_button =
             |id: &'static str, label: String, kind: CreateMenuKind, cx: &mut Context<Self>| {
                 IconButton::new(id, "plus", label).on_click(cx.listener(
@@ -1015,46 +1089,54 @@ impl Render for TreesView {
                     }
                 }),
             )
-            .child(section(
-                library_header,
-                div()
-                    .id("library-tree")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.library_scroll)
-                    .track_focus(&self.library_focus)
-                    .on_key_down(cx.listener(|this, event, window, cx| {
-                        this.navigate(TreeKind::Library, event, window, cx)
-                    }))
-                    .children(library_rows)
-                    .into_any_element(),
-                "library-tree-scrollbar",
-                &self.library_scroll,
-            ))
-            .child(section(
-                playlist_header,
-                div()
-                    .id("playlist-tree")
-                    .debug_selector(|| "playlist-tree".to_string())
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.playlist_scroll)
-                    .track_focus(&self.playlist_focus)
-                    .on_key_down(cx.listener(|this, event, window, cx| {
-                        this.navigate(TreeKind::Playlist, event, window, cx)
-                    }))
-                    .on_drop::<TreeDrag>(root_drop)
-                    .children(playlist_elements)
-                    .into_any_element(),
-                "playlist-tree-scrollbar",
-                &self.playlist_scroll,
-            ))
+            .child(
+                section(
+                    library_header,
+                    div()
+                        .id("library-tree")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.library_scroll)
+                        .track_focus(&self.library_focus)
+                        .on_key_down(cx.listener(|this, event, window, cx| {
+                            this.navigate(TreeKind::Library, event, window, cx)
+                        }))
+                        .children(library_rows)
+                        .into_any_element(),
+                    "library-tree-scrollbar",
+                    &self.library_scroll,
+                )
+                .id("library-tree-section")
+                .on_mouse_up_out(MouseButton::Left, dismiss_library),
+            )
+            .child(
+                section(
+                    playlist_header,
+                    div()
+                        .id("playlist-tree")
+                        .debug_selector(|| "playlist-tree".to_string())
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.playlist_scroll)
+                        .track_focus(&self.playlist_focus)
+                        .on_key_down(cx.listener(|this, event, window, cx| {
+                            this.navigate(TreeKind::Playlist, event, window, cx)
+                        }))
+                        .on_drop::<TreeDrag>(root_drop)
+                        .children(playlist_elements)
+                        .into_any_element(),
+                    "playlist-tree-scrollbar",
+                    &self.playlist_scroll,
+                )
+                .id("playlist-tree-section")
+                .on_mouse_up_out(MouseButton::Left, dismiss_playlist),
+            )
             .children(library_menu)
             .children(playlist_menu)
             .children(create_menu)

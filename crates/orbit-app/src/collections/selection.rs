@@ -40,6 +40,22 @@ pub(crate) fn adjacent_row(current: Option<usize>, len: usize, direction: isize)
     (next < len).then_some(next)
 }
 
+pub(crate) fn dismiss_on_click_outside<V: 'static>(
+    cx: &gpui::Context<V>,
+    dismiss: impl Fn(&mut V, &mut gpui::Context<V>) + Copy + 'static,
+) -> impl Fn(&gpui::MouseUpEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let owner = cx.weak_entity();
+    move |_, _, cx| {
+        if !cx.has_active_drag() {
+            let owner = owner.clone();
+            // A toolbar or context menu action can use the selection on this same click.
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, dismiss);
+            });
+        }
+    }
+}
+
 /// The ids the document list shows, in order: a playlist's entries (presentation ids, entry ids otherwise), or
 /// the selected library's documents sorted by title.
 pub fn active_document_ids(content: &Content, ui: &Ui) -> Vec<String> {
@@ -236,6 +252,19 @@ pub(crate) struct RowSelection {
 }
 
 impl RowSelection {
+    pub fn clear(&mut self) -> bool {
+        let changed = !self.is_empty();
+        *self = Self::default();
+        changed
+    }
+
+    pub fn select_all(&mut self, ids: Vec<String>) {
+        if self.anchor.as_ref().is_none_or(|id| !ids.contains(id)) {
+            self.anchor = ids.first().cloned();
+        }
+        self.ids = ids;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }

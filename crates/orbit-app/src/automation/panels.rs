@@ -16,6 +16,7 @@ use super::form::Form;
 use super::macros::{self, Clipboard, Library};
 use super::validate;
 use super::{action_list, action_palette};
+use crate::collections::selection::dismiss_on_click_outside;
 use crate::state::runtime::Runtime;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,6 +78,7 @@ pub struct Panels {
     timer_mutations: std::collections::VecDeque<TimerMutation>,
     timer_active: Option<Value>,
     macro_selection: crate::collections::selection::RowSelection,
+    macro_focus: FocusHandle,
     macro_menu: Option<(Option<String>, gpui::Point<gpui::Pixels>)>,
     macro_editor: Option<MacroEditor>,
     macro_rename: Option<MacroRename>,
@@ -216,6 +218,7 @@ impl Panels {
             timer_mutations: Default::default(),
             timer_active: None,
             macro_selection: Default::default(),
+            macro_focus: cx.focus_handle().tab_stop(true),
             macro_menu: None,
             macro_editor: None,
             macro_rename: None,
@@ -231,7 +234,7 @@ impl Panels {
             message_scroll: gpui::ScrollHandle::new(),
             message_detail_scroll: gpui::ScrollHandle::new(),
             message_countdown: None,
-            message_focus: cx.focus_handle(),
+            message_focus: cx.focus_handle().tab_stop(true),
             message_dismiss: None,
             message_token_input: None,
             message_token_menu: None,
@@ -250,6 +253,37 @@ impl Panels {
 
     fn workspace(&self, cx: &Context<Self>) -> std::sync::Arc<Value> {
         self.runtime.content.read(cx).workspace.clone()
+    }
+
+    pub(crate) fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let focus = match self.panel {
+            Panel::Macros => &self.macro_focus,
+            Panel::Messages => &self.message_focus,
+            Panel::Timers => return false,
+        };
+        if !focus.contains_focused(window, cx) {
+            return false;
+        }
+        let ids: Vec<_> = self.rows(cx).0.into_iter().map(|(id, _)| id).collect();
+        if self.panel == Panel::Messages {
+            if self.editor.is_none() {
+                if let Some(id) = ids.first() {
+                    self.edit(id, cx);
+                    self.message_anchor = Some(id.clone());
+                }
+            }
+            self.message_selected = ids;
+        } else {
+            self.macro_selection.select_all(ids);
+        }
+        cx.notify();
+        true
+    }
+
+    fn clear_macro_selection(&mut self, cx: &mut Context<Self>) {
+        if self.macro_selection.clear() {
+            cx.notify();
+        }
     }
 
     fn rows(&self, cx: &Context<Self>) -> (Vec<(String, String)>, &'static str) {
@@ -1051,6 +1085,16 @@ impl Panels {
         let mut list = div()
             .id("messages-list")
             .track_focus(&self.message_focus)
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                dismiss_on_click_outside(cx, |this, cx| {
+                    if !this.message_selected.is_empty() {
+                        this.message_selected.clear();
+                        this.message_anchor = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::message_key_down))
             .flex()
             .flex_col()
@@ -1650,6 +1694,17 @@ impl Render for Panels {
             .child(
                 div()
                     .id("automation-rows")
+                    .debug_selector(|| "macro-rows".into())
+                    .track_focus(&self.macro_focus)
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        dismiss_on_click_outside(cx, Self::clear_macro_selection),
+                    )
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                        if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            this.clear_macro_selection(cx);
+                        }
+                    }))
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1901,34 +1956,23 @@ impl Render for Panels {
                                         |label| label.truncate().child(title.clone()),
                                     ),
                             )
-                            .when(!renaming, |row| {
-                                row.on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                        let modifiers = event.modifiers();
-                                        this.macro_selection.select(
-                                            &selection_order,
-                                            &run_id,
-                                            modifiers,
-                                        );
-                                        cx.notify();
-                                        if modifiers.shift
-                                            || modifiers.control
-                                            || modifiers.platform
-                                        {
-                                            return;
-                                        }
-                                        this.run(
-                                            vec![Self::action(
-                                                Panel::Macros,
-                                                &run_id,
-                                                "run",
-                                                &Value::Null,
-                                            )],
-                                            cx,
-                                        );
-                                    },
-                                ))
-                            });
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if renaming {
+                                    return;
+                                }
+                                let modifiers = event.modifiers();
+                                this.macro_selection
+                                    .select(&selection_order, &run_id, modifiers);
+                                cx.notify();
+                                if modifiers.shift || modifiers.control || modifiers.platform {
+                                    return;
+                                }
+                                this.run(
+                                    vec![Self::action(Panel::Macros, &run_id, "run", &Value::Null)],
+                                    cx,
+                                );
+                            }));
                         div()
                             .flex()
                             .flex_col()

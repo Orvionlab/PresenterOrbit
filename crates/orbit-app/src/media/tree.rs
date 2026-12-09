@@ -1,6 +1,8 @@
 use super::*;
-use crate::collections::selection::{adjacent_row, vertical_direction, Modifiers, RowSelection};
-use gpui::{Div, Stateful};
+use crate::collections::selection::{
+    adjacent_row, dismiss_on_click_outside, vertical_direction, Modifiers, RowSelection,
+};
+use gpui::{App, Div, Stateful};
 use orbit_ui::controls::{
     list_row_without_hover as list_row, ContextMenu, InputEvent, MenuItem, Scrollbar,
 };
@@ -97,6 +99,19 @@ impl MediaBin {
         } else {
             &mut self.graphics_library_selection
         }
+    }
+
+    pub(super) fn select_all_libraries(&mut self, window: &Window, cx: &App) -> bool {
+        let audio = if self.audio_library_focus.contains_focused(window, cx) {
+            true
+        } else if self.graphics_library_focus.contains_focused(window, cx) {
+            false
+        } else {
+            return false;
+        };
+        let ids = library_order(&self.libraries, audio);
+        self.library_selection_mut(audio).select_all(ids);
+        true
     }
 
     pub(super) fn library_key(
@@ -718,6 +733,7 @@ impl MediaBin {
     pub(super) fn library_surface(
         &mut self,
         body: Stateful<Div>,
+        audio: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         body.capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -733,6 +749,14 @@ impl MediaBin {
             this.library_drop = None;
             cx.notify();
         }))
+        .on_mouse_up_out(
+            gpui::MouseButton::Left,
+            dismiss_on_click_outside(cx, move |this, cx| {
+                if this.library_selection_mut(audio).clear() {
+                    cx.notify();
+                }
+            }),
+        )
         .on_mouse_up_out(
             gpui::MouseButton::Left,
             cx.listener(|_, _, _, cx| {
@@ -843,7 +867,7 @@ impl MediaBin {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.library_surface(body, cx))
+                    .child(self.library_surface(body, false, cx))
                     .child(Scrollbar::vertical(
                         "media-libraries-scrollbar",
                         &self.graphics_library_scroll,

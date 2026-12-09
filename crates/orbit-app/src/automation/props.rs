@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::collections::selection::RowSelection;
+use crate::collections::selection::{dismiss_on_click_outside, RowSelection};
 
 use gpui::{div, prelude::*, relative, Context, Entity, SharedString, Window};
 use orbit_ui::controls::{
@@ -101,6 +101,7 @@ pub struct PropsPanel {
     /// The prop whose name is being edited.
     renaming: Option<String>,
     selection: RowSelection,
+    list_focus: gpui::FocusHandle,
     form: Form,
     filter: Option<Entity<InputState>>,
     query: String,
@@ -219,6 +220,7 @@ impl PropsPanel {
             status: String::new(),
             renaming: None,
             selection: RowSelection::default(),
+            list_focus: cx.focus_handle().tab_stop(true),
             form: Form::default(),
             filter: None,
             query: String::new(),
@@ -345,6 +347,42 @@ impl PropsPanel {
         let all = collections(&props, &folders);
         let current = active(&all, &self.collection);
         (props, folders, all, current)
+    }
+
+    fn shown_props(&self, props: Vec<Value>, collection: &str) -> Vec<Value> {
+        let query = self.query.trim().to_lowercase();
+        props
+            .into_iter()
+            .filter(|prop| prop["folder"].as_str().unwrap_or("") == collection)
+            .filter(|prop| {
+                prop["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .collect()
+    }
+
+    pub(crate) fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.list_focus.contains_focused(window, cx) {
+            return false;
+        }
+        let (props, _, _, current) = self.lists(cx);
+        let ids = self
+            .shown_props(props, &current)
+            .iter()
+            .filter_map(|prop| prop["id"].as_str().map(str::to_owned))
+            .collect();
+        self.selection.select_all(ids);
+        cx.notify();
+        true
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.clear() {
+            cx.notify();
+        }
     }
 
     fn mutate(
@@ -776,18 +814,7 @@ impl Render for PropsPanel {
             ));
         }
         let live = self.runtime.output.read(cx).live["livePropIds"].clone();
-        let query = self.query.trim().to_lowercase();
-        let shown: Vec<Value> = props
-            .into_iter()
-            .filter(|prop| prop["folder"].as_str().unwrap_or("") == current)
-            .filter(|prop| {
-                prop["title"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&query)
-            })
-            .collect();
+        let shown = self.shown_props(props, &current);
         let order: Arc<[String]> = shown
             .iter()
             .filter_map(|prop| prop["id"].as_str().map(str::to_owned))
@@ -829,13 +856,18 @@ impl Render for PropsPanel {
         }
         if shown.is_empty() {
             return column
-                .child(div().flex_1().min_h_0().child(EmptyState::new(t.t(
-                    if self.query.trim().is_empty() {
-                        "props.empty"
-                    } else {
-                        "collections.filter.empty"
-                    },
-                ))))
+                .child(
+                    div()
+                        .id("props-rows")
+                        .track_focus(&self.list_focus)
+                        .flex_1()
+                        .min_h_0()
+                        .child(EmptyState::new(t.t(if self.query.trim().is_empty() {
+                            "props.empty"
+                        } else {
+                            "collections.filter.empty"
+                        }))),
+                )
                 .child(filter)
                 .children(transition_editor)
                 .into_any_element();
@@ -872,6 +904,16 @@ impl Render for PropsPanel {
         let columns = (5. - 3. * self.size.read(cx).value().end()).round() as u16;
         let mut list = div()
             .id("props-rows")
+            .track_focus(&self.list_focus)
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                dismiss_on_click_outside(cx, Self::clear_selection),
+            )
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                    this.clear_selection(cx);
+                }
+            }))
             .debug_selector(|| "props-rows".into())
             .when(self.grid, |list| {
                 list.grid().grid_cols(columns).content_start().items_start()
@@ -1055,6 +1097,7 @@ impl Render for PropsPanel {
                 .gap(gap)
                 .when(selected, |row| row.bg(theme.colors.selected))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
                     this.selection.select(&order, &select_id, event.modifiers());
                     cx.notify();
                 }))

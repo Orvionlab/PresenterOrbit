@@ -1122,7 +1122,6 @@ impl CueView {
                 }
                 cx.notify();
             }
-            "a" if toggle => self.edit_command("selectAll", window, cx),
             "delete" => self.context_action(document, current, "delete", window, cx),
             "c" if toggle => self.context_action(document, current, "copy", window, cx),
             "x" if toggle => self.context_action(document, current, "cut", window, cx),

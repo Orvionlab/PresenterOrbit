@@ -19,8 +19,8 @@ use super::document_actions as actions;
 use super::drag::is_entry_noop_drop;
 use super::model::EntryKind;
 use super::selection::{
-    click_document_row, click_entry_row, is_document_row_selected, navigate_document_item,
-    Modifiers,
+    click_document_row, click_entry_row, dismiss_on_click_outside, is_document_row_selected,
+    navigate_document_item, Modifiers,
 };
 use super::tree_actions::{translator, DetachExt};
 use crate::state::runtime::Runtime;
@@ -143,7 +143,15 @@ pub fn build_rows(content: &Content, ui: &Ui, t: Translator) -> Vec<Row> {
         .unwrap_or_default()
 }
 
-impl Row {}
+impl Row {
+    fn selection_id(&self) -> &str {
+        if self.kind == RowKind::Document {
+            &self.document
+        } else {
+            &self.id
+        }
+    }
+}
 
 /// The payload of dragging playlist rows.
 #[derive(Clone)]
@@ -546,17 +554,59 @@ impl DocumentsView {
 
     fn row_selected(&self, index: usize, row: &Row, ui: &Ui, content: &Content) -> bool {
         let keep_playlist = content.playlist(&ui.selected_playlist_id).is_some();
-        let id = if keep_playlist && row.kind != RowKind::Document {
-            &row.id
-        } else {
-            &row.document
-        };
-        let id = if row.kind == RowKind::Placeholder && !row.document.is_empty() {
-            &row.id
-        } else {
-            id
-        };
-        is_document_row_selected(ui, id, keep_playlist, index)
+        is_document_row_selected(ui, row.selection_id(), keep_playlist, index)
+    }
+
+    pub(crate) fn select_all(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.focus.is_focused(window) {
+            return false;
+        }
+        self.runtime.edit_ui(cx, |content, ui| {
+            let playlist = content.playlist(&ui.selected_playlist_id);
+            let source = if playlist.is_some() {
+                Source::Playlist
+            } else {
+                Source::Library
+            };
+            let playlist_id = playlist.map_or("", |row| row.id.as_str());
+            let mut selected: Vec<_> = self
+                .visible
+                .iter()
+                .map(|&index| Selected {
+                    item_id: self.rows[index].selection_id().to_owned(),
+                    index: playlist.map(|_| index),
+                })
+                .collect();
+            // The first entry also determines the arrangement shown in the cue view.
+            if ui.selected_document_source == Some(source)
+                && ui.selected_document_playlist_id == playlist_id
+            {
+                if let Some(position) = ui.selected_documents.first().and_then(|current| {
+                    selected.iter().position(|row| {
+                        row.item_id == current.item_id && row.index == current.index
+                    })
+                }) {
+                    let current = selected.remove(position);
+                    selected.insert(0, current);
+                }
+            }
+            ui.selected_document_source = Some(source);
+            ui.selected_document_playlist_id = playlist_id.to_owned();
+            ui.selected_documents = selected;
+            ui.selected_playlist_ids.clear();
+            ui.playlist_anchor = None;
+        });
+        true
+    }
+
+    fn dismiss_selection(&mut self, cx: &mut Context<Self>) {
+        if self.runtime.ui.read(cx).selected_documents.len() > 1 {
+            self.runtime.edit_ui(cx, |_, ui| {
+                // Keep the active occurrence for its cue view and arrangement.
+                ui.selected_documents.truncate(1);
+                ui.document_anchor = None;
+            });
+        }
     }
 
     fn on_row_click(
@@ -626,11 +676,7 @@ impl DocumentsView {
                     for visible in &self.visible[start.min(end)..=start.max(end)] {
                         let row = &self.rows[*visible];
                         let entry = Selected {
-                            item_id: if keep_playlist && row.kind != RowKind::Document {
-                                row.id.clone()
-                            } else {
-                                row.document.clone()
-                            },
+                            item_id: row.selection_id().to_owned(),
                             index: keep_playlist.then_some(*visible),
                         };
                         if seen.insert((entry.item_id.clone(), entry.index)) {
@@ -1981,6 +2027,10 @@ impl Render for DocumentsView {
                         cx.notify();
                     }
                 }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                dismiss_on_click_outside(cx, Self::dismiss_selection),
             )
             .child(PanelHeader::new(title).action(add))
             .child(

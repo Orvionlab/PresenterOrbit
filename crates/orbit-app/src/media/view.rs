@@ -73,6 +73,7 @@ pub struct MediaBin {
     >,
     grid_bounds: std::rc::Rc<std::cell::RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,
     grid_scroll: gpui::UniformListScrollHandle,
+    graphics_items_focus: gpui::FocusHandle,
     graphics_library_focus: gpui::FocusHandle,
     graphics_library_scroll: gpui::ScrollHandle,
     audio_card_bounds: std::rc::Rc<
@@ -326,6 +327,7 @@ impl MediaBin {
             card_bounds: Default::default(),
             grid_bounds: Default::default(),
             grid_scroll: gpui::UniformListScrollHandle::new(),
+            graphics_items_focus: cx.focus_handle(),
             graphics_library_focus: cx.focus_handle().tab_stop(true),
             graphics_library_scroll: gpui::ScrollHandle::new(),
             thumbnail_status: String::new(),
@@ -619,6 +621,34 @@ impl MediaBin {
             }));
         }
         self.filter_rows();
+    }
+
+    pub(crate) fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.graphics_items_focus.contains_focused(window, cx) {
+            self.graphics_selected = self
+                .visible
+                .iter()
+                .filter_map(|&index| self.rows[index]["id"].as_str().map(str::to_owned))
+                .collect();
+            if self
+                .graphics_anchor
+                .as_ref()
+                .is_none_or(|id| !self.graphics_selected.contains(id))
+            {
+                self.graphics_anchor = self
+                    .visible
+                    .first()
+                    .and_then(|&index| self.rows[index]["id"].as_str())
+                    .map(str::to_owned);
+            }
+        } else if self.audio_items_focus.contains_focused(window, cx) {
+            self.audio_item_selection
+                .select_all(self.audio_item_order());
+        } else if !self.select_all_libraries(window, cx) {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     fn select_graphics(&mut self, id: &str, modifiers: gpui::Modifiers) {
@@ -2035,6 +2065,7 @@ impl Render for MediaBin {
         .min_h_0();
         let body = div()
             .id("media-grid-gesture")
+            .track_focus(&self.graphics_items_focus)
             .relative()
             .when(
                 self.graphics_press

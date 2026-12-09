@@ -141,6 +141,46 @@ fn file_import_updates_the_library_and_resolves_conflicts_before_continuing(
     });
     assert_eq!(titles(cx).len(), 4);
     assert_eq!(sunday(&app).as_array().unwrap().len(), 6);
+    let entries = sunday(&app);
+    let expected_originals = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["itemId"] == original)
+        .count();
+
+    let playlist = app.snapshot()["playlist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|playlist| playlist["title"] == "Sunday")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut visual = app.visual(cx);
+    click(&mut visual, &format!("playlist-{playlist}"));
+    click(&mut visual, "document-1");
+    support::primary_shortcut(&mut visual, "a");
+    cx.update(|cx| {
+        let ui = runtime.ui.read(cx);
+        assert_eq!(ui.selected_documents[0].index, Some(1));
+        assert_eq!(ui.selected_documents.len(), 6);
+        assert_eq!(
+            ui.selected_documents
+                .iter()
+                .filter(|row| Some(row.item_id.as_str()) == original.as_str())
+                .count(),
+            expected_originals,
+        );
+    });
+    click(&mut visual, "menu-application");
+    cx.update(|cx| {
+        let ui = runtime.ui.read(cx);
+        assert_eq!(ui.selected_documents.len(), 1);
+        assert_eq!(ui.selected_documents[0].index, Some(1));
+    });
+    visual.simulate_keystrokes("escape");
 
     let layered = source.0.join("Layered.pro");
     std::fs::write(
@@ -757,6 +797,124 @@ fn video_input_sources_share_a_menu_and_keep_the_selected_camera_format(cx: &mut
 }
 
 #[gpui::test]
+fn select_all_shortcut_leaves_cues_and_unrelated_controls_alone(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, seed);
+    let mut visual = app.visual(cx);
+    click(&mut visual, "document-0");
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-thumbnail-1").is_some()
+    });
+    click(&mut visual, "cue-thumbnail-0");
+    support::primary_shortcut(&mut visual, "a");
+    assert!(visual.debug_bounds("cue-selection-1").is_none());
+
+    let shell_focus = cx.update(|cx| app.main.view.read(cx).focus.clone());
+    click(&mut visual, "utility-tabs-1");
+    visual.update(|window, _| assert!(!shell_focus.is_focused(window)));
+    support::primary_shortcut(&mut visual, "a");
+    visual.update(|window, _| assert!(shell_focus.is_focused(window)));
+    assert!(visual.debug_bounds("cue-selection-1").is_none());
+
+    visual.simulate_keystrokes("tab");
+    let tab_focus = visual.update(|window, cx| window.focused(cx).unwrap());
+    assert_ne!(tab_focus, shell_focus);
+    support::primary_shortcut(&mut visual, "a");
+    visual.update(|window, _| assert!(tab_focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn empty_space_in_prop_and_macro_grids_dismisses_selection(cx: &mut TestAppContext) {
+    let mut app = Scenario::new(cx, false, |host| {
+        let path =
+            host.invoke("getSettings", vec![]).unwrap()["presenterOrbitWorkspacePath"].clone();
+        let loaded = host.invoke("loadWorkspace", vec![path.clone()]).unwrap();
+        let mut workspace = loaded["workspace"].clone();
+        for title in ["First prop", "Second prop"] {
+            workspace = orbit_host::plan_props_mutation(
+                &workspace,
+                &json!({"type":"create","baseTitle":title}),
+            )
+            .unwrap()
+            .workspace;
+        }
+        host.invoke(
+            "saveWorkspaceContent",
+            vec![path, json!({
+                "props": workspace["props"],
+                "macros": [
+                    {"id":"first-macro","name":"First macro","actions":[],"collectionIds":["test-macros"]},
+                    {"id":"second-macro","name":"Second macro","actions":[],"collectionIds":["test-macros"]},
+                ],
+                "macroCollections": [{"id":"test-macros","title":"Test macros"}],
+            }), loaded["revision"].clone()],
+        )
+        .unwrap();
+    });
+    let props = app.snapshot()["props"].clone();
+    let prop_id = |title| {
+        props
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["title"] == title)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    let mut visual = app.visual(cx);
+    let runtime = app.runtime(cx);
+    for (tab, grid, first, second, key, deleted, kept) in [
+        (
+            "utility-tabs-4",
+            "props-rows",
+            format!("prop-row-{}", prop_id("First prop")),
+            format!("prop-row-{}", prop_id("Second prop")),
+            "props",
+            prop_id("First prop"),
+            prop_id("Second prop"),
+        ),
+        (
+            "utility-tabs-5",
+            "macro-rows",
+            "macro-entry-first-macro".into(),
+            "macro-entry-second-macro".into(),
+            "macros",
+            "first-macro",
+            "second-macro",
+        ),
+    ] {
+        click(&mut visual, tab);
+        let grid = visual.debug_bounds(grid).unwrap();
+        let second_bounds = visual
+            .debug_bounds(Box::leak(second.into_boxed_str()))
+            .unwrap();
+        assert!(grid.right() > second_bounds.right());
+        let empty = gpui::point(
+            (grid.right() + second_bounds.right()) / 2.,
+            second_bounds.center().y,
+        );
+        visual.simulate_click(empty, Default::default());
+        support::primary_shortcut(&mut visual, "a");
+        visual.simulate_click(empty, Default::default());
+        visual.run_until_parked();
+        context(&mut visual, &first);
+        click(&mut visual, "menu-item-Delete");
+        assert!(cx.update(|cx| runtime.content.read(cx).workspace[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == kept)));
+        app.wait(cx, |app, _| {
+            app.snapshot()[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["id"] != deleted)
+        });
+    }
+}
+
+#[gpui::test]
 fn media_playlist_selection_deletes_only_selected_playlists_and_folders(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, false, |host| {
         let path =
@@ -816,7 +974,8 @@ fn media_playlist_selection_deletes_only_selected_playlists_and_folders(cx: &mut
     let release_audio = support::hold_workspace_writes(&app, cx);
     click(&mut visual, "utility-tabs-0");
     click(&mut visual, "media-library-label-audio-folder");
-    modified_click(&mut visual, "media-library-row-audio-remove", toggle);
+    support::primary_shortcut(&mut visual, "a");
+    modified_click(&mut visual, "media-library-row-audio-keep", toggle);
     context(&mut visual, "media-library-row-audio-remove");
     click(&mut visual, "menu-item-Delete");
     assert!(visual
@@ -1534,7 +1693,13 @@ fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_
     assert!(cx.update(|cx| runtime.ui.read(cx).selected_library_id == second_library));
     visual.simulate_keystrokes("up");
     assert!(cx.update(|cx| runtime.ui.read(cx).selected_library_id == first_library));
+    support::primary_shortcut(&mut visual, "a");
+    assert_eq!(
+        cx.update(|cx| runtime.ui.read(cx).selected_library_ids.clone()),
+        [first_library.to_owned(), second_library.to_owned()],
+    );
     click(&mut visual, "document-0");
+    assert!(cx.update(|cx| runtime.ui.read(cx).selected_library_ids.is_empty()));
     app.wait(cx, |app, cx| thumbnail(app, cx).is_some());
     click(&mut visual, "menu-application");
     assert!(visual.debug_bounds("menu-item-Check for updates").is_some());
@@ -1625,6 +1790,12 @@ fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_
         playlist_selector("Wednesday"),
     );
     visual.simulate_keystrokes("up");
+    support::primary_shortcut(&mut visual, "a");
+    assert_eq!(
+        cx.update(|cx| runtime.ui.read(cx).selected_playlist_ids.len()),
+        snapshot["playlist"].as_array().unwrap().len()
+    );
+    click(&mut visual, &playlist_selector("Sunday"));
     let wednesday = Box::leak(playlist_selector("Wednesday").into_boxed_str());
     let row = visual.debug_bounds(wednesday).unwrap().center();
     visual.simulate_click(
@@ -1637,6 +1808,7 @@ fn toolbar_applies_formatting_to_the_active_presentation_and_themes_to_selected_
     );
     visual.run_until_parked();
     click(&mut visual, "tool-theme");
+    assert!(cx.update(|cx| runtime.ui.read(cx).selected_playlist_ids.is_empty()));
     let first_theme = (0..5)
         .map(|index| format!("theme-picker-all-{index}"))
         .filter(|id| {
@@ -1713,6 +1885,11 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     let commands = cx.update(|cx| app.main.view.read(cx).commands.clone());
     let mut visual = app.visual(cx);
     click(&mut visual, "document-0");
+    support::primary_shortcut(&mut visual, "a");
+    assert_eq!(
+        cx.update(|cx| runtime.ui.read(cx).selected_documents.len()),
+        2
+    );
     app.wait(cx, |app, cx| {
         app.visual(cx).debug_bounds("cue-thumbnail-0").is_some()
     });

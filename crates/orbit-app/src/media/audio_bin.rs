@@ -1,6 +1,6 @@
 //! The audio bin of the utility panel: audio playlists above the tracks of the selected one (`AudioBinBridge`).
 use super::*;
-use crate::collections::selection::{adjacent_row, vertical_direction};
+use crate::collections::selection::{adjacent_row, dismiss_on_click_outside, vertical_direction};
 use orbit_ui::controls::Scrollbar;
 
 pub(super) struct AudioFade {
@@ -405,7 +405,7 @@ impl MediaBin {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .child(self.library_surface(tree, cx))
+                        .child(self.library_surface(tree, true, cx))
                         .child(Scrollbar::vertical(
                             "audio-libraries-scrollbar",
                             &self.audio_library_scroll,
@@ -490,11 +490,10 @@ impl MediaBin {
             .flex()
             .flex_1()
             .min_h_0()
-            .when(count > 0, |items| {
-                items.track_focus(&self.audio_items_focus).on_key_down(
-                    cx.listener(|this, event, window, cx| this.audio_items_key(event, window, cx)),
-                )
-            })
+            .track_focus(&self.audio_items_focus)
+            .on_key_down(
+                cx.listener(|this, event, window, cx| this.audio_items_key(event, window, cx)),
+            )
             .child(items)
             .child(
                 gpui::canvas(
@@ -525,6 +524,14 @@ impl MediaBin {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.graphics_finish(cx)),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                dismiss_on_click_outside(cx, |this, cx| {
+                    if this.audio_item_selection.clear() {
+                        cx.notify();
+                    }
+                }),
             )
             .on_mouse_up_out(
                 gpui::MouseButton::Left,

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use gpui::{
     div, prelude::*, px, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton,
-    MouseMoveEvent, Pixels, Point, SharedString, Stateful, Subscription, WeakEntity, Window,
+    MouseMoveEvent, Pixels, Point, SharedString, Stateful, Subscription, WeakEntity,
+    WeakFocusHandle, Window,
 };
 use orbit_host::Host;
 use orbit_ui::controls::{
@@ -25,7 +26,7 @@ use crate::collections::search::{self, SearchView};
 use crate::collections::tree_actions;
 use crate::collections::trees::TreesView;
 use crate::keys::{
-    dispatch_key_down, format_shortcut_label, Commands, KeyMappings, NEW_PRESENTATION,
+    command_for_keystroke, format_shortcut_label, Commands, KeyMappings, NEW_PRESENTATION,
 };
 use crate::layout::{
     self, next_value, viewport_or_fallback, Drag, Layout, LayoutKey, Resize, MENU_BAR_HEIGHT,
@@ -216,6 +217,7 @@ pub struct AppView {
     commands: Commands,
     mappings: KeyMappings,
     focus: FocusHandle,
+    pointer_focus: Option<WeakFocusHandle>,
     window_error: Option<String>,
     host_error: Option<String>,
     transport_tab: &'static str,
@@ -645,6 +647,7 @@ impl AppView {
             commands: Commands::default(),
             mappings: KeyMappings::default(),
             focus,
+            pointer_focus: None,
             window_error: None,
             host_error: None,
             transport_tab: TRANSPORT_TABS[0].0,
@@ -658,6 +661,23 @@ impl AppView {
         });
         view.load(window, cx);
         view
+    }
+
+    fn select_all_in_focused_list(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.trees
+            .update(cx, |trees, cx| trees.select_all(window, cx))
+            || self
+                .documents
+                .update(cx, |documents, cx| documents.select_all(window, cx))
+            || self
+                .media
+                .update(cx, |media, cx| media.select_all(window, cx))
+            || self
+                .props
+                .update(cx, |props, cx| props.select_all(window, cx))
+            || self
+                .automation
+                .update(cx, |panels, cx| panels.select_all(window, cx))
     }
 
     /// The commands the shell itself can run. Features register theirs as they arrive.
@@ -676,6 +696,12 @@ impl AppView {
             let weak = cx.weak_entity();
             self.commands.register(action, false, move |window, cx| {
                 let _ = weak.update(cx, |view, cx| {
+                    if action == "selectAll"
+                        && !view.canvas_open
+                        && view.select_all_in_focused_list(window, cx)
+                    {
+                        return;
+                    }
                     if view.canvas_open {
                         view.canvas
                             .update(cx, |canvas, cx| canvas.edit_command(action, window, cx));
@@ -3035,28 +3061,61 @@ impl Render for AppView {
                         )
                     });
                 let key_view = view.clone();
+                let focus_owner = cx.weak_entity();
                 let runtime = self.runtime.clone();
-                root.on_key_down(move |event, window, cx| {
+                root.capture_any_mouse_down(move |_, window: &mut Window, cx: &mut App| {
+                    let owner = focus_owner.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            view.pointer_focus =
+                                window.focused(cx).map(|handle| handle.downgrade());
+                        });
+                    });
+                })
+                .on_key_down(move |event, window, cx| {
                     if event.keystroke.key == "escape" && key_view.read(cx).action_palette.is_some()
                     {
                         key_view.update(cx, Self::close_palette);
                         cx.stop_propagation();
                         return;
                     }
-                    let (commands, mappings, cues) = {
+                    if orbit_ui::controls::text_entry_focused(window) {
+                        return;
+                    }
+                    let (commands, command, cues) = {
                         let view = key_view.read(cx);
                         if view.first_page_pending {
                             return;
                         }
                         (
                             view.commands.clone(),
-                            view.mappings.clone(),
+                            command_for_keystroke(&view.mappings, &event.keystroke),
                             view.cue_thumbnails.clone(),
                         )
                     };
-                    if dispatch_key_down(&commands, &mappings, event, window, cx)
+                    if command.as_deref() == Some("selectAll") {
+                        if !event.is_held {
+                            key_view.update(cx, |view, cx| {
+                                let selected = !view.canvas_open
+                                    && view.select_all_in_focused_list(window, cx);
+                                if !selected
+                                    && view
+                                        .pointer_focus
+                                        .take()
+                                        .and_then(|focus| focus.upgrade())
+                                        .is_some_and(|focus| focus.is_focused(window))
+                                {
+                                    // GPUI shows a focus ring on the last mouse-clicked control
+                                    // when a key is pressed, even for an inapplicable shortcut.
+                                    view.focus.focus(window, cx);
+                                }
+                            });
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if command.is_some_and(|id| commands.run(&id, event.is_held, window, cx))
                         || (!event.is_held
-                            && !orbit_ui::controls::text_entry_focused(window)
                             && (crate::automation::run_hotkey(&runtime, &event.keystroke, cx)
                                 || cues.update(cx, |cues, cx| {
                                     cues.group_hotkey(&event.keystroke, cx)
