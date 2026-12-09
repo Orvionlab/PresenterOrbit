@@ -384,7 +384,9 @@ fn bridge_invoke_inner(
                 .as_bool()
                 .ok_or("ProPresenter-only file selection must be a boolean.")?,
         ),
-        "importPresentationFiles" => portable_bundle_commands::import_files(state, &args),
+        "importPresentationFiles" => {
+            portable_bundle_commands::import_files(app, state, &args, |_| true)
+        }
         "startLocalTextWatch" => {
             let workspace = args
                 .first()
@@ -2755,18 +2757,32 @@ fn read_workspace_snapshot(
         .as_str()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "A workspace path is required.".to_string())?;
+    let path = PathBuf::from(workspace_path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    workspace_snapshot(app, state, &path, None)
+}
+
+/// Reuse a committed workspace only while its revision is still current.
+fn workspace_snapshot(
+    app: &Host,
+    state: &AppState,
+    path: &Path,
+    saved: Option<(u64, Value)>,
+) -> Result<Value, String> {
     let _settings_operation = state
         .settings_operations
         .lock()
         .map_err(|_| "Settings state is unavailable.".to_string())?;
     let mut workspace_io = lock_workspace_io(state)?;
-    let path = PathBuf::from(workspace_path)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    workspace_io.require_active(&path)?;
-    let mut workspace = workspace::read_workspace(&path)?;
+    workspace_io.require_active(path)?;
+    let revision = workspace_io.revision(path);
+    let mut workspace = match saved {
+        Some((saved_revision, workspace)) if revision == saved_revision => workspace,
+        _ => workspace::read_workspace(path)?,
+    };
     let mut settings = read_settings(app)?;
-    workspace_routing::recover(app, &path, &workspace, &mut settings)?;
+    workspace_routing::recover(app, path, &workspace, &mut settings)?;
     let screens = effective_workspace_screens(&workspace, &settings);
     let inputs = effective_workspace_audio_inputs(&workspace, &settings);
     workspace["screenConfig"] = screens.clone();
@@ -2775,7 +2791,7 @@ fn read_workspace_snapshot(
         "effectiveScreenConfig": screens,
         "effectiveAudioInputs": inputs,
         "workspace": workspace,
-        "revision": workspace_io.revision(&path)
+        "revision": revision
     }))
 }
 

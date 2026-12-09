@@ -1,19 +1,36 @@
-use std::path::PathBuf;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
-use gpui::{div, prelude::*, AnyElement, Context, Window};
+use futures::StreamExt;
+use gpui::{
+    div, prelude::*, AnyElement, AnyWindowHandle, App, Bounds, Context, DisplayId, Pixels,
+    SharedString, Size, WeakEntity, Window,
+};
 use orbit_ui::{
-    controls::{ActionButton, ButtonVariant, Dialog},
+    controls::{
+        ActionButton, ButtonVariant, CheckboxField, ContextMenu, Dialog, Field, MenuItem,
+        ProgressBar, Root,
+    },
     ActiveTheme, Translator,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
-use super::{call, choices, entries, form, Imports, Kind, Runtime, Spec};
+use super::{
+    call, choices, duplicate_titles, entries, form, text_mutation, Imports, Kind, Runtime, Spec,
+};
 
 pub(super) enum FileImport {
     Choosing,
-    Text,
+    Text(PathBuf),
     Files(Vec<PathBuf>),
+    Running(Batch),
     Done(FileReport),
 }
 
@@ -30,18 +47,187 @@ enum PickedFile {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Destination<'a> {
+struct FileRequest<'a> {
     sources: &'a [PathBuf],
     library_id: &'a str,
     playlist_id: Option<&'a str>,
+    text_draft: Option<&'a Value>,
+    first_duplicate: Option<&'a str>,
+    duplicate: Option<&'a str>,
+}
+
+pub(super) struct Batch {
+    pending: VecDeque<PathBuf>,
+    active: usize,
+    cancelled: Arc<AtomicBool>,
+    library_id: String,
+    playlist_id: Option<String>,
+    text_draft: Option<Value>,
+    duplicate_choice: Option<&'static str>,
+    report: FileReport,
+}
+
+#[derive(Default)]
+pub(super) struct FileReport {
+    total: usize,
+    imported_files: usize,
+    warnings: Vec<String>,
+    failures: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct FileReport {
+struct GroupReport {
     imported_files: usize,
     warnings: Vec<String>,
     failures: Vec<String>,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn window_options(
+    title: String,
+    display_id: Option<DisplayId>,
+    size: Size<Pixels>,
+    cx: &App,
+) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        kind: gpui::WindowKind::Floating,
+        display_id,
+        window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::centered(
+            display_id, size, cx,
+        ))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        app_owns_titlebar_drag: true,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    }
+}
+
+struct FileConflict {
+    import: WeakEntity<Imports>,
+    titles: Vec<String>,
+    apply_all: bool,
+}
+
+impl Render for FileConflict {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Runtime::translator(cx);
+        let m = cx.theme().metrics;
+        let cancel = {
+            let import = self.import.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = import.update(cx, |this, cx| this.dismiss_file(cx));
+            }
+        };
+        let close = cancel.clone();
+        let escape = cancel.clone();
+        let focus = window
+            .use_keyed_state("file-conflict-focus", cx, |window, cx| {
+                let focus = cx.focus_handle();
+                let initial = focus.clone();
+                window.defer(cx, move |window, cx| initial.focus(window, cx));
+                focus
+            })
+            .read(cx)
+            .clone();
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(m.control_gap)
+            .child(
+                ActionButton::new("file-conflict-cancel", t.t("common.cancel"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(move |_, window, cx| cancel(window, cx)),
+            )
+            .children(
+                [
+                    ("useExisting", ButtonVariant::Secondary),
+                    ("keepBoth", ButtonVariant::Secondary),
+                    ("replace", ButtonVariant::Danger),
+                ]
+                .map(|(choice, variant)| {
+                    ActionButton::new(
+                        SharedString::from(format!("file-import-{choice}")),
+                        t.t(&format!("portableBundle.duplicate.{choice}")),
+                    )
+                    .variant(variant)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let _ = view.import.update(cx, |this, cx| {
+                            if let Some(FileImport::Running(batch)) = &mut this.file {
+                                if view.apply_all {
+                                    batch.duplicate_choice = Some(choice);
+                                }
+                                this.file_conflict_window = None;
+                                this.import_next(Some(choice), cx);
+                            }
+                        });
+                        window.remove_window();
+                    }))
+                }),
+            );
+        div()
+            .id("file-import-conflict")
+            .size_full()
+            .track_focus(&focus)
+            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    escape(window, cx);
+                }
+            })
+            .child(
+                Dialog::new(
+                    "file-conflict",
+                    t.t("fileImport.duplicateTitle"),
+                    t.t("common.close"),
+                    move |_, window, cx| close(window, cx),
+                )
+                .standalone()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(m.space_md)
+                        .child(div().child(t.format(
+                            "fileImport.duplicate",
+                            &[("titles", &self.titles.join(", "))],
+                        )))
+                        .child(
+                            div()
+                                .self_start()
+                                .debug_selector(|| "file-import-apply-all".into())
+                                .child(
+                                    CheckboxField::new(
+                                        "file-import-apply-all",
+                                        t.t("fileImport.applyToAllDuplicates"),
+                                        self.apply_all,
+                                    )
+                                    .on_change({
+                                        let view = cx.weak_entity();
+                                        move |checked, _, cx| {
+                                            let _ = view.update(cx, |view, cx| {
+                                                view.apply_all = checked;
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                                ),
+                        ),
+                )
+                .footer(actions),
+            )
+    }
 }
 
 pub(super) fn text_fields(t: Translator) -> [Spec; 9] {
@@ -76,17 +262,68 @@ pub(super) fn text_fields(t: Translator) -> [Spec; 9] {
 }
 
 impl Imports {
-    pub fn picking_files(&self) -> bool {
-        self.busy && matches!(self.file, Some(FileImport::Choosing))
+    pub fn file_active(&self) -> bool {
+        self.file.is_some()
     }
 
-    pub fn pick_file(&mut self, pro_presenter_only: bool, cx: &mut Context<Self>) {
+    pub fn file_window(&self) -> Option<AnyWindowHandle> {
+        self.file_window
+    }
+
+    pub fn file_conflict_window(&self) -> Option<AnyWindowHandle> {
+        self.file_conflict_window
+    }
+
+    fn open_file_conflict(&self, titles: Vec<String>, cx: &mut Context<Self>) {
+        let import = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Some(entity) = import.upgrade() else {
+                return;
+            };
+            let Some(parent) = entity.read(cx).file_window else {
+                return;
+            };
+            let Ok((display_id, width)) = parent.update(cx, |_, window, cx| {
+                (
+                    window.display(cx).map(|display| display.id()),
+                    window.viewport_size().width,
+                )
+            }) else {
+                return;
+            };
+            let title = Runtime::translator(cx).t("fileImport.duplicateTitle");
+            let size = gpui::size(width, cx.theme().metrics.control_height * 8.);
+            let options = window_options(title, display_id, size, cx);
+            let close = import.clone();
+            let opened = cx.open_window(options, move |window, cx| {
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = close.update(cx, |this, cx| this.dismiss_file(cx));
+                    false
+                });
+                let view = cx.new(|_| FileConflict {
+                    import,
+                    titles,
+                    apply_all: false,
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            entity.update(cx, |this, cx| match opened {
+                Ok(window) => this.file_conflict_window = Some(window.into()),
+                Err(error) => {
+                    this.status = error.to_string();
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    pub fn pick_file(&mut self, display: Option<DisplayId>, cx: &mut Context<Self>) {
         self.file = Some(FileImport::Choosing);
         let content = self.runtime.content.read(cx);
         let scope = content.workspace_path.clone();
         if scope.is_empty() {
             self.status = "status.import.chooseWorkspace".into();
-            cx.notify();
+            self.open_file_window(display, cx);
             return;
         }
         let library = content
@@ -94,32 +331,30 @@ impl Imports {
             .or_else(|| content.libraries.first());
         self.form.draft["libraryId"] = json!(library.map(|library| &library.id));
         self.form.draft["playlistId"] = json!("");
-        self.busy = true;
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
-            let result = call(
+            let picked = call(
                 &runtime,
                 cx,
                 "selectPresentationImportFiles",
-                vec![json!(pro_presenter_only)],
+                vec![json!(false)],
                 false,
             )
-            .await;
+            .await
+            .and_then(|value| {
+                if value["canceled"] == true {
+                    return Ok(None);
+                }
+                serde_json::from_value::<PickedFile>(value)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            });
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
                 if runtime.content.read(cx).workspace_path != scope {
                     return;
                 }
-                let picked = result.and_then(|value| {
-                    if value["canceled"] == true {
-                        return Ok(None);
-                    }
-                    serde_json::from_value::<PickedFile>(value)
-                        .map(Some)
-                        .map_err(|error| error.to_string())
-                });
                 match picked {
-                    Ok(None) => (this.close)(cx),
+                    Ok(None) => return this.dismiss_file(cx),
                     Ok(Some(PickedFile::Text { file_path, text })) if !text.trim().is_empty() => {
                         let t = Runtime::translator(cx);
                         let title = file_path
@@ -130,17 +365,20 @@ impl Imports {
                         this.form.draft["title"] = json!(title);
                         this.form.draft["content"] = json!(text.trim());
                         this.form.refresh();
-                        this.file = Some(FileImport::Text);
+                        this.file = Some(FileImport::Text(file_path));
                     }
                     Ok(Some(PickedFile::Text { .. })) => {
-                        this.status = "status.import.textFileEmpty".into()
+                        this.status = "status.import.textFileEmpty".into();
                     }
-                    Ok(Some(PickedFile::Files { paths })) if paths.is_empty() => (this.close)(cx),
+                    Ok(Some(PickedFile::Files { paths })) if paths.is_empty() => {
+                        return this.dismiss_file(cx)
+                    }
                     Ok(Some(PickedFile::Files { paths })) => {
                         this.file = Some(FileImport::Files(paths))
                     }
                     Err(error) => this.status = error,
                 }
+                this.open_file_window(display, cx);
                 cx.notify();
             });
         })
@@ -148,13 +386,77 @@ impl Imports {
         cx.notify();
     }
 
-    fn import_file(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
+    #[cfg(test)]
+    pub(crate) fn open_test_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.form.draft["libraryId"] =
+            self.runtime.content.read(cx).workspace["libraries"][0]["id"].clone();
+        self.form.draft["playlistId"] = json!("");
+        self.file = Some(FileImport::Files(paths));
+        self.open_file_window(None, cx);
+    }
+
+    fn open_file_window(&self, display_id: Option<DisplayId>, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        cx.defer(move |cx| {
+            let import = entity.read(cx);
+            if !import.file_active() {
+                return;
+            }
+            let title = Runtime::translator(cx).t("fileImport.title");
+            let text = matches!(import.file, Some(FileImport::Text(_)));
+            let height = cx.theme().metrics.control_height;
+            let size = gpui::size(height * 17., height * if text { 17. } else { 8. });
+            let options = window_options(title, display_id, size, cx);
+            let view = entity.clone();
+            let weak = view.downgrade();
+            let opened = cx.open_window(options, move |window, cx| {
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.dismiss_file(cx));
+                    false
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            entity.update(cx, |this, cx| match opened {
+                Ok(handle) => this.file_window = Some(handle.into()),
+                Err(error) => {
+                    this.runtime.status.update(cx, |status, cx| {
+                        status.message = error.to_string();
+                        cx.notify();
+                    });
+                    this.dismiss_file(cx);
+                }
+            });
+        });
+    }
+
+    pub(super) fn dismiss_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(FileImport::Running(batch)) = self.file.take() {
+            batch.cancelled.store(true, Ordering::Release);
         }
-        let Some(FileImport::Files(paths)) = &self.file else {
-            self.create_text(cx);
-            return;
+        let windows = [self.file_conflict_window.take(), self.file_window.take()];
+        let close = self.close.clone();
+        cx.defer(move |cx| {
+            for window in windows.into_iter().flatten() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+            close(cx);
+        });
+    }
+
+    fn import_file(&mut self, cx: &mut Context<Self>) {
+        let (paths, draft) = match &self.file {
+            Some(FileImport::Files(paths)) => (paths.clone(), None),
+            Some(FileImport::Text(path)) => {
+                match text_mutation(&self.runtime.content.read(cx).workspace, &self.form.draft) {
+                    Ok(draft) => (vec![path.clone()], Some(draft)),
+                    Err(error) => {
+                        self.status = error;
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            _ => return,
         };
         let Some(library_id) = self.form.draft["libraryId"]
             .as_str()
@@ -164,39 +466,191 @@ impl Imports {
             cx.notify();
             return;
         };
-        let args = vec![
-            json!(self.runtime.content.read(cx).workspace_path),
-            json!(Destination {
-                sources: paths,
-                library_id,
-                playlist_id: self.form.draft["playlistId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty()),
-            }),
-        ];
-        self.busy = true;
+        let playlist_id = self.form.draft["playlistId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && self.form.draft["createPlaylist"] != true)
+            .map(str::to_owned);
+        self.runtime.edit_ui(cx, |content, ui| {
+            use crate::collections::selection::{select_library, select_playlist};
+            if let Some(id) = &playlist_id {
+                if ui.selected_playlist_id != *id {
+                    select_playlist(content, ui, id, None, Default::default());
+                }
+            } else if ui.selected_library_id != library_id || !ui.selected_playlist_id.is_empty() {
+                select_library(content, ui, library_id, None, Default::default());
+            }
+        });
         self.status.clear();
+        self.file_menu = None;
+        self.file = Some(FileImport::Running(Batch {
+            report: FileReport {
+                total: paths.len(),
+                ..Default::default()
+            },
+            pending: paths.into(),
+            active: 0,
+            cancelled: Arc::default(),
+            library_id: library_id.to_string(),
+            playlist_id,
+            text_draft: draft,
+            duplicate_choice: None,
+        }));
+        self.import_next(None, cx);
+    }
+
+    fn import_next(&mut self, duplicate: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some(FileImport::Running(batch)) = &mut self.file else {
+            return;
+        };
+        if batch.pending.is_empty() {
+            if batch.report.failures.is_empty() && batch.report.warnings.is_empty() {
+                self.dismiss_file(cx);
+            } else {
+                self.file = Some(FileImport::Done(std::mem::take(&mut batch.report)));
+            }
+            cx.notify();
+            return;
+        }
+        batch.active = 0;
+        let request = json!(FileRequest {
+            sources: batch.pending.make_contiguous(),
+            library_id: &batch.library_id,
+            playlist_id: batch.playlist_id.as_deref(),
+            text_draft: batch.text_draft.as_ref(),
+            first_duplicate: duplicate,
+            duplicate: batch.duplicate_choice,
+        });
         let runtime = self.runtime.clone();
+        let path = runtime.content.read(cx).workspace_path.clone();
+        let cancelled = batch.cancelled.clone();
+        let (sender, mut events) = futures::channel::mpsc::unbounded();
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let answer = call(&runtime, cx, "importPresentationFiles", args, true)
-                .await
-                .and_then(|value| {
-                    serde_json::from_value::<FileReport>(value).map_err(|error| error.to_string())
-                });
+            let import = crate::services::call_workspace(&runtime, cx, move |host, revision| {
+                host.import_presentation_files_with_progress(
+                    &[json!(path), request, json!(revision)],
+                    |index| {
+                        !cancelled.load(Ordering::Acquire) && sender.unbounded_send(index).is_ok()
+                    },
+                )
+            });
+            let mut progress_cx = cx.clone();
+            let progress = async {
+                while let Some(index) = events.next().await {
+                    let _ = this.update(&mut progress_cx, |this, cx| {
+                        if let Some(FileImport::Running(batch)) = &mut this.file {
+                            batch.active = index;
+                            cx.notify();
+                        }
+                    });
+                }
+            };
+            let (answer, ()) = futures::join!(import, progress);
+            let answer = answer.and_then(|value| {
+                let conflicts = duplicate_titles(&value)?;
+                let report = serde_json::from_value::<GroupReport>(value)
+                    .map_err(|error| error.to_string())?;
+                Ok((report, conflicts))
+            });
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
+                let Some(FileImport::Running(batch)) = &mut this.file else {
+                    return;
+                };
                 match answer {
-                    Ok(report) if report.warnings.is_empty() && report.failures.is_empty() => {
-                        (this.close)(cx)
+                    Ok((report, conflicts)) => {
+                        let processed = report.imported_files.saturating_add(report.failures.len());
+                        if processed > batch.pending.len() {
+                            this.status = "portableBundle.incomplete".into();
+                        } else {
+                            batch.pending.drain(..processed);
+                            batch.report.imported_files += report.imported_files;
+                            batch.report.warnings.extend(report.warnings);
+                            batch.report.failures.extend(report.failures);
+                            if let Some(conflicts) = conflicts {
+                                batch.active = 0;
+                                this.open_file_conflict(conflicts, cx);
+                                cx.notify();
+                                return;
+                            }
+                            if batch.pending.is_empty() {
+                                this.import_next(None, cx);
+                                return;
+                            }
+                            this.status = "portableBundle.incomplete".into();
+                        }
                     }
-                    Ok(report) => this.file = Some(FileImport::Done(report)),
                     Err(error) => this.status = error,
                 }
+                this.file = Some(FileImport::Done(std::mem::take(&mut batch.report)));
                 cx.notify();
             });
         })
         .detach();
-        cx.notify();
+    }
+
+    fn destination_field(
+        &self,
+        key: &'static str,
+        label: String,
+        options: &[(String, String)],
+        cx: &Context<Self>,
+    ) -> Field {
+        let current = options
+            .iter()
+            .find(|(id, _)| self.form.draft[key] == *id)
+            .map_or_else(
+                || Runtime::translator(cx).t("presentationExport.choose"),
+                |(_, name)| name.clone(),
+            );
+        let this = cx.weak_entity();
+        let trigger =
+            crate::settings::rows::source_menu_trigger(key, current, move |bounds, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.file_menu = Some((key, *bounds));
+                    cx.notify();
+                });
+            });
+        Field::new(label, trigger)
+            .inline()
+            .label_width(cx.theme().metrics.control_height * 4.)
+    }
+
+    fn destination_menu(
+        &self,
+        key: &'static str,
+        bounds: Bounds<Pixels>,
+        options: Vec<(String, String)>,
+        cx: &Context<Self>,
+    ) -> ContextMenu {
+        let owner = cx.weak_entity();
+        let entries = options
+            .into_iter()
+            .map(|(id, label)| {
+                let owner = owner.clone();
+                MenuItem::new(label)
+                    .checked(self.form.draft[key] == id)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.form.draft[key] = json!(id);
+                            this.file_menu = None;
+                            cx.notify();
+                        });
+                    })
+                    .into()
+            })
+            .collect();
+        ContextMenu::new(
+            "file-import-menu",
+            bounds.bottom_left(),
+            entries,
+            move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.file_menu = None;
+                    cx.notify();
+                });
+            },
+        )
+        .attached_to(bounds)
     }
 
     pub(super) fn file_dialog(
@@ -207,114 +661,132 @@ impl Imports {
         let t = Runtime::translator(cx);
         let theme = *cx.theme();
         let m = theme.metrics;
-        let busy = self.busy;
-        if self.picking_files() {
-            return div().into_any_element();
-        }
-        let close = self.close.clone();
-        let mut dialog = Dialog::new(
+        let owner = cx.weak_entity();
+        let dialog = Dialog::new(
             "import-file",
             t.t("fileImport.title"),
             t.t("common.close"),
             move |_, _, cx| {
-                if !busy {
-                    close(cx);
-                }
+                let _ = owner.update(cx, |this, cx| this.dismiss_file(cx));
             },
-        );
-        let mut body = div()
-            .id("file-import-body")
-            .flex()
-            .flex_col()
-            .gap(m.space_sm)
-            .max_h(window.viewport_size().height * 0.65)
-            .overflow_y_scroll();
-        let selectable = matches!(self.file, Some(FileImport::Text | FileImport::Files(_)));
+        )
+        .standalone();
+        let mut body = div().flex().flex_col().gap(m.space_sm);
         let finished = matches!(self.file, Some(FileImport::Done(_)));
-        if busy {
-            body = body.child(t.t("fileImport.working"));
-        } else if let Some(FileImport::Done(report)) = &self.file {
-            body = body
-                .child(t.format(
-                    "fileImport.result",
-                    &[
-                        ("count", &report.imported_files.to_string()),
-                        (
-                            "total",
-                            &(report.imported_files + report.failures.len()).to_string(),
-                        ),
-                    ],
-                ))
-                .children(
-                    report
-                        .failures
-                        .iter()
-                        .chain(&report.warnings)
-                        .map(|warning| {
+        let mut menu = None;
+        match &self.file {
+            Some(FileImport::Running(batch)) => {
+                if let Some(path) = batch.pending.get(batch.active) {
+                    let file = file_name(path);
+                    let total = batch.report.total.to_string();
+                    let completed = batch.report.total - batch.pending.len() + batch.active;
+                    let index = (completed + 1).to_string();
+                    let progress = t.format("fileImport.progress", &[("name", &file)]);
+                    let position = format!("{index} / {total}");
+                    body = body
+                        .child(
                             div()
-                                .text_color(theme.colors.warning)
-                                .child(warning.clone())
-                        }),
-                );
-        } else if selectable {
-            let workspace = &self.runtime.content.read(cx).workspace;
-            let libraries = choices(&workspace["libraries"], "title");
-            let playlists = std::iter::once((String::new(), t.t("bible.noPlaylist")))
-                .chain(
-                    entries(&workspace["playlist"])
-                        .into_iter()
-                        .filter(|playlist| playlist["type"] != "folder")
-                        .map(|playlist| {
-                            (
-                                super::text(&playlist, "id"),
-                                super::text(&playlist, "title"),
-                            )
-                        }),
-                )
-                .collect();
-            body = body.child(self.form.field(
-                "file-import",
-                &Spec::new(
+                                .flex()
+                                .justify_between()
+                                .gap(m.space_sm)
+                                .child(div().min_w_0().truncate().child(progress.clone()))
+                                .child(div().flex_none().child(position.clone())),
+                        )
+                        .child(ProgressBar::new(
+                            "file-import-progress",
+                            format!("{progress} ({position})"),
+                            completed as f32 / batch.report.total as f32,
+                        ));
+                }
+            }
+            Some(FileImport::Done(report)) => {
+                body = body
+                    .child(t.format(
+                        "fileImport.result",
+                        &[
+                            ("count", &report.imported_files.to_string()),
+                            ("total", &report.total.to_string()),
+                        ],
+                    ))
+                    .children(
+                        report
+                            .failures
+                            .iter()
+                            .chain(&report.warnings)
+                            .map(|warning| {
+                                div()
+                                    .text_color(theme.colors.warning)
+                                    .child(warning.clone())
+                            }),
+                    );
+            }
+            Some(FileImport::Text(_) | FileImport::Files(_)) => {
+                let workspace = &self.runtime.content.read(cx).workspace;
+                let libraries = choices(&workspace["libraries"], "title");
+                let playlists = std::iter::once((String::new(), t.t("bible.noPlaylist")))
+                    .chain(
+                        entries(&workspace["playlist"])
+                            .into_iter()
+                            .filter(|playlist| playlist["type"] != "folder")
+                            .map(|playlist| {
+                                (
+                                    super::text(&playlist, "id"),
+                                    super::text(&playlist, "title"),
+                                )
+                            }),
+                    )
+                    .collect::<Vec<_>>();
+                body = body.child(self.destination_field(
                     "libraryId",
                     t.t("textImport.library"),
-                    Kind::Choice(libraries),
-                ),
-                form,
-                window,
-                cx,
-            ));
-            if self.form.draft["createPlaylist"] != true {
-                body = body.child(self.form.field(
-                    "file-import",
-                    &Spec::new(
-                        "playlistId",
-                        t.t("handout.playlist"),
-                        Kind::Choice(playlists),
-                    ),
-                    form,
-                    window,
+                    &libraries,
                     cx,
                 ));
-            }
-            if let Some(FileImport::Files(paths)) = &self.file {
-                let summary = match paths.as_slice() {
-                    [path] => path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string()),
-                    _ => t.format(
-                        "fileImport.selection",
-                        &[("count", &paths.len().to_string())],
-                    ),
-                };
-                body = body.child(div().text_color(theme.colors.text_muted).child(summary));
-            } else {
-                for spec in text_fields(t) {
-                    if spec.path != "playlistTitle" || self.form.draft["createPlaylist"] == true {
-                        body = body.child(self.form.field("file-import", &spec, form, window, cx));
+                if self.form.draft["createPlaylist"] != true {
+                    body = body.child(self.destination_field(
+                        "playlistId",
+                        t.t("handout.playlist"),
+                        &playlists,
+                        cx,
+                    ));
+                }
+                if let Some((key, bounds)) = self.file_menu {
+                    menu = Some(self.destination_menu(
+                        key,
+                        bounds,
+                        if key == "libraryId" {
+                            libraries
+                        } else {
+                            playlists
+                        },
+                        cx,
+                    ));
+                }
+                if let Some(FileImport::Files(paths)) = &self.file {
+                    let summary = match paths.as_slice() {
+                        [path] => file_name(path),
+                        _ => t.format(
+                            "fileImport.selection",
+                            &[("count", &paths.len().to_string())],
+                        ),
+                    };
+                    body = body.child(
+                        div()
+                            .text_color(theme.colors.text_muted)
+                            .truncate()
+                            .child(summary),
+                    );
+                } else {
+                    for spec in text_fields(t) {
+                        if spec.path != "playlistTitle" || self.form.draft["createPlaylist"] == true
+                        {
+                            body =
+                                body.child(self.form.field("file-import", &spec, form, window, cx));
+                        }
                     }
                 }
             }
+            _ => {}
         }
         if !self.status.is_empty() {
             body = body.child(
@@ -323,8 +795,7 @@ impl Imports {
                     .child(t.t(&self.status)),
             );
         }
-        let close = self.close.clone();
-        dialog = dialog.footer(
+        let mut dialog = dialog.footer(
             ActionButton::new(
                 "file-import-close",
                 t.t(if finished {
@@ -334,15 +805,34 @@ impl Imports {
                 }),
             )
             .variant(ButtonVariant::Secondary)
-            .disabled(busy)
-            .on_click(move |_, _, cx| close(cx)),
+            .on_click(cx.listener(|this, _, _, cx| this.dismiss_file(cx))),
         );
-        if selectable && !busy {
+        if matches!(self.file, Some(FileImport::Text(_) | FileImport::Files(_))) {
             dialog = dialog.footer(
                 ActionButton::new("file-import-confirm", t.t("fileImport.confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.import_file(cx))),
             );
         }
-        dialog.child(body).into_any_element()
+        let focus = window
+            .use_keyed_state("file-import-focus", cx, |window, cx| {
+                let focus = cx.focus_handle();
+                let initial = focus.clone();
+                window.defer(cx, move |window, cx| initial.focus(window, cx));
+                focus
+            })
+            .read(cx)
+            .clone();
+        div()
+            .id("file-import-window")
+            .track_focus(&focus)
+            .size_full()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.file_menu.is_none() {
+                    this.dismiss_file(cx);
+                }
+            }))
+            .child(dialog.child(body))
+            .children(menu)
+            .into_any_element()
     }
 }

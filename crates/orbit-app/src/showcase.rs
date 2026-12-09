@@ -3,7 +3,7 @@ use orbit_ui::controls::{
     input_state, list_row, range_state, textarea_state, tree_row, ActionButton, ButtonVariant,
     CheckboxField, CollectionAction, CollectionOption, CollectionPicker, ColorPicker, ContextMenu,
     Dialog, Disclosure, EmptyState, Field, IconButton, InputState, MenuEntry, MenuItem,
-    NumberInput, OutputField, PanelHeader, RangeInput, Scrollbar, SegmentedControl,
+    NumberInput, OutputField, PanelHeader, ProgressBar, RangeInput, Scrollbar, SegmentedControl,
     SegmentedOption, Select, SelectOption, SliderState, TabItem, TabList, TextInput, Textarea,
     TextareaState, ToggleSwitch, STANDARD_COLORS,
 };
@@ -786,6 +786,11 @@ impl Render for ShowcaseView {
         let button_section = Self::section("Actions", cx, buttons);
         let field_section = Self::section("Fields", cx, fields);
         let toggle_section = Self::section("Choices and sections", cx, toggles);
+        let progress_section = Self::section(
+            "Progress",
+            cx,
+            ProgressBar::new("showcase-progress", "Importing file 2 of 4", 0.25),
+        );
         let list_section = Self::section("Lists", cx, lists);
         let overlay_section = Self::section("Dialog and menu", cx, overlays);
         let bar = self.appearance_bar(cx);
@@ -856,7 +861,12 @@ impl Render for ShowcaseView {
                             .child(div().w(px(420.)).child(field_section))
                             .child(div().w(px(420.)).child(toggle_section))
                             .child(div().w(px(420.)).child(list_section))
-                            .child(div().w(px(420.)).child(overlay_section)),
+                            .child(
+                                div()
+                                    .w(px(420.))
+                                    .child(overlay_section)
+                                    .child(progress_section),
+                            ),
                     ),
             )
             .children(menu)

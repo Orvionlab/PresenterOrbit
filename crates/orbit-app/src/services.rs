@@ -75,6 +75,30 @@ pub async fn call_after(
     write: bool,
     trailing: Vec<Value>,
 ) -> Result<Value, String> {
+    call_operation(runtime, cx, write, move |host, revision| {
+        if write {
+            args.push(json!(revision));
+            args.extend(trailing);
+        }
+        host.invoke(method, args)
+    })
+    .await
+}
+
+pub async fn call_workspace(
+    runtime: &Runtime,
+    cx: &AsyncApp,
+    operation: impl FnOnce(orbit_host::Host, u64) -> Result<Value, String> + Send + 'static,
+) -> Result<Value, String> {
+    call_operation(runtime, cx, true, operation).await
+}
+
+async fn call_operation(
+    runtime: &Runtime,
+    cx: &AsyncApp,
+    write: bool,
+    operation: impl FnOnce(orbit_host::Host, u64) -> Result<Value, String> + Send + 'static,
+) -> Result<Value, String> {
     let path = cx.update(|cx| runtime.content.read(cx).workspace_path.clone());
     let retired = std::rc::Rc::new(std::cell::Cell::new(false));
     let watching = retired.clone();
@@ -87,26 +111,36 @@ pub async fn call_after(
         })
     });
     let host = runtime.host.clone();
-    let answer = if write {
+    let mut answer = if write {
         runtime
             .lanes
-            .workspace(&path, move |revision| {
-                args.push(json!(revision));
-                args.extend(trailing);
-                host.invoke(method, args)
-            })
+            .workspace(&path, move |revision| operation(host, revision))
             .await
             .map_err(|_| "The workspace queue stopped.".to_string())?
     } else {
-        cx.background_spawn(async move { host.invoke(method, args) })
-            .await
+        cx.background_spawn(async move { operation(host, 0) }).await
     }?;
     if retired.get() || cx.update(|cx| runtime.content.read(cx).workspace_path != path) {
         return Err("The workspace changed while the request was running.".into());
     }
-    // An import that stopped to ask about duplicate titles changed nothing, so nothing is reloaded.
-    if write && answer["duplicates"].is_null() {
-        let snapshot = runtime.read_snapshot(cx, &path).await?;
+    if let Some(error) = answer["snapshotError"].as_str() {
+        return Err(error.to_string());
+    }
+    // A batch can have committed earlier files before pausing for a duplicate.
+    if write
+        && (answer.get("workspaceSnapshot").is_some()
+            || (answer["duplicates"].is_null() && answer["unchanged"] != true))
+    {
+        let snapshot = match answer.get_mut("workspaceSnapshot") {
+            Some(workspace) => {
+                let workspace = workspace.take();
+                cx.background_spawn(async move {
+                    crate::collections::model::Snapshot::parse(&workspace)
+                })
+                .await?
+            }
+            None => runtime.read_snapshot(cx, &path).await?,
+        };
         if retired.get() {
             return Err("The workspace changed while the request was running.".into());
         }

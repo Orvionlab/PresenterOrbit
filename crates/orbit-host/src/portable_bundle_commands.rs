@@ -209,21 +209,33 @@ pub(super) fn select_files(pro_presenter_only: bool) -> Result<Value, String> {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PresentationFilesImport {
+struct PresentationFileImport {
     sources: Vec<PathBuf>,
     library_id: String,
     playlist_id: Option<String>,
+    text_draft: Option<serde_json::Map<String, Value>>,
+    first_duplicate: Option<String>,
+    duplicate: Option<String>,
 }
 
-pub(super) fn import_files(state: &AppState, args: &[Value]) -> Result<Value, String> {
+pub(super) fn import_files(
+    app: &Host,
+    state: &AppState,
+    args: &[Value],
+    progress: impl Fn(usize) -> bool,
+) -> Result<Value, String> {
+    use workspace::propresenter_archive::{prepare_import, Import};
+
     let path = active_workspace(state, argument(args, 0)?)?;
-    let request: PresentationFilesImport =
+    let request: PresentationFileImport =
         serde_json::from_value(argument(args, 1)?).map_err(|error| error.to_string())?;
     if request.sources.is_empty()
         || request.sources.iter().any(|source| {
             !source.is_absolute()
-                || !(has_extension(source, PRO_PRESENTER) || has_extension(source, TEXT))
+                || !(has_extension(source, TEXT) || has_extension(source, PRO_PRESENTER))
         })
+        || request.text_draft.is_some()
+            && !matches!(request.sources.as_slice(), [source] if has_extension(source, TEXT))
         || request.library_id.trim().is_empty()
         || request
             .playlist_id
@@ -235,11 +247,21 @@ pub(super) fn import_files(state: &AppState, args: &[Value]) -> Result<Value, St
                 .into(),
         );
     }
+    let duplicate = request
+        .duplicate
+        .as_deref()
+        .map(Duplicate::parse)
+        .transpose()?;
+    let mut first_duplicate = request
+        .first_duplicate
+        .as_deref()
+        .map(Duplicate::parse)
+        .transpose()?;
     let revision = expected_workspace_revision(args, 2)?;
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, revision)?;
-    let mut current = workspace::read_workspace(&path)?;
-    if !current["libraries"]
+    let original = workspace::read_workspace(&path)?;
+    if !original["libraries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -248,7 +270,7 @@ pub(super) fn import_files(state: &AppState, args: &[Value]) -> Result<Value, St
         return Err("Selected destination library is missing.".into());
     }
     if let Some(id) = &request.playlist_id {
-        if !current["playlist"]
+        if !original["playlist"]
             .as_array()
             .into_iter()
             .flatten()
@@ -257,57 +279,143 @@ pub(super) fn import_files(state: &AppState, args: &[Value]) -> Result<Value, St
             return Err("Selected destination playlist is missing.".into());
         }
     }
-    let mut imported_files = 0;
+
+    let mut current = original.clone();
+    let mut changed = std::collections::BTreeSet::new();
+    let mut roots = Vec::new();
     let mut warnings = Vec::new();
     let mut failures = Vec::new();
-    for source in &request.sources {
-        let result = if has_extension(source, PRO_PRESENTER) {
-            workspace::import_pro_presenter_archive(
+    let mut imported = 0;
+    let mut duplicates = None;
+    for (index, source) in request.sources.iter().enumerate() {
+        if !progress(index) {
+            break;
+        }
+        let choice = first_duplicate.take().or(duplicate);
+        let prepared = if has_extension(source, TEXT) {
+            prepare_text_import(&current, source, &request, choice)
+        } else {
+            prepare_import(
                 &path,
+                &current,
                 source,
                 &request.library_id,
                 request.playlist_id.as_deref(),
-                Duplicate::KeepBoth,
+                choice,
             )
-        } else {
-            import_text_file(&path, source, &request).map(|current| (current, Vec::new()))
         };
-        match result {
-            Ok((updated, notices)) => {
-                current = updated;
-                imported_files += 1;
-                warnings.extend(notices);
+        match prepared {
+            Ok(Import::Conflicts(titles)) => {
+                duplicates = Some(titles);
+                break;
+            }
+            Ok(Import::Prepared {
+                patch,
+                warnings: file_warnings,
+                assets,
+            }) => {
+                changed.extend(patch.keys().cloned());
+                current
+                    .as_object_mut()
+                    .ok_or("Workspace must be an object.")?
+                    .extend(patch);
+                roots.extend(assets);
+                warnings.extend(file_warnings);
+                imported += 1;
             }
             Err(error) => failures.push(format!("{}: {error}", source.display())),
         }
     }
-    let revision = if imported_files > 0 {
-        io.advance_revision(&path)
-    } else {
-        revision
-    };
-    Ok(
-        json!({"workspace": current, "importedFiles": imported_files, "warnings": warnings, "failures": failures, "revision": revision}),
-    )
+    let mut answer = json!({
+        "importedFiles": imported,
+        "warnings": warnings,
+        "failures": failures,
+        "revision": revision,
+        "unchanged": changed.is_empty(),
+    });
+    if let Some(titles) = duplicates {
+        answer["duplicates"] = json!(titles);
+    }
+    if changed.is_empty() {
+        return Ok(answer);
+    }
+    let patch = Value::Object(
+        changed
+            .into_iter()
+            .map(|key| {
+                let value = current[&key].take();
+                (key, value)
+            })
+            .collect(),
+    );
+    let saved = workspace::save_read_workspace(&path, original, &patch, &[])?;
+    for root in roots {
+        root.commit();
+    }
+    let revision = io.advance_revision(&path);
+    drop(io);
+    answer["revision"] = json!(revision);
+    match workspace_snapshot(app, state, &path, Some((revision, saved))) {
+        Ok(mut snapshot) => {
+            answer["revision"] = snapshot["revision"].take();
+            answer["workspaceSnapshot"] = snapshot["workspace"].take();
+        }
+        // The write committed even if the snapshot could not be published.
+        Err(error) => answer["snapshotError"] = json!(error),
+    }
+    Ok(answer)
 }
 
-fn import_text_file(
-    workspace_path: &Path,
+fn prepare_text_import(
+    workspace: &Value,
     source: &Path,
-    request: &PresentationFilesImport,
-) -> Result<Value, String> {
-    let text = local_text::read_text(source)?;
-    if text.trim().is_empty() {
-        return Err("The selected file contains no presentation text.".into());
-    }
-    let title = source
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .ok_or("Presentation file name is invalid.")?;
-    let mut mutation = json!({"type": "createPresentation", "libraryId": request.library_id,
-        "title": title, "content": text.trim(), "splitMode": "paragraph", "splitMarker": "", "splitUnits": 1});
+    request: &PresentationFileImport,
+    duplicate: Option<Duplicate>,
+) -> Result<workspace::propresenter_archive::Import, String> {
+    use workspace::propresenter_archive::Import;
+    let mut draft = match &request.text_draft {
+        Some(draft) => draft.clone(),
+        None => {
+            let text = local_text::read_text(source)?;
+            if text.trim().is_empty() {
+                return Err("The selected file contains no presentation text.".into());
+            }
+            let title = source
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or("Presentation file name is invalid.")?;
+            serde_json::Map::from_iter([
+                ("title".into(), json!(title)),
+                ("content".into(), json!(text.trim())),
+                ("splitMode".into(), json!("paragraph")),
+                ("splitMarker".into(), json!("")),
+                ("splitUnits".into(), json!(1)),
+            ])
+        }
+    };
+    draft.insert("type".into(), json!("createPresentation"));
+    draft.insert("libraryId".into(), json!(request.library_id));
     if let Some(id) = &request.playlist_id {
-        mutation["playlistId"] = json!(id);
+        draft.insert("playlistId".into(), json!(id));
+    } else {
+        draft.remove("playlistId");
     }
-    Ok(workspace::mutate_presentation_library(workspace_path, &mutation)?.workspace)
+    let title = draft
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.trim().is_empty())
+        .ok_or("Presentation creation title is required.")?;
+    if duplicate.is_none() && same_title(workspace, &request.library_id, title).is_some() {
+        return Ok(Import::Conflicts(vec![title.to_string()]));
+    }
+    let patch = workspace::import_text_presentation(
+        workspace,
+        &draft,
+        duplicate.unwrap_or(Duplicate::KeepBoth),
+    )?;
+    Ok(Import::Prepared {
+        patch,
+        warnings: Vec::new(),
+        assets: None,
+    })
 }

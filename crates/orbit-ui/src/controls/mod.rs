@@ -28,7 +28,7 @@ pub use color_value::{
     normalize_hex, parse_hex_input, rgb_to_hex, rgb_to_hsv, rgb_to_hue, Rgb, AVAILABLE_COLORS,
     DEFAULT_HEADER_COLOR, STANDARD_COLORS,
 };
-pub use dialog::{BusyDialog, Dialog};
+pub use dialog::{BusyDialog, Dialog, ProgressBar};
 pub use fields::{
     filter_state, growing_textarea_state, input_state, password_state, range_state,
     text_entry_focused, textarea_state, Field, FilterInput, OutputField, RangeInput, TextInput,

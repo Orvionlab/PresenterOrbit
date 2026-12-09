@@ -142,6 +142,16 @@ impl Duplicate {
     }
 }
 
+pub fn unique_import_title(title: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut candidate = title.to_string();
+    let mut suffix = 1;
+    while taken(&candidate) {
+        candidate = format!("{title}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
 /// Id of the destination-library presentation whose title matches, ignoring case.
 pub fn same_title(workspace: &Value, library_id: &str, title: &str) -> Option<String> {
     let library = workspace["libraries"]
@@ -149,18 +159,22 @@ pub fn same_title(workspace: &Value, library_id: &str, title: &str) -> Option<St
         .iter()
         .find(|library| library["id"].as_str() == Some(library_id))?;
     let title = title.trim().to_lowercase();
-    library["itemIds"].as_array()?.iter().find_map(|id| {
-        workspace["library"]
-            .as_array()?
-            .iter()
-            .find(|item| {
-                item["id"] == *id
-                    && item["title"]
-                        .as_str()
-                        .is_some_and(|value| value.trim().to_lowercase() == title)
-            })
-            .and_then(|item| item["id"].as_str().map(str::to_string))
-    })
+    let matches: std::collections::HashSet<_> = workspace["library"]
+        .as_array()?
+        .iter()
+        .filter(|item| {
+            item["title"]
+                .as_str()
+                .is_some_and(|name| name.trim().to_lowercase() == title)
+        })
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    library["itemIds"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|id| matches.contains(id))
+        .map(str::to_string)
 }
 
 /// Adds an imported presentation to the destination library, or overwrites the item that already has its id.

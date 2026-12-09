@@ -141,7 +141,7 @@ impl RenderOnce for Dialog {
                 .text_color(theme.colors.text_strong)
                 .when(standalone && !cfg!(windows), |this| {
                     this.on_mouse_down(MouseButton::Left, |event, window, _| {
-                        if event.click_count == 2 {
+                        if event.click_count == 2 && window.is_resizable() {
                             window.zoom_window();
                         } else {
                             window.start_window_move();
@@ -257,6 +257,44 @@ impl RenderOnce for Dialog {
                     .child(content),
             )
             .into_any_element()
+    }
+}
+
+/// A determinate progress bar, with an accessible label describing the work.
+#[derive(IntoElement)]
+pub struct ProgressBar {
+    id: ElementId,
+    label: SharedString,
+    fraction: f32,
+}
+
+impl ProgressBar {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, fraction: f32) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            fraction: fraction.clamp(0., 1.),
+        }
+    }
+}
+
+impl RenderOnce for ProgressBar {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        gpui_base::Progress::new(self.id)
+            .value(self.fraction * 100.)
+            .accessibility_label(self.label)
+            .flex_none()
+            .h(theme.metrics.space_sm)
+            .overflow_hidden()
+            .rounded(theme.metrics.radius_xs)
+            .bg(theme.colors.menu_separator)
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(self.fraction))
+                    .bg(theme.colors.accent),
+            )
     }
 }
 

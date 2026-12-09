@@ -81,6 +81,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Scrollbar | `Scrollbar::vertical` or `Scrollbar::horizontal` as an overlay after the tracked content, with step arrows at the ends when the content overflows |
 | Empty region | `EmptyState` |
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |
+| Determinate progress | `ProgressBar` with an accessible label describing the current work |
 | Menu | `ContextMenu` with `MenuItem` and `MenuEntry`. Use `Header` to group destinations, `Control` for fields that keep the menu open, `SelectableSubmenu` for a choice with secondary actions on hover, and `MenuItem::content` for rich previews |
 | Anchored overlay | `Popover` |
 | Collection selector | `CollectionPicker` with `CollectionOption` and `CollectionAction`: add, inline rename, duplicate, confirmed delete and drag insertion in one popover. Use `.management(create, manage)` for a checked selection menu and a separate management dialog |

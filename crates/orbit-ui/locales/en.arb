@@ -1184,9 +1184,21 @@
   "@fileImport.selection": {
     "description": "Number of files selected for a shared import destination."
   },
-  "fileImport.working": "Importing files…",
-  "@fileImport.working": {
-    "description": "Status while importing the selected files."
+  "fileImport.progress": "Importing {name}",
+  "@fileImport.progress": {
+    "description": "Name of the file currently being imported."
+  },
+  "fileImport.duplicateTitle": "Duplicate presentation titles",
+  "@fileImport.duplicateTitle": {
+    "description": "Title of the dialog asking how to resolve duplicate presentation titles."
+  },
+  "fileImport.applyToAllDuplicates": "Apply to all duplicates in this import",
+  "@fileImport.applyToAllDuplicates": {
+    "description": "Remember the selected conflict action for this file import only."
+  },
+  "fileImport.duplicate": "Presentations with the same title: {titles}.",
+  "@fileImport.duplicate": {
+    "description": "List of titles that require an import conflict choice."
   },
   "fileImport.result": "Imported {count} of {total} files",
   "@fileImport.result": {

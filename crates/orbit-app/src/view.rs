@@ -226,6 +226,21 @@ pub struct AppView {
 impl EventEmitter<HostEvent> for AppView {}
 
 impl AppView {
+    fn focus_file_import(&self, cx: &mut gpui::App) -> bool {
+        let Some(import) = self
+            .imports
+            .as_ref()
+            .map(|import| import.read(cx))
+            .filter(|import| import.file_active())
+        else {
+            return false;
+        };
+        if let Some(handle) = import.file_conflict_window().or(import.file_window()) {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
+        true
+    }
+
     fn open_slide_authoring(
         &mut self,
         item: String,
@@ -810,16 +825,13 @@ impl AppView {
         for (id, clipboard) in [("import-files", false), ("import-clipboard", true)] {
             let weak = cx.weak_entity();
             let runtime = self.runtime.clone();
-            self.commands.register(id, false, move |_, cx| {
+            self.commands.register(id, false, move |window, cx| {
                 let owner = weak.clone();
                 let _ = weak.update(cx, |view, cx| {
-                    if view
-                        .imports
-                        .as_ref()
-                        .is_some_and(|import| import.read(cx).picking_files())
-                    {
+                    if view.focus_file_import(cx) {
                         return;
                     }
+                    let display = window.display(cx).map(|display| display.id());
                     view.imports = Some(cx.new(|cx| {
                         let mut imports = crate::imports::Imports::new(
                             runtime.clone(),
@@ -834,7 +846,7 @@ impl AppView {
                         if clipboard {
                             imports.load_clipboard(cx);
                         } else {
-                            imports.pick_file(false, cx);
+                            imports.pick_file(display, cx);
                         }
                         imports
                     }));
@@ -953,6 +965,9 @@ impl AppView {
         self.commands.register("open-bundles", false, move |_, cx| {
             let owner = weak.clone();
             let _ = weak.update(cx, |view, cx| {
+                if view.focus_file_import(cx) {
+                    return;
+                }
                 view.imports = Some(cx.new(|cx| {
                     crate::imports::Imports::new(
                         runtime.clone(),
@@ -3071,7 +3086,11 @@ impl Render for AppView {
                 .children(self.tickers.clone())
                 .children(self.bibles.clone())
                 .children(self.transfers.clone())
-                .children(self.imports.clone())
+                .children(
+                    self.imports
+                        .clone()
+                        .filter(|import| !import.read(cx).file_active()),
+                )
                 .children(self.charts.clone())
                 .child(self.cue_forms.clone())
                 .children(self.announcements.clone())

@@ -28,6 +28,14 @@ fn finish_operator_cue(
 }
 
 impl Host {
+    pub fn import_presentation_files_with_progress(
+        &self,
+        args: &[Value],
+        progress: impl Fn(usize) -> bool,
+    ) -> Result<Value, String> {
+        portable_bundle_commands::import_files(self, self.state::<AppState>(), args, progress)
+    }
+
     pub fn save_motion_background_with_progress(
         &self,
         args: &[Value],

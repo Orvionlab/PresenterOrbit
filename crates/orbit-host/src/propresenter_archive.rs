@@ -4,7 +4,7 @@ use super::{
     content_themes, propresenter_assets, propresenter_proto, read_workspace, safe_name,
     save_read_workspace, unique_id, unique_presentation_entry_id,
 };
-use crate::workspace_import::{place, same_title, Duplicate};
+use crate::workspace_import::{place, same_title, unique_import_title, Duplicate};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -432,8 +432,50 @@ pub fn import_archive(
     playlist_id: Option<&str>,
     duplicate: Duplicate,
 ) -> Result<(Value, Vec<String>), String> {
-    let mut archive = open(archive_path)?;
     let workspace = read_workspace(workspace_path)?;
+    let Import::Prepared {
+        patch,
+        warnings,
+        assets,
+    } = prepare_import(
+        workspace_path,
+        &workspace,
+        archive_path,
+        library_id,
+        playlist_id,
+        Some(duplicate),
+    )?
+    else {
+        unreachable!("An import choice was supplied");
+    };
+    if patch.is_empty() {
+        return Ok((workspace, warnings));
+    }
+    let saved = save_read_workspace(workspace_path, workspace, &Value::Object(patch), &[])?;
+    if let Some(assets) = assets {
+        assets.commit();
+    }
+    Ok((saved, warnings))
+}
+
+pub(crate) enum Import {
+    Conflicts(Vec<String>),
+    Prepared {
+        patch: serde_json::Map<String, Value>,
+        warnings: Vec<String>,
+        assets: Option<crate::workspace_import::Destination>,
+    },
+}
+
+pub(crate) fn prepare_import(
+    workspace_path: &Path,
+    workspace: &Value,
+    archive_path: &Path,
+    library_id: &str,
+    playlist_id: Option<&str>,
+    duplicate: Option<Duplicate>,
+) -> Result<Import, String> {
+    let mut archive = open(archive_path)?;
     let library_index = workspace["libraries"]
         .as_array()
         .and_then(|libraries| {
@@ -460,22 +502,59 @@ pub fn import_archive(
         .iter()
         .filter_map(|item| item["id"].as_str().map(str::to_string))
         .collect::<Vec<_>>();
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     let mut documents = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (name, bytes) in &archive.documents {
         let mut item = propresenter_proto::decode_presentation(bytes, Path::new(name))
             .ok_or_else(|| format!("Not a supported ProPresenter presentation: {name}"))?;
         let title = title(&item, name);
-        let id = match (same_title(&workspace, library_id, &title), duplicate) {
-            (Some(existing), Duplicate::UseExisting) => {
-                documents.push((name.clone(), existing));
+        let matching_item = |candidate: &str| {
+            let key = candidate.trim().to_lowercase();
+            items.iter().position(|item| {
+                item["title"]
+                    .as_str()
+                    .is_some_and(|title| title.trim().to_lowercase() == key)
+            })
+        };
+        let staged = matching_item(&title);
+        let existing = same_title(workspace, library_id, &title);
+        if duplicate.is_none() {
+            let key = title.trim().to_lowercase();
+            if (!seen.insert(key.clone()) || existing.is_some())
+                && !conflicts
+                    .iter()
+                    .any(|title: &String| title.trim().to_lowercase() == key)
+            {
+                conflicts.push(title);
                 continue;
             }
-            (Some(existing), Duplicate::Replace) => existing,
-            _ => unique_id(
-                &safe_name(&title, "presentation"),
-                taken.iter().map(String::as_str),
-            ),
+        }
+        let replacing = staged
+            .and_then(|index| items[index]["id"].as_str().map(str::to_string))
+            .or(existing);
+        let (title, id) = match (replacing, duplicate) {
+            (Some(id), Some(Duplicate::UseExisting)) => {
+                documents.push((name.clone(), id));
+                continue;
+            }
+            (Some(id), Some(Duplicate::Replace)) => (title, id),
+            (existing, _) => {
+                let title = if existing.is_some() {
+                    unique_import_title(&title, |candidate| {
+                        same_title(workspace, library_id, candidate).is_some()
+                            || matching_item(candidate).is_some()
+                    })
+                } else {
+                    title
+                };
+                let id = unique_id(
+                    &safe_name(&title, "presentation"),
+                    taken.iter().map(String::as_str),
+                );
+                (title, id)
+            }
         };
         taken.push(id.clone());
         let slides = item["slides"]
@@ -489,10 +568,21 @@ pub fn import_archive(
         item["title"] = json!(title);
         item["libraryId"] = json!(library_id);
         documents.push((name.clone(), id));
-        items.push(item);
+        if let Some(index) = staged.filter(|_| duplicate == Some(Duplicate::Replace)) {
+            items[index] = item;
+        } else {
+            items.push(item);
+        }
+    }
+    if !conflicts.is_empty() {
+        return Ok(Import::Conflicts(conflicts));
     }
     if items.is_empty() && archive.playlist.is_none() && playlist_index.is_none() {
-        return Ok((workspace, Vec::new()));
+        return Ok(Import::Prepared {
+            patch: Default::default(),
+            warnings: Vec::new(),
+            assets: None,
+        });
     }
     let mut themes = workspace["themes"]
         .as_array()
@@ -504,7 +594,7 @@ pub fn import_archive(
     let playlist = archive
         .playlist
         .take()
-        .map(|bytes| playlists(&bytes, &documents, &workspace))
+        .map(|bytes| playlists(&bytes, &documents, workspace))
         .transpose()?
         .unwrap_or_default();
 
@@ -516,75 +606,83 @@ pub fn import_archive(
         .ok_or("ProPresenter source folder is required.")?;
     let container = propresenter_assets::media_directory(workspace_path, "ProPresenter Bundles")?;
     let root = container.join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&root).map_err(|error| error.to_string())?;
-    let result = (|| {
-        let warnings = if archive.zip.is_some() {
-            let mut extractor = Extractor {
-                archive: &mut archive,
-                root: root.clone(),
-                extracted: HashMap::new(),
-                warnings: Vec::new(),
-            };
-            for value in items.iter_mut().chain(new_themes.iter_mut()) {
-                extractor.rewrite(value)?;
-            }
-            extractor.warnings
-        } else {
-            let mut capture = propresenter_assets::Capture::new(root.clone(), source_root);
-            for value in items.iter_mut().chain(new_themes.iter_mut()) {
-                capture.rewrite(value, &source.display().to_string())?;
-            }
-            capture.warnings
+    let assets = crate::workspace_import::Destination::reserve(&root.join("assets"))?;
+    let warnings = if archive.zip.is_some() {
+        let mut extractor = Extractor {
+            archive: &mut archive,
+            root: root.clone(),
+            extracted: HashMap::new(),
+            warnings: Vec::new(),
         };
-        let mut media = Vec::new();
-        for item in &items {
-            media_items(item, &root, &workspace, &mut media);
+        for value in items.iter_mut().chain(new_themes.iter_mut()) {
+            extractor.rewrite(value)?;
         }
-        let mut patch = workspace.clone();
-        for item in items {
-            place(&mut patch, library_index, item)?;
+        extractor.warnings
+    } else {
+        let mut capture = propresenter_assets::Capture::new(root.clone(), source_root);
+        for value in items.iter_mut().chain(new_themes.iter_mut()) {
+            capture.rewrite(value, &source.display().to_string())?;
         }
-        patch["media"]
-            .as_array_mut()
-            .ok_or("Media is invalid.")?
-            .extend(media);
-        patch["themes"]
-            .as_array_mut()
-            .ok_or("Themes are invalid.")?
-            .extend(new_themes);
-        if let Some(index) = playlist_index {
-            let playlist = &mut patch["playlist"][index];
-            let entries = playlist["items"]
-                .as_array_mut()
-                .ok_or("Playlist entries are invalid.")?;
-            for (_, item_id) in &documents {
-                let id = unique_presentation_entry_id(item_id, entries);
-                entries.push(json!({"id": id, "type": "presentation", "itemId": item_id}));
-            }
-            playlist["itemIds"] = json!(entries
-                .iter()
-                .filter(|entry| entry["type"] == "presentation")
-                .map(|entry| &entry["itemId"])
-                .collect::<Vec<_>>());
-        }
-        patch["playlist"]
-            .as_array_mut()
-            .ok_or("Playlists are invalid.")?
-            .extend(playlist);
-        patch["importWarnings"]
-            .as_array_mut()
-            .ok_or("Import warnings are required.")?
-            .extend(warnings.iter().map(|warning| json!(warning)));
-        propresenter_assets::sync_imported_media(workspace_path, &root)?;
-        Ok((
-            save_read_workspace(workspace_path, workspace, &patch, &[])?,
-            warnings,
-        ))
-    })();
-    if result.is_err() {
-        fs::remove_dir_all(&root).map_err(|error| {
-            format!("ProPresenter archive import failed and media cleanup failed: {error}")
-        })?;
+        capture.warnings
+    };
+    let mut media = Vec::new();
+    for item in &items {
+        media_items(item, &root, workspace, &mut media);
     }
-    result
+    let mut patch = Value::Object(
+        [
+            "library",
+            "libraries",
+            "media",
+            "themes",
+            "playlist",
+            "importWarnings",
+        ]
+        .into_iter()
+        .map(|key| (key.to_string(), workspace[key].clone()))
+        .collect(),
+    );
+    for item in items {
+        place(&mut patch, library_index, item)?;
+    }
+    patch["media"]
+        .as_array_mut()
+        .ok_or("Media is invalid.")?
+        .extend(media);
+    patch["themes"]
+        .as_array_mut()
+        .ok_or("Themes are invalid.")?
+        .extend(new_themes);
+    if let Some(index) = playlist_index {
+        let playlist = &mut patch["playlist"][index];
+        let entries = playlist["items"]
+            .as_array_mut()
+            .ok_or("Playlist entries are invalid.")?;
+        for (_, item_id) in &documents {
+            let id = unique_presentation_entry_id(item_id, entries);
+            entries.push(json!({"id": id, "type": "presentation", "itemId": item_id}));
+        }
+        playlist["itemIds"] = json!(entries
+            .iter()
+            .filter(|entry| entry["type"] == "presentation")
+            .map(|entry| &entry["itemId"])
+            .collect::<Vec<_>>());
+    }
+    patch["playlist"]
+        .as_array_mut()
+        .ok_or("Playlists are invalid.")?
+        .extend(playlist);
+    patch["importWarnings"]
+        .as_array_mut()
+        .ok_or("Import warnings are required.")?
+        .extend(warnings.iter().map(|warning| json!(warning)));
+    propresenter_assets::sync_imported_media(workspace_path, &root)?;
+    let Value::Object(patch) = patch else {
+        return Err("Workspace import patch is invalid.".into());
+    };
+    Ok(Import::Prepared {
+        patch,
+        warnings,
+        assets: Some(assets),
+    })
 }

@@ -20,6 +20,9 @@ pub struct Imports {
     clipboard: Option<clipboard::ClipboardImport>,
     custom_size: Option<gpui::Entity<crate::resolution::SizeDialog>>,
     file: Option<files::FileImport>,
+    file_window: Option<gpui::AnyWindowHandle>,
+    file_conflict_window: Option<gpui::AnyWindowHandle>,
+    file_menu: Option<(&'static str, gpui::Bounds<gpui::Pixels>)>,
     busy: bool,
     status: String,
     /// The titles an import found in its destination library, while the operator decides what to do with them.
@@ -149,9 +152,13 @@ impl Imports {
         let close = std::rc::Rc::new(close);
         let closing = close.clone();
         let scope = runtime.content.read(cx).workspace_path.clone();
-        cx.observe(&runtime.content, move |_, content, cx| {
+        cx.observe(&runtime.content, move |this, content, cx| {
             if content.read(cx).workspace_path != scope {
-                closing(cx);
+                if this.file_active() {
+                    this.dismiss_file(cx);
+                } else {
+                    closing(cx);
+                }
             }
         })
         .detach();
@@ -161,6 +168,9 @@ impl Imports {
             clipboard: None,
             custom_size: None,
             file: None,
+            file_window: None,
+            file_conflict_window: None,
+            file_menu: None,
             busy: false,
             status: String::new(),
             duplicates: Vec::new(),
@@ -176,13 +186,6 @@ impl Imports {
             |mut mutation| {
                 if let Some(clipboard) = &self.clipboard {
                     clipboard.configure_mutation(&mut mutation, &draft, cx)?;
-                } else if matches!(self.file, Some(files::FileImport::Text))
-                    && mutation.get("playlistTitle").is_none()
-                    && draft["playlistId"]
-                        .as_str()
-                        .is_some_and(|id| !id.is_empty())
-                {
-                    mutation["playlistId"] = draft["playlistId"].clone();
                 }
                 Ok(mutation)
             },

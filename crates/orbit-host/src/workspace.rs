@@ -36,7 +36,7 @@ pub(crate) mod content_themes;
 pub(crate) mod slide_text_edit;
 
 #[path = "propresenter_archive.rs"]
-mod propresenter_archive;
+pub(crate) mod propresenter_archive;
 pub use propresenter_archive::archive_titles as pro_presenter_archive_titles;
 pub use propresenter_archive::import_archive as import_pro_presenter_archive;
 
@@ -763,7 +763,7 @@ pub(crate) fn save_workspace_with_assets(
 }
 
 /// Saves `patch` over `workspace`, which the caller has just read from `path` under the workspace I/O lock.
-fn save_read_workspace(
+pub(crate) fn save_read_workspace(
     path: &Path,
     workspace: Value,
     patch: &Value,
@@ -3257,7 +3257,24 @@ pub fn mutate_presentation_library(
             });
         }
         "createPresentation" => {
-            return create_presentation_document(path, workspace, mutation);
+            let creation = prepare_presentation_document(&workspace, mutation, None)?;
+            let workspace =
+                save_read_workspace(path, workspace, &Value::Object(creation.patch), &[])?;
+            return Ok(PresentationLibraryMutationResult {
+                workspace,
+                changed: true,
+                created_library_id: None,
+                created_item_id: Some(creation.item_id),
+                created_playlist_id: creation.playlist_id,
+                created_slide_id: None,
+                selected_slide_id: None,
+                created_arrangement_id: creation.arrangement_id,
+                copied_arrangement_id: None,
+                deleted_library_ids: Vec::new(),
+                deleted_item_ids: Vec::new(),
+                moved_item_ids: Vec::new(),
+                copied_item_ids: Vec::new(),
+            });
         }
         "mutateItem" => {
             return mutate_presentation_item(path, workspace, mutation);
@@ -3435,11 +3452,26 @@ pub fn mutate_presentation_library(
     })
 }
 
-fn create_presentation_document(
-    path: &Path,
-    workspace: Value,
+pub(crate) fn import_text_presentation(
+    workspace: &Value,
+    draft: &Map<String, Value>,
+    duplicate: crate::workspace_import::Duplicate,
+) -> Result<Map<String, Value>, String> {
+    prepare_presentation_document(workspace, draft, Some(duplicate)).map(|creation| creation.patch)
+}
+
+struct PreparedPresentation {
+    patch: Map<String, Value>,
+    item_id: String,
+    playlist_id: Option<String>,
+    arrangement_id: Option<String>,
+}
+
+fn prepare_presentation_document(
+    workspace: &Value,
     mutation: &Map<String, Value>,
-) -> Result<PresentationLibraryMutationResult, String> {
+    duplicate: Option<crate::workspace_import::Duplicate>,
+) -> Result<PreparedPresentation, String> {
     let allowed = [
         "type",
         "libraryId",
@@ -3559,7 +3591,11 @@ fn create_presentation_document(
         .ok_or("Presentation creation requires an available theme layout.")?
         .to_string();
 
-    let (title, item_id) = unique_created_presentation_identity(
+    use crate::workspace_import::{same_title, Duplicate};
+    let existing = duplicate.and_then(|_| same_title(workspace, library_id, base_title));
+    let use_existing = duplicate == Some(Duplicate::UseExisting) && existing.is_some();
+    let replace = duplicate == Some(Duplicate::Replace) && existing.is_some();
+    let (mut title, mut item_id) = unique_created_presentation_identity(
         base_title,
         &library_items,
         libraries[library_index]
@@ -3567,7 +3603,12 @@ fn create_presentation_document(
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or_default(),
+        duplicate.is_some(),
     );
+    if let Some(id) = existing.filter(|_| use_existing || replace) {
+        title = base_title.to_string();
+        item_id = id;
+    }
     let sections = match mutation.get("slideContents") {
         Some(value) => value
             .as_array()
@@ -3667,18 +3708,23 @@ fn create_presentation_document(
             crate::presentation_settings::patch(&mut item, field, value)?;
         }
     }
-    library_items.push(item);
-
-    let target_library = libraries[library_index]
-        .as_object_mut()
-        .ok_or_else(|| "Presentation library must be an object.".to_string())?;
-    let mut item_ids = target_library
-        .get("itemIds")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    item_ids.push(json!(&item_id));
-    target_library.insert("itemIds".to_string(), Value::Array(item_ids));
+    let created_arrangement_id = if use_existing {
+        None
+    } else {
+        if let Some(existing) = library_items
+            .iter_mut()
+            .find(|value| value["id"] == item_id)
+        {
+            *existing = item;
+        } else {
+            library_items.push(item);
+            libraries[library_index]["itemIds"]
+                .as_array_mut()
+                .ok_or("Destination library item index is required.")?
+                .push(json!(&item_id));
+        }
+        created_arrangement_id
+    };
 
     if let Some(index) = playlist_index {
         let playlist = playlists[index]
@@ -3724,30 +3770,16 @@ fn create_presentation_document(
         playlist_id
     });
 
-    let workspace = save_read_workspace(
-        path,
-        workspace,
-        &json!({
-            "libraries": libraries,
-            "library": library_items,
-            "playlist": playlists,
-        }),
-        &[],
-    )?;
-    Ok(PresentationLibraryMutationResult {
-        workspace,
-        changed: true,
-        created_library_id: None,
-        created_item_id: Some(item_id),
-        created_playlist_id,
-        created_slide_id: None,
-        selected_slide_id: None,
-        created_arrangement_id,
-        copied_arrangement_id: None,
-        deleted_library_ids: Vec::new(),
-        deleted_item_ids: Vec::new(),
-        copied_item_ids: Vec::new(),
-        moved_item_ids: Vec::new(),
+    let patch = Map::from_iter([
+        ("libraries".into(), Value::Array(libraries)),
+        ("library".into(), Value::Array(library_items)),
+        ("playlist".into(), Value::Array(playlists)),
+    ]);
+    Ok(PreparedPresentation {
+        patch,
+        item_id,
+        playlist_id: created_playlist_id,
+        arrangement_id: created_arrangement_id,
     })
 }
 
@@ -3848,6 +3880,7 @@ fn unique_created_presentation_identity(
     base_title: &str,
     items: &[Value],
     target_item_ids: &[Value],
+    importing: bool,
 ) -> (String, String) {
     let titles = items
         .iter()
@@ -3877,6 +3910,24 @@ fn unique_created_presentation_identity(
         })
         .collect::<HashSet<_>>();
 
+    if importing {
+        let title = crate::workspace_import::unique_import_title(base_title, |candidate| {
+            let key = candidate.trim().to_lowercase();
+            titles.iter().any(|title| title.to_lowercase() == key)
+                || storage_names
+                    .contains(&safe_name(candidate, "presentation").to_ascii_lowercase())
+        });
+        let slug = playlist_slug(&title);
+        let id = unique_copy_id(
+            if slug.is_empty() {
+                "presentation"
+            } else {
+                &slug
+            },
+            &used_ids,
+        );
+        return (title, id);
+    }
     let mut suffix = 1;
     loop {
         let title = if suffix == 1 {

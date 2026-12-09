@@ -15,6 +15,222 @@ fn seed(host: &orbit_host::Host) {
 }
 
 #[gpui::test]
+fn file_import_updates_the_library_and_resolves_conflicts_before_continuing(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Scenario::new(cx, false, seed);
+    let runtime = app.runtime(cx);
+    let original = app.snapshot()["library"][0]["id"].clone();
+    let source = support::Folder::new();
+    let first = source.0.join("First file.txt");
+    let conflict = source.0.join("Sunday service.txt");
+    let last = source.0.join("Should not import.txt");
+    std::fs::write(&first, "New first slide").unwrap();
+    std::fs::write(&conflict, "Replacement slide").unwrap();
+    std::fs::write(&last, "Must stay out of the library").unwrap();
+    let path = json!(app.workspace.0.join("workspace.sqlite3"));
+    let loaded = app
+        .host
+        .invoke("readWorkspaceSnapshot", vec![path.clone()])
+        .unwrap();
+    let malformed = app.host.invoke("importPresentationFiles", vec![
+        path,
+        json!({"sources": ["relative.txt"], "libraryId": loaded["workspace"]["libraries"][0]["id"]}),
+        loaded["revision"].clone(),
+    ]);
+    assert!(malformed.unwrap_err().contains("absolute file paths"));
+
+    let open = |cx: &mut TestAppContext, paths| {
+        cx.update(|cx| {
+            let import = cx.new(|cx| crate::imports::Imports::new(runtime.clone(), |_| {}, cx));
+            import.update(cx, |import, cx| import.open_test_files(paths, cx));
+            import
+        })
+    };
+    let import = open(
+        cx,
+        vec![
+            first.clone(),
+            conflict.clone(),
+            conflict.clone(),
+            conflict.clone(),
+            conflict.clone(),
+            conflict.clone(),
+            last.clone(),
+        ],
+    );
+    let handle = cx.update(|cx| import.read(cx).file_window().unwrap());
+    assert!(!cx.update(|cx| handle
+        .update(cx, |_, window, _| window.is_resizable())
+        .unwrap()));
+    let mut dialog = gpui::VisualTestContext::from_window(handle, cx);
+    click(&mut dialog, "button-playlistId");
+    click(&mut dialog, "menu-label-Sunday");
+    click(&mut dialog, "button-file-import-confirm");
+
+    let sunday = |app: &Scenario| {
+        app.snapshot()["playlist"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|playlist| playlist["title"] == "Sunday")
+            .unwrap()["items"]
+            .clone()
+    };
+    let conflict_handle =
+        |cx: &mut TestAppContext| cx.update(|cx| import.read(cx).file_conflict_window());
+    let waiting = |cx: &mut TestAppContext| conflict_handle(cx).is_some();
+    let popup = |cx: &mut TestAppContext| {
+        gpui::VisualTestContext::from_window(conflict_handle(cx).unwrap(), cx)
+    };
+    let titles = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            runtime.content.read(cx).workspace["library"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["title"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    app.wait(cx, |app, cx| {
+        waiting(cx) && app.visual(cx).debug_bounds("document-1").is_some()
+    });
+    assert!(titles(cx).contains(&"First file".to_string()));
+
+    cx.update(|cx| {
+        let popup = import.read(cx).file_conflict_window().unwrap();
+        let width = handle
+            .update(cx, |_, window, _| window.viewport_size().width)
+            .unwrap();
+        popup
+            .update(cx, |_, window, _| {
+                assert!(!window.is_resizable());
+                assert_eq!(window.viewport_size().width, width);
+            })
+            .unwrap();
+    });
+    assert!(dialog.debug_bounds("button-file-import-keepBoth").is_none());
+
+    for suffix in 1..=2 {
+        click(&mut popup(cx), "button-file-import-keepBoth");
+        app.wait(cx, |_, cx| {
+            waiting(cx) && titles(cx).contains(&format!("Sunday service-{suffix}"))
+        });
+    }
+    click(&mut popup(cx), "button-file-import-useExisting");
+    app.wait(cx, |app, cx| {
+        waiting(cx) && sunday(app)[4]["itemId"] == original
+    });
+    assert_eq!(titles(cx).len(), 4);
+
+    click(&mut popup(cx), "button-file-import-replace");
+    app.wait(cx, |app, cx| {
+        waiting(cx)
+            && app.snapshot()["library"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| {
+                    item["id"] == original && item["slides"][0]["content"] == "Replacement slide"
+                })
+    });
+    click(&mut popup(cx), "button-file-conflict-cancel");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| import.read(cx).file_window().is_none())
+    });
+    assert_eq!(titles(cx).len(), 4);
+    assert_eq!(sunday(&app).as_array().unwrap().len(), 6);
+
+    let layered = source.0.join("Layered.pro");
+    std::fs::write(
+        &layered,
+        include_bytes!("../../../../tests/fixtures/propresenter/layered.pro"),
+    )
+    .unwrap();
+    let batch = open(
+        cx,
+        vec![layered.clone(), conflict.clone(), first, layered, last],
+    );
+    let progress = cx.update(|cx| batch.read(cx).file_window().unwrap());
+    click(
+        &mut gpui::VisualTestContext::from_window(progress, cx),
+        "button-file-import-confirm",
+    );
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| batch.read(cx).file_conflict_window().is_some())
+    });
+    let revision = |app: &Scenario| {
+        app.host
+            .invoke(
+                "readWorkspaceSnapshot",
+                vec![json!(app.workspace.0.join("workspace.sqlite3"))],
+            )
+            .unwrap()["revision"]
+            .as_u64()
+            .unwrap()
+    };
+    let before_commit = revision(&app);
+    let choice = cx.update(|cx| batch.read(cx).file_conflict_window().unwrap());
+    let mut choice = gpui::VisualTestContext::from_window(choice, cx);
+    click(&mut choice, "file-import-apply-all");
+    click(&mut choice, "button-file-import-keepBoth");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| batch.read(cx).file_window().is_none())
+    });
+    assert_eq!(revision(&app), before_commit + 1);
+    for title in [
+        "Sunday service-3",
+        "First file-1",
+        "Layered song",
+        "Layered song-1",
+        "Should not import",
+    ] {
+        assert!(
+            titles(cx).iter().any(|imported| imported == title),
+            "{title} was not imported"
+        );
+    }
+
+    let next = open(cx, vec![conflict]);
+    let progress = cx.update(|cx| next.read(cx).file_window().unwrap());
+    click(
+        &mut gpui::VisualTestContext::from_window(progress, cx),
+        "button-file-import-confirm",
+    );
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| next.read(cx).file_conflict_window().is_some())
+    });
+    click(
+        &mut gpui::VisualTestContext::from_window(progress, cx),
+        "button-file-import-close",
+    );
+    assert!(cx.update(|cx| next.read(cx).file_conflict_window().is_none()));
+
+    let checkpoint = source.0.join("Completed before cancel.txt");
+    std::fs::write(&checkpoint, "Keep this").unwrap();
+    let incomplete = source.0.join("Cancelled before starting.txt");
+    std::fs::write(&incomplete, "Do not import this").unwrap();
+    let result = app.host.import_presentation_files_with_progress(
+        &[
+            json!(app.workspace.0.join("workspace.sqlite3")),
+            json!({"sources": [checkpoint, incomplete], "libraryId": loaded["workspace"]["libraries"][0]["id"]}),
+            json!(revision(&app)),
+        ],
+        |index| index == 0,
+    ).unwrap();
+    assert_eq!(result["importedFiles"], 1);
+    let persisted = app.snapshot();
+    let items = persisted["library"].as_array().unwrap();
+    assert!(items
+        .iter()
+        .any(|item| item["title"] == "Completed before cancel"));
+    assert!(!items
+        .iter()
+        .any(|item| item["title"] == "Cancelled before starting"));
+}
+
+#[gpui::test]
 fn timer_controls_keep_running_while_workspace_writes_are_queued(cx: &mut TestAppContext) {
     let mut app = Scenario::new(cx, true, |host| {
         let path =
