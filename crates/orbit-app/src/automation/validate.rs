@@ -467,12 +467,19 @@ fn token_error(workspace: &Value, message: &Value, tokens: &[Value]) -> Option<S
         if token["type"] == "text" && !message["tokenValues"][name].is_string() {
             return Some("automation.messages.tokenMissing".into());
         }
-        if token["type"] == "timer"
-            && !workspace["countdownTimers"]
-                .as_array()
-                .is_some_and(|timers| timers.iter().any(|timer| timer["id"] == token["timerId"]))
-        {
-            return Some("automation.messages.timerInvalid".into());
+        if token["type"] == "timer" {
+            let valid = if let Some(timer) = token.get("timer") {
+                timer["id"] == token["id"] && orbit_host::valid_message_timer(timer)
+            } else {
+                workspace["countdownTimers"]
+                    .as_array()
+                    .is_some_and(|timers| {
+                        timers.iter().any(|timer| timer["id"] == token["timerId"])
+                    })
+            };
+            if !valid {
+                return Some("automation.messages.timerInvalid".into());
+            }
         }
     }
     let mut known: std::collections::HashSet<&str> = names;

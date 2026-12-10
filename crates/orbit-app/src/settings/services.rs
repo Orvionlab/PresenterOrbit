@@ -287,7 +287,7 @@ impl SettingsView {
         self.services.import_status = Some(t.format("status.import.failed", &[("error", error)]));
     }
 
-    pub(super) fn scan_pro_import(&mut self, path: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn scan_pro_import(&mut self, path: Option<&str>, cx: &mut Context<Self>) {
         if !self.can_start_pro_import(cx) {
             return;
         }
@@ -376,14 +376,17 @@ impl SettingsView {
                                 view.services.pro_import = None;
                                 match loaded {
                                     Ok(snapshot) => {
-                                        runtime.load_workspace(snapshot, cx);
                                         view.services.import_status = None;
-                                        if let Err(error) =
-                                            AuxiliaryWindows::dismiss_open(cx, Kind::Settings)
-                                        {
-                                            eprintln!("[pro-presenter-import] {error}");
-                                        }
-                                        ImportReport::show(report, cx);
+                                        // Hiding Settings updates this view to suspend input previews.
+                                        cx.defer(move |cx| {
+                                            runtime.load_workspace(snapshot, cx);
+                                            if let Err(error) =
+                                                AuxiliaryWindows::dismiss_open(cx, Kind::Settings)
+                                            {
+                                                eprintln!("[pro-presenter-import] {error}");
+                                            }
+                                            ImportReport::show(report, cx);
+                                        });
                                     }
                                     Err(error) => {
                                         view.services.import_status = Some(

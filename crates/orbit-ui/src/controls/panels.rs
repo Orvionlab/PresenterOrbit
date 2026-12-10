@@ -10,11 +10,18 @@ use crate::{icon, ActiveTheme};
 #[derive(IntoElement)]
 pub struct PanelHeader {
     title: AnyElement,
-    control: bool,
+    title_layout: HeaderTitleLayout,
     actions: Vec<AnyElement>,
     prominent: bool,
     contrast: bool,
     tint: Option<gpui::Rgba>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderTitleLayout {
+    Text,
+    Control,
+    CompactControl,
 }
 
 impl PanelHeader {
@@ -22,7 +29,7 @@ impl PanelHeader {
         let title: SharedString = title.into();
         Self {
             title: title.into_any_element(),
-            control: false,
+            title_layout: HeaderTitleLayout::Text,
             actions: Vec::new(),
             prominent: false,
             contrast: false,
@@ -52,7 +59,14 @@ impl PanelHeader {
     /// A control (the collection picker of Props and Macros) as the title instead of text.
     pub fn title_control(mut self, control: impl IntoElement) -> Self {
         self.title = control.into_any_element();
-        self.control = true;
+        self.title_layout = HeaderTitleLayout::Control;
+        self
+    }
+
+    /// A compact title control that keeps the standard header height.
+    pub fn compact_title_control(mut self, control: impl IntoElement) -> Self {
+        self.title = control.into_any_element();
+        self.title_layout = HeaderTitleLayout::CompactControl;
         self
     }
 
@@ -80,7 +94,7 @@ impl RenderOnce for PanelHeader {
             .justify_between()
             .gap(theme.metrics.space_xs)
             .min_w_0()
-            .h(if self.control {
+            .h(if self.title_layout == HeaderTitleLayout::Control {
                 theme.metrics.control_height + theme.metrics.space_2xs * 2.
             } else {
                 theme.metrics.header_height
@@ -108,7 +122,7 @@ impl RenderOnce for PanelHeader {
             } else {
                 gpui::FontWeight::SEMIBOLD
             })
-            .child(if self.control {
+            .child(if self.title_layout != HeaderTitleLayout::Text {
                 div().flex_1().min_w_0().child(self.title)
             } else {
                 div().truncate().min_w_0().child(self.title)

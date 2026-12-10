@@ -92,6 +92,7 @@ mod native_key_fill;
 mod native_media;
 mod native_media_effects;
 mod native_messages;
+pub use native_messages::{clock_date_pattern, clock_time_pattern, valid_message_timer};
 mod native_output;
 mod native_props;
 mod native_render;

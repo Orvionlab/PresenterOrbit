@@ -116,13 +116,39 @@ fn text_tooltip(text: SharedString, spaced: bool) -> impl Fn(&mut Window, &mut A
 pub struct ActionButton {
     id: ElementId,
     label: SharedString,
+    accessibility_label: Option<SharedString>,
     icon: Option<SharedString>,
     variant: ButtonVariant,
     compact: bool,
-    menu_trigger: bool,
+    menu_trigger: MenuTrigger,
     disabled: bool,
     selected: bool,
     on_click: Option<ClickHandler>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuTrigger {
+    None,
+    FullWidth,
+    Picker,
+}
+
+pub(super) fn picker_arrows(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(
+            icon("chevron-up")
+                .size(theme.metrics.font_xs)
+                .text_color(theme.colors.text),
+        )
+        .child(
+            icon("chevron-down")
+                .size(theme.metrics.font_xs)
+                .text_color(theme.colors.text),
+        )
 }
 
 impl ActionButton {
@@ -130,10 +156,11 @@ impl ActionButton {
         Self {
             id: id.into(),
             label: label.into(),
+            accessibility_label: None,
             icon: None,
             variant: ButtonVariant::Primary,
             compact: false,
-            menu_trigger: false,
+            menu_trigger: MenuTrigger::None,
             disabled: false,
             selected: false,
             on_click: None,
@@ -145,6 +172,11 @@ impl ActionButton {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
@@ -152,7 +184,13 @@ impl ActionButton {
 
     /// Fill the available width with a leading label and a trailing menu indicator.
     pub fn menu_trigger(mut self) -> Self {
-        self.menu_trigger = true;
+        self.menu_trigger = MenuTrigger::FullWidth;
+        self
+    }
+
+    /// Fit a picker to its label and show the stacked collection-picker arrows.
+    pub fn picker_trigger(mut self) -> Self {
+        self.menu_trigger = MenuTrigger::Picker;
         self
     }
 
@@ -188,6 +226,9 @@ impl RenderOnce for ActionButton {
         let selector = format!("button-{}", self.id);
         Button::new(self.id)
             .debug_selector(move || selector.clone())
+            .when_some(self.accessibility_label, |button, label| {
+                button.accessibility_label(label)
+            })
             .disabled(self.disabled)
             .selected(self.selected)
             .styles(|styles| styles.selected(|style| style.bg(theme.colors.selected)))
@@ -218,16 +259,27 @@ impl RenderOnce for ActionButton {
             .when_some(self.icon, |this, name| {
                 this.child(icon(&name).text_color(colors.text))
             })
-            .when(self.menu_trigger, |button| {
+            .when(self.menu_trigger == MenuTrigger::FullWidth, |button| {
                 button.w_full().justify_between()
             })
+            .when(self.menu_trigger == MenuTrigger::Picker, |button| {
+                button.min_w_0().max_w_full().px(theme.metrics.space_sm)
+            })
             .when_else(
-                self.menu_trigger,
+                self.menu_trigger != MenuTrigger::None,
                 |button| button.child(div().min_w_0().truncate().child(self.label.clone())),
                 |button| button.child(self.label.clone()),
             )
-            .when(self.menu_trigger, |button| {
-                button.child(icon("chevron-down").flex_none().size(theme.metrics.font_sm))
+            .when(self.menu_trigger == MenuTrigger::FullWidth, |button| {
+                button.child(
+                    icon("chevron-down")
+                        .flex_none()
+                        .size(theme.metrics.font_sm)
+                        .text_color(colors.text),
+                )
+            })
+            .when(self.menu_trigger == MenuTrigger::Picker, |button| {
+                button.child(picker_arrows(cx))
             })
     }
 }

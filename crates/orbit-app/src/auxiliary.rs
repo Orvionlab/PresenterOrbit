@@ -204,6 +204,18 @@ impl AuxiliaryWindows {
         self.registry.close(kind)
     }
 
+    #[cfg(test)]
+    pub(crate) fn opened_settings(
+        cx: &App,
+    ) -> Option<(AnyWindowHandle, Entity<crate::settings::SettingsView>)> {
+        let windows = cx.global::<Self>();
+        if !windows.open.contains(&Kind::Settings) {
+            return None;
+        }
+        let entry = windows.entries.get(&Kind::Settings)?;
+        Some((entry.window, entry.view.read(cx).settings.clone()?))
+    }
+
     /// Closing the main window destroys the auxiliary windows too.
     pub fn destroy_all(cx: &mut App) {
         let windows: Vec<AnyWindowHandle> = cx

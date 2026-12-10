@@ -24,6 +24,7 @@ mod native_chart;
 mod native_fill_playback;
 #[path = "native_linked_text.rs"]
 mod native_linked_text;
+pub(crate) use native_linked_text::{format_timer_value_with_style, format_wall_clock_timer};
 #[path = "native_object_builds.rs"]
 mod native_object_builds;
 #[path = "native_object_effects.rs"]

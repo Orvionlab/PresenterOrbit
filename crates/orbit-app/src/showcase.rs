@@ -309,6 +309,14 @@ impl ShowcaseView {
                 ),
             )
             .child(
+                div().flex().child(
+                    ActionButton::new("example-picker-trigger", "Messages")
+                        .variant(ButtonVariant::Ghost)
+                        .compact()
+                        .picker_trigger(),
+                ),
+            )
+            .child(
                 div()
                     .flex()
                     .gap(theme.metrics.control_gap)

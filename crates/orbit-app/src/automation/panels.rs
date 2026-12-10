@@ -38,6 +38,16 @@ struct MessageDrag {
     title: String,
 }
 
+struct MessageResize;
+
+pub struct MessageListResized(pub gpui::Pixels);
+
+impl Render for MessageResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 impl Render for MessageDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -92,6 +102,11 @@ pub struct Panels {
     message_selected: Vec<String>,
     message_anchor: Option<String>,
     message_scroll: gpui::ScrollHandle,
+    message_list_height: Option<gpui::Pixels>,
+    message_picker: Option<gpui::Bounds<gpui::Pixels>>,
+    message_timer_format: Option<(usize, &'static str, gpui::Bounds<gpui::Pixels>)>,
+    message_resize_anchor: (gpui::Pixels, gpui::Pixels),
+    message_resize_changed: bool,
     message_detail_scroll: gpui::ScrollHandle,
     message_countdown: Option<u64>,
     message_focus: FocusHandle,
@@ -108,6 +123,7 @@ pub struct Panels {
 }
 
 impl gpui::EventEmitter<action_palette::Request> for Panels {}
+impl gpui::EventEmitter<MessageListResized> for Panels {}
 
 fn draft_form(panels: &mut Panels) -> &mut Form {
     &mut panels.form
@@ -232,6 +248,11 @@ impl Panels {
             message_selected: Vec::new(),
             message_anchor: None,
             message_scroll: gpui::ScrollHandle::new(),
+            message_list_height: None,
+            message_picker: None,
+            message_timer_format: None,
+            message_resize_anchor: Default::default(),
+            message_resize_changed: false,
             message_detail_scroll: gpui::ScrollHandle::new(),
             message_countdown: None,
             message_focus: cx.focus_handle().tab_stop(true),
@@ -509,6 +530,8 @@ impl Panels {
     }
 
     fn close_editor(&mut self) {
+        self.message_picker = None;
+        self.message_timer_format = None;
         self.editor = None;
         self.macro_editor = None;
         self.message_token_input = None;
@@ -550,6 +573,7 @@ impl Panels {
     // ----- macros -----
 
     fn open(&mut self, panel: Panel, original: Value, draft: Value) {
+        self.message_timer_format = None;
         self.status.clear();
         self.message_rename = None;
         self.message_autosave = None;
@@ -1070,11 +1094,55 @@ impl Panels {
             )
     }
 
+    pub fn restore_message_list_height(&mut self, height: Option<f32>, cx: &mut Context<Self>) {
+        self.message_list_height = height.map(px);
+        cx.notify();
+    }
+
+    fn finish_message_resize(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.message_resize_changed) {
+            return;
+        }
+        if let Some(height) = self.message_list_height {
+            cx.emit(MessageListResized(height));
+        }
+    }
+
+    fn message_divider(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = *cx.theme();
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .h(theme.metrics.space_xs)
+            .flex_none()
+            .border_t_1()
+            .border_color(theme.colors.border)
+            .cursor_row_resize()
+            .hover(move |style| style.border_color(theme.colors.accent))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                    let height = if this.message_list_height == Some(px(0.)) {
+                        px(0.)
+                    } else {
+                        this.message_scroll.bounds().size.height
+                    };
+                    this.message_resize_anchor = (event.position.y, height);
+                }),
+            )
+            .on_drag(MessageResize, |_, _, _, cx| cx.new(|_| MessageResize))
+    }
+
     fn messages_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = Runtime::translator(cx);
         let theme = *cx.theme();
         let workspace = self.workspace(cx);
         let (rows, empty) = self.rows(cx);
+        let compact = self.message_list_height == Some(px(0.));
         let live = self.runtime.output.read(cx).live.clone();
         let hide = live["activeMessageId"].is_string()
             && (self.editor.is_none() || self.form.draft["id"] == live["activeMessageId"]);
@@ -1117,7 +1185,16 @@ impl Panels {
             .iter()
             .map(String::as_str)
             .collect::<std::collections::HashSet<_>>();
-        for (id, title) in rows {
+        let mut header = PanelHeader::new(t.t("automation.messages.title")).prominent();
+        let picker_menu = if compact {
+            self.message_picker_menu(&rows, cx)
+        } else {
+            None
+        };
+        if compact {
+            header = header.compact_title_control(self.message_picker_trigger(&rows, cx));
+        }
+        for (id, title) in rows.into_iter().filter(|_| !compact) {
             let active = self.editor.is_some() && self.form.draft["id"] == id;
             let selected = selected_ids.contains(id.as_str());
             let new = active
@@ -1151,6 +1228,9 @@ impl Panels {
                     .when(new, |row| row.debug_selector(|| "message-draft".into()))
                     .role(gpui::Role::ListBoxOption)
                     .aria_selected(selected)
+                    .when(active && !selected, |row| {
+                        row.bg(theme.colors.selected.opacity(0.20))
+                    })
                     .when(on_air, |row| {
                         row.child(
                             div()
@@ -1280,46 +1360,83 @@ impl Panels {
             details = details.child(EmptyState::new(t.t("automation.messages.selectMessage")));
         }
         div()
+            .id("messages-panel")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .on_drag_move::<MessageResize>(cx.listener(
+                move |this, event: &gpui::DragMoveEvent<MessageResize>, _, cx| {
+                    let (start, height) = this.message_resize_anchor;
+                    let minimum = theme.metrics.row_height;
+                    let maximum = (event.bounds.size.height
+                        - theme.metrics.header_height * 3.
+                        - theme.metrics.control_height * 2.)
+                        .max(minimum);
+                    let wanted = height + event.event.position.y - start;
+                    let height = if wanted < minimum {
+                        px(0.)
+                    } else {
+                        wanted.min(maximum)
+                    };
+                    if this.message_list_height != Some(height) {
+                        this.message_list_height = Some(height);
+                        this.message_picker = None;
+                        this.message_resize_changed = true;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_message_resize(cx)),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_message_resize(cx)),
+            )
             .child(
-                PanelHeader::new(t.t("automation.messages.title"))
-                    .prominent()
-                    .action(
-                        IconButton::new("message-create", "plus", t.t("automation.messages.new"))
-                            .large_icon()
-                            .disabled(disabled)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create_message(cx);
-                                if let Some(id) = this.form.draft["id"].as_str().map(str::to_owned)
-                                {
-                                    this.rename_message(&id, window, cx);
+                header.action(
+                    IconButton::new("message-create", "plus", t.t("automation.messages.new"))
+                        .large_icon()
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.create_message(cx);
+                            if let Some(id) = this.form.draft["id"].as_str().map(str::to_owned) {
+                                if this.message_list_height == Some(px(0.)) {
+                                    this.message_list_height = None;
                                 }
-                            })),
-                    ),
+                                this.rename_message(&id, window, cx);
+                            }
+                        })),
+                ),
             )
-            .child(
-                div()
-                    .debug_selector(|| "message-list-viewport".into())
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .max_h(gpui::relative(0.42))
-                    .child(list)
-                    .child(orbit_ui::controls::Scrollbar::vertical(
-                        "message-list-scroll",
-                        &self.message_scroll,
-                    )),
-            )
+            .when(!compact, |panel| {
+                panel.child(
+                    div()
+                        .debug_selector(|| "message-list-viewport".into())
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .when_some(self.message_list_height, |list, height| {
+                            list.h(height).max_h(gpui::relative(0.8))
+                        })
+                        .when(self.message_list_height.is_none(), |list| {
+                            list.max_h(gpui::relative(0.42))
+                        })
+                        .child(list)
+                        .child(orbit_ui::controls::Scrollbar::vertical(
+                            "message-list-scroll",
+                            &self.message_scroll,
+                        )),
+                )
+            })
+            .child(self.message_divider("message-details-resize-top", cx))
             .child(
                 div()
                     .px(theme.metrics.space_sm)
                     .text_size(theme.metrics.font_sm)
-                    .border_y_1()
-                    .border_color(theme.colors.border)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1338,10 +1455,12 @@ impl Panels {
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.details_open = !this.details_open;
+                            this.message_timer_format = None;
                             cx.notify();
                         })),
                     ),
             )
+            .child(self.message_divider("message-details-resize-bottom", cx))
             .child(
                 div()
                     .relative()
@@ -1378,6 +1497,10 @@ impl Panels {
                     .items_center()
                     .justify_between()
                     .p(theme.metrics.space_xs)
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(theme.colors.border)
+                    .bg(theme.colors.panel_bg_strong)
                     .child(self.message_transition.clone())
                     .child(
                         ActionButton::new(
@@ -1412,6 +1535,8 @@ impl Panels {
                     ),
             )
             .children(self.message_tokens_menu(&workspace, cx))
+            .children(picker_menu)
+            .children(self.message_timer_format_menu(cx))
             .children(self.message_dismiss_menu(cx))
             .children(self.message_context_menu(cx))
             .children(self.status_line(t))
@@ -1658,6 +1783,8 @@ impl Render for Panels {
         if self.panel == Panel::Messages {
             return self.messages_view(window, cx);
         }
+        self.message_picker = None;
+        self.message_timer_format = None;
         if self.panel == Panel::Timers {
             return self.timers_view(window, cx);
         }

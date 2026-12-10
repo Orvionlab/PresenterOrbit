@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Instant};
 use chrono::{Local, TimeZone};
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct TimerRegistry {
     runs: HashMap<String, NativeTimerRun>,
 }

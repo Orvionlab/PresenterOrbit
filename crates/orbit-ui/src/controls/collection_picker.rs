@@ -307,22 +307,7 @@ impl RenderOnce for CollectionPicker {
                 )
             })
             .when(!manages, |button| {
-                button.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .child(
-                            icon("chevron-up")
-                                .size(theme.metrics.font_xs)
-                                .text_color(theme.colors.text),
-                        )
-                        .child(
-                            icon("chevron-down")
-                                .size(theme.metrics.font_xs)
-                                .text_color(theme.colors.text),
-                        ),
-                )
+                button.child(super::button::picker_arrows(cx))
             })
             .on_click(move |_, window, cx| {
                 trigger_state.update(cx, |state, cx| {

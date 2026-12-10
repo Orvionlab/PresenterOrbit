@@ -666,7 +666,7 @@ fn format_timer_value(milliseconds: i64) -> String {
 
 /// Wall-clock timers show the local time of day at which the timer reads zero: now plus the
 /// remaining time for countdowns, now minus the elapsed time for elapsed timers.
-fn format_wall_clock_timer(
+pub(crate) fn format_wall_clock_timer(
     milliseconds: i64,
     elapsed: bool,
     now: chrono::DateTime<Local>,
@@ -709,7 +709,7 @@ fn format_wall_clock_timer(
     Some(output)
 }
 
-fn format_timer_value_with_style(milliseconds: i64, format: &Value) -> Option<String> {
+pub(crate) fn format_timer_value_with_style(milliseconds: i64, format: &Value) -> Option<String> {
     let format = format.as_object()?;
 
     #[derive(Clone, Copy, PartialEq)]

@@ -276,7 +276,7 @@ fn timer_style_name(value: u64) -> Option<&'static str> {
     }
 }
 
-fn decode_timer_format(fields: &[Field]) -> (Value, Vec<String>) {
+pub(super) fn decode_timer_format(fields: &[Field]) -> (Value, Vec<String>) {
     let mut format = Map::new();
     let mut unsupported = Vec::new();
     for (number, key) in [

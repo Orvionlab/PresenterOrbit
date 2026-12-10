@@ -953,7 +953,11 @@ impl Render for ThemePicker {
                                 .child(preview)
                         })),
                 )
-                .child(orbit_ui::icon("chevron-down").size(theme.metrics.font_sm))
+                .child(
+                    orbit_ui::icon("chevron-down")
+                        .size(theme.metrics.font_sm)
+                        .text_color(theme.colors.text),
+                )
                 .when(!self.compact, |button| {
                     button.child(
                         div()

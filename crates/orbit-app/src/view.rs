@@ -212,6 +212,7 @@ pub struct AppView {
     layout: Layout,
     layout_loaded: bool,
     layout_path: Option<PathBuf>,
+    layout_save: Option<futures::channel::oneshot::Receiver<()>>,
     drag: Option<DragState>,
     menu: Option<OpenMenu>,
     commands: Commands,
@@ -383,6 +384,13 @@ impl AppView {
         let audio_bin = cx.new(|cx| crate::media::AudioBin::new(media.clone(), cx));
         let foreground_audio = crate::media::foreground_audio::attach(runtime.clone(), cx);
         let automation = cx.new(|cx| crate::automation::panels::Panels::new(runtime.clone(), cx));
+        subscriptions.push(cx.subscribe(
+            &automation,
+            |view, _, event: &crate::automation::panels::MessageListResized, cx| {
+                view.layout.message_list_height = Some(f32::from(event.0));
+                view.save_layout(cx);
+            },
+        ));
         let opener: crate::automation::props::Opener = {
             let weak = cx.weak_entity();
             std::rc::Rc::new(move |kind, owner, slide, cx| {
@@ -642,6 +650,7 @@ impl AppView {
             layout,
             layout_loaded: false,
             layout_path,
+            layout_save: None,
             drag: None,
             menu: None,
             commands: Commands::default(),
@@ -1574,16 +1583,26 @@ impl AppView {
         if self.drag.take().is_none() {
             return;
         }
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    fn save_layout(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.layout_path.clone() {
             let layout = self.layout;
+            let (saved, wait) = futures::channel::oneshot::channel();
+            let previous = self.layout_save.replace(wait);
             cx.background_spawn(async move {
+                if let Some(previous) = previous {
+                    let _ = previous.await;
+                }
                 if let Err(error) = layout::save(&path, layout) {
                     eprintln!("{error}");
                 }
+                let _ = saved.send(());
             })
             .detach();
         }
-        cx.notify();
     }
 
     fn failure(
@@ -2969,6 +2988,9 @@ impl Render for AppView {
                 .layout_path
                 .as_deref()
                 .map_or_else(Layout::default, |path| layout::load(path, viewport));
+            self.automation.update(cx, |panels, cx| {
+                panels.restore_message_list_height(self.layout.message_list_height, cx);
+            });
             self.layout_loaded = true;
         }
         if !self.canvas_open && self.canvas.read(cx).is_active() {

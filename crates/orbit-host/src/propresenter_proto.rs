@@ -5083,9 +5083,14 @@ pub fn decode_messages(bytes: &[u8]) -> Option<Vec<Value>> {
             let mut value = Map::new();
             value.insert("id".to_string(), json!(id));
             value.insert("title".to_string(), json!(title));
+            let source_token_values = nested_fields(&message, 12).collect::<Vec<_>>();
+            let tokens = nested_fields(&message, 11)
+                .filter_map(|token| decode_message_token(token, &source_token_values))
+                .collect::<Vec<_>>();
+            let text = string_field(&message, 10).unwrap_or_default();
             value.insert(
                 "text".to_string(),
-                json!(string_field(&message, 10).unwrap_or_default()),
+                json!(import_message_text(&text, &tokens)),
             );
             if let Some(seconds) = f64_field(&message, 3).filter(|value| *value > 0.0) {
                 value.insert("clearAfterSeconds".to_string(), json!(seconds));
@@ -5103,15 +5108,19 @@ pub fn decode_messages(bytes: &[u8]) -> Option<Vec<Value>> {
                     }),
                 );
             }
-            let tokens = nested_fields(&message, 12)
+            let token_values = source_token_values
+                .into_iter()
                 .filter_map(|token| {
-                    let name = string_field(&token, 5)?;
-                    let text = nested_field(&token, 2).and_then(|value| string_field(&value, 1));
-                    Some((name, text.unwrap_or_default()))
+                    let name = uuid(&token, 1)
+                        .as_deref()
+                        .and_then(|id| imported_message_token_name(&tokens, id).map(str::to_owned))
+                        .or_else(|| string_field(&token, 5))?;
+                    let text = nested_field(&token, 2)?;
+                    Some((name, string_field(&text, 1).unwrap_or_default()))
                 })
                 .collect::<BTreeMap<_, _>>();
-            if !tokens.is_empty() {
-                value.insert("tokenValues".to_string(), json!(tokens));
+            if !token_values.is_empty() {
+                value.insert("tokenValues".to_string(), json!(token_values));
             }
             if let Some(template) = nested_field(&message, 6) {
                 if let Some(template_id) = uuid(&template, 1) {
@@ -5121,9 +5130,6 @@ pub fn decode_messages(bytes: &[u8]) -> Option<Vec<Value>> {
                     value.insert("templateSlideId".to_string(), json!(slide_id));
                 }
             }
-            let tokens = nested_fields(&message, 11)
-                .filter_map(decode_message_token)
-                .collect::<Vec<_>>();
             if !tokens.is_empty() {
                 value.insert("tokens".to_string(), json!(tokens));
             }
@@ -5136,7 +5142,36 @@ pub fn decode_messages(bytes: &[u8]) -> Option<Vec<Value>> {
     (!messages.is_empty() || header_only).then_some(messages)
 }
 
-fn decode_message_token(token: Vec<Field>) -> Option<Value> {
+fn imported_message_token_name<'a>(tokens: &'a [Value], id: &str) -> Option<&'a str> {
+    tokens.iter().find_map(|token| {
+        if token["id"].as_str()?.eq_ignore_ascii_case(id) {
+            token["name"].as_str()
+        } else {
+            None
+        }
+    })
+}
+
+fn import_message_text(text: &str, tokens: &[Value]) -> String {
+    let mut result = String::with_capacity(text.len());
+    for part in text.split_inclusive('}') {
+        let reference = part
+            .strip_suffix('}')
+            .and_then(|part| part.rsplit_once("${"))
+            .and_then(|(prefix, id)| Some((prefix, imported_message_token_name(tokens, id)?)));
+        if let Some((prefix, name)) = reference {
+            result.push_str(prefix);
+            result.push('{');
+            result.push_str(name);
+            result.push('}');
+        } else {
+            result.push_str(part);
+        }
+    }
+    result
+}
+
+fn decode_message_token(token: Vec<Field>, values: &[Vec<Field>]) -> Option<Value> {
     let id = uuid(&token, 1)?;
     if let Some(text) = nested_field(&token, 2) {
         let name = string_field(&text, 1).filter(|value| !value.trim().is_empty())?;
@@ -5145,15 +5180,77 @@ fn decode_message_token(token: Vec<Field>) -> Option<Value> {
     if let Some(timer) = nested_field(&token, 3) {
         let name = string_field(&timer, 1).filter(|value| !value.trim().is_empty())?;
         let mut value = json!({ "id": id, "name": name, "type": "timer" });
+        if let Some((_, saved)) = message_token_value(values, &id, 3) {
+            if let Some(configuration) = nested_field(&saved, 1) {
+                let mut configuration = timer_configuration(&configuration)?;
+                configuration.insert("id".into(), json!(id));
+                configuration.insert("name".into(), json!(name));
+                if let Some(format) = nested_field(&saved, 2) {
+                    let (mut style, _) = layer_link_export::decode_timer_format(&format);
+                    for unit in ["hour", "minute", "second", "millisecond"] {
+                        if style[unit].is_null() {
+                            style[unit] = json!("none");
+                        }
+                    }
+                    if let Some(period) = configuration
+                        .get("format")
+                        .and_then(|v| v.get("targetTimePeriod"))
+                    {
+                        style["targetTimePeriod"] = period.clone();
+                    }
+                    configuration.insert("format".into(), style);
+                }
+                value["timer"] = json!(configuration);
+                return Some(value);
+            }
+        }
         if let Some(timer_id) = uuid(&timer, 2) {
             value["timerId"] = json!(timer_id);
         }
         return Some(value);
     }
     if nested_message_present(&token, 4) {
-        return None;
+        return decode_message_clock(id, values);
     }
     None
+}
+
+fn decode_message_clock(id: String, values: &[Vec<Field>]) -> Option<Value> {
+    let saved = message_token_value(values, &id, 4);
+    // The clock definition is an empty oneof. ProPresenter keeps its name and format in the value.
+    let name = saved
+        .as_ref()
+        .and_then(|(value, _)| string_field(value, 5))
+        .filter(|name| !name.trim().is_empty() && !name.contains(['{', '}']))
+        .unwrap_or_else(|| "System Clock".to_owned());
+    let mut token = json!({ "id": id, "name": name, "type": "clock" });
+    if let Some(format) = saved.and_then(|(_, clock)| nested_field(&clock, 1)) {
+        let date = ["hidden", "dmy", "short-month", "long-month", "full"];
+        let time = [
+            "hidden",
+            "minutes",
+            "seconds",
+            "seconds-zone-short",
+            "seconds-zone-long",
+        ];
+        token["dateFormat"] =
+            json!(date.get(usize::try_from(varint_field(&format, 2).unwrap_or(0)).ok()?)?);
+        token["timeFormat"] =
+            json!(time.get(usize::try_from(varint_field(&format, 3).unwrap_or(0)).ok()?)?);
+        token["use24Hour"] = json!(bool_field(&format, 4).unwrap_or(false));
+    }
+    Some(token)
+}
+
+fn message_token_value<'a>(
+    values: &'a [Vec<Field>],
+    id: &str,
+    field: u32,
+) -> Option<(&'a [Field], Vec<Field>)> {
+    values.iter().find_map(|value| {
+        uuid(value, 1)?.eq_ignore_ascii_case(id).then_some(())?;
+        Some((value.as_slice(), nested_field(value, field)?))
+    })
 }
 
 /// Messages reference their template by theme slide UUID and name, as ProPresenter writes them.

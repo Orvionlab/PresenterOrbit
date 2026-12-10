@@ -146,20 +146,207 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
     assert_eq!(std::fs::read(copied).unwrap(), video);
 }
 
+fn message(tag: u8, bytes: &[u8]) -> Vec<u8> {
+    let length = bytes.len() as u16;
+    let mut field = vec![tag * 8 + 2];
+    if length >= 128 {
+        field.extend([length as u8 | 128, (length >> 7) as u8]);
+    } else {
+        field.push(length as u8);
+    }
+    field.extend(bytes);
+    field
+}
+
+#[gpui::test]
+fn propresenter_import_from_settings_loads_message_variables_and_shows_report(
+    cx: &mut TestAppContext,
+) {
+    use crate::{auxiliary::AuxiliaryWindows, windows::Kind};
+    use gpui::VisualTestContext;
+
+    let mut app = Scenario::new(cx, false, |_| {});
+    let source = Folder::new();
+    std::fs::create_dir_all(source.0.join("Libraries/Fixture")).unwrap();
+    std::fs::create_dir(source.0.join("Configuration")).unwrap();
+    let message_id = "00000000-0000-0000-0000-000000000001";
+    let token_id = "ab123456-0000-0000-0000-000000000002";
+    let clock_id = "ab123456-0000-0000-0000-000000000003";
+    let timer_id = "ab123456-0000-0000-0000-000000000004";
+    let mut audience_message = message(1, &message(1, message_id.as_bytes()));
+    audience_message.extend(message(2, b"Welcome"));
+    let text = format!("${{{token_id}}}, welcome! Price: $20. ${{{clock_id}}} ${{{timer_id}}}");
+    audience_message.extend(message(10, text.as_bytes()));
+    let mut token = message(1, &message(1, token_id.as_bytes()));
+    token.extend(message(2, &message(1, b"Guest")));
+    audience_message.extend(message(11, &token));
+    let mut token_value = message(1, &message(1, token_id.to_ascii_uppercase().as_bytes()));
+    token_value.extend(message(2, &message(1, b"Jamie")));
+    token_value.extend(message(5, b"Old name"));
+    audience_message.extend(message(12, &token_value));
+    let clock_uuid = message(1, clock_id.to_ascii_uppercase().as_bytes());
+    let mut clock = message(1, &clock_uuid);
+    clock.extend(message(4, &[]));
+    audience_message.extend(message(11, &clock));
+    let mut clock_value = message(1, &clock_uuid);
+    clock_value.extend(message(4, &message(1, &[16, 2, 24, 3, 32, 1])));
+    clock_value.extend(message(5, b"System Clock"));
+    audience_message.extend(message(12, &clock_value));
+    let timer_uuid = message(1, timer_id.as_bytes());
+    let mut timer = message(1, &timer_uuid);
+    let mut definition = message(1, b"Game Timer");
+    definition.extend(message(2, &message(1, b"missing-global-timer")));
+    timer.extend(message(3, &definition));
+    audience_message.extend(message(11, &timer));
+    let mut duration = vec![9]; // Timer.Configuration.countdown.duration, fixed64.
+    duration.extend(900_f64.to_le_bytes());
+    let mut settings = message(1, &message(1, &duration));
+    settings.extend(message(2, &[8, 2, 16, 2, 24, 2]));
+    let mut timer_value = message(1, &timer_uuid);
+    timer_value.extend(message(3, &settings));
+    audience_message.extend(message(12, &timer_value));
+    let mut second_message = message(1, &message(1, b"00000000-0000-0000-0000-000000000005"));
+    second_message.extend(message(2, b"Second message"));
+    second_message.extend(message(10, b"Another message"));
+    let mut messages = message(2, &audience_message);
+    messages.extend(message(2, &second_message));
+    std::fs::write(source.0.join("Configuration/Messages"), messages).unwrap();
+
+    let runtime = app.runtime(cx);
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| !runtime.content.read(cx).workspace_path.is_empty())
+    });
+    let window = cx.update(|cx| {
+        AuxiliaryWindows::show(cx, Kind::Settings).unwrap();
+        let (window, settings) = AuxiliaryWindows::opened_settings(cx).unwrap();
+        settings.update(cx, |settings, cx| {
+            settings.select("import", cx);
+            settings.scan_pro_import(source.0.to_str(), cx);
+        });
+        window
+    });
+    app.wait(cx, |_, cx| {
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds("button-pro-import-run")
+            .is_some()
+    });
+    super::support::click(
+        &mut VisualTestContext::from_window(window, cx),
+        "button-pro-import-run",
+    );
+    app.wait(cx, |app, cx| {
+        app.visual(cx)
+            .debug_bounds("button-pro-import-done")
+            .is_some()
+    });
+    cx.update(|cx| {
+        assert!(AuxiliaryWindows::opened_settings(cx).is_none());
+        assert_eq!(
+            runtime.content.read(cx).workspace["messages"][0]["id"],
+            message_id
+        );
+    });
+    let imported = app.snapshot();
+    let entry = &imported["messages"][0];
+    assert_eq!(
+        entry["text"],
+        "{Guest}, welcome! Price: $20. {System Clock} {Game Timer}"
+    );
+    assert_eq!(
+        entry["tokens"],
+        json!([
+            {"id":token_id, "name":"Guest", "type":"text"},
+            {"id":clock_id.to_ascii_uppercase(), "name":"System Clock", "type":"clock",
+             "dateFormat":"short-month", "timeFormat":"seconds-zone-short", "use24Hour":true},
+            {"id":timer_id, "name":"Game Timer", "type":"timer", "timer":{
+                "id":timer_id, "name":"Game Timer", "type":"countdown", "durationSeconds":900.0,
+                "allowsOverrun":false,
+                "format":{"hour":"long", "minute":"long", "second":"long", "millisecond":"none"}
+            }}
+        ])
+    );
+    assert_eq!(entry["tokenValues"], json!({"Guest":"Jamie"}));
+
+    let mut visual = app.visual(cx);
+    super::support::click(&mut visual, "button-pro-import-done");
+    super::support::click(&mut visual, "utility-tabs-3");
+    super::support::click(&mut visual, &format!("message-{message_id}"));
+    let create = visual.debug_bounds("button-message-create").unwrap();
+    let drag = |visual: &mut VisualTestContext, divider, delta| {
+        let from = visual.debug_bounds(divider).unwrap().center();
+        let to = gpui::point(from.x, from.y + gpui::px(delta));
+        visual.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        for _ in 0..2 {
+            visual.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+        }
+        visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        visual.run_until_parked();
+    };
+    drag(&mut visual, "message-details-resize-top", -80.);
+    assert_eq!(visual.debug_bounds("button-message-create"), Some(create));
+    let short = visual.debug_bounds("button-message-picker").unwrap();
+    super::support::click(&mut visual, "button-message-picker");
+    super::support::click(&mut visual, "menu-item-Second message");
+    let long = visual.debug_bounds("button-message-picker").unwrap();
+    assert!(short.size.width < long.size.width && long.right() < create.left());
+    assert!(visual
+        .debug_bounds("message-field-tokens.2.timer.durationSeconds")
+        .is_none());
+    super::support::click(&mut visual, "button-message-picker");
+    super::support::click(&mut visual, "menu-item-Welcome");
+    assert!(visual
+        .debug_bounds("message-field-tokens.2.timer.durationSeconds")
+        .is_some());
+    let details = visual.debug_bounds("message-detail-scroll").unwrap();
+    visual.simulate_event(gpui::ScrollEvent {
+        position: details.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-1200.))),
+        modifiers: Default::default(),
+        touch_phase: Default::default(),
+        source: Default::default(),
+    });
+    super::support::click(&mut visual, "button-message-timer-unit-2-hour");
+    super::support::click(&mut visual, "menu-item-Hide zero; no leading zero");
+    assert!(visual
+        .debug_bounds("menu-item-Hide zero; no leading zero")
+        .is_none());
+    drag(&mut visual, "message-details-resize-bottom", 80.);
+    let restored_height = visual
+        .debug_bounds("message-list-viewport")
+        .unwrap()
+        .size
+        .height;
+    let path = crate::layout::layout_path(&app.host.path().app_data_dir().unwrap());
+    let wait_for_saved_height = |app: &mut Scenario, cx: &mut TestAppContext, height| {
+        app.wait(cx, |_, _| {
+            crate::layout::load(&path, crate::layout::viewport_or_fallback(1440., 920.))
+                .message_list_height
+                == Some(height)
+        });
+    };
+    wait_for_saved_height(&mut app, cx, f32::from(restored_height));
+    app.restart(cx);
+    let mut visual = app.visual(cx);
+    super::support::click(&mut visual, "utility-tabs-3");
+    assert_eq!(
+        visual
+            .debug_bounds("message-list-viewport")
+            .unwrap()
+            .size
+            .height,
+        restored_height
+    );
+    drag(&mut visual, "message-details-resize-top", -100.);
+    wait_for_saved_height(&mut app, cx, 0.);
+    app.restart(cx);
+    let mut visual = app.visual(cx);
+    super::support::click(&mut visual, "utility-tabs-3");
+    assert!(visual.debug_bounds("button-message-picker").is_some());
+    assert!(visual.debug_bounds("message-list-viewport").is_none());
+}
+
 #[gpui::test]
 fn propresenter_settings_import_capture_presets(cx: &mut TestAppContext) {
-    fn message(tag: u8, bytes: &[u8]) -> Vec<u8> {
-        let length = bytes.len() as u16;
-        let mut field = vec![tag * 8 + 2];
-        if length >= 128 {
-            field.extend([length as u8 | 128, (length >> 7) as u8]);
-        } else {
-            field.push(length as u8);
-        }
-        field.extend(bytes);
-        field
-    }
-
     let app = Scenario::new(cx, false, |_| {});
     let fixture = Folder::new();
     std::fs::create_dir(fixture.0.join("Libraries")).unwrap();

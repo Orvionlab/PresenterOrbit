@@ -4,6 +4,22 @@ use orbit_ui::controls::{input_state, ContextMenu, MenuEntry, MenuItem, TextInpu
 
 gpui::actions!(message_title, [NextField, CancelRename]);
 
+const TIMER_FORMAT_UNITS: [(&str, char); 4] = [
+    ("hour", 'h'),
+    ("minute", 'm'),
+    ("second", 's'),
+    ("millisecond", 'f'),
+];
+const TIMER_FORMAT_STYLES: [&str; 5] = ["none", "short", "long", "remove_short", "remove_long"];
+
+fn timer_format_sample(symbol: char, style: &str) -> String {
+    match style {
+        "short" | "remove_short" => symbol.to_string(),
+        "long" | "remove_long" => format!("{symbol}{symbol}"),
+        _ => "–".to_owned(),
+    }
+}
+
 pub(super) struct MessageRename {
     title: Value,
     input: Entity<InputState>,
@@ -231,7 +247,8 @@ impl Panels {
         let active = super::super::validate::placeholders(draft["text"].as_str().unwrap_or(""));
         let mut shown = std::collections::HashSet::new();
         for name in active.into_iter().filter(|name| shown.insert(*name)) {
-            let specs = if let Some(index) = tokens.iter().position(|token| token["name"] == name) {
+            let index = tokens.iter().position(|token| token["name"] == name);
+            let specs = if let Some(index) = index {
                 editors::message_token_specs(index, tokens, workspace, t)
             } else if draft["tokenValues"][name].is_string() {
                 vec![editors::message_value_spec(name, t)]
@@ -249,9 +266,126 @@ impl Panels {
                 .border_color(theme.colors.border_soft)
                 .pt(theme.metrics.space_xs)
                 .child(name.to_owned());
-            body = body.child(fields(self, section, &specs, window, cx));
+            let section = fields(self, section, &specs, window, cx);
+            body = body.child(
+                section.children(
+                    index
+                        .filter(|&index| tokens[index]["timer"]["format"]["hour"].is_string())
+                        .map(|index| {
+                            self.message_timer_format_row(
+                                index,
+                                &tokens[index]["timer"]["format"],
+                                cx,
+                            )
+                        }),
+                ),
+            );
         }
         body
+    }
+
+    fn message_timer_format_row(
+        &self,
+        index: usize,
+        format: &Value,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = Runtime::translator(cx);
+        let theme = *cx.theme();
+        let mut row = div().flex().items_center().gap(theme.metrics.space_2xs);
+        for (unit, symbol) in TIMER_FORMAT_UNITS {
+            let style = format[unit].as_str().unwrap_or("none");
+            let label = t.t(&format!("theme.linkedText.timerFormat.{unit}"));
+            let description = t.t(&format!("theme.linkedText.timerFormat.{style}"));
+            let accessibility_label = format!("{label} · {description}");
+            if unit != "hour" {
+                row = row.child(if unit == "millisecond" { "." } else { ":" });
+            }
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+            let placed = bounds.clone();
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "message-timer-format-{index}-{unit}"
+                    )))
+                    .relative()
+                    .when(style.starts_with("remove_"), |cell| cell.line_through())
+                    .tooltip(orbit_ui::controls::tooltip_text(
+                        accessibility_label.clone(),
+                    ))
+                    .child(
+                        gpui::canvas(move |area, _, _| placed.set(area), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(
+                        ActionButton::new(
+                            format!("message-timer-unit-{index}-{unit}"),
+                            timer_format_sample(symbol, style),
+                        )
+                        .accessibility_label(accessibility_label)
+                        .variant(ButtonVariant::Secondary)
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let open = this
+                                .message_timer_format
+                                .is_some_and(|(active, field, _)| active == index && field == unit);
+                            this.message_timer_format =
+                                (!open).then(|| (index, unit, bounds.get()));
+                            cx.notify();
+                        })),
+                    ),
+            );
+        }
+        row
+    }
+
+    pub(super) fn message_timer_format_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
+        let (index, unit, bounds) = self.message_timer_format?;
+        if !self.details_open {
+            return None;
+        }
+        let (_, symbol) = TIMER_FORMAT_UNITS.iter().find(|(key, _)| *key == unit)?;
+        let token = self.form.draft["tokens"].as_array()?.get(index)?;
+        let selected = token["timer"]["format"][unit].as_str()?;
+        let t = Runtime::translator(cx);
+        let owner = cx.weak_entity();
+        let entries = TIMER_FORMAT_STYLES
+            .into_iter()
+            .map(|style| {
+                let owner = owner.clone();
+                MenuItem::new(t.t(&format!("theme.linkedText.timerFormat.{style}")))
+                    .checked(style == selected)
+                    .content(
+                        div()
+                            .when(style.starts_with("remove_"), |sample| sample.line_through())
+                            .child(timer_format_sample(*symbol, style)),
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.form
+                                .set(&format!("tokens.{index}.timer.format.{unit}"), json!(style));
+                            cx.notify();
+                        });
+                    })
+                    .into()
+            })
+            .collect();
+        Some(
+            ContextMenu::new(
+                "message-timer-format-menu",
+                bounds.bottom_left(),
+                entries,
+                move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.message_timer_format = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .attached_to(bounds)
+            .width(cx.theme().metrics.space_lg * 4.),
+        )
     }
 
     pub(super) fn message_tokens_menu(

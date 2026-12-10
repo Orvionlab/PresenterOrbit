@@ -2,6 +2,14 @@ use super::*;
 use gpui::{App, Bounds};
 use orbit_ui::controls::{input_state, ContextMenu, MenuEntry, MenuItem, TextInput};
 
+fn message_title(title: &str, t: Translator) -> String {
+    if title.trim().is_empty() {
+        t.t("automation.messages.new")
+    } else {
+        title.to_owned()
+    }
+}
+
 const DURATIONS: [u8; 7] = [5, 10, 15, 20, 30, 45, 60];
 
 fn dismiss_label(seconds: f64, t: Translator) -> String {
@@ -39,6 +47,87 @@ enum MessageAction {
 use MessageAction::*;
 
 impl Panels {
+    pub(super) fn message_picker_trigger(
+        &self,
+        rows: &[(String, String)],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = Runtime::translator(cx);
+        let label = rows
+            .iter()
+            .find(|(id, _)| self.form.draft["id"] == id.as_str())
+            .map_or_else(
+                || t.t("automation.messages.title"),
+                |(_, title)| message_title(title, t),
+            );
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let placed = bounds.clone();
+        div().flex().flex_col().items_start().child(
+            div()
+                .relative()
+                .min_w_0()
+                .max_w_full()
+                .child(
+                    gpui::canvas(move |area, _, _| placed.set(area), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .child(
+                    ActionButton::new("message-picker", label)
+                        .compact()
+                        .variant(ButtonVariant::Ghost)
+                        .picker_trigger()
+                        .disabled(rows.is_empty())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.message_picker =
+                                this.message_picker.is_none().then(|| bounds.get());
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    pub(super) fn message_picker_menu(
+        &self,
+        rows: &[(String, String)],
+        cx: &Context<Self>,
+    ) -> Option<ContextMenu> {
+        let bounds = self.message_picker?;
+        let metrics = cx.theme().metrics;
+        let t = Runtime::translator(cx);
+        let owner = cx.weak_entity();
+        let entries = rows
+            .iter()
+            .map(|(id, title)| {
+                let selected = self.form.draft["id"] == id.as_str();
+                let (owner, id) = (owner.clone(), id.clone());
+                MenuItem::new(message_title(title, t))
+                    .checked(selected)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.select_message(&id, Default::default(), cx);
+                        });
+                    })
+                    .into()
+            })
+            .collect();
+        Some(
+            ContextMenu::new(
+                "message-picker-menu",
+                bounds.bottom_left(),
+                entries,
+                move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.message_picker = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .attached_to(bounds)
+            .max_height(metrics.control_height_compact * 12. + metrics.space_sm),
+        )
+    }
+
     pub(super) fn message_dismiss_field(
         &self,
         draft: &Value,

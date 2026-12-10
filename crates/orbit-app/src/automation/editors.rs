@@ -134,40 +134,59 @@ pub fn message_token_specs(
             }
         }
         Some("clock") => {
-            let options = |formats: &[(&str, &str)]| {
-                formats
-                    .iter()
-                    .map(|(value, label)| (value.to_string(), t.t(label)))
-                    .collect()
-            };
-            for (field, label, default, formats) in [
+            let now = chrono::Local::now();
+            let use_24 = token["use24Hour"] != false;
+            for (field, label, default, hidden_label, formats) in [
                 (
                     "dateFormat",
                     "automation.messages.clockDate",
                     "hidden",
+                    "theme.systemClock.noDate",
                     &[
-                        ("hidden", "theme.linkedText.timerFormat.none"),
-                        ("dmy", "automation.messages.clockDateDmy"),
-                        ("mdy", "automation.messages.clockDateMdy"),
-                        ("iso", "automation.messages.clockDateIso"),
+                        "hidden",
+                        "dmy",
+                        "short-month",
+                        "long-month",
+                        "full",
+                        "mdy",
+                        "iso",
                     ][..],
                 ),
                 (
                     "timeFormat",
                     "automation.messages.clockTime",
                     "seconds",
+                    "theme.systemClock.noTime",
                     &[
-                        ("hidden", "theme.linkedText.timerFormat.none"),
-                        ("minutes", "automation.messages.clockMinutes"),
-                        ("seconds", "automation.messages.clockSeconds"),
+                        "hidden",
+                        "minutes",
+                        "seconds",
+                        "seconds-zone-short",
+                        "seconds-zone-long",
                     ][..],
                 ),
             ] {
+                let options = formats
+                    .iter()
+                    .filter_map(|style| {
+                        let pattern = if field == "dateFormat" {
+                            orbit_host::clock_date_pattern(style)?
+                        } else {
+                            orbit_host::clock_time_pattern(style, use_24)?
+                        };
+                        let label = if pattern.is_empty() {
+                            t.t(hidden_label)
+                        } else {
+                            now.format(pattern).to_string()
+                        };
+                        Some((style.to_string(), label))
+                    })
+                    .collect();
                 specs.push(Spec::new(
                     at(field),
                     t.t(label),
                     Kind::Hook(
-                        options(formats),
+                        options,
                         set_clock_format,
                         token[field].as_str().unwrap_or(default).to_owned(),
                     ),
@@ -180,6 +199,11 @@ pub fn message_token_specs(
                     Kind::On,
                 ));
             }
+        }
+        Some("timer") if token["timer"].is_object() => {
+            let timer = &token["timer"];
+            let prefix = format!("{}.", at("timer"));
+            specs.extend(timer_specs_at(timer, &prefix, t));
         }
         Some("timer") => {
             let timers = std::iter::once((String::new(), t.t("automation.messages.chooseTimer")))
@@ -278,17 +302,19 @@ pub fn message_to_save(draft: &Value) -> Value {
     saved
 }
 
-fn set_timer_type(form: &mut Form, _path: &str, kind: &str) {
+fn set_timer_type(form: &mut Form, path: &str, kind: &str) {
+    let prefix = path.strip_suffix("type").unwrap_or("");
     let seconds = {
         use chrono::Timelike;
         chrono::Local::now().num_seconds_from_midnight()
     };
     let patch = super::validate::timer_type_patch(kind, seconds);
     for (key, value) in patch.as_object().into_iter().flatten() {
-        form.set(key, value.clone());
+        form.set(&format!("{prefix}{key}"), value.clone());
     }
-    if form.draft["format"]["targetTimePeriod"].is_string() {
-        form.set("format.targetTimePeriod", Value::Null);
+    let period = format!("{prefix}format.targetTimePeriod");
+    if super::form::get(&form.draft, &period).is_string() {
+        form.set(&period, Value::Null);
     }
     // The fields of the other types do not apply any more.
     for key in [
@@ -301,26 +327,37 @@ fn set_timer_type(form: &mut Form, _path: &str, kind: &str) {
             .as_object()
             .is_some_and(|fields| fields.contains_key(key))
         {
-            form.set(key, Value::Null);
+            form.set(&format!("{prefix}{key}"), Value::Null);
         }
     }
 }
 
 fn set_timer_period(form: &mut Form, path: &str, value: &str) {
     form.set(path, json!(value));
-    if let Some(seconds) = form.draft["targetTimeSeconds"].as_f64() {
-        let period = ClockPeriod::from_timer(&form.draft);
+    let prefix = path.strip_suffix("format.targetTimePeriod").unwrap_or("");
+    let timer = if prefix.is_empty() {
+        &form.draft
+    } else {
+        super::form::get(&form.draft, prefix.trim_end_matches('.'))
+    };
+    if let Some(seconds) = timer["targetTimeSeconds"].as_f64() {
+        let period = ClockPeriod::from_timer(timer);
         let adjusted = period.retarget(seconds);
         if adjusted != seconds {
-            form.set("targetTimeSeconds", json!(adjusted));
+            form.set(&format!("{prefix}targetTimeSeconds"), json!(adjusted));
         }
     }
 }
 
 pub fn timer_configuration_specs(draft: &Value, t: Translator) -> Vec<Spec> {
+    timer_specs_at(draft, "", t)
+}
+
+fn timer_specs_at(draft: &Value, prefix: &str, t: Translator) -> Vec<Spec> {
+    let at = |field: &str| format!("{prefix}{field}");
     let kind = draft["type"].as_str().unwrap_or("countdown");
     let mut specs = vec![Spec::new(
-        "type",
+        at("type"),
         t.t("timer.type"),
         Kind::Hook(
             [
@@ -339,12 +376,12 @@ pub fn timer_configuration_specs(draft: &Value, t: Translator) -> Vec<Spec> {
         "countdown-to-time" => {
             let period = ClockPeriod::from_timer(draft);
             specs.push(Spec::new(
-                "targetTimeSeconds",
+                at("targetTimeSeconds"),
                 t.t("timer.targetTime"),
                 Kind::ClockTime(period),
             ));
             let mut format = Spec::new(
-                "format.targetTimePeriod",
+                at("format.targetTimePeriod"),
                 t.t("timer.period.fullDay"),
                 Kind::Hook(
                     [ClockPeriod::Am, ClockPeriod::Pm, ClockPeriod::FullDay]
@@ -358,17 +395,17 @@ pub fn timer_configuration_specs(draft: &Value, t: Translator) -> Vec<Spec> {
             specs.push(format);
         }
         "elapsed" => specs.extend([
-            Spec::new("elapsedStartSeconds", t.t("timer.startAt"), Kind::Time),
-            Spec::new("elapsedEndSeconds", t.t("timer.endAt"), Kind::Time),
+            Spec::new(at("elapsedStartSeconds"), t.t("timer.startAt"), Kind::Time),
+            Spec::new(at("elapsedEndSeconds"), t.t("timer.endAt"), Kind::Time),
         ]),
         _ => specs.push(Spec::new(
-            "durationSeconds",
+            at("durationSeconds"),
             t.t("timer.duration"),
             Kind::Time,
         )),
     }
     specs.push(Spec::new(
-        "allowsOverrun",
+        at("allowsOverrun"),
         t.t("timer.allowOverrun"),
         Kind::Check,
     ));

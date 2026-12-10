@@ -378,6 +378,28 @@ fn token_uuid(token: &Value, name: &str, index: usize) -> Result<Option<String>,
 }
 
 fn timer_token_value(status: &Value, token: &Value) -> Result<Value, String> {
+    if let Some(timer) = token.get("timer") {
+        let mut format = timer["format"].clone();
+        if let Some(fields) = format.as_object_mut() {
+            fields.remove("targetTimePeriod");
+            for (orbit, api) in [
+                ("wallClock", "is_wall_clock"),
+                ("use24Hour", "is_24_hours"),
+                (
+                    "millisecondsUnderMinuteOnly",
+                    "show_milliseconds_under_minute_only",
+                ),
+            ] {
+                if let Some(value) = fields.remove(orbit) {
+                    fields.insert(api.into(), value);
+                }
+            }
+        }
+        return Ok(json!({
+            "configuration": super::controls::timer_value(timer, 0)?,
+            "format": format,
+        }));
+    }
     let timer_id = token["timerId"]
         .as_str()
         .filter(|id| !id.is_empty())

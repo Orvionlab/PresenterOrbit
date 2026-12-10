@@ -160,12 +160,14 @@ impl Resize {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     values: [i32; 12],
+    pub message_list_height: Option<f32>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
             values: LayoutKey::ALL.map(LayoutKey::default_value),
+            message_list_height: None,
         }
     }
 }
@@ -187,16 +189,23 @@ impl Layout {
             // Each value is clamped against the defaults of the others, as the React app does while loading.
             layout.values[key.index()] = clamp(key, wanted, None, viewport);
         }
+        layout.message_list_height = stored
+            .get("messageListHeight")
+            .and_then(Value::as_f64)
+            .map(|height| height as f32)
+            .filter(|height| height.is_finite() && *height >= 0.);
         layout
     }
 
     pub fn to_json(self) -> Value {
-        Value::Object(
-            LayoutKey::ALL
-                .iter()
-                .map(|key| (key.name().to_string(), json!(self.value(*key))))
-                .collect(),
-        )
+        let mut stored: Map<_, _> = LayoutKey::ALL
+            .iter()
+            .map(|key| (key.name().to_string(), json!(self.value(*key))))
+            .collect();
+        if let Some(height) = self.message_list_height {
+            stored.insert("messageListHeight".into(), json!(height));
+        }
+        Value::Object(stored)
     }
 
     /// Applies one drag step and clamps against the other current sizes.
