@@ -31,7 +31,7 @@ impl MediaBin {
 
     pub(super) fn preview_range(&self) -> Option<TrimRange> {
         let duration = self.preview_duration()?;
-        let item = self.media.iter().find(|item| item["id"] == self.selected)?;
+        let item = self.inspector_asset()?;
         Some(TrimRange::from_asset(item, duration))
     }
 

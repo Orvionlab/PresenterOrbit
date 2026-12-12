@@ -2495,7 +2495,8 @@ fn add_prop_media(
             Some(playback.clone())
         }
         Some(_) => return Err("Only prop videos can have playback settings.".into()),
-        None => crate::video_playback_from_asset(asset)?,
+        None if asset["type"] == "video" => Some(crate::prop_video_playback(asset)?),
+        None => None,
     };
     let add_layer = |slide: &mut Value| -> Result<(), String> {
         let width = slide["width"]

@@ -179,6 +179,15 @@ pub(super) fn insert_action(actions: &mut Vec<Value>, action: Value) {
     actions.insert(index, action);
 }
 
+pub(super) fn new_macro(title: String, collection: &str, actions: Vec<Value>) -> (String, Value) {
+    let uuid = uuid::Uuid::new_v4();
+    let hue = (uuid.as_u128() % 360) as f64;
+    let color = orbit_ui::controls::rgb_to_hex(orbit_ui::controls::hsv_to_rgb(hue, 70., 78.), 255);
+    let id = uuid.to_string();
+    let entry = json!({"id": id, "title": title, "color": color, "actions": actions, "collectionIds": [collection]});
+    (id, entry)
+}
+
 pub(super) fn drop_media(
     library: &Library,
     collection: &str,
@@ -220,9 +229,7 @@ pub(super) fn drop_media(
                 .is_some_and(|title| title.trim().eq_ignore_ascii_case(candidate))
         })
     });
-    let id = uuid::Uuid::new_v4().to_string();
-    let entry =
-        json!({"id": id, "title": title, "actions": [action], "collectionIds": [&collection]});
+    let (id, entry) = new_macro(title, &collection, vec![action]);
     let mut change = save(&library, &entry, super::validate::canonical_shortcut);
     if let Target::Insert { anchor, after } = target {
         let saved = Library {

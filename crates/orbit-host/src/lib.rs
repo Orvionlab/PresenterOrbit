@@ -119,7 +119,10 @@ mod output_canvas;
 mod output_delay;
 pub mod output_layout;
 mod output_playback;
-pub use output_playback::{default_media_transport, video_playback_from_asset, MediaLoop};
+pub use output_playback::{
+    default_media_transport, media_action_playback, media_action_transport, prop_video_playback,
+    MediaLoop,
+};
 mod output_scene;
 pub use output_scene::resolve_stage_layout;
 
@@ -4359,8 +4362,6 @@ struct NativeDueMediaAction {
     /// The action's own media effect chain, which replaces the asset's chain.
     effects: Option<Value>,
     transport: Option<Value>,
-    loop_options: Option<output_playback::MediaLoop>,
-    inherit_asset_loop: bool,
 }
 
 fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
@@ -4421,10 +4422,12 @@ fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
 
 pub fn media_action_video_preparation(action: &Value) -> Option<(Option<Value>, bool)> {
     let action = native_due_media_action(action)?;
-    Some((
-        action.transport,
-        action.playback == "loop" && action.loop_options.is_none(),
-    ))
+    let unlimited = action.playback == "loop"
+        && action
+            .transport
+            .as_ref()
+            .is_none_or(|transport| transport.get("loopOptions").is_none());
+    Some((action.transport, unlimited))
 }
 
 fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
@@ -4459,15 +4462,8 @@ fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
             Some(chain.clone())
         }
     };
-    let transport = match details.and_then(|details| details.get("mediaTransport")) {
-        None => None,
-        Some(value) => {
-            output_playback::validate_media_transport(value).ok()?;
-            Some(value.clone())
-        }
-    };
-    let playback = optional_media_action_string(details, "playback")?;
-    let end_behavior = optional_media_action_string(details, "endBehavior")?;
+    let (playback, end_behavior) = media_action_playback(&action["details"]).ok()?;
+    let transport = action["details"].get("mediaTransport").cloned();
     let behavior = optional_media_action_string(details, "backgroundBehavior")?;
     let scale = optional_media_action_string(details, "backgroundScale")?;
     if behavior.is_some_and(|value| !["background", "foreground"].contains(&value))
@@ -4499,20 +4495,8 @@ fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
     };
     Some(NativeDueMediaAction {
         target_id,
-        playback: if playback.is_some_and(|value| value.contains("LOOP")) {
-            "loop"
-        } else {
-            "stop"
-        }
-        .to_string(),
-        end_behavior: match end_behavior.unwrap_or_default() {
-            value if value.contains("FADE_TO_BLACK") => "fade-black",
-            value if value.contains("FADE_TO_CLEAR") => "fade-clear",
-            value if value.contains("STOP_ON_BLACK") => "black",
-            value if value.contains("STOP_ON_CLEAR") => "clear",
-            _ => "hold",
-        }
-        .to_string(),
+        playback: playback.to_owned(),
+        end_behavior: end_behavior.to_owned(),
         transition: if let Some(transition) = recorded_transition {
             transition.to_string()
         } else if duration > 0.0 {
@@ -4524,11 +4508,6 @@ fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
         scale: scale.map(str::to_string),
         effects,
         transport,
-        loop_options: output_playback::MediaLoop::from_action(
-            action.get("details").unwrap_or(&Value::Null),
-        )
-        .ok()?,
-        inherit_asset_loop: false,
     })
 }
 
@@ -4737,20 +4716,7 @@ fn select_media_in_output_snapshot(
             json!(action.end_behavior),
         );
     }
-    let transport = action
-        .transport
-        .clone()
-        .or_else(|| media[index].get("mediaTransport").cloned());
-    let transport = match action.loop_options.clone() {
-        Some(options) if media[index]["type"] == "video" => Some(options.apply_to(transport)),
-        _ if !action.inherit_asset_loop => transport.map(|mut transport| {
-            if let Some(fields) = transport.as_object_mut() {
-                fields.remove("loopOptions");
-            }
-            transport
-        }),
-        _ => transport,
-    };
+    let transport = media_action_transport(action.transport.as_ref(), &media[index]);
     let media = media.clone();
     let selection_id = snapshot_object
         .get("backgroundSelectionId")

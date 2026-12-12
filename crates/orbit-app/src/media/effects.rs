@@ -132,22 +132,25 @@ impl MediaBin {
                 }
             },
         );
-        let mut body = div().flex().flex_col().gap(theme.metrics.space_xs).child(
-            Field::new(
-                t.t("media.effects.preset"),
-                ActionButton::new("media-preset", title)
-                    .compact()
-                    .variant(ButtonVariant::Soft)
-                    .disabled(self.edits_blocked())
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                        this.effect_menu =
-                            Some((EffectMenu::Presets, event.position(), window.focused(cx)));
-                        cx.notify();
-                    })),
-            )
-            .inline()
-            .label_width(theme.metrics.space_lg * 7.),
-        );
+        let mut body = div().flex().flex_col().gap(theme.metrics.space_xs);
+        if self.macro_media.is_none() {
+            body = body.child(
+                Field::new(
+                    t.t("media.effects.preset"),
+                    ActionButton::new("media-preset", title)
+                        .compact()
+                        .variant(ButtonVariant::Soft)
+                        .disabled(self.edits_blocked())
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                            this.effect_menu =
+                                Some((EffectMenu::Presets, event.position(), window.focused(cx)));
+                            cx.notify();
+                        })),
+                )
+                .inline()
+                .label_width(theme.metrics.space_lg * 7.),
+            );
+        }
         for (index, effect) in effects.iter().enumerate() {
             let entry = self
                 .effect_catalog

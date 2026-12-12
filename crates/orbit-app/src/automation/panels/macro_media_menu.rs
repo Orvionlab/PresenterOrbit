@@ -1,6 +1,6 @@
 use super::{action_name, command, MacroEditor, Panels};
 use crate::automation::runner;
-use crate::media::video_loop::{LoopNumber, END, LOOP, PLAYBACK, STOP};
+use crate::media::video_loop::{bin_playback, LoopEdit, LoopNumber, BIN_END, LOOP, PLAYBACK, STOP};
 use crate::media::{choice_submenu, model::MEDIA_SCALES, reveal_asset};
 use crate::state::runtime::Runtime;
 use gpui::{prelude::*, Context};
@@ -74,16 +74,16 @@ pub(super) fn entries(
             item
         }
     };
-    let (inspect_id, inspect_action) = (id.clone(), action["id"].clone());
+    let request = crate::media::MacroMedia {
+        macro_id: id.clone(),
+        action: action.clone(),
+        asset: asset.clone(),
+    };
     let mut entries = vec![
-        command(&owner, t.t("media.action.inspector"), move |this, cx| {
-            this.macro_editor(
-                &inspect_id,
-                MacroEditor::Action(inspect_action.clone(), None),
-                None,
-                cx,
-            );
+        command(&owner, t.t("media.action.inspector"), move |_, cx| {
+            cx.emit(request.clone());
         })
+        .disabled(!asset["id"].is_string())
         .into(),
         MenuEntry::Separator,
     ];
@@ -143,10 +143,18 @@ pub(super) fn entries(
         ]);
     }
     if asset["type"] == "video" {
-        let playback = details["playback"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(PLAYBACK[0].0);
+        let playback = bin_playback(details);
+        let soft = !details["mediaTransport"]["loopOptions"]["crossfadeSeconds"].is_null();
+        let change_loop = |edit: LoopEdit, label| {
+            let (id, action_id) = (id.clone(), action["id"].clone());
+            command(&owner, t.t(label), move |this, cx| {
+                this.change_macro(&id, cx, |entry| {
+                    if let Some(index) = action_index(entry, &action_id) {
+                        edit.clone().apply(&mut entry["actions"][index]["details"]);
+                    }
+                });
+            })
+        };
         let number = |field: LoopNumber, checked: bool| {
             let (id, action_id) = (id.clone(), action["id"].clone());
             command(&owner, t.t(field.title()), move |this, cx| {
@@ -159,20 +167,12 @@ pub(super) fn entries(
                 let Some(index) = action_index(&this.form.draft, &action_id) else {
                     return;
                 };
-                let path = format!("actions.{index}.details");
-                if let Some(playback) = field.playback() {
-                    this.form.set(&format!("{path}.playback"), json!(playback));
-                } else {
-                    this.form.set(&format!("{path}.softLoop"), json!(true));
-                }
-                let setting = format!("{path}.{}", field.key());
-                if !super::super::super::form::get(&this.form.draft, &setting)
-                    .as_f64()
-                    .is_some_and(|value| value > 0.)
-                {
-                    this.form.set(&setting, field.initial());
-                }
-                this.form.request_focus(&setting);
+                let details = &mut this.form.draft["actions"][index]["details"];
+                LoopEdit::for_number(field, details).apply(details);
+                this.form.request_focus(&format!(
+                    "actions.{index}.details.mediaTransport.loopOptions.{}",
+                    field.transport_key()
+                ));
             })
             .checked(checked)
             .into()
@@ -180,7 +180,7 @@ pub(super) fn entries(
         let mut playback_entries = PLAYBACK
             .into_iter()
             .map(|(value, label)| {
-                change("playback", json!(value), label)
+                change_loop(LoopEdit::Playback(value == LOOP), label)
                     .checked(playback == value)
                     .into()
             })
@@ -195,17 +195,19 @@ pub(super) fn entries(
                 label: t.t("media.loopBehavior").into(),
                 disabled: playback == STOP,
                 entries: vec![
-                    change("softLoop", json!(false), "media.loop.standard")
-                        .checked(details["softLoop"] != true)
+                    change_loop(LoopEdit::Standard, "media.loop.standard")
+                        .checked(!soft)
                         .into(),
-                    number(LoopNumber::SoftLoop, details["softLoop"] == true),
+                    number(LoopNumber::SoftLoop, soft),
                 ],
             },
             options(
-                "endBehavior",
+                "backgroundEndBehavior",
                 "media.endBehavior",
-                &END,
-                details["endBehavior"].as_str().unwrap_or(END[0].0),
+                &BIN_END,
+                details["backgroundEndBehavior"]
+                    .as_str()
+                    .unwrap_or(BIN_END[0].0),
                 playback == LOOP,
             ),
         ]);

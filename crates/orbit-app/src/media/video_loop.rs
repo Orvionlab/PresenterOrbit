@@ -20,7 +20,7 @@ pub(crate) const END: [(&str, &str); 5] = [
     ("END_BEHAVIOR_FADE_TO_BLACK", "media.end.fadeBlack"),
     ("END_BEHAVIOR_FADE_TO_CLEAR", "media.end.fadeClear"),
 ];
-pub(super) const BIN_END: [(&str, &str); 5] = [
+pub(crate) const BIN_END: [(&str, &str); 5] = [
     ("hold", "media.end.hold"),
     ("black", "media.end.black"),
     ("clear", "media.end.clear"),
@@ -28,7 +28,7 @@ pub(super) const BIN_END: [(&str, &str); 5] = [
     ("fade-clear", "media.end.fadeClear"),
 ];
 
-pub(super) fn bin_playback(item: &Value) -> &'static str {
+pub(crate) fn bin_playback(item: &Value) -> &'static str {
     if item["backgroundPlayback"] != "loop" {
         return STOP;
     }
@@ -56,7 +56,7 @@ impl LoopNumber {
         }
     }
 
-    fn transport_key(self) -> &'static str {
+    pub(crate) fn transport_key(self) -> &'static str {
         match self {
             Self::PlayCount => "count",
             Self::LoopTime => "seconds",
@@ -116,49 +116,35 @@ pub(super) struct LoopDialog {
     input: Entity<InputState>,
 }
 
-enum LoopEdit {
+#[derive(Clone)]
+pub(crate) enum LoopEdit {
     Playback(bool),
     Standard,
     Number(LoopNumber, Value),
 }
 
-impl MediaBin {
-    fn open_video_loop(
-        &mut self,
-        id: &str,
-        field: LoopNumber,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(item) = self.media.iter().find(|item| item["id"] == id) else {
-            return;
-        };
-        let initial = item["mediaTransport"]["loopOptions"][field.transport_key()]
-            .as_number()
-            .map_or_else(|| field.initial().to_string(), ToString::to_string);
-        let input = input_state(initial, window, cx);
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        self.loop_dialog = Some(LoopDialog {
-            id: id.to_owned(),
+impl LoopEdit {
+    pub(crate) fn for_number(field: LoopNumber, item: &Value) -> Self {
+        let value = &item["mediaTransport"]["loopOptions"][field.transport_key()];
+        Self::Number(
             field,
-            input,
-        });
-        cx.notify();
+            if value.is_null() {
+                field.initial()
+            } else {
+                value.clone()
+            },
+        )
     }
 
-    fn edit_video_loop(&mut self, id: &str, edit: LoopEdit, cx: &mut Context<Self>) {
-        let mut media = self.media.clone();
-        let Some(item) = media
-            .iter_mut()
-            .find(|item| item["id"] == id && item["type"] == "video")
-        else {
-            return;
-        };
+    pub(crate) fn apply(self, item: &mut Value) {
+        if item.is_null() {
+            *item = json!({});
+        }
         let mut options = item["mediaTransport"]["loopOptions"]
             .as_object()
             .cloned()
             .unwrap_or_default();
-        match edit {
+        match self {
             LoopEdit::Playback(looping) => {
                 options.remove("count");
                 options.remove("seconds");
@@ -193,6 +179,59 @@ impl MediaBin {
         {
             transport.remove("loopOptions");
         }
+    }
+}
+
+impl MediaBin {
+    fn open_video_loop(
+        &mut self,
+        id: &str,
+        field: LoopNumber,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = match &self.macro_media {
+            Some(edit) => Some(&edit.asset).filter(|item| item["id"] == id),
+            None => self.media.iter().find(|item| item["id"] == id),
+        };
+        let Some(item) = item else {
+            return;
+        };
+        let initial = item["mediaTransport"]["loopOptions"][field.transport_key()]
+            .as_number()
+            .map_or_else(|| field.initial().to_string(), ToString::to_string);
+        let input = input_state(initial, window, cx);
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        self.loop_dialog = Some(LoopDialog {
+            id: id.to_owned(),
+            field,
+            input,
+        });
+        cx.notify();
+    }
+
+    fn edit_video_loop(&mut self, id: &str, edit: LoopEdit, cx: &mut Context<Self>) {
+        if let Some(target) = &mut self.macro_media {
+            if target.asset["id"] == id {
+                edit.apply(&mut target.asset);
+                for key in ["backgroundPlayback", "mediaTransport"] {
+                    if let Some(value) = target.asset.get(key) {
+                        target.action["details"][key] = value.clone();
+                    }
+                }
+                cx.emit(target.clone());
+                cx.notify();
+            }
+            return;
+        }
+        let mut media = self.media.clone();
+        let Some(item) = media
+            .iter_mut()
+            .find(|item| item["id"] == id && item["type"] == "video")
+        else {
+            return;
+        };
+        edit.apply(item);
         if media != self.media {
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }

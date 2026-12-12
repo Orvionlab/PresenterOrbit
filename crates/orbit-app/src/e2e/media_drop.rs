@@ -325,34 +325,61 @@ fn media_bin_drops_update_items_or_insert_at_the_marked_gap(cx: &mut TestAppCont
             && actions[1]["type"] == "media"
             && actions[1]["targetId"] == "drop-video"
             && actions[1]["id"] != "media-before"
-            && actions[1]["details"] == inherited
+            && actions[1]["details"]
+                == json!({
+                    "backgroundPlayback": "loop",
+                    "backgroundEndBehavior": "black",
+                    "mediaTransport": snapshot["media"][1]["mediaTransport"]
+                })
             && actions[2]["id"] == "clear-after"
     });
     context(&mut visual, "macro-entry-first");
     hover(&mut visual, "menu-item-Edit Action: Drop video");
+    let original_media = app.snapshot()["media"].clone();
+    assert!(visual
+        .debug_bounds("menu-item-Action settings...")
+        .is_none());
     click(&mut visual, "menu-item-Inspector...");
+    assert!(visual.debug_bounds("media-inspector-preview").is_some());
+    assert!(visual.debug_bounds("media-inspector-tabs-3").is_some());
+    click(&mut visual, "media-inspector-tabs-1");
     assert!(visual
-        .debug_bounds("form-input-editor-actions.1.details.timesToLoop")
+        .debug_bounds("select-media-video-playback-trigger")
         .is_some());
     assert!(visual
-        .debug_bounds("form-input-editor-actions.1.details.softLoopDuration")
+        .debug_bounds("select-media-video-loop-style-trigger")
         .is_some());
-    click(
-        &mut visual,
-        "select-editor-actions.1.details.endBehavior-trigger",
-    );
+    click(&mut visual, "select-media-video-loop-style-trigger");
+    click(&mut visual, "select-option-0");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][1]["actions"][1]["details"]["mediaTransport"]["loopOptions"]
+            ["crossfadeSeconds"]
+            .is_null()
+    });
+    click(&mut visual, "select-media-video-loop-style-trigger");
+    click(&mut visual, "select-option-1");
+    click(&mut visual, "button-media-loop-save");
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"][1]["actions"][1]["details"]["mediaTransport"]["loopOptions"]
+            ["crossfadeSeconds"]
+            == 1.0
+    });
+    click(&mut visual, "select-backgroundEndBehavior-trigger");
     click(&mut visual, "select-option-2");
-    click(&mut visual, "button-editor-save");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("media-inspector-preview").is_none());
     app.wait(cx, |app, cx| {
         let snapshot = app.snapshot();
         let details = &snapshot["macros"][1]["actions"][1]["details"];
-        details["timesToLoop"] == 2
-            && details["softLoop"] == true
-            && details["endBehavior"] == "END_BEHAVIOR_STOP_ON_CLEAR"
+        details["mediaTransport"]["loopOptions"]["count"] == 2
+            && details["mediaTransport"]["loopOptions"]["crossfadeSeconds"] == 1.0
+            && details["backgroundEndBehavior"] == "clear"
             && snapshot["media"][1]["backgroundEndBehavior"] == "black"
             && app.visual(cx).debug_bounds("macro-entry-first").is_some()
     });
     context(&mut visual, "macro-entry-first");
+    assert_eq!(app.snapshot()["media"], original_media);
     assert!(visual.debug_bounds("macro-media-foreground").is_some());
     hover(&mut visual, "menu-item-Edit Action: Drop video");
     assert!(visual.debug_bounds("menu-item-Inspector...").is_some());
@@ -377,8 +404,9 @@ fn media_bin_drops_update_items_or_insert_at_the_marked_gap(cx: &mut TestAppCont
     app.wait(cx, |app, cx| {
         let snapshot = app.snapshot();
         let details = &snapshot["macros"][1]["actions"][1]["details"];
-        details["playback"] == "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME"
-            && details["loopTime"] == 2
+        details["backgroundPlayback"] == "loop"
+            && details["mediaTransport"]["loopOptions"]["count"].is_null()
+            && details["mediaTransport"]["loopOptions"]["seconds"] == 2
             && app.visual(cx).debug_bounds("macro-entry-first").is_some()
     });
     click_animated(&mut visual, "macro-entry-first");
@@ -402,8 +430,9 @@ fn media_bin_drops_update_items_or_insert_at_the_marked_gap(cx: &mut TestAppCont
     app.wait(cx, |app, cx| {
         let snapshot = app.snapshot();
         let details = &snapshot["macros"][1]["actions"][1]["details"];
-        details["playback"] == "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT"
-            && details["timesToLoop"] == 2
+        details["backgroundPlayback"] == "loop"
+            && details["mediaTransport"]["loopOptions"]["count"] == 2
+            && details["mediaTransport"]["loopOptions"]["seconds"].is_null()
             && app.visual(cx).debug_bounds("macro-entry-first").is_some()
     });
     context(&mut visual, "macro-entry-first");
@@ -414,8 +443,8 @@ fn media_bin_drops_update_items_or_insert_at_the_marked_gap(cx: &mut TestAppCont
     app.wait(cx, |app, cx| {
         let snapshot = app.snapshot();
         let details = &snapshot["macros"][1]["actions"][1]["details"];
-        details["softLoop"] == true
-            && details["softLoopDuration"] == 1.0
+        details["mediaTransport"]["loopOptions"]["crossfadeSeconds"] == 1.0
+            && details["mediaTransport"]["loopOptions"]["count"] == 2
             && app.visual(cx).debug_bounds("macro-entry-first").is_some()
     });
     context(&mut visual, "media-item-drop-video");
@@ -436,12 +465,17 @@ fn media_bin_drops_update_items_or_insert_at_the_marked_gap(cx: &mut TestAppCont
         let snapshot = app.snapshot();
         let new = &snapshot["macros"][2];
         new["title"] == "Macro-2"
+            && new["color"].is_string()
+            && snapshot["macros"][1].get("color").is_none()
             && new["actions"][0]["targetId"] == "drop-video"
-            && new["actions"][0]["details"]["playback"] == "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME"
-            && new["actions"][0]["details"]["loopTime"] == 10.0
-            && new["actions"][0]["details"]["softLoopDuration"] == 1.0
-            && new["actions"][0]["details"]["endBehavior"] == "END_BEHAVIOR_STOP_ON_BLACK"
-            && snapshot["macros"][1]["actions"][1]["details"]["timesToLoop"] == 2
+            && new["actions"][0]["details"]["backgroundPlayback"] == "loop"
+            && new["actions"][0]["details"]["mediaTransport"]["loopOptions"]["seconds"] == 10.0
+            && new["actions"][0]["details"]["mediaTransport"]["loopOptions"]["crossfadeSeconds"]
+                == 1.0
+            && new["actions"][0]["details"]["backgroundEndBehavior"] == "black"
+            && snapshot["macros"][1]["actions"][1]["details"]["mediaTransport"]["loopOptions"]
+                ["count"]
+                == 2
             && snapshot["props"][1]["slide"]["layers"][1]["propMedia"]["timesToLoop"] == 2
             && snapshot["macroCollections"][0]["macroOrder"]
                 == json!(["first", new["id"], "second"])
@@ -536,7 +570,7 @@ fn media_bin_drops_update_items_or_insert_at_the_marked_gap(cx: &mut TestAppCont
     }
     click_animated(&mut visual, "menu-item-Stop");
     app.wait_animated(cx, |app, _| {
-        app.snapshot()["macros"][1]["actions"][1]["details"]["playback"] == "PLAYBACK_BEHAVIOR_STOP"
+        app.snapshot()["macros"][1]["actions"][1]["details"]["backgroundPlayback"] == "stop"
     });
     let edited = scene(&app);
     assert_eq!(

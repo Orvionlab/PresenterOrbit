@@ -154,7 +154,7 @@ impl MediaBin {
         if self.edits_blocked() {
             return;
         }
-        let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspector_asset().cloned() else {
             return;
         };
         let original = item.get("markers").cloned().unwrap_or_else(|| json!([]));
@@ -225,7 +225,7 @@ impl MediaBin {
     }
 
     pub(super) fn save_markers(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspector_asset().cloned() else {
             return;
         };
         let current = item.get("markers").cloned().unwrap_or_else(|| json!([]));
@@ -236,7 +236,7 @@ impl MediaBin {
             self.marker_error("media.markers.failed", cx);
             return;
         }
-        if !valid_markers(draft, item) {
+        if !valid_markers(draft, &item) {
             self.marker_error("media.markers.incomplete", cx);
             return;
         }

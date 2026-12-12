@@ -53,6 +53,26 @@ impl List {
         }
     }
 
+    pub(super) fn insertion(&self, position: Point<Pixels>) -> Option<(String, bool)> {
+        let viewport = self.viewport.get()?;
+        if !viewport.contains(&position) {
+            return None;
+        }
+        let rows = self.rows.borrow();
+        let (index, bounds) = closest_tile(
+            position,
+            rows.iter()
+                .filter(|(_, (_, bounds))| bounds.intersects(&viewport))
+                .map(|(index, (_, bounds))| (*index, *bounds)),
+        )?;
+        let after = if self.vertical {
+            position.y > bounds.center().y
+        } else {
+            position.x > bounds.center().x
+        };
+        Some((rows[&index].0.clone(), after))
+    }
+
     fn target(&self, position: Point<Pixels>, edge: Pixels) -> Option<Target> {
         let viewport = self.viewport.get()?;
         if !viewport.contains(&position) {

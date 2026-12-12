@@ -20,7 +20,7 @@ pub(super) struct MacroRename {
 }
 
 #[derive(Clone)]
-pub(super) struct MacroDrag {
+struct MacroDrag {
     id: String,
     collection: String,
 }
@@ -135,13 +135,8 @@ impl Panels {
         self.finish_macro_rename(cx);
         let workspace = self.workspace(cx);
         let mut fields = json!({"targetId": drag.id});
-        match &drag.video_playback {
-            Ok(Some(settings)) => fields["details"] = settings.clone(),
-            Ok(None) => {}
-            Err(error) => {
-                self.save_change(Err(error.clone()), cx);
-                return;
-            }
+        if let Some(settings) = &drag.video_settings {
+            fields["details"] = settings.clone();
         }
         self.save_change(
             macros::drop_media(
@@ -160,61 +155,61 @@ impl Panels {
         id: &str,
         title: &str,
         collection: &str,
-        cx: &Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let (over, target, collection) = (id.to_owned(), id.to_owned(), collection.to_owned());
         let drag = MacroDrag {
             id: id.to_owned(),
-            collection: collection.clone(),
+            collection: collection.to_owned(),
         };
         let preview = MessageDrag {
             id: id.to_owned(),
             title: title.to_owned(),
         };
         row.on_drag(drag, move |_, _, _, cx| cx.new(|_| preview.clone()))
-            .on_drag_move::<MacroDrag>(cx.listener(
-                move |this, event: &DragMoveEvent<MacroDrag>, _, cx| {
-                    let position = event.event.position;
-                    if !event.bounds.contains(&position) {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let drag = event.drag(cx);
-                    let next = (drag.id != over && drag.collection == collection).then(|| {
-                        let center = event.bounds.center();
-                        let after = if this.table {
-                            position.y > center.y
-                        } else {
-                            position.x > center.x
-                        };
-                        (over.clone(), after)
-                    });
-                    if this.macro_drop != next {
-                        this.macro_drop = next;
-                        cx.notify();
-                    }
-                },
-            ))
-            .on_drop::<MacroDrag>(cx.listener(move |this, drag: &MacroDrag, _, cx| {
-                cx.stop_propagation();
-                if let Some((_, after)) = this.macro_drop.take().filter(|(id, _)| id == &target) {
-                    if this.active_collection(cx) == drag.collection {
-                        let workspace = this.workspace(cx);
-                        match macros::reorder(
-                            &Library::of(&workspace),
-                            &drag.id,
-                            &target,
-                            after,
-                            &drag.collection,
-                        ) {
-                            Ok(Some(change)) => this.save_change(Ok(change), cx),
-                            Ok(None) => {}
-                            Err(error) => this.save_change(Err(error), cx),
-                        }
-                    }
+    }
+
+    pub(super) fn macro_reordering(
+        &self,
+        list: Stateful<gpui::Div>,
+        tiles: &media_drop::List,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let moving = tiles.clone();
+        let dropping = tiles.clone();
+        list.on_drag_move::<MacroDrag>(cx.listener(
+            move |this, event: &DragMoveEvent<MacroDrag>, _, cx| {
+                let drag = event.drag(cx);
+                let next = moving.insertion(event.event.position).filter(|(id, _)| {
+                    id != &drag.id && this.active_collection(cx) == drag.collection
+                });
+                if this.macro_drop != next {
+                    this.macro_drop = next;
+                    cx.notify();
                 }
-                cx.notify();
-            }))
+            },
+        ))
+        .on_drop::<MacroDrag>(cx.listener(move |this, drag: &MacroDrag, window, cx| {
+            cx.stop_propagation();
+            this.macro_drop = None;
+            cx.notify();
+            let Some((target, after)) = dropping.insertion(window.mouse_position()) else {
+                return;
+            };
+            if this.active_collection(cx) != drag.collection {
+                return;
+            }
+            let workspace = this.workspace(cx);
+            match macros::reorder(
+                &Library::of(&workspace),
+                &drag.id,
+                &target,
+                after,
+                &drag.collection,
+            ) {
+                Ok(Some(change)) => this.save_change(Ok(change), cx),
+                Ok(None) => {}
+                Err(error) => this.save_change(Err(error), cx),
+            }
+        }))
     }
 
     pub(super) fn create_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,9 +227,11 @@ impl Panels {
                 .unwrap_or(library.collections),
         };
         let active = macros::active_collection(prepared_library.collections, &self.collection);
-        let id = uuid::Uuid::new_v4().to_string();
-        let entry = json!({"id": id, "title": Runtime::translator(cx).t("automation.macros.new"),
-            "actions": [], "collectionIds": [active]});
+        let (id, entry) = macros::new_macro(
+            Runtime::translator(cx).t("automation.macros.new"),
+            &active,
+            vec![],
+        );
         let mut change = macros::save(&prepared_library, &entry, validate::canonical_shortcut);
         if change.collections.is_none() {
             change.collections = prepared.and_then(|change| change.collections);
@@ -319,6 +316,21 @@ impl Panels {
             Ok(macros::save(&library, &entry, validate::canonical_shortcut)),
             cx,
         );
+    }
+
+    pub(crate) fn update_media_action(
+        &mut self,
+        edit: &crate::media::MacroMedia,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_macro(&edit.macro_id, cx, |entry| {
+            if let Some(index) = media_menu::action_index(entry, &edit.action["id"]) {
+                let action = &mut entry["actions"][index];
+                if action["targetId"] == edit.action["targetId"] {
+                    *action = edit.action.clone();
+                }
+            }
+        });
     }
 
     fn remove_macro_action(&mut self, id: &str, action_id: &str, cx: &mut Context<Self>) {
@@ -423,7 +435,10 @@ impl Panels {
                 field.title(),
                 media_menu::action_index(draft, id).map_or_else(Vec::new, |index| {
                     vec![super::super::form::Spec::new(
-                        format!("actions.{index}.details.{}", field.key()),
+                        format!(
+                            "actions.{index}.details.mediaTransport.loopOptions.{}",
+                            field.transport_key()
+                        ),
                         t.t(field.label()),
                         super::super::form::Kind::Number,
                     )]
@@ -469,11 +484,13 @@ impl Panels {
         let entry = id
             .as_ref()
             .and_then(|id| library.macros.iter().find(|entry| entry["id"] == *id));
-        let entries = if let (Some(id), Some(entry)) = (id, entry) {
-            let item = |label: String, act: fn(&mut Panels, &str, &mut Context<Panels>)| {
-                let id = id.clone();
-                command(&owner, label, move |this, cx| act(this, &id, cx))
+        let item = |label: String, act: fn(&mut Panels, &str, &mut Context<Panels>)| {
+            let Some(target) = id.clone().filter(|_| entry.is_some()) else {
+                return MenuItem::new(label).disabled(true);
             };
+            command(&owner, label, move |this, cx| act(this, &target, cx))
+        };
+        let mut entries = if let (Some(id), Some(entry)) = (id, entry) {
             let membership = |move_to: bool| {
                 library
                     .collections
@@ -600,32 +617,39 @@ impl Panels {
                     .into(),
                 );
             }
-            entries.extend([
-                MenuEntry::Separator,
-                item(t.t("common.cut"), |this, id, cx| {
-                    this.copy_macro(id, true, cx)
-                })
-                .meta(primary_shortcut("X"))
-                .into(),
-                item(t.t("common.copy"), |this, id, cx| {
-                    this.copy_macro(id, false, cx)
-                })
-                .meta(primary_shortcut("C"))
-                .into(),
-                paste().into(),
-                item(t.t("common.duplicate"), Self::duplicate_macro)
-                    .meta(primary_shortcut("D"))
-                    .into(),
-                MenuEntry::Separator,
-                item(t.t("common.delete"), Self::delete)
-                    .meta("Delete")
-                    .into(),
-                item(t.t("common.edit"), Self::edit).into(),
-            ]);
             entries
         } else {
-            vec![paste().into()]
+            [
+                "common.rename",
+                "media.markers.changeColor",
+                "automation.macros.changeIcon",
+                "automation.macros.startup",
+            ]
+            .map(|key| MenuItem::new(t.t(key)).disabled(true).into())
+            .into_iter()
+            .collect()
         };
+        entries.extend([
+            MenuEntry::Separator,
+            item(t.t("common.cut"), |this, id, cx| {
+                this.copy_macro(id, true, cx)
+            })
+            .meta(primary_shortcut("X"))
+            .into(),
+            item(t.t("common.copy"), |this, id, cx| {
+                this.copy_macro(id, false, cx)
+            })
+            .meta(primary_shortcut("C"))
+            .into(),
+            paste().into(),
+            item(t.t("common.duplicate"), Self::duplicate_macro)
+                .meta(primary_shortcut("D"))
+                .into(),
+            MenuEntry::Separator,
+            item(t.t("common.delete"), Self::delete)
+                .meta("Delete")
+                .into(),
+        ]);
         let menu = ContextMenu::new("macro-context", *position, entries, move |_, _, cx| {
             let _ = owner.update(cx, |this, cx| {
                 this.macro_menu = None;

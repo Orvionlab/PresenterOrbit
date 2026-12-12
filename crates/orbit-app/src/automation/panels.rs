@@ -67,7 +67,7 @@ mod message_menu;
 mod timer_panel;
 
 use super::save::Build;
-use macro_menu::{MacroDrag, MacroEditor, MacroRename};
+use macro_menu::{MacroEditor, MacroRename};
 use message_details::MessageRename;
 use timer_panel::{TimerEdit, TimerMutation};
 
@@ -93,6 +93,7 @@ pub struct Panels {
     macro_editor: Option<MacroEditor>,
     macro_rename: Option<MacroRename>,
     macro_scroll: gpui::ScrollHandle,
+    macro_columns: u16,
     macro_drop: Option<(String, bool)>,
     macro_media_drop: Option<media_drop::Target>,
     message_rename: Option<MessageRename>,
@@ -125,6 +126,7 @@ pub struct Panels {
 
 impl gpui::EventEmitter<action_palette::Request> for Panels {}
 impl gpui::EventEmitter<MessageListResized> for Panels {}
+impl gpui::EventEmitter<crate::media::MacroMedia> for Panels {}
 
 fn draft_form(panels: &mut Panels) -> &mut Form {
     &mut panels.form
@@ -240,6 +242,7 @@ impl Panels {
             macro_editor: None,
             macro_rename: None,
             macro_scroll: gpui::ScrollHandle::new(),
+            macro_columns: 1,
             macro_drop: None,
             macro_media_drop: None,
             message_rename: None,
@@ -301,6 +304,19 @@ impl Panels {
         }
         cx.notify();
         true
+    }
+
+    pub(crate) fn set_panel(&mut self, panel: Panel, width: gpui::Pixels, cx: &mut Context<Self>) {
+        let m = cx.theme().metrics;
+        let tile = m.control_height * 2. + m.space_sm;
+        let columns = ((width - m.space_sm * 2. + m.space_xs) / (tile + m.space_xs))
+            .floor()
+            .max(1.) as u16;
+        if self.panel != panel || self.macro_columns != columns {
+            self.panel = panel;
+            self.macro_columns = columns;
+            cx.notify();
+        }
     }
 
     fn clear_macro_selection(&mut self, cx: &mut Context<Self>) {
@@ -1794,9 +1810,9 @@ impl Render for Panels {
         }
         if self.panel != Panel::Macros {
             self.macro_menu = None;
-            self.macro_drop = None;
         }
         if self.panel != Panel::Macros || !cx.has_active_drag() {
+            self.macro_drop = None;
             self.macro_media_drop = None;
         }
         if self.panel == Panel::Messages {
@@ -1819,7 +1835,6 @@ impl Render for Panels {
         {
             return self.editor_view(window, cx);
         }
-        let gap = cx.theme().metrics.space_xs;
         let (rows, _) = self.rows(cx);
         let column = div()
             .flex()
@@ -1855,20 +1870,22 @@ impl Render for Panels {
                     .on_mouse_down(
                         gpui::MouseButton::Right,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.clear_macro_selection(cx);
                             this.macro_menu = Some((None, event.position));
                             cx.notify();
                         }),
                     )
-                    .on_drag_move::<MacroDrag>(cx.listener(|this, _, _, cx| {
-                        if this.macro_drop.take().is_some() {
-                            cx.notify();
-                        }
-                    }))
-                    .flex()
                     .when(!table, |list| {
-                        list.flex_wrap().content_start().gap(gap).p(gap)
+                        list.grid()
+                            .grid_cols(self.macro_columns)
+                            .content_start()
+                            .items_start()
+                            .gap_x(theme.metrics.space_xs)
+                            .gap_y(theme.metrics.space_sm)
+                            .px(theme.metrics.space_sm)
+                            .py(theme.metrics.space_md)
                     })
-                    .when(table, |list| list.flex_col())
+                    .when(table, |list| list.flex().flex_col())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -1912,42 +1929,21 @@ impl Render for Panels {
                                     ));
                                 },
                             ))
-                            .when_some(
-                                self.macro_drop
-                                    .as_ref()
-                                    .filter(|(target, _)| target == &id && cx.has_active_drag()),
-                                |row, (_, after)| {
-                                    row.child(
-                                        div()
-                                            .debug_selector(|| "macro-drop-line".into())
-                                            .absolute()
-                                            .bg(theme.colors.accent)
-                                            .when(table, |line| {
-                                                line.left_0()
-                                                    .right_0()
-                                                    .h(theme.metrics.space_2xs)
-                                                    .when(*after, |line| line.bottom_0())
-                                                    .when(!*after, |line| line.top_0())
-                                            })
-                                            .when(!table, |line| {
-                                                line.top_0()
-                                                    .bottom_0()
-                                                    .w(theme.metrics.space_2xs)
-                                                    .when(*after, |line| line.right_0())
-                                                    .when(!*after, |line| line.left_0())
-                                            }),
-                                    )
-                                },
-                            )
                             .when(!collection.is_empty(), |row| {
-                                self.draggable_macro(row, &id, &title, &collection, cx)
+                                self.draggable_macro(row, &id, &title, &collection)
                             })
                             .debug_selector({
                                 let id = id.clone();
                                 move || format!("macro-entry-{id}")
                             })
                             .when(!table, |row| {
-                                row.flex_col().h_auto().py(cx.theme().metrics.space_sm)
+                                row.flex_col()
+                                    .h_auto()
+                                    .w(theme.metrics.control_height * 2. + theme.metrics.space_sm)
+                                    .px(theme.metrics.space_xs)
+                                    .pt(theme.metrics.space_snug)
+                                    .gap_0()
+                                    .text_size(theme.metrics.font_xs)
                             })
                             .when(table, |row| {
                                 let metrics = cx.theme().metrics;
@@ -1968,7 +1964,10 @@ impl Render for Panels {
                                     })
                                     .when(!table, |icon| {
                                         icon.flex_none()
-                                            .size(cx.theme().metrics.space_lg * 4.)
+                                            .size(
+                                                theme.metrics.control_height * 2.
+                                                    - theme.metrics.space_xs,
+                                            )
                                             .rounded(cx.theme().metrics.radius_sm)
                                     })
                                     .when(table, |icon| {
@@ -2081,7 +2080,17 @@ impl Render for Panels {
                                     })
                                     .min_w_0()
                                     .when(table, |title| title.flex_1())
-                                    .when(!table, |title| title.w_full().text_center())
+                                    .when(!table, |title| {
+                                        title
+                                            .w_full()
+                                            .text_center()
+                                            .h(theme.metrics.control_height_compact)
+                                            .when(!renaming, |title| {
+                                                title.line_height(
+                                                    theme.metrics.control_height_compact,
+                                                )
+                                            })
+                                    })
                                     .when_else(
                                         renaming,
                                         |title| {
@@ -2125,7 +2134,37 @@ impl Render for Panels {
                             .flex_col()
                             .flex_none()
                             .when(table, |column| column.w_full())
-                            .when(!table, |column| column.w(cx.theme().metrics.space_lg * 6.))
+                            .when(!table, |column| column.items_center().min_w_0())
+                            .relative()
+                            .when_some(
+                                self.macro_drop
+                                    .as_ref()
+                                    .filter(|(target, _)| target == &id && cx.has_active_drag()),
+                                |column, (_, after)| {
+                                    let offset =
+                                        -(theme.metrics.space_xs + theme.metrics.space_2xs) / 2.;
+                                    column.child(
+                                        div()
+                                            .debug_selector(|| "macro-drop-line".into())
+                                            .absolute()
+                                            .bg(theme.colors.accent)
+                                            .when(table, |line| {
+                                                line.left_0()
+                                                    .right_0()
+                                                    .h(theme.metrics.space_2xs)
+                                                    .when(*after, |line| line.bottom_0())
+                                                    .when(!*after, |line| line.top_0())
+                                            })
+                                            .when(!table, |line| {
+                                                line.top_0()
+                                                    .bottom_0()
+                                                    .w(theme.metrics.space_2xs)
+                                                    .when(*after, |line| line.right(offset))
+                                                    .when(!*after, |line| line.left(offset))
+                                            }),
+                                    )
+                                },
+                            )
                             .child(media_drops.row(
                                 row,
                                 index,
@@ -2134,6 +2173,7 @@ impl Render for Panels {
                                 cx,
                             ))
                     }));
+                let list = self.macro_reordering(list, &media_drops, cx);
                 media_drops.attach(
                     div()
                         .id("macros-media-drop")

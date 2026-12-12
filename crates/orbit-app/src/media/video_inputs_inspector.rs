@@ -10,6 +10,7 @@ use crate::settings::rows::source_menu_trigger;
 
 impl MediaBin {
     pub(super) fn open_video_inspector(&mut self, id: &str, rename: bool, cx: &mut Context<Self>) {
+        self.clear_macro_inspector();
         self.select_asset(id, cx);
         self.menu_position = None;
         self.inspector_open = true;

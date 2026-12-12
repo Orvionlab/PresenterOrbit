@@ -96,7 +96,7 @@ impl MediaBin {
         duration: f64,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspector_asset() else {
             return;
         };
         let field = trim_field(item);
@@ -314,6 +314,7 @@ impl MediaBin {
                             ),
                         ]
                         .into_iter()
+                        .filter(|_| self.macro_media.is_none() || item["type"] == "video")
                         .map(|(seconds, edge, id, label)| {
                             div()
                                 .id(id)

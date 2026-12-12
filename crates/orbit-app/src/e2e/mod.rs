@@ -932,6 +932,9 @@ fn empty_space_in_prop_and_macro_grids_dismisses_selection(cx: &mut TestAppConte
         visual.simulate_click(empty, Default::default());
         visual.run_until_parked();
         context(&mut visual, &first);
+        if key == "macros" {
+            assert!(visual.debug_bounds("menu-item-Edit").is_none());
+        }
         click(&mut visual, "menu-item-Delete");
         assert!(cx.update(|cx| runtime.content.read(cx).workspace[key]
             .as_array()
@@ -946,6 +949,102 @@ fn empty_space_in_prop_and_macro_grids_dismisses_selection(cx: &mut TestAppConte
                 .all(|entry| entry["id"] != deleted)
         });
     }
+    click(&mut visual, "button-macro-create");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    app.wait(cx, |app, _| {
+        app.snapshot()["macros"].as_array().unwrap().len() == 2
+    });
+    let macros = app.snapshot()["macros"].clone();
+    assert!(macros[0].get("color").is_none());
+    let color = macros[1]["color"].as_str().unwrap();
+    assert!(orbit_ui::controls::parse_hex_input(color).is_some());
+    let new_id = macros[1]["id"].as_str().unwrap();
+    let icon: &'static str = Box::leak(format!("macro-icon-{new_id}").into_boxed_str());
+    let mut resize = |width: f32| {
+        let handle = visual.debug_bounds("divider-RightWidth").unwrap().center();
+        let delta = visual.debug_bounds("region-right").unwrap().size.width - gpui::px(width);
+        let to = gpui::point(handle.x + delta, handle.y);
+        visual.simulate_mouse_down(handle, gpui::MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
+        visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        let first = visual.debug_bounds("macro-icon-second-macro").unwrap();
+        let second = visual.debug_bounds(icon).unwrap();
+        assert_eq!(first.size, second.size);
+        second.left() - first.right()
+    };
+    let narrow = resize(340.);
+    let wider = resize(360.);
+    assert!(wider > narrow);
+    assert!(resize(390.) < wider);
+    context(&mut visual, &format!("macro-entry-{new_id}"));
+    click(&mut visual, "menu-item-Copy");
+    let empty = visual.debug_bounds("macro-rows").unwrap().center();
+    visual.simulate_mouse_down(empty, gpui::MouseButton::Right, Default::default());
+    visual.simulate_mouse_up(empty, gpui::MouseButton::Right, Default::default());
+    visual.run_until_parked();
+    for label in [
+        "Rename",
+        "Change color",
+        "Change icon",
+        "Run on workspace startup",
+        "Cut",
+        "Copy",
+        "Paste",
+        "Duplicate",
+        "Delete",
+    ] {
+        let selector = Box::leak(format!("menu-item-{label}").into_boxed_str());
+        assert!(visual.debug_bounds(selector).is_some(), "{label}");
+    }
+    click(&mut visual, "menu-item-Paste");
+    app.wait(cx, |app, _| {
+        let snapshot = app.snapshot();
+        snapshot["macros"][2]["color"] == color && snapshot["macros"][2]["id"] != new_id
+    });
+    for count in 4..=6 {
+        click(&mut visual, "button-macro-create");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        app.wait(cx, |app, _| {
+            app.snapshot()["macros"].as_array().unwrap().len() == count
+        });
+    }
+    let snapshot = app.snapshot();
+    let last = snapshot["macros"][5]["id"].as_str().unwrap();
+    let last: &'static str = Box::leak(format!("macro-entry-{last}").into_boxed_str());
+    let below = visual.debug_bounds(last).unwrap();
+    let entry: &'static str = Box::leak(format!("macro-entry-{new_id}").into_boxed_str());
+    let before = visual.debug_bounds(entry).unwrap();
+    assert!(below.top() >= before.bottom());
+    context(&mut visual, entry);
+    click(&mut visual, "menu-item-Rename");
+    assert!(visual.debug_bounds("macro-inline-name").is_some());
+    assert!(visual.debug_bounds(icon).unwrap().top() > before.top());
+    assert_eq!(visual.debug_bounds(entry), Some(before));
+    assert_eq!(visual.debug_bounds(last), Some(below));
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(visual.debug_bounds(last), Some(below));
+
+    let left = visual.debug_bounds("macro-entry-second-macro").unwrap();
+    let gap = gpui::point((left.right() + before.left()) / 2., before.center().y);
+    visual.simulate_mouse_down(below.center(), gpui::MouseButton::Left, Default::default());
+    for _ in 0..2 {
+        visual.simulate_mouse_move(gap, Some(gpui::MouseButton::Left), Default::default());
+        visual.run_until_parked();
+    }
+    let marker = visual.debug_bounds("macro-drop-line").unwrap();
+    assert!(f32::from(marker.center().x - gap.x).abs() <= 1.);
+    visual.simulate_mouse_up(gap, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("macro-drop-line").is_none());
+    app.wait(cx, |app, _| {
+        let updated = app.snapshot();
+        let order = &updated["macroCollections"][0]["macroOrder"];
+        order[0] == "second-macro" && order[1] == snapshot["macros"][5]["id"] && order[2] == new_id
+    });
 }
 
 #[gpui::test]

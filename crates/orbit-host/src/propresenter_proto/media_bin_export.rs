@@ -593,32 +593,7 @@ fn encode_action_media(
     match kind {
         "image" => put_message(6, Vec::new(), &mut action_media),
         "video" => {
-            let mut video_action = Vec::new();
-            let playback = media
-                .get("backgroundPlayback")
-                .and_then(Value::as_str)
-                .unwrap_or("stop");
-            let options = &media["mediaTransport"]["loopOptions"];
-            let behavior = match (
-                playback,
-                options["count"].as_u64(),
-                options["seconds"].as_f64(),
-            ) {
-                ("loop", Some(count), _) => {
-                    put_varint(4, count, &mut video_action);
-                    2
-                }
-                ("loop", _, Some(seconds)) => {
-                    put_f64(3, seconds, &mut video_action);
-                    3
-                }
-                _ => playback_enum(playback)?,
-            };
-            put_varint(1, behavior, &mut video_action);
-            encode_soft_loop(options, &mut video_action);
-            if let Some(end_behavior) = media.get("backgroundEndBehavior").and_then(Value::as_str) {
-                put_varint(2, end_behavior_enum(end_behavior)?, &mut video_action);
-            }
+            let video_action = encode_video_action(media)?;
             put_message(7, video_action, &mut action_media);
         }
         "audio" => {
@@ -697,17 +672,43 @@ pub(super) fn encode_media_cue_action(
     Ok(action)
 }
 
+fn encode_video_action(media: &Value) -> Result<Vec<u8>, String> {
+    let mut video_action = Vec::new();
+    let playback = media
+        .get("backgroundPlayback")
+        .and_then(Value::as_str)
+        .unwrap_or("stop");
+    let options = &media["mediaTransport"]["loopOptions"];
+    let behavior = match (
+        playback,
+        options["count"].as_u64(),
+        options["seconds"].as_f64(),
+    ) {
+        ("loop", Some(count), _) => {
+            put_varint(4, count, &mut video_action);
+            2
+        }
+        ("loop", _, Some(seconds)) => {
+            put_f64(3, seconds, &mut video_action);
+            3
+        }
+        _ => playback_enum(playback)?,
+    };
+    put_varint(1, behavior, &mut video_action);
+    encode_soft_loop(options, &mut video_action);
+    if let Some(end_behavior) = media.get("backgroundEndBehavior").and_then(Value::as_str) {
+        put_varint(2, end_behavior_enum(end_behavior)?, &mut video_action);
+    }
+    Ok(video_action)
+}
+
 const IMPORTED_MEDIA_DETAILS: &[&str] = &[
     "sourceUrl",
     "mediaType",
     "backgroundBehavior",
     "layerType",
-    "playback",
-    "endBehavior",
-    "loopTime",
-    "timesToLoop",
-    "softLoop",
-    "softLoopDuration",
+    "backgroundPlayback",
+    "backgroundEndBehavior",
     "alwaysRetrigger",
     "selectedEffectPresetId",
     "transitionDuration",
@@ -793,7 +794,13 @@ pub(super) fn encode_imported_media_action(
     item.insert("id".into(), json!(id));
     item.insert("type".into(), json!(kind));
     item.insert("sourceUrl".into(), details["sourceUrl"].clone());
-    for key in ["mediaEffects", "mediaTransport", "markers"] {
+    for key in [
+        "mediaEffects",
+        "mediaTransport",
+        "markers",
+        "backgroundPlayback",
+        "backgroundEndBehavior",
+    ] {
         if let Some(value) = details.get(key) {
             item.insert(key.into(), value.clone());
         }
@@ -837,64 +844,10 @@ pub(super) fn encode_imported_media_action(
     if details["alwaysRetrigger"] == true {
         put_varint(11, 1, &mut media);
     }
-    let playback = match details["playback"].as_str().unwrap_or_default() {
-        "" | "PLAYBACK_BEHAVIOR_STOP" => 0,
-        "PLAYBACK_BEHAVIOR_LOOP" => 1,
-        "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT" => 2,
-        "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME" => 3,
-        value => return Err(format!("Media action playback {value:?} is not exported.")),
-    };
-    let loop_time = details["loopTime"].as_f64().filter(|value| *value > 0.0);
-    let times_to_loop = details["timesToLoop"].as_u64().filter(|value| *value > 0);
     match kind {
         "image" => put_message(6, Vec::new(), &mut media),
-        "video" => {
-            let mut video = Vec::new();
-            put_varint(1, playback, &mut video);
-            let end = match details["endBehavior"].as_str().unwrap_or_default() {
-                "" => None,
-                "END_BEHAVIOR_STOP" => Some(0),
-                "END_BEHAVIOR_STOP_ON_BLACK" => Some(1),
-                "END_BEHAVIOR_STOP_ON_CLEAR" => Some(2),
-                "END_BEHAVIOR_FADE_TO_BLACK" => Some(3),
-                "END_BEHAVIOR_FADE_TO_CLEAR" => Some(4),
-                value => {
-                    return Err(format!(
-                        "Media action endBehavior {value:?} is not exported."
-                    ))
-                }
-            };
-            if let Some(end) = end {
-                put_varint(2, end, &mut video);
-            }
-            if let Some(value) = loop_time {
-                put_f64(3, value, &mut video);
-            }
-            if let Some(value) = times_to_loop {
-                put_varint(4, value, &mut video);
-            }
-            if details["softLoop"] == true {
-                put_varint(5, 1, &mut video);
-            }
-            if let Some(value) = details["softLoopDuration"]
-                .as_f64()
-                .filter(|value| *value > 0.0)
-            {
-                put_f64(6, value, &mut video);
-            }
-            put_message(7, video, &mut media);
-        }
-        _ => {
-            let mut audio = Vec::new();
-            put_varint(1, playback, &mut audio);
-            if let Some(value) = loop_time {
-                put_f64(2, value, &mut audio);
-            }
-            if let Some(value) = times_to_loop {
-                put_varint(3, value, &mut audio);
-            }
-            put_message(8, audio, &mut media);
-        }
+        "video" => put_message(7, encode_video_action(&item)?, &mut media),
+        _ => put_message(8, Vec::new(), &mut media),
     }
     encode_media_markers(&item, &mut media)?;
 

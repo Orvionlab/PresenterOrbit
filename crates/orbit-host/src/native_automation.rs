@@ -1343,10 +1343,7 @@ fn foreground_video_paths(slide: &Value, media: &[Value]) -> Vec<String> {
             continue;
         };
         let details = action.get("details");
-        let loops = details
-            .and_then(|details| details.get("playback"))
-            .and_then(Value::as_str)
-            .is_some_and(|playback| playback.contains("LOOP"));
+        let loops = action["details"]["backgroundPlayback"] == "loop";
         let behavior = details
             .and_then(|details| details.get("backgroundBehavior"))
             .and_then(Value::as_str)

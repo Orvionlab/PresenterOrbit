@@ -151,6 +151,7 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
     let mut macro_document = message(1, &message(1, b"12345678-0000-0000-0000-000000000001"));
     macro_document.extend(message(2, b"Imported loop"));
     macro_document.extend(message(4, &modern));
+    macro_document.extend(message(4, &legacy_action));
     std::fs::write(
         source.0.join("Configuration/Macros/Loop"),
         message(2, &macro_document),
@@ -229,14 +230,22 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
         .iter()
         .find(|item| item["title"] == "Imported loop")
         .expect("macro with video settings was not imported");
-    let action = &imported_macro["actions"][0];
     assert_eq!(
-        action["details"]["playback"],
-        "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT"
+        &imported_macro["actions"][1]["details"]["mediaTransport"]["loopOptions"],
+        timed
     );
-    assert_eq!(action["details"]["timesToLoop"], 3);
-    assert_eq!(action["details"]["softLoop"], true);
-    assert_eq!(action["details"]["softLoopDuration"], 0.25);
+    let action = &imported_macro["actions"][0];
+    assert_eq!(action["details"]["backgroundPlayback"], "loop");
+    assert_eq!(&action["details"]["mediaTransport"]["loopOptions"], counted);
+    for key in [
+        "playback",
+        "timesToLoop",
+        "softLoop",
+        "softLoopDuration",
+        "endBehavior",
+    ] {
+        assert!(action["details"].get(key).is_none());
+    }
 }
 
 #[gpui::test]

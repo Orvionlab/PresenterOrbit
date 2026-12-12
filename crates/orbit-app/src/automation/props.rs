@@ -456,13 +456,14 @@ impl PropsPanel {
         let mut mutation = json!({
             "type": "addMedia", "mediaId": drag.id, "folder": self.collection_now(cx),
         });
-        match &drag.video_playback {
-            Ok(Some(settings)) => mutation["videoPlayback"] = settings.clone(),
-            Ok(None) => {}
-            Err(error) => {
-                self.status = error.clone();
-                cx.notify();
-                return;
+        if let Some(settings) = &drag.video_settings {
+            match orbit_host::prop_video_playback(settings) {
+                Ok(playback) => mutation["videoPlayback"] = playback,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
             }
         }
         mutation["placement"] = json!(match target {

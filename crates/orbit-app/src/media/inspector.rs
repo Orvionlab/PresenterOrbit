@@ -178,8 +178,7 @@ impl MediaBin {
             }
             return;
         }
-        let mut media = self.media.clone();
-        let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspector_asset() else {
             return;
         };
         let (key, value) =
@@ -200,7 +199,16 @@ impl MediaBin {
             } else {
                 (key, value)
             };
-        if item[key] != value {
+        if item[key] == value {
+            return;
+        }
+        if let Some(edit) = &mut self.macro_media {
+            edit.patch(key, value, cx);
+        } else {
+            let mut media = self.media.clone();
+            let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
+                return;
+            };
             item[key] = value;
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }
@@ -486,10 +494,7 @@ impl MediaBin {
         if self.inspector_video_input {
             return self.video_inspector_item(cx).map(|(_, _, item)| item);
         }
-        self.media
-            .iter()
-            .find(|item| item["id"] == self.selected)
-            .cloned()
+        self.inspector_asset().cloned()
     }
 
     fn inspector_name(
@@ -643,7 +648,7 @@ impl MediaBin {
                             .object_fit(gpui::ObjectFit::Contain)
                     })),
             );
-            if item["type"] == "video" {
+            if self.macro_media.is_none() && item["type"] == "video" {
                 let mut actions = div().flex().flex_wrap().gap(m.space_xs).child(
                     ActionButton::new("media.thumbnail.capture", t.t("media.thumbnail.capture"))
                         .compact()
@@ -812,12 +817,18 @@ impl MediaBin {
         };
         let Some(item) = item else {
             // React keeps the inspector closed when the selected asset no longer exists.
+            self.clear_macro_inspector();
             self.inspector_open = false;
             self.stop_video_inspection(cx);
             self.audition(false, cx);
             return div().into_any_element();
         };
-        let tab = if inspector_tab_offered(&item, self.inspector_tab) {
+        let is_macro = self.macro_media.is_some();
+        let offered = |tab| {
+            inspector_tab_offered(&item, tab)
+                && !(is_macro && (tab == 4 || (tab == 1 && item["type"] == "audio")))
+        };
+        let tab = if offered(self.inspector_tab) {
             self.inspector_tab
         } else {
             0
@@ -855,7 +866,7 @@ impl MediaBin {
                 (3, "media.markers.tab", "media-marker-tag"),
             ]
             .into_iter()
-            .filter(|(index, _, _)| inspector_tab_offered(&item, *index))
+            .filter(|(index, _, _)| offered(*index))
             .map(|(index, key, icon)| orbit_ui::controls::TabItem::new(index, t.t(key)).icon(icon))
             .collect(),
             tab,
@@ -888,7 +899,27 @@ impl MediaBin {
                 body = body.child(self.inspector_info(&item, window, cx));
             }
         }
-        if tab == 1 && (visual || video.is_some()) {
+        if tab == 1 && visual && is_macro {
+            body = body
+                .child(self.choice(
+                    "backgroundBehavior",
+                    "media.behavior",
+                    item["backgroundBehavior"].as_str().unwrap_or("foreground"),
+                    &[
+                        ("background", "media.behavior.background"),
+                        ("foreground", "media.behavior.foreground"),
+                    ],
+                    cx,
+                ))
+                .child(self.choice(
+                    "backgroundScale",
+                    "media.scaling",
+                    item["backgroundScale"].as_str().unwrap_or("fit"),
+                    &model::MEDIA_SCALES,
+                    cx,
+                ));
+        }
+        if tab == 1 && !is_macro && (visual || video.is_some()) {
             let (field, default) = if video.is_some() {
                 ("scale", "fit")
             } else {
@@ -972,7 +1003,7 @@ impl MediaBin {
                     cx,
                 ));
         }
-        if tab == 1 && visual {
+        if tab == 1 && visual && !is_macro {
             if item["mediaCrop"] == true {
                 for (key, label) in [
                     ("mediaCropTop", "media.crop.top"),
@@ -1074,8 +1105,9 @@ impl MediaBin {
                     window,
                     cx,
                 ))
-                .child(self.playback_rate(rate, cx))
-                .child(
+                .child(self.playback_rate(rate, cx));
+            if !is_macro {
+                body = body.child(
                     self.choice(
                         "mediaHardwareDecoding",
                         "media.transport.hardwareDecoding",
@@ -1088,6 +1120,7 @@ impl MediaBin {
                         cx,
                     ),
                 );
+            }
         }
         if tab == 3 && (item["type"] == "audio" || item["type"] == "video") {
             body = body.child(self.markers(&item, window, cx));
@@ -1202,6 +1235,7 @@ impl MediaBin {
             t.t("media.inspector.close"),
             move |_, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
+                    this.clear_macro_inspector();
                     this.inspector_open = false;
                     this.stop_video_inspection(cx);
                     this.marker_menu = None;

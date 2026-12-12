@@ -12,6 +12,9 @@ mod effects;
 mod gesture;
 #[path = "inspector.rs"]
 mod inspector;
+#[path = "macro_inspector.rs"]
+mod macro_inspector;
+pub(crate) use macro_inspector::MacroMedia;
 #[path = "listing.rs"]
 mod listing;
 #[path = "maintenance.rs"]
@@ -97,6 +100,7 @@ pub struct MediaBin {
     marker_editor: Option<(String, markers::MarkerEditor)>,
     selected_marker: Option<String>,
     marker_clipboard: Option<Value>,
+    macro_media: Option<MacroMedia>,
     inspector_open: bool,
     inspector_video_input: bool,
     inspector_rename: bool,
@@ -344,6 +348,7 @@ impl MediaBin {
             marker_editor: None,
             selected_marker: None,
             marker_clipboard: None,
+            macro_media: None,
             inspector_open: false,
             inspector_video_input: false,
             inspector_rename: false,
@@ -462,6 +467,7 @@ impl MediaBin {
         };
         let switched_workspace = self.workspace != path;
         if switched_workspace {
+            self.clear_macro_inspector();
             self.mutation_request += 1;
             self.busy = false;
             self.reorder = None;
@@ -551,6 +557,7 @@ impl MediaBin {
         cx.notify();
     }
     pub(crate) fn open_inspector(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.clear_macro_inspector();
         self.stop_video_inspection(cx);
         self.select_asset(id, cx);
         self.menu_position = None;
@@ -1584,7 +1591,19 @@ impl MediaBin {
             id: id.clone(),
             title: title.clone(),
             workspace: self.workspace.clone(),
-            video_playback: orbit_host::video_playback_from_asset(&item),
+            video_settings: (item["type"] == "video").then(|| {
+                let mut settings = json!({});
+                for key in [
+                    "backgroundPlayback",
+                    "backgroundEndBehavior",
+                    "mediaTransport",
+                ] {
+                    if let Some(value) = item.get(key) {
+                        settings[key] = value.clone();
+                    }
+                }
+                settings
+            }),
             slide_media: if let Some(selection) =
                 selection.filter(|_| matches!(item["type"].as_str(), Some("image" | "video")))
             {
@@ -2373,8 +2392,8 @@ impl Render for MediaBin {
                     .into_any_element()
             })
             .child(footer);
-        let inspector =
-            (video_inputs == self.inspector_video_input).then(|| self.inspector(window, cx));
+        let inspector = (self.macro_media.is_some() || video_inputs == self.inspector_video_input)
+            .then(|| self.inspector(window, cx));
         let content = div()
             .flex()
             .flex_1()

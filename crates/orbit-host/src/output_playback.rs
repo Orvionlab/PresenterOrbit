@@ -53,10 +53,43 @@ impl MediaLoop {
     }
 }
 
-pub fn video_playback_from_asset(asset: &Value) -> Result<Option<Value>, String> {
-    if asset["type"] != "video" {
-        return Ok(None);
+/// Actions without their own transport use the source trim and rate, but own their loop settings.
+pub fn media_action_transport(transport: Option<&Value>, asset: &Value) -> Option<Value> {
+    if let Some(transport) = transport {
+        return Some(transport.clone());
     }
+    let mut transport = asset.get("mediaTransport")?.clone();
+    transport.as_object_mut()?.remove("loopOptions");
+    Some(transport)
+}
+
+pub fn media_action_playback(details: &Value) -> Result<(&str, &str), String> {
+    let playback = match details.get("backgroundPlayback") {
+        None => "stop",
+        Some(value) => value
+            .as_str()
+            .filter(|mode| matches!(*mode, "stop" | "loop"))
+            .ok_or("Invalid media action playback.")?,
+    };
+    let end = match details.get("backgroundEndBehavior") {
+        None => "hold",
+        Some(value) => value
+            .as_str()
+            .filter(|mode| {
+                matches!(
+                    *mode,
+                    "hold" | "black" | "clear" | "fade-black" | "fade-clear"
+                )
+            })
+            .ok_or("Invalid media action end behavior.")?,
+    };
+    if let Some(transport) = details.get("mediaTransport") {
+        validate_media_transport(transport)?;
+    }
+    Ok((playback, end))
+}
+
+pub fn prop_video_playback(asset: &Value) -> Result<Value, String> {
     let options = asset["mediaTransport"].get("loopOptions").map_or_else(
         || Ok(MediaLoop::default()),
         |options| {
@@ -103,7 +136,7 @@ pub fn video_playback_from_asset(asset: &Value) -> Result<Option<Value>, String>
         details["softLoopDuration"] = json!(seconds);
     }
     MediaLoop::from_action(&details)?;
-    Ok(Some(details))
+    Ok(details)
 }
 
 pub fn default_media_transport() -> Value {

@@ -6460,16 +6460,6 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         details.insert("mediaType".to_string(), json!(kind));
     }
 
-    if let Some(transport) = decode_video_transport(media) {
-        match transport {
-            Ok(transport) => {
-                details.insert("mediaTransport".into(), transport);
-            }
-            Err(error) => {
-                details.insert("unsupportedMediaTransport".into(), json!(error));
-            }
-        }
-    }
     match varint_field(media, 10).unwrap_or(0) {
         0 => {
             details.insert("backgroundBehavior".into(), json!("background"));
@@ -6479,10 +6469,19 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         }
         _ => {}
     }
-    details.extend(decode_video_loop_details(
-        media,
-        element.as_deref().unwrap_or(&[]),
-    ));
+    if details.get("mediaType").is_some_and(|kind| kind == "video") {
+        // Action delay is scheduled separately. Only bin cues put it in the transport.
+        if let Some(settings) =
+            decode_video_settings(&[], media, element.as_deref().unwrap_or_default())
+        {
+            match settings {
+                Ok(settings) => details.extend(settings),
+                Err(error) => {
+                    details.insert("unsupportedMediaTransport".into(), json!(error));
+                }
+            }
+        }
+    }
     details.insert(
         "layerType".to_string(),
         json!(varint_field(media, 10)
@@ -6498,16 +6497,6 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         json!(uuid(media, 2).unwrap_or_default()),
     );
 
-    let end_behavior = element
-        .as_ref()
-        .and_then(|value| media_element_end_behavior(value))
-        .or_else(|| {
-            video
-                .as_ref()
-                .and_then(|value| varint_field(value, 2).map(media_end_behavior_value))
-        })
-        .unwrap_or_default();
-    details.insert("endBehavior".to_string(), json!(end_behavior));
     let transition = decode_media_transition(media);
     // A transition outside the library is reported and the layer default plays instead.
     let supported = transition.get("unsupportedTransition").is_none();
@@ -7252,7 +7241,7 @@ fn collect_media_bin_cue(
         {
             settings.insert("thumbnailTimeSeconds".into(), json!(seconds));
         }
-        if let Some(transport) = media_bin_transport(&action, &media, &element) {
+        if let Some(transport) = decode_video_settings(&action, &media, &element) {
             settings.extend(transport.map_err(|error| {
                 format!(
                     "Invalid ProPresenter media transport for {}: {error}",
@@ -7271,18 +7260,26 @@ fn collect_media_bin_cue(
     Ok(())
 }
 
-fn media_bin_transport(
+fn decode_video_settings(
     action: &[Field],
     media: &[Field],
     element: &[Field],
 ) -> Option<Result<Map<String, Value>, String>> {
-    nested_field(element, 6)?;
+    let video = nested_field(media, 7);
+    if video.is_none() {
+        nested_field(element, 6)?;
+    }
+    let end = media_element_end_behavior(element).or_else(|| {
+        video
+            .as_ref()
+            .and_then(|video| varint_field(video, 2).map(media_end_behavior_value))
+    });
     let decoded = decode_video_transport(media);
     let details = Value::Object(decode_video_loop_details(media, element));
     let has_playback = details["playback"]
         .as_str()
         .is_some_and(|mode| !mode.is_empty());
-    if decoded.is_none() && !has_playback && details["softLoop"] != true {
+    if decoded.is_none() && !has_playback && end.is_none() && details["softLoop"] != true {
         return None;
     }
     Some((|| {
@@ -7309,10 +7306,7 @@ fn media_bin_transport(
             ("backgroundBehavior".into(), json!(behavior)),
             ("backgroundPlayback".into(), json!(playback)),
         ]);
-        if let Some(end) = media_element_end_behavior(element).or_else(|| {
-            nested_field(media, 7)
-                .and_then(|video| varint_field(&video, 2).map(media_end_behavior_value))
-        }) {
+        if let Some(end) = end {
             let end = match end.as_str() {
                 "END_BEHAVIOR_STOP_ON_BLACK" => "black",
                 "END_BEHAVIOR_STOP_ON_CLEAR" => "clear",

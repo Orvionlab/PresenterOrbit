@@ -386,6 +386,16 @@ impl AppView {
         let automation = cx.new(|cx| crate::automation::panels::Panels::new(runtime.clone(), cx));
         subscriptions.push(cx.subscribe(
             &automation,
+            |view, _, event: &crate::media::MacroMedia, cx| {
+                view.media_visible = true;
+                view.media.update(cx, |media, cx| {
+                    media.open_macro_inspector(event.clone(), cx)
+                });
+                cx.notify();
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &automation,
             |view, _, event: &crate::automation::panels::MessageListResized, cx| {
                 view.layout.message_list_height = Some(f32::from(event.0));
                 view.save_layout(cx);
@@ -500,6 +510,12 @@ impl AppView {
                 cx.notify();
             },
         ));
+        subscriptions.push(
+            cx.subscribe(&media, |view, _, edit: &crate::media::MacroMedia, cx| {
+                view.automation
+                    .update(cx, |panels, cx| panels.update_media_action(edit, cx));
+            }),
+        );
         subscriptions.push(cx.observe(&media, |view, _, cx| {
             if view.canvas_open {
                 cx.notify();
@@ -2576,10 +2592,7 @@ impl AppView {
             _ => return self.unavailable(t).into_any_element(),
         };
         self.automation.update(cx, |panels, cx| {
-            if panels.panel != panel {
-                panels.panel = panel;
-                cx.notify();
-            }
+            panels.set_panel(panel, px(self.layout.get(LayoutKey::RightWidth)), cx);
         });
         self.automation.clone().into_any_element()
     }

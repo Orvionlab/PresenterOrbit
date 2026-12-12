@@ -721,23 +721,8 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
         return Ok(());
     }
     let selection = live["backgroundSelectionId"].as_u64().unwrap_or(0) + 1;
-    let playback = if details["playback"].to_string().contains("LOOP") {
-        "loop"
-    } else {
-        "stop"
-    };
-    let end = details["endBehavior"].as_str().unwrap_or("");
-    let end_behavior = if end.contains("FADE_TO_BLACK") {
-        "fade-black"
-    } else if end.contains("FADE_TO_CLEAR") {
-        "fade-clear"
-    } else if end.contains("STOP_ON_BLACK") {
-        "black"
-    } else if end.contains("STOP_ON_CLEAR") {
-        "clear"
-    } else {
-        "hold"
-    };
+    let (playback, end_behavior) = orbit_host::media_action_playback(details)?;
+    let transport = orbit_host::media_action_transport(details.get("mediaTransport"), asset);
     let duration = details["transitionDuration"]
         .as_f64()
         .filter(|value| *value != 0.0)
@@ -747,24 +732,6 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
         .as_str()
         .or_else(|| details["transition"]["effect"]["name"].as_str())
         .unwrap_or("dissolve");
-    let transport = details
-        .get("mediaTransport")
-        .or_else(|| asset.get("mediaTransport"))
-        .filter(|value| value.is_object());
-    let loop_options = if asset["type"] == "video" {
-        orbit_host::MediaLoop::from_action(details)?
-    } else {
-        None
-    };
-    let transport = match loop_options {
-        Some(options) => Some(options.apply_to(transport.cloned())),
-        None => transport.cloned().map(|mut transport| {
-            if let Some(fields) = transport.as_object_mut() {
-                fields.remove("loopOptions");
-            }
-            transport
-        }),
-    };
     live["backgroundId"] = asset["id"].clone();
     live["backgroundSelectionId"] = json!(selection);
     live["backgroundPlaybackState"] = json!({"selectionId":selection,"status":"playing"});

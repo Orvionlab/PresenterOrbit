@@ -145,9 +145,7 @@ pub(crate) fn mutate(
                     .map(str::to_string),
                 // Bin selection uses the asset's own effect chain.
                 effects: None,
-                transport: None,
-                loop_options: None,
-                inherit_asset_loop: true,
+                transport: asset.get("mediaTransport").cloned(),
             };
             let (next, mut patch) = if audio {
                 crate::select_audio_in_output_snapshot(&accepted, &action)
