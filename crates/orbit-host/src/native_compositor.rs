@@ -76,6 +76,120 @@ pub fn validate_object_color_effects(
     Ok(())
 }
 
+/// Resolve the visual media for a still without executing the slide's actions.
+pub fn slide_preview_media(
+    workspace: &Value,
+    slide: &Value,
+    live_id: Option<&str>,
+) -> Option<Value> {
+    let mut fields = preview_asset(workspace, slide);
+    if let Some(input) = preview_video_input(workspace, slide, live_id) {
+        fields.get_or_insert_with(|| json!({}))["videoInputSlide"] = input;
+    }
+    fields
+}
+
+fn preview_video_input(workspace: &Value, slide: &Value, live_id: Option<&str>) -> Option<Value> {
+    let action = slide["actions"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|a| a["type"] == "video-input" && a["enabled"] != false)?;
+    let id = action["targetId"].as_str()?;
+    let input = workspace["videoInputs"]
+        .as_array()?
+        .iter()
+        .find(|i| i["id"] == id)?;
+    // The output process owns on-air cameras, including other slots bound to the same device.
+    if let (Some(live), Some(device)) = (live_id, input["cameraSource"]["deviceName"].as_str()) {
+        if workspace["videoInputs"]
+            .as_array()?
+            .iter()
+            .any(|slot| slot["id"] == live && slot["cameraSource"]["deviceName"] == device)
+        {
+            return None;
+        }
+    }
+    let dimension = |key: &str| {
+        slide[key]
+            .as_f64()
+            .filter(|v| *v > 0.)
+            .map(|v| v.round() as u32)
+    };
+    let mut input_slide = crate::video_input::scene(
+        std::slice::from_ref(input),
+        Some(id),
+        None,
+        None,
+        dimension("width")?,
+        dimension("height")?,
+    )
+    .ok()??;
+    if !action["details"].is_null() {
+        crate::video_input::apply_action_settings(&mut input_slide, &action["details"]).ok()?;
+    }
+    Some(input_slide)
+}
+
+pub(crate) fn preview_asset(workspace: &Value, slide: &Value) -> Option<Value> {
+    let lookup = |id: &str| {
+        workspace["media"].as_array()?.iter().find(|asset| {
+            (asset["id"] == id || asset["sourceId"] == id)
+                && matches!(asset["type"].as_str(), Some("image" | "video"))
+                && asset["missing"] != true
+        })
+    };
+    let (asset, behavior, scale, details) = if let Some(id) = slide["mediaBackgroundId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    {
+        let behavior = if slide["mediaBackgroundOnly"] == true {
+            Some("background")
+        } else {
+            slide["mediaBackgroundBehavior"].as_str()
+        };
+        (
+            lookup(id)?,
+            behavior,
+            slide["mediaBackgroundScale"].as_str(),
+            &Value::Null,
+        )
+    } else {
+        let (asset, details) = slide["actions"]
+            .as_array()?
+            .iter()
+            .rev()
+            .filter(|action| action["type"] == "media" && action["enabled"] != false)
+            .find_map(|action| Some((lookup(action["targetId"].as_str()?)?, &action["details"])))?;
+        (
+            asset,
+            details["backgroundBehavior"].as_str(),
+            details["backgroundScale"].as_str(),
+            details,
+        )
+    };
+    let mut fields = json!({
+        "backgroundMediaType":asset["type"],
+        "backgroundBehavior":behavior.or(asset["backgroundBehavior"].as_str()).unwrap_or("foreground"),
+        "backgroundScale":scale.or(asset["backgroundScale"].as_str()).unwrap_or("fit"),
+        "backgroundMediaPath":asset["sourcePath"].as_str().filter(|p|!p.is_empty()).or_else(||asset["sourceUrl"].as_str())?,
+        "backgroundMediaUrl":asset["sourceUrl"],
+        "backgroundMediaHardwareDecoding":asset["mediaHardwareDecoding"],
+        "backgroundBrightness":asset["mediaBrightness"],
+        "backgroundContrast":asset["mediaContrast"],
+        "backgroundDesaturate":asset["mediaDesaturate"],
+        "backgroundHue":asset["mediaHue"],
+        "backgroundSaturation":asset["mediaSaturation"],
+    });
+    if let Some(effects) = details["mediaEffects"]
+        .as_array()
+        .or_else(|| asset["mediaEffects"].as_array())
+    {
+        fields["backgroundEffects"] = json!(effects);
+    }
+    Some(fields)
+}
+
 /// A still of one slide for editors, over black, with videos paused at their first frame.
 /// Waits briefly for decoders so video media appears in the still.
 pub fn render_slide_still(
@@ -191,7 +305,10 @@ pub fn render_scene_still(
     let deadline = Instant::now() + std::time::Duration::from_millis(1000);
     loop {
         let frame = compositor.try_render_preview_for("slide-still", &content, width, height)?;
-        if !frame.dynamic_media || Instant::now() >= deadline {
+        if !frame.dynamic_media
+            || content["videoInputSlide"].is_object()
+            || Instant::now() >= deadline
+        {
             return Ok(frame);
         }
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -549,8 +666,8 @@ impl NativeCompositor {
         &mut self,
         slide: &Value,
         snapshot: Option<&Value>,
-        width: usize,
-        height: usize,
+        workspace: &Value,
+        (width, height): (usize, usize),
         active: Option<(usize, bool)>,
         kind: CanvasRenderKind,
     ) -> Result<CanvasRaster, String> {
@@ -599,6 +716,15 @@ impl NativeCompositor {
                 }
                 if matches!(kind, CanvasRenderKind::Ccli) {
                     context["ccliTemplatePreview"] = json!(true);
+                } else if let Some(Value::Object(fields)) = slide_preview_media(
+                    workspace,
+                    &slide,
+                    snapshot.and_then(|state| state["liveVideoInputId"].as_str()),
+                ) {
+                    content
+                        .as_object_mut()
+                        .ok_or("Canvas scene must be an object.")?
+                        .extend(fields);
                 }
                 if !context.is_null() {
                     content["linkedTextContext"] = context;
@@ -652,6 +778,11 @@ impl NativeCompositor {
                     1
                 }
                 Some(index) if index > active => 2,
+                None if layer.id.starts_with("video-input-")
+                    && content["videoInputSlide"]["videoInputBehavior"] == "foreground" =>
+                {
+                    2
+                }
                 _ => 0,
             };
             planes[plane].push(layer);
@@ -3614,6 +3745,11 @@ fn push_background_media_layer(
             "backgroundPlaybackState",
             "backgroundScale",
             "backgroundDesaturate",
+            "backgroundEffects",
+            "backgroundBrightness",
+            "backgroundContrast",
+            "backgroundHue",
+            "backgroundSaturation",
         ],
     );
     let dynamic = (!renderer.static_images && content_requires_continuous_render(&key_source))
@@ -3655,7 +3791,8 @@ fn push_scene_layers(
             linked_text_context,
             use_presentation_text,
         );
-        let dynamic = (!renderer.static_images && content_requires_continuous_render(&key_source))
+        let dynamic = id_prefix == "video-input"
+            || (!renderer.static_images && content_requires_continuous_render(&key_source))
             || (media_download_pending && contains_media_source(&key_source));
         let id = format!("{id_prefix}-layer-{index}");
         let draw = |target: &mut RenderTarget<'_>| {

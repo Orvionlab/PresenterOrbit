@@ -7453,7 +7453,7 @@ fn parse_metadata(fields: &[Field]) -> Map<String, Value> {
             }
         }
         for (field, key) in [(5, "copyrightYear"), (6, "songNumber")] {
-            if let Some(value) = varint_field(&value, field) {
+            if let Some(value) = varint_field(&value, field).filter(|number| *number != 0) {
                 ccli.insert(key.to_string(), json!(value));
             }
         }

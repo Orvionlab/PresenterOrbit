@@ -86,6 +86,7 @@ fn resize_cursor(handle: &str) -> CursorStyle {
 pub enum CanvasEvent {
     Close,
     InspectMedia(String),
+    InspectVideoAction(Value, u64),
     Reflow { item: String, slide: String },
     SlideActions { item: String, slide: String },
 }
@@ -102,10 +103,27 @@ impl SlideCanvas {
             })
             .collect();
         let mut stage_snapshot = None;
+        let mut live_input = runtime.output.read(cx).live["liveVideoInputId"].clone();
+        let mut settings = runtime.output.read(cx).settings.clone();
         let subscriptions = vec![
             cx.observe(&runtime.content, |view, _, cx| view.canonical_changed(cx)),
             cx.observe(&runtime.ui, |_, _, cx| cx.notify()),
             cx.observe(&runtime.output, move |view, output, cx| {
+                let input = &output.read(cx).live["liveVideoInputId"];
+                if *input != live_input {
+                    live_input = input.clone();
+                    if view.active && view.kind == DocumentKind::Slide {
+                        view.request_raster(cx);
+                        cx.notify();
+                    }
+                }
+                if view.active
+                    && view.kind == DocumentKind::Slide
+                    && !Arc::ptr_eq(&settings, &output.read(cx).settings)
+                {
+                    settings = output.read(cx).settings.clone();
+                    cx.notify();
+                }
                 if view.active && view.kind == DocumentKind::Stage {
                     let snapshot = &output.read(cx).snapshot;
                     let unchanged = match (&stage_snapshot, snapshot) {
@@ -137,7 +155,7 @@ impl SlideCanvas {
                     .update(cx, |view, cx| {
                         if view.active
                             && !view.raster_inflight
-                            && !view.saving
+                            && (live_media || !view.saving)
                             && matches!(view.gesture, Gesture::Idle)
                             && if live_media {
                                 view.raster_dynamic
@@ -238,6 +256,14 @@ impl SlideCanvas {
         slide: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.active
+            || self.kind != kind
+            || self.theme_id != theme
+            || !self.editor.rows.slide_selection.contains(slide)
+        {
+            self.editor.rows.slide_selection.clear();
+            self.editor.rows.slide_anchor.clear();
+        }
         self.active = true;
         self.navigation_id += 1;
         self.flush_rich(cx);
@@ -479,6 +505,9 @@ impl SlideCanvas {
         true
     }
     fn canonical_changed(&mut self, cx: &mut Context<Self>) {
+        if self.active && self.kind == DocumentKind::Slide && self.document_tab() == "slide" {
+            cx.notify();
+        }
         if self.runtime.content.read(cx).workspace_path != self.workspace {
             self.prop_collection = None;
             self.theme_slide_moves.clear();
@@ -504,6 +533,7 @@ impl SlideCanvas {
         }
         if self.document.is_none()
             || self.saving
+            || self.editor.document_preview.is_some()
             || self.pending_saves > 0
             || self.editor.base.is_some()
         {
@@ -538,6 +568,18 @@ impl SlideCanvas {
             }
             Ok(document) => {
                 self.document = Some(document);
+                if self.active
+                    && matches!(self.kind, DocumentKind::Slide | DocumentKind::Theme)
+                    && (self.slide["mediaBackgroundId"].is_string()
+                        || self.slide["actions"].as_array().is_some_and(|actions| {
+                            actions
+                                .iter()
+                                .any(|a| a["type"] == "media" || a["type"] == "video-input")
+                        }))
+                {
+                    self.request_raster(cx);
+                    cx.notify();
+                }
                 if self.active
                     && matches!(
                         self.kind,
@@ -695,6 +737,15 @@ impl SlideCanvas {
                 .as_array()
                 .is_some_and(|layers| layers.iter().any(|layer| layer["id"] == *id))
         });
+        if self.raster_inflight
+            && (self.slide["background"] != slide["background"]
+                || self.slide["backgroundEnabled"] != slide["backgroundEnabled"]
+                || self.slide["actions"] != slide["actions"])
+        {
+            // Keep the displayed frame until the replacement is ready, but reject older colors.
+            self.request += 1;
+            self.raster_pending = true;
+        }
         self.slide = slide;
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
@@ -771,7 +822,9 @@ impl SlideCanvas {
         }
         let (width, height) = self.view.raster();
         let request = self.request;
-        let mut slide = (*self.slide).clone();
+        let mut slide = self
+            .media_preview_slide()
+            .unwrap_or_else(|| (*self.slide).clone());
         self.runtime
             .text_files
             .update(cx, |files, _| files.preview = self.slide.clone());
@@ -814,9 +867,18 @@ impl SlideCanvas {
                     .is_some_and(|(_, id)| id == &editor.layer)
             })
             .map(|editor| editor.text.clone());
+        let workspace = &self.runtime.content.read(cx).workspace;
+        let preview_workspace = if let Some(pending) = self.pending_media() {
+            Arc::new(
+                serde_json::json!({"media":[pending.asset],"videoInputs":workspace["videoInputs"]}),
+            )
+        } else {
+            workspace.clone()
+        };
         let answer = self.worker.render(
             Arc::new(slide),
             self.runtime.output.read(cx).snapshot.clone(),
+            preview_workspace,
             frame_size,
             active.map(|index| (index, text_editor.is_some())),
             self.render_kind(),
@@ -1383,7 +1445,8 @@ impl SlideCanvas {
             }
             "copy" | "duplicate" => self.selected.is_some() && !self.has_multiple_layers_selected(),
             "paste" => self.document.is_some(),
-            "deselectAll" => self.selected.is_some(),
+            "selectAll" => self.kind == DocumentKind::Slide && self.document.is_some(),
+            "deselectAll" => self.selected.is_some() || self.editor.rows.slide_selection.len() > 1,
             _ => false,
         }
     }
@@ -1418,7 +1481,17 @@ impl SlideCanvas {
                     cx,
                 );
             }
+            "selectAll" => {
+                self.editor.rows.slide_selection = self
+                    .layout_choices(cx)
+                    .into_iter()
+                    .map(|slide| slide.value)
+                    .collect();
+                cx.notify();
+            }
             "deselectAll" => {
+                self.editor.rows.slide_selection.clear();
+                self.editor.rows.slide_anchor.clear();
                 self.select_only(None);
                 cx.notify();
             }

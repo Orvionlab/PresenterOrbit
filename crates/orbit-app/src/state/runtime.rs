@@ -486,6 +486,7 @@ impl Runtime {
                         if video || look {
                             output.edit_live(|live| {
                                 if video {
+                                    live["liveVideoInputSettings"] = Value::Null;
                                     live["liveVideoInputId"] = Value::Null;
                                     live["liveVideoInputMediaId"] = Value::Null;
                                     live["liveVideoInputStartedAtMs"] = Value::Null;

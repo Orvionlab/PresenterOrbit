@@ -480,6 +480,13 @@ impl AppView {
         subscriptions.push(cx.subscribe(
             &canvas,
             |view, _, event: &crate::canvas::CanvasEvent, cx| {
+                if let crate::canvas::CanvasEvent::InspectVideoAction(action, navigation) = event {
+                    let canvas = view.canvas.downgrade();
+                    view.media.update(cx, |media, cx| {
+                        media.open_video_action(action.clone(), *navigation, canvas, cx)
+                    });
+                    return;
+                }
                 if let crate::canvas::CanvasEvent::InspectMedia(id) = event {
                     view.media
                         .update(cx, |media, cx| media.open_inspector(id, cx));
@@ -618,7 +625,7 @@ impl AppView {
         ] {
             subscriptions.push(subscription);
         }
-        let slide_tools = slide_tools::SlideTools::install(&runtime, &cue_thumbnails, cx);
+        let slide_tools = slide_tools::SlideTools::install(&runtime, &cue_thumbnails, &canvas, cx);
         let mut view = Self {
             host,
             runtime,
@@ -2383,8 +2390,9 @@ impl AppView {
         let authoring =
             motion_editing || self.canvas_open || self.cue_thumbnails.read(cx).song_editor_open();
         let reflowing = !authoring && self.cue_thumbnails.read(cx).reflow_open();
-        self.slide_tools
-            .update(cx, |tools, cx| tools.set_disabled(authoring, cx));
+        self.slide_tools.update(cx, |tools, cx| {
+            tools.set_mode(authoring && !editing, editing, cx)
+        });
         let tool = |id: &'static str, icon: &'static str, label: String, command: &'static str| {
             assert!(
                 self.commands.is_registered(command),
@@ -3131,8 +3139,18 @@ impl Render for AppView {
                     if command.as_deref() == Some("selectAll") {
                         if !event.is_held {
                             key_view.update(cx, |view, cx| {
-                                let selected = !view.canvas_open
-                                    && view.select_all_in_focused_list(window, cx);
+                                let selected = if view.canvas_open {
+                                    view.canvas.update(cx, |canvas, cx| {
+                                        if canvas.can_edit("selectAll") {
+                                            canvas.edit_command("selectAll", window, cx);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                } else {
+                                    view.select_all_in_focused_list(window, cx)
+                                };
                                 if !selected
                                     && view
                                         .pointer_focus

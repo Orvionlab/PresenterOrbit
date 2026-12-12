@@ -57,7 +57,7 @@ impl Default for Output {
                 "livePlaylistId": null, "livePlaylistEntryId": null, "liveCueInstanceId": null,
                 "presentationNextAnchor": null,
                 "liveBuildStep": 0, "liveBuildStepStartedAtMsByStep": {}, "timelineStartedAtMs": null,
-                "timelineTransport": null, "livePropIds": [], "liveVideoInputId": null, "liveVideoInputMediaId": null,
+                "timelineTransport": null, "livePropIds": [], "liveVideoInputId": null,"liveVideoInputSettings": null, "liveVideoInputMediaId": null,
                 "announcements": null, "activeActionSlide": null, "activeAudienceLookId": null,
                 "backgroundId": null, "backgroundScale": "fit", "backgroundBehavior": "foreground",
                 "backgroundPlayback": "stop", "backgroundEndBehavior": "hold", "backgroundTransition": "none",

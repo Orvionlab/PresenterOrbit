@@ -53,7 +53,7 @@ struct SlideRename {
 
 type Tiles = Rc<RefCell<HashMap<(Lane, usize), Bounds<Pixels>>>>;
 /// A thumbnail's content generation, its preview, and the slide's aspect ratio.
-type Thumb = ((u64, u64), Entity<Preview>, f32);
+type Thumb = ((u64, u64, Option<u64>, Value), Entity<Preview>, f32);
 
 #[derive(Default)]
 pub struct Rows {
@@ -70,6 +70,9 @@ pub struct Rows {
     pub(super) mask_clipboard: Option<(String, Value)>,
     pub(super) mask_focus: Option<FocusHandle>,
     collapsed: HashSet<String>,
+    pub(super) slide_selection: HashSet<String>,
+    pub(super) slide_anchor: String,
+    pub(super) slide_focus: Option<FocusHandle>,
     objects_fraction: Option<f32>,
     objects_scroll: gpui::ScrollHandle,
     pub(super) objects_resize: Option<(f32, f32, f32)>,
@@ -321,7 +324,13 @@ impl SlideCanvas {
                 .find(|candidate| candidate["id"] == slide)
                 .cloned(),
             DocumentKind::Slide => {
-                let raw = content.items.get(owner)?.value["slides"]
+                let item = self
+                    .editor
+                    .document_preview
+                    .as_ref()
+                    .filter(|_| owner == self.theme_id)
+                    .or_else(|| content.items.get(owner).map(|item| item.value.as_ref()))?;
+                let raw = item["slides"]
                     .as_array()?
                     .iter()
                     .find(|candidate| candidate["id"] == slide)?
@@ -368,7 +377,18 @@ impl SlideCanvas {
             return None;
         }
         let content = self.runtime.content.read(cx);
-        let generation = (content.load_generation, content.items_generation);
+        // An inspector edit changes the slide before the workspace save advances items_generation.
+        let preview_revision = self
+            .editor
+            .document_preview
+            .as_ref()
+            .map(|_| self.editor.document_preview_revision);
+        let generation = (
+            content.load_generation,
+            content.items_generation,
+            preview_revision,
+            self.runtime.output.read(cx).live["liveVideoInputId"].clone(),
+        );
         let workspace = content.workspace_path.clone();
         let key = format!("{owner}:{slide}");
         let existing = self.editor.rows.thumbs.get(&key).cloned();
@@ -385,26 +405,46 @@ impl SlideCanvas {
         };
         let mut hasher = DefaultHasher::new();
         document.to_string().hash(&mut hasher);
+        let media = if matches!(self.kind, DocumentKind::Slide | DocumentKind::Theme) {
+            orbit_host::native_compositor::slide_preview_media(
+                &content.workspace,
+                &document,
+                self.runtime.output.read(cx).live["liveVideoInputId"].as_str(),
+            )
+        } else {
+            None
+        };
+        if let Some(media) = &media {
+            media.to_string().hash(&mut hasher);
+        }
         let key_source = format!(
             "editor-thumb:{workspace}:{:?}:{key}:{:x}",
             self.kind,
             hasher.finish()
         );
         let slide = Arc::new(document);
-        let source = match self.kind {
-            DocumentKind::Stage => Source::StageLayout {
+        let source = if let Some(media) = media {
+            Source::MediaSlide {
                 key: key_source,
                 slide,
-            },
-            DocumentKind::Mask => Source::Mask {
-                key: key_source,
-                slide,
-            },
-            _ => Source::Still {
-                key: key_source,
-                slide,
-                transparent: self.kind == DocumentKind::Prop,
-            },
+                media: Arc::new(media),
+            }
+        } else {
+            match self.kind {
+                DocumentKind::Stage => Source::StageLayout {
+                    key: key_source,
+                    slide,
+                },
+                DocumentKind::Mask => Source::Mask {
+                    key: key_source,
+                    slide,
+                },
+                _ => Source::Still {
+                    key: key_source,
+                    slide,
+                    transparent: self.kind == DocumentKind::Prop,
+                },
+            }
         };
         let preview = match existing {
             Some((_, preview, _)) => preview,
@@ -671,6 +711,62 @@ impl SlideCanvas {
         (name, color)
     }
 
+    pub(crate) fn toolbar_slides(&self) -> (String, HashSet<String>) {
+        let mut ids = self.editor.rows.slide_selection.clone();
+        ids.insert(self.slide_id.clone());
+        (self.theme_id.clone(), ids)
+    }
+
+    fn select_thumbnail(
+        &mut self,
+        id: &str,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(focus) = &self.editor.rows.slide_focus {
+            window.focus(focus, cx);
+        }
+        let additive = modifiers.control || modifiers.platform;
+        let slides = self.layout_choices(cx);
+        let rows = &mut self.editor.rows;
+        if !additive {
+            rows.slide_selection.clear();
+        }
+        let mut active = id.to_owned();
+        if modifiers.shift {
+            let anchor = slides
+                .iter()
+                .position(|s| s.value == rows.slide_anchor)
+                .or_else(|| slides.iter().position(|s| s.value == self.slide_id));
+            if let (Some(a), Some(b)) = (anchor, slides.iter().position(|s| s.value == id)) {
+                rows.slide_anchor = slides[a].value.clone();
+                rows.slide_selection
+                    .extend(slides[a.min(b)..=a.max(b)].iter().map(|s| s.value.clone()));
+            }
+        } else {
+            if additive {
+                rows.slide_selection.insert(self.slide_id.clone());
+                if rows.slide_selection.len() > 1 && rows.slide_selection.remove(id) {
+                    active = if id == self.slide_id {
+                        slides
+                            .iter()
+                            .find(|s| rows.slide_selection.contains(&s.value))
+                            .map_or_else(|| self.slide_id.clone(), |s| s.value.clone())
+                    } else {
+                        self.slide_id.clone()
+                    };
+                }
+            }
+            rows.slide_anchor = active.clone();
+        }
+        rows.slide_selection.insert(active.clone());
+        if active != self.slide_id {
+            self.open_kind(self.kind, &self.theme_id.clone(), &active, cx);
+        }
+        cx.notify();
+    }
+
     /// One thumbnail per slide of the open theme or presentation, under a collapsible header per group.
     pub(super) fn slide_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
@@ -693,7 +789,7 @@ impl SlideCanvas {
         let mut list = div().flex().flex_col().w_full();
         let mut slides = slides.into_iter().enumerate().peekable();
         for (group, first, end) in group_runs(&groups) {
-            let key = format!("{owner}:{group}");
+            let key = format!("{owner}:{group}:{first}");
             let collapsed = grouped && self.editor.rows.collapsed.contains(&key);
             if grouped {
                 let (name, color) = self.group_style(group, cx);
@@ -714,11 +810,15 @@ impl SlideCanvas {
                         .text_color(on_color)
                         .cursor_pointer()
                         .hover(|style| style.opacity(0.85))
-                        .child(icon(if collapsed {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        }))
+                        .child(
+                            icon(if collapsed {
+                                "disclosure-right"
+                            } else {
+                                "disclosure-down"
+                            })
+                            .text_color(on_color)
+                            .size(theme.metrics.font_base),
+                        )
                         .child(div().min_w_0().flex_1().truncate().child(name))
                         .child(div().flex_none().child((end - first).to_string()))
                         .on_click(move |_, _, cx| {
@@ -808,9 +908,11 @@ impl SlideCanvas {
             DocumentKind::Mask => "authoring-mask",
             _ => "authoring-slide",
         };
-        let selected = owner == self.theme_id && id == self.slide_id;
+        let active = owner == self.theme_id && id == self.slide_id;
+        let selected = active
+            || (self.kind == DocumentKind::Slide && self.editor.rows.slide_selection.contains(&id));
         let disabled = self.slide_disabled(&id, cx);
-        let (preview, aspect, matte) = if selected && self.raster_ready {
+        let (preview, aspect, matte) = if active && self.raster_ready {
             let size = self.view.slide;
             (
                 Some(super::surface::slide_planes(self, "active-thumb-plane").into_any_element()),
@@ -974,7 +1076,7 @@ impl SlideCanvas {
                     cx.listener(|view, event, _, cx| view.rows_released(event, cx)),
                 )
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
                 weak.update(cx, |view, cx| {
                     if editing_name {
                         return;
@@ -989,7 +1091,11 @@ impl SlideCanvas {
                     {
                         return;
                     }
-                    view.open_kind(view.kind, &click_owner, &click_id, cx)
+                    if view.kind == DocumentKind::Slide {
+                        view.select_thumbnail(&click_id, event.modifiers(), window, cx);
+                    } else {
+                        view.open_kind(view.kind, &click_owner, &click_id, cx)
+                    }
                 })
                 .ok();
             })

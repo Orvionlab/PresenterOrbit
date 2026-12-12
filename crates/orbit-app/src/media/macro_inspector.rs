@@ -77,7 +77,8 @@ impl MediaBin {
         self.macro_media = Some(edit);
     }
 
-    fn reset_inspector_fields(&mut self) {
+    pub(super) fn reset_inspector_fields(&mut self) {
+        self.inspector_choice = Default::default();
         self.inputs.clear();
         self.transport_rate_slider = None;
         self.inspector_transition = None;

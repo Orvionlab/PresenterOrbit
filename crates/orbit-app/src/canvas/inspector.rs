@@ -54,6 +54,7 @@ pub struct Editor {
     pub tab: String,
     pub(super) doc_tab: String,
     pub(super) document_preview: Option<Value>,
+    pub(super) document_preview_revision: u64,
     pub(super) document_history: bool,
     pub(super) document_before_slide: Option<Arc<Value>>,
     pub(super) document_operations:
@@ -69,7 +70,7 @@ pub struct Editor {
     pub(super) prop_transition: Option<Entity<crate::transitions::TransitionDefaults>>,
     pub node_drag: Option<super::nodes::NodeDrag>,
     pub(super) scope: String,
-    inputs: HashMap<String, Entity<InputState>>,
+    pub(super) inputs: HashMap<String, Entity<InputState>>,
     ranges: HashMap<String, Entity<orbit_ui::controls::SliderState>>,
     open_sections: HashMap<String, bool>,
     textareas: HashMap<String, Entity<orbit_ui::controls::TextareaState>>,
@@ -84,7 +85,6 @@ pub struct Editor {
     fill_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     text_settings_scope: Option<String>,
     pub(super) guides_hidden: bool,
-    pub(super) text_open: bool,
     pub(super) editing_notes: bool,
     pub(super) live_edit: bool,
     pub(super) notes_closed: bool,
@@ -102,7 +102,10 @@ pub struct Editor {
     pub(super) pending_operation: Option<super::documents_ui::DocumentOperation>,
     inspector_scroll: gpui::ScrollHandle,
     media_target: String,
-    picking_media_file: bool,
+    pub(super) picking_media_file: bool,
+    pub(super) pending_media: Option<super::document_inspector::PendingMedia>,
+    pub(super) action_menu: crate::settings::rows::ChoiceMenu,
+
     media_probe: String,
     media_info: Value,
     previews: HashMap<String, Entity<crate::output::preview::Preview>>,
@@ -1943,7 +1946,7 @@ impl SlideCanvas {
         } else {
             spec.label.clone()
         };
-        let inline = self.document_tabs()
+        let inline = (self.document_tabs() && spec.key != "presentation:size")
             || self.selected.is_some()
             || matches!(
                 self.kind,
@@ -2299,6 +2302,7 @@ impl SlideCanvas {
                 };
                 let control = if spec.key == "slideShortcut" {
                     div()
+                        .w(cx.theme().metrics.control_height * 2.)
                         .capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                             if event.keystroke.key == "tab" {
                                 return;
@@ -3485,6 +3489,14 @@ impl SlideCanvas {
         self.draft(slide, cx);
     }
     fn choose_canvas_media(&mut self, target: String, cx: &mut Context<Self>) {
+        self.pick_visual_file(Some(target), None, cx);
+    }
+    pub(super) fn pick_visual_file(
+        &mut self,
+        target: Option<String>,
+        action: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.picking_media_file || self.saving || self.document.is_none() {
             return;
         }
@@ -3513,6 +3525,16 @@ impl SlideCanvas {
                 if !view.active || view.navigation_id != navigation || view.document.is_none() {
                     return;
                 }
+                let Some(target) = target else {
+                    match result {
+                        Ok(result) if result["canceled"] != true => {
+                            view.import_action_media(result["media"].clone(), action, cx)
+                        }
+                        Err(error) => view.status = error,
+                        _ => {}
+                    }
+                    return;
+                };
                 if target != "new-image" {
                     let current_dialog = view.editor.dialog.as_ref().map(|(_, input)| input);
                     let current_layer = view

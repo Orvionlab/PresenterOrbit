@@ -166,6 +166,25 @@ impl MediaBin {
     }
 
     pub(super) fn patch_asset(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        if let Some(edit) = &mut self.video_action {
+            if matches!(key, "scale" | "mediaEffects") {
+                let Some(id) = edit.action["id"].as_str().map(str::to_owned) else {
+                    return;
+                };
+                if !edit.action["details"].is_null() && !edit.action["details"].is_object() {
+                    this_status(self, cx, "Action details must be an object.".into());
+                    return;
+                }
+                edit.action["details"][key] = value.clone();
+                edit.canvas
+                    .update(cx, |canvas, cx| {
+                        canvas.patch_video_setting(edit.navigation, &id, key, value, cx)
+                    })
+                    .ok();
+                cx.notify();
+            }
+            return;
+        }
         if self.inspector_video_input {
             if matches!(key, "title" | "scale" | "behavior" | "delaySeconds")
                 || orbit_host::VIDEO_INPUT_VISUAL_FIELDS.contains(&key)
@@ -892,9 +911,10 @@ impl MediaBin {
             .p(metrics.space_sm);
         if tab == 0 {
             if let Some((inputs, source, _)) = &video {
-                body = body
-                    .child(self.inspector_name(&item, window, cx))
-                    .child(self.video_inspector_info(inputs, source, window, cx));
+                if self.video_action.is_none() {
+                    body = body.child(self.inspector_name(&item, window, cx));
+                }
+                body = body.child(self.video_inspector_info(inputs, source, window, cx));
             } else {
                 body = body.child(self.inspector_info(&item, window, cx));
             }
@@ -919,7 +939,28 @@ impl MediaBin {
                     cx,
                 ));
         }
-        if tab == 1 && !is_macro && (visual || video.is_some()) {
+        if tab == 1 && self.video_action.is_some() {
+            let choices = crate::settings::rows::Choices {
+                id: "action-video-scale".into(),
+                options: model::MEDIA_SCALES
+                    .iter()
+                    .map(|(value, label)| SelectOption::new(value.to_string(), t.t(label)))
+                    .collect(),
+                selected: item["scale"].as_str().unwrap_or("fit").to_owned(),
+                disabled: self.edits_blocked(),
+                extra: None,
+            };
+            body = body.child(Field::new(
+                t.t("media.scaling"),
+                self.inspector_choice.render(
+                    choices,
+                    |view: &mut Self| &mut view.inspector_choice,
+                    |view, scale, cx| view.patch_asset("scale", json!(scale), cx),
+                    cx,
+                ),
+            ));
+        }
+        if tab == 1 && !is_macro && self.video_action.is_none() && (visual || video.is_some()) {
             let (field, default) = if video.is_some() {
                 ("scale", "fit")
             } else {
@@ -978,7 +1019,7 @@ impl MediaBin {
                 );
             }
         }
-        if tab == 1 && video.is_some() {
+        if tab == 1 && video.is_some() && self.video_action.is_none() {
             body = body
                 .child(
                     div()

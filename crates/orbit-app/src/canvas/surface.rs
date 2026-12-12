@@ -393,19 +393,19 @@ impl Element for Surface {
                     .w(px(RULER_LEFT))
                     .bg(theme.ruler_background()),
             );
-            let step = [10., 20., 50., 100., 200., 500., 1000.]
+            let minor_step = [10., 20., 50., 100., 200., 500., 1000.]
                 .into_iter()
-                .find(|step| *step * zoom >= 50.)
+                .find(|step| *step * zoom >= 5.)
                 .unwrap_or(1000.);
             let first = view.view.to_slide(Point::new(RULER_LEFT, RULER_TOP));
             let last = view.view.to_slide(view.view.viewport);
             for (horizontal, start, end) in [(true, first.x, last.x), (false, first.y, last.y)] {
-                let minor_step = step / 5.;
+                let subdivisions = if minor_step * zoom >= 10. { 5 } else { 10 };
                 let mut mark = (start / minor_step).ceil() as i32;
                 while mark as f32 * minor_step <= end {
                     let tick = mark as f32 * minor_step;
                     let p = view.view.to_view(Point::new(tick, tick));
-                    let major = mark % 5 == 0;
+                    let major = mark % subdivisions == 0;
                     if major {
                         let label = div()
                             .absolute()

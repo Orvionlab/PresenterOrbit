@@ -19,11 +19,12 @@ pub fn clear_snapshot(snapshot: &Value) -> Result<(Value, Value), String> {
         .as_object_mut()
         .ok_or("Output snapshot must be an object.")?;
     object.insert("liveVideoInputId".into(), Value::Null);
+    object.insert("liveVideoInputSettings".into(), Value::Null);
     object.insert("liveVideoInputMediaId".into(), Value::Null);
     object.insert("liveVideoInputStartedAtMs".into(), Value::Null);
     Ok((
         next,
-        json!({"liveVideoInputId":null,"liveVideoInputMediaId":null,"liveVideoInputStartedAtMs":null}),
+        json!({"liveVideoInputId":null,"liveVideoInputSettings":null,"liveVideoInputMediaId":null,"liveVideoInputStartedAtMs":null}),
     ))
 }
 
@@ -153,6 +154,33 @@ pub fn media_scale(scale: &str) -> &'static str {
         "blur" => "Scale + Blur",
         _ => "Scale to Fit",
     }
+}
+
+pub(crate) fn apply_action_settings(slide: &mut Value, settings: &Value) -> Result<(), String> {
+    let fields = settings
+        .as_object()
+        .ok_or("Video input settings must be an object.")?;
+    if let Some(behavior) = fields.get("videoInputBehavior") {
+        if !matches!(
+            behavior.as_str(),
+            Some("background" | "foreground" | "video-input")
+        ) {
+            return Err("Invalid video input behavior.".into());
+        }
+        slide["videoInputBehavior"] = behavior.clone();
+    }
+    if let Some(scale) = fields.get("scale") {
+        if !valid_scale(scale) {
+            return Err("Invalid video input scale.".into());
+        }
+        slide["layers"][0]["mediaScale"] =
+            json!(media_scale(scale.as_str().ok_or("Missing scale.")?));
+    }
+    if let Some(effects) = fields.get("mediaEffects") {
+        crate::native_compositor::validate_object_color_effects(fields)?;
+        slide["layers"][0]["mediaEffects"] = effects.clone();
+    }
+    Ok(())
 }
 
 pub fn scene(

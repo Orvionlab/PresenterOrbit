@@ -18,6 +18,7 @@ pub struct Raster {
 struct Request {
     slide: Arc<Value>,
     context: Option<Arc<Value>>,
+    workspace: Arc<Value>,
     size: FrameSize,
     active: Option<(usize, bool)>,
     kind: CanvasRenderKind,
@@ -44,8 +45,8 @@ impl Worker {
                     .render_canvas(
                         &request.slide,
                         request.context.as_deref(),
-                        request.size.width as usize,
-                        request.size.height as usize,
+                        &request.workspace,
+                        (request.size.width as usize, request.size.height as usize),
                         request.active,
                         request.kind,
                     )
@@ -71,6 +72,7 @@ impl Worker {
         &self,
         slide: Arc<Value>,
         context: Option<Arc<Value>>,
+        workspace: Arc<Value>,
         size: FrameSize,
         active: Option<(usize, bool)>,
         kind: CanvasRenderKind,
@@ -79,6 +81,7 @@ impl Worker {
         *self.pending.locked() = Some(Request {
             slide,
             context,
+            workspace,
             size,
             active,
             kind,

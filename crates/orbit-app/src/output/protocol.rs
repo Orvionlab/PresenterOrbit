@@ -33,6 +33,7 @@ const NATIVE_KEYS: &[&str] = &[
     "livePropIds",
     "remotePropDeadlines",
     "liveVideoInputId",
+    "liveVideoInputSettings",
     "liveVideoInputMediaId",
     "liveVideoInputStartedAtMs",
     "liveItemId",

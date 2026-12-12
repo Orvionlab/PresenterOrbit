@@ -11,8 +11,8 @@ use gpui::{
 use orbit_host::native_compositor::{CanvasCaret, CanvasTextLayout};
 use orbit_ui::{
     controls::{
-        ActionButton, ButtonVariant, CheckboxField, ColorPicker, Disclosure, IconButton,
-        PanelHeader, RichText, RichTextEvent, RunDocument,
+        ActionButton, ButtonVariant, CheckboxField, ColorPicker, IconButton, PanelHeader, RichText,
+        RichTextEvent, RunDocument,
     },
     ActiveTheme, FrameSize, Translator,
 };
@@ -89,11 +89,8 @@ impl ObjectText {
 }
 
 pub struct RichPanel {
-    text: Entity<RichText>,
     pub(super) notes: Entity<RichText>,
-    text_revision: u64,
     notes_revision: u64,
-    corpus_generation: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 impl SlideCanvas {
@@ -500,51 +497,38 @@ impl SlideCanvas {
         }
         let t = *cx.global::<Translator>();
         if self.rich.is_none() {
-            let text =
-                self.slide.get("contentRuns").cloned().unwrap_or_else(
-                    || json!([{"text":self.slide["content"].as_str().unwrap_or("")}]),
-                );
             let notes =
                 self.slide.get("notesRuns").cloned().unwrap_or_else(
                     || json!([{"text":self.slide["notes"].as_str().unwrap_or("")}]),
                 );
-            let (text, notes) = match (RunDocument::new(text), RunDocument::new(notes)) {
-                (Ok(text), Ok(notes)) => (text, notes),
-                (Err(error), _) | (_, Err(error)) => {
+            let notes = match RunDocument::new(notes) {
+                Ok(notes) => notes,
+                Err(error) => {
                     self.status = error;
                     return None;
                 }
             };
-            let text =
-                cx.new(|cx| RichText::new(text, t.t("slideEditor.slideText"), false, window, cx));
             let notes = cx.new(|cx| {
                 RichText::new(notes, t.t("theme.linkedText.slideNotes"), true, window, cx)
                     .on_canvas(TextAlign::Left, cx)
             });
             let mut subscriptions = Vec::new();
-            for (notes_field, entity) in [(false, &text), (true, &notes)] {
-                let key = self.document.as_ref().unwrap().key();
-                subscriptions.push(cx.subscribe(
-                    entity,
-                    move |view, _, event: &RichTextEvent, cx| {
-                        if view
-                            .document
-                            .as_ref()
-                            .is_none_or(|document| document.key() != key)
-                        {
-                            return;
-                        }
-                        match event {
-                            RichTextEvent::Change(runs) => {
-                                view.rich_changed(notes_field, runs.clone(), false, cx)
-                            }
-                            RichTextEvent::Commit(runs) => {
-                                view.rich_changed(notes_field, runs.clone(), true, cx)
-                            }
-                        }
-                    },
-                ));
-            }
+            let key = self.document.as_ref()?.key();
+            subscriptions.push(
+                cx.subscribe(&notes, move |view, _, event: &RichTextEvent, cx| {
+                    if view
+                        .document
+                        .as_ref()
+                        .is_none_or(|document| document.key() != key)
+                    {
+                        return;
+                    }
+                    match event {
+                        RichTextEvent::Change(runs) => view.notes_changed(runs.clone(), false, cx),
+                        RichTextEvent::Commit(runs) => view.notes_changed(runs.clone(), true, cx),
+                    }
+                }),
+            );
             subscriptions.push(cx.observe(&notes, |view, _, cx| {
                 if view.editor.editing_notes {
                     cx.notify();
@@ -556,36 +540,16 @@ impl SlideCanvas {
                 cx.notify();
             }));
             self.rich = Some(RichPanel {
-                text,
                 notes,
-                text_revision: 0,
                 notes_revision: 0,
-                corpus_generation: None,
                 _subscriptions: subscriptions,
             });
         }
-        let generation = self.runtime.content.read(cx).items_generation;
-        let rich = self.rich.as_mut().unwrap();
-        if rich.corpus_generation != Some(generation) {
-            rich.corpus_generation = Some(generation);
-            let corpus = self.runtime.content.read(cx).workspace["library"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|item| item["slides"].as_array().into_iter().flatten())
-                .filter_map(|slide| slide["content"].as_str().map(str::to_string))
-                .collect();
-            rich.text
-                .update(cx, |view, cx| view.set_spelling_corpus(corpus, cx));
-        }
-        let text = rich.text.clone();
-        let notes = rich.notes.clone();
-        for field in [&text, &notes] {
-            field.update(cx, |view, cx| {
-                view.set_titled(false, cx);
-                view.set_disabled(self.saving, cx);
-            });
-        }
+        let notes = self.rich.as_ref()?.notes.clone();
+        notes.update(cx, |view, cx| {
+            view.set_titled(false, cx);
+            view.set_disabled(self.saving, cx);
+        });
         let theme = *cx.theme();
         if self.editor.notes_closed {
             return None;
@@ -644,49 +608,6 @@ impl SlideCanvas {
                 .into_any_element(),
         )
     }
-    pub(super) fn slide_controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = *cx.global::<Translator>();
-        let theme = *cx.theme();
-        let text_owner = cx.weak_entity();
-        let mut actions = div().flex().flex_wrap().gap(theme.metrics.space_xs);
-        for (action, key) in [
-            ("undo", "slideEditor.undo"),
-            ("redo", "slideEditor.redo"),
-            ("restore", "slideEditor.restoreTheme"),
-            ("reflow", "toolbar.reflow"),
-            ("actions", "automation.slideActions.title"),
-        ] {
-            actions = actions.child(
-                ActionButton::new(action, t.t(key))
-                    .compact()
-                    .variant(ButtonVariant::Ghost)
-                    .disabled(self.saving)
-                    .on_click(cx.listener(move |view, _, _, cx| view.slide_action(action, cx))),
-            );
-        }
-
-        let text = self.rich.as_ref().map(|rich| rich.text.clone());
-        div()
-            .flex_none()
-            .child(actions)
-            .child(
-                Disclosure::new(
-                    "slide-text-panel",
-                    t.t("slideEditor.slideText"),
-                    self.editor.text_open,
-                )
-                .on_toggle(move |open, _, cx| {
-                    text_owner
-                        .update(cx, |view, cx| {
-                            view.editor.text_open = open;
-                            cx.notify();
-                        })
-                        .ok();
-                })
-                .child(div().children(text)),
-            )
-            .into_any_element()
-    }
     pub(super) fn slide_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
@@ -698,6 +619,7 @@ impl SlideCanvas {
             .gap(theme.metrics.space_xs)
             .p(theme.metrics.space_xs)
             .border_t_1()
+            .border_l_1()
             .border_color(theme.colors.border)
             .child(
                 ActionButton::new("toggle-slide-notes", t.t("theme.linkedText.slideNotes"))
@@ -898,29 +820,15 @@ impl SlideCanvas {
         let Some(rich) = &self.rich else {
             return;
         };
-        let changes = [
-            (
-                false,
-                rich.text.read(cx).revision() > rich.text_revision,
-                rich.text.read(cx).value(),
-            ),
-            (
-                true,
-                rich.notes.read(cx).revision() > rich.notes_revision,
-                rich.notes.read(cx).value(),
-            ),
-        ];
-        for (notes, changed, runs) in changes {
-            if changed {
-                self.rich_changed(notes, runs, false, cx);
-            }
+        if rich.notes.read(cx).revision() > rich.notes_revision {
+            self.notes_changed(rich.notes.read(cx).value(), false, cx);
         }
     }
-    fn rich_changed(&mut self, notes: bool, runs: Value, commit: bool, cx: &mut Context<Self>) {
+    fn notes_changed(&mut self, runs: Value, commit: bool, cx: &mut Context<Self>) {
         if self.saving || self.kind != DocumentKind::Slide {
             return;
         }
-        match orbit_host::authoring::text_commit(&self.slide, runs, notes) {
+        match orbit_host::authoring::text_commit(&self.slide, runs, true) {
             Ok(slide) => {
                 if slide != *self.slide {
                     if self.editor.base.is_none() {
@@ -933,11 +841,7 @@ impl SlideCanvas {
                     self.request_raster(cx);
                 }
                 if let Some(rich) = &mut self.rich {
-                    if notes {
-                        rich.notes_revision = rich.notes.read(cx).revision();
-                    } else {
-                        rich.text_revision = rich.text.read(cx).revision();
-                    }
+                    rich.notes_revision = rich.notes.read(cx).revision();
                 }
                 if commit {
                     self.flush_rich(cx);

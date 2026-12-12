@@ -177,13 +177,6 @@ pub fn is_presentation_live(live: &Value, document: &Document, cue: &Value) -> b
         && live["livePlaylistId"].as_str().unwrap_or("") == document.playlist
 }
 
-pub fn group_id(cue: &Value) -> &str {
-    cue.get("groupId")
-        .or_else(|| cue.get("groupName"))
-        .and_then(Value::as_str)
-        .filter(|id| *id != orbit_host::authoring::NO_GROUP)
-        .unwrap_or("")
-}
 pub fn effective_group(cues: &[Value], index: usize) -> String {
     orbit_host::authoring::effective_slide_group_id(cues, index).unwrap_or_default()
 }

@@ -96,6 +96,7 @@ pub fn clear_patch(live: &mut Value, layer: &str) {
             live["audioId"] = Value::Null;
         }
         "videoInput" | "video-input" => {
+            live["liveVideoInputSettings"] = Value::Null;
             live["liveVideoInputId"] = Value::Null;
             live["liveVideoInputMediaId"] = Value::Null;
             live["liveVideoInputStartedAtMs"] = Value::Null;

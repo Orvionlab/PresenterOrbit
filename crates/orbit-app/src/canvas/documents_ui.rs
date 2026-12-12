@@ -9,7 +9,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Window};
 use orbit_ui::{
     controls::{
         input_state, ActionButton, ButtonVariant, CollectionAction, CollectionOption,
-        CollectionPicker, Field, IconButton, PanelHeader, Select, SelectOption,
+        CollectionPicker, Field, IconButton, PanelHeader, SelectOption,
     },
     ActiveTheme, Translator,
 };
@@ -274,12 +274,8 @@ impl SlideCanvas {
                         view.new_document(window, cx);
                     })),
             );
-        }
-        let mut slides_header_row = None;
-        let theme_assignment = (self.kind == DocumentKind::Slide && !self.slide_id.is_empty())
-            .then(|| self.slide_theme_select(cx));
-        if self.kind == DocumentKind::Slide {
-            let slides_header = PanelHeader::new(t.t("theme.slides")).action(
+        } else {
+            header = header.action(
                 IconButton::new("editor-slide-insert", "plus", t.t("common.add"))
                     .disabled(self.saving || self.theme_id.is_empty())
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -287,7 +283,6 @@ impl SlideCanvas {
                         view.slide_structure("insert", &slide, cx)
                     })),
             );
-            slides_header_row = Some(slides_header);
         }
         let mask_focus = (self.kind == DocumentKind::Mask).then(|| {
             self.editor
@@ -307,18 +302,21 @@ impl SlideCanvas {
             .border_r_1()
             .border_color(theme.colors.border)
             .when_some(mask_focus, |sidebar, focus| sidebar.track_focus(&focus))
-            .child(header)
-            .children(theme_assignment);
+            .child(header);
         let upper = div().flex().flex_col().flex_1().min_h_0();
         let upper = if self.kind == DocumentKind::Slide {
-            upper
-                .children(slides_header_row)
-                .child(scrollable_document_list(
-                    "authoring-slides-scroll",
-                    self.slide_list(cx),
-                    window,
-                    cx,
-                ))
+            let focus = self
+                .editor
+                .rows
+                .slide_focus
+                .get_or_insert_with(|| cx.focus_handle())
+                .clone();
+            upper.track_focus(&focus).child(scrollable_document_list(
+                "authoring-slides-scroll",
+                self.slide_list(cx),
+                window,
+                cx,
+            ))
         } else {
             upper.child(scrollable_document_list(
                 "authoring-layout-scroll",
@@ -507,72 +505,6 @@ impl SlideCanvas {
         cx.notify();
     }
 
-    /// `data-slide-theme-select`: the theme layout the open slide uses.
-    fn slide_theme_select(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = *cx.global::<Translator>();
-        let content = self.runtime.content.read(cx);
-        let assigned = content
-            .items
-            .get(&self.theme_id)
-            .and_then(|item| item.value["slides"].as_array())
-            .and_then(|slides| slides.iter().find(|slide| slide["id"] == self.slide_id))
-            .and_then(|slide| slide["presentationThemeId"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let mut options =
-            vec![SelectOption::new(String::new(), t.t("theme.assignment.choose")).disabled(true)];
-        for theme in &content.themes {
-            for (slide, name) in &theme.slides {
-                options.push(SelectOption::new(
-                    format!("{}::{slide}", theme.id),
-                    format!("{}: {name}", theme.title),
-                ));
-            }
-        }
-        if !assigned.is_empty() && !options.iter().any(|option| option.value == assigned) {
-            let imported = orbit_host::authoring::is_imported_layout_assignment(
-                &content.workspace["themes"],
-                &assigned,
-            );
-            options.push(
-                SelectOption::new(
-                    assigned.clone(),
-                    if imported {
-                        t.t("theme.assignment.importedLayout")
-                    } else {
-                        format!("{} ({})", assigned, t.t("theme.assignment.missing"))
-                    },
-                )
-                .disabled(true),
-            );
-        }
-        let weak = cx.weak_entity();
-        div()
-            .px(cx.theme().metrics.space_xs)
-            .pb(cx.theme().metrics.space_xs)
-            .child(
-                Select::new("slide-theme-select", options, assigned)
-                    .compact()
-                    .label(t.t("theme.theme"))
-                    .disabled(self.document_controls_disabled())
-                    .on_change(move |assignment, _, cx| {
-                        weak.update(cx, |view, cx| view.assign_slide_theme(assignment, cx))
-                            .ok();
-                    }),
-            )
-            .into_any_element()
-    }
-    fn assign_slide_theme(&mut self, assignment: String, cx: &mut Context<Self>) {
-        let mutation = json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlidesTheme","slideIds":[self.slide_id],"assignment":assignment}});
-        self.run_document_operation(
-            DocumentOperation {
-                method: "mutatePresentationLibrary",
-                mutation,
-                created: None,
-            },
-            cx,
-        );
-    }
     pub(super) fn move_slide(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if self.kind == DocumentKind::Mask {
             let choices = self.document_choices(cx);
@@ -859,25 +791,6 @@ impl SlideCanvas {
                 .and_then(|slides| slides.iter().find(|slide| slide["id"] == self.slide_id))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let groups = self
-                .runtime
-                .output
-                .read(cx)
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot["groupSettings"].as_object())
-                .cloned()
-                .unwrap_or_default();
-            let mut options = vec![(
-                String::new(),
-                cx.global::<Translator>().t("cue.menu.noGroup"),
-            )];
-            options.extend(groups.iter().map(|(id, setting)| {
-                (
-                    id.clone(),
-                    setting["name"].as_str().unwrap_or(id).to_string(),
-                )
-            }));
             fields.push(
                 Spec::new(
                     "slideShortcut",
@@ -901,10 +814,10 @@ impl SlideCanvas {
             );
             fields.push(
                 Spec::new(
-                    "slideGroup",
+                    "slideLabel",
                     Target::Document,
-                    Kind::Choice(options),
-                    json!(crate::cues::model::group_id(&slide)),
+                    Kind::Text,
+                    json!(slide["label"].as_str().unwrap_or("")),
                 )
                 .named("gpui.editor.slideLabel"),
             );
@@ -1295,10 +1208,49 @@ impl SlideCanvas {
                 "mutatePresentationLibrary",
                 json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlideEnabled","slideId":self.slide_id,"enabled":value}}),
             ),
-            "slideGroup" => (
-                "mutatePresentationLibrary",
-                json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlideGroup","slideId":self.slide_id,"groupId":if value.as_str().is_some_and(str::is_empty){Value::Null}else{value.clone()}}}),
-            ),
+            "slideLabel" => {
+                let name = value.as_str().unwrap_or("").trim();
+                if root["slides"]
+                    .as_array()
+                    .and_then(|slides| slides.iter().find(|slide| slide["id"] == self.slide_id))
+                    .and_then(|slide| slide["label"].as_str())
+                    .unwrap_or("")
+                    == name
+                {
+                    return true;
+                }
+                let settings = &self.runtime.output.read(cx).settings;
+                let labels = crate::settings::slide_labels(&settings["generalSettings"]);
+                let label = if name.is_empty() {
+                    Value::Null
+                } else if let Some(label) = labels.iter().find(|l| l.name == name) {
+                    json!({"name":name,"color":label.color})
+                } else {
+                    let mut next = crate::settings::add_label(&labels, name);
+                    let Some(new) = next.last_mut() else {
+                        return true;
+                    };
+                    new.name = name.to_owned();
+                    let label = json!({"name":name,"color":new.color});
+                    let payload = crate::settings::persist::general_payload(
+                        settings,
+                        &json!({"slideLabels":crate::settings::labels_json(&next)}),
+                    );
+                    let save = crate::settings::persist::save(&self.runtime, cx, payload);
+                    let runtime = self.runtime.clone();
+                    cx.spawn(async move |_, cx| {
+                        if let Err(error) = save.await {
+                            cx.update(|cx| crate::cues::actions::error(&runtime, cx, error));
+                        }
+                    })
+                    .detach();
+                    label
+                };
+                (
+                    "mutatePresentationLibrary",
+                    json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlidesLabel","slideIds":[self.slide_id],"label":label}}),
+                )
+            }
             key if key.starts_with("ccli:") => {
                 let Some(mut item) = self
                     .runtime
@@ -1393,6 +1345,7 @@ impl SlideCanvas {
         if self.editor.document_preview.is_none() {
             self.editor.document_before_slide = Some(self.slide.clone());
         }
+        self.editor.document_preview_revision += 1;
         self.editor.document_preview = Some(root);
         self.set_slide(std::sync::Arc::new(preview));
         if self

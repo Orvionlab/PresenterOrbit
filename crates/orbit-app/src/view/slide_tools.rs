@@ -37,6 +37,7 @@ const GROUPS: [&[&[&str]]; 4] = [
 struct Selection {
     load: u64,
     presentations: BTreeSet<String>,
+    ids: Option<std::collections::HashSet<String>>,
 }
 
 impl Selection {
@@ -104,7 +105,14 @@ impl Selection {
         Self {
             load: content.load_generation,
             presentations,
+            ids: None,
         }
+    }
+
+    fn includes(&self, slide: &Value) -> bool {
+        self.ids
+            .as_ref()
+            .is_none_or(|ids| slide["id"].as_str().is_some_and(|id| ids.contains(id)))
     }
 
     fn in_presentation<'a>(content: &'a Content, id: &str) -> impl Iterator<Item = &'a Value> {
@@ -120,6 +128,7 @@ impl Selection {
         self.presentations
             .iter()
             .flat_map(|id| Self::in_presentation(content, id))
+            .filter(|s| self.includes(s))
     }
 
     fn apply_theme(&self, runtime: &Runtime, assignment: &str, cx: &mut App) {
@@ -128,6 +137,7 @@ impl Selection {
         }
         for id in &self.presentations {
             let slides: Vec<_> = Self::in_presentation(runtime.content.read(cx), id)
+                .filter(|s| self.includes(s))
                 .filter_map(|slide| slide["id"].as_str().map(str::to_owned))
                 .collect();
             if !slides.is_empty() {
@@ -228,11 +238,18 @@ pub(super) struct SlideTools {
     fonts: Option<Vec<String>>,
     focus: FocusHandle,
     disabled: bool,
+    editing: bool,
+    editor: Entity<crate::canvas::SlideCanvas>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SlideTools {
-    pub(super) fn install(runtime: &Runtime, cues: &Entity<CueView>, cx: &mut App) -> Entity<Self> {
+    pub(super) fn install(
+        runtime: &Runtime,
+        cues: &Entity<CueView>,
+        editor: &Entity<crate::canvas::SlideCanvas>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             let theme =
                 cx.new(|cx| ThemePicker::new(runtime.clone(), "toolbar-theme", cx).toolbar());
@@ -244,7 +261,14 @@ impl SlideTools {
                 fonts: None,
                 focus: cx.focus_handle(),
                 disabled: false,
+                editing: false,
+                editor: editor.clone(),
                 _subscriptions: vec![
+                    cx.observe(editor, |tools, _, cx| {
+                        if tools.editing {
+                            cx.notify()
+                        }
+                    }),
                     cx.observe(cues, |_, _, cx| cx.notify()),
                     cx.observe(&runtime.ui, |_, _, cx| cx.notify()),
                     cx.observe(&runtime.content, |_, _, cx| cx.notify()),
@@ -255,8 +279,22 @@ impl SlideTools {
         })
     }
 
-    pub(super) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        if self.disabled != disabled {
+    fn selection(&self, cx: &App) -> Selection {
+        if self.editing {
+            let (item, ids) = self.editor.read(cx).toolbar_slides();
+            Selection {
+                load: self.runtime.content.read(cx).load_generation,
+                presentations: BTreeSet::from([item]),
+                ids: Some(ids),
+            }
+        } else {
+            Selection::new(&self.runtime, self.cues.read(cx), cx)
+        }
+    }
+    pub(super) fn set_mode(&mut self, disabled: bool, editing: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled || self.editing != editing {
+            self.close_text(cx);
+            self.editing = editing;
             self.disabled = disabled;
             cx.notify();
         }
@@ -344,6 +382,9 @@ impl SlideTools {
                 let changes = slides
                     .iter()
                     .map(|slide| {
+                        if !panel.selection.includes(slide) {
+                            return Ok(slide.clone());
+                        }
                         let theme = orbit_host::authoring::slide_theme(&workspace, slide);
                         let mut edited = orbit_host::authoring::compose(slide, theme.clone())?;
                         editing::apply_text_style(&mut edited, &patch);
@@ -558,7 +599,7 @@ impl Render for SlideTools {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let content = self.runtime.content.read(cx);
-        let selection = Selection::new(&self.runtime, self.cues.read(cx), cx);
+        let selection = self.selection(cx);
         let first = selection.slides(content).next();
         let disabled = self.disabled || first.is_none();
         let theme_disabled = disabled || content.themes.is_empty();
@@ -584,7 +625,7 @@ impl Render for SlideTools {
                         tools.close_text(cx);
                         return;
                     }
-                    let selection = Selection::new(&tools.runtime, tools.cues.read(cx), cx);
+                    let selection = tools.selection(cx);
                     tools.load_fonts(cx);
                     tools.text = Some(TextPanel::new(selection, window, cx));
                     tools.focus.focus(window, cx);

@@ -8,7 +8,65 @@ use orbit_ui::controls::{ContextMenu, Field, MenuEntry, MenuItem};
 
 use crate::settings::rows::source_menu_trigger;
 
+use crate::output::preview::{Preview, Source};
+
+pub(super) struct VideoAction {
+    pub action: Value,
+    pub navigation: u64,
+    pub canvas: gpui::WeakEntity<crate::canvas::SlideCanvas>,
+    preview: Entity<Preview>,
+}
+
 impl MediaBin {
+    pub(crate) fn open_video_action(
+        &mut self,
+        action: Value,
+        navigation: u64,
+        canvas: gpui::WeakEntity<crate::canvas::SlideCanvas>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_macro_inspector();
+        self.stop_video_inspection(cx);
+        self.reset_inspector_fields();
+        self.inspector_open = true;
+        self.inspector_video_input = true;
+        self.inspector_tab = 0;
+        self.video_action = Some(VideoAction {
+            action,
+            navigation,
+            canvas,
+            preview: cx.new(|cx| Preview::new(self.runtime.host.clone(), Default::default(), cx)),
+        });
+        cx.notify();
+    }
+
+    fn action_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edit = self.video_action.as_ref()?;
+        let slide = json!({"width":1920,"height":1080,"backgroundEnabled":false,"layers":[],"actions":[edit.action]});
+        let media = orbit_host::native_compositor::slide_preview_media(
+            &self.runtime.content.read(cx).workspace,
+            &slide,
+            self.runtime.output.read(cx).live["liveVideoInputId"].as_str(),
+        )?;
+        let source = Source::MediaSlide {
+            key: format!("video-action:{media}"),
+            slide: std::sync::Arc::new(slide),
+            media: std::sync::Arc::new(media),
+        };
+        edit.preview.update(cx, |preview, cx| {
+            preview.set_source(
+                Some(source),
+                Some(orbit_ui::FrameSize {
+                    width: 1920,
+                    height: 1080,
+                }),
+                0,
+                cx,
+            )
+        });
+        Some(edit.preview.clone().into_any_element())
+    }
+
     pub(super) fn open_video_inspector(&mut self, id: &str, rename: bool, cx: &mut Context<Self>) {
         self.clear_macro_inspector();
         self.select_asset(id, cx);
@@ -28,6 +86,9 @@ impl MediaBin {
 
     pub(super) fn stop_video_inspection(&mut self, cx: &mut Context<Self>) {
         if self.inspector_video_input {
+            if self.video_action.take().is_some() {
+                self.reset_inspector_fields();
+            }
             self.inspector_video_input = false;
             self.inspector_open = false;
             self.inspector_rename = false;
@@ -45,8 +106,19 @@ impl MediaBin {
         cx: &gpui::App,
     ) -> Option<(Vec<Value>, Value, Value)> {
         let inputs = self.video_inputs.read(cx).inputs(cx);
-        let (source, item) = media_item(&inputs, &self.selected)?;
-        let mut item = item.clone();
+        let (source, mut item) = if let Some(edit) = &self.video_action {
+            let source = inputs
+                .iter()
+                .find(|source| source["id"] == edit.action["targetId"])?;
+            let details = &edit.action["details"];
+            (
+                source,
+                json!({"id":edit.action["id"], "scale":details.get("scale").unwrap_or(&source["scale"]), "mediaEffects": details["mediaEffects"]}),
+            )
+        } else {
+            let (source, item) = media_item(&inputs, &self.selected)?;
+            (source, item.clone())
+        };
         let position = inputs
             .iter()
             .position(|input| input["id"] == source["id"])?;
@@ -76,7 +148,7 @@ impl MediaBin {
         );
         let source_picker = source_menu_trigger(
             "video-inspector-source",
-            current_label,
+            current_label.clone(),
             cx.listener(|this, bounds: &Bounds<Pixels>, window, cx| {
                 this.video_inspector_source = Some((*bounds, window.focused(cx)));
                 cx.notify();
@@ -143,6 +215,11 @@ impl MediaBin {
             .attached_to(*bounds)
             .width(bounds.size.width)
         }));
+        let source_picker = if self.video_action.is_some() {
+            div().truncate().child(current_label)
+        } else {
+            source_picker
+        };
         let width = theme.metrics.space_lg * 6.;
         let image = thumbnail(source, ObjectFit::Contain, window, cx);
         let device = source["ndiSource"]["name"]
@@ -192,6 +269,9 @@ impl MediaBin {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *cx.global::<Translator>();
+        if let Some(preview) = self.action_preview(cx) {
+            return preview;
+        }
         let (preview, meters) = self.video_inputs.update(cx, |panel, cx| {
             let capture = panel
                 .linked_audio_inputs(cx)

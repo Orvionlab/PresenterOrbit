@@ -29,6 +29,11 @@ pub enum Source {
         slide: Arc<Value>,
         transparent: bool,
     },
+    MediaSlide {
+        key: String,
+        slide: Arc<Value>,
+        media: Arc<Value>,
+    },
     /// A stage layout over sample current and next slide text.
     StageLayout {
         key: String,
@@ -296,9 +301,10 @@ impl Preview {
                                 }
                             })
                         }
-                        Source::Still { .. } | Source::StageLayout { .. } | Source::Mask { .. } => {
-                            Some(frames.still_lane.lock().await)
-                        }
+                        Source::Still { .. }
+                        | Source::MediaSlide { .. }
+                        | Source::StageLayout { .. }
+                        | Source::Mask { .. } => Some(frames.still_lane.lock().await),
                         Source::Output(_) => None,
                     };
                     if cancellation.load(Ordering::Relaxed) != version {
@@ -432,6 +438,7 @@ fn source_id(source: Option<&Source>) -> Option<(u8, &str)> {
         Source::Still { key, .. } => Some((3, key)),
         Source::StageLayout { key, .. } => Some((4, key)),
         Source::Mask { key, .. } => Some((5, key)),
+        Source::MediaSlide { key, .. } => Some((6, key)),
     }
 }
 
@@ -443,7 +450,9 @@ fn render(
     previous: Option<u64>,
 ) -> Result<Rendered, String> {
     let cache_key = match source {
+        Source::MediaSlide { media, .. } if media["videoInputSlide"].is_object() => None,
         Source::Cue { key, .. }
+        | Source::MediaSlide { key, .. }
         | Source::Still { key, .. }
         | Source::StageLayout { key, .. }
         | Source::Mask { key, .. } => Some(CacheKey {
@@ -468,6 +477,14 @@ fn render(
         }
     }
     let frame: NativeFrame = match source {
+        Source::MediaSlide { slide, media, .. } => {
+            orbit_host::native_compositor::render_slide_still_over(
+                slide,
+                media,
+                size.width as usize,
+                size.height as usize,
+            )?
+        }
         Source::Still {
             slide,
             transparent: true,
@@ -657,6 +674,8 @@ impl Render for Preview {
                         self.source,
                         Some(Source::Cue { .. } | Source::StageLayout { .. })
                     )
+                    && self.visual.is_none()
+                    && !matches!(&self.source, Some(Source::Still { key, .. } | Source::MediaSlide { key, .. }) if key.starts_with("editor-thumb:") || key.starts_with("video-action:"))
                     && !self.ready
                     && self.failures < 3,
                 |element| {

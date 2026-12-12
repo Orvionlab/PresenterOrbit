@@ -204,6 +204,16 @@ fn handle(
             {
                 return Err("videoInputs.missing".into());
             }
+            let behavior = &action["details"]["videoInputBehavior"];
+            if !behavior.is_null()
+                && !matches!(
+                    behavior.as_str(),
+                    Some("video-input" | "background" | "foreground")
+                )
+            {
+                return Err("Invalid video input behavior.".into());
+            }
+            live["liveVideoInputSettings"] = action["details"].clone();
             live["liveVideoInputId"] = json!(target);
             live["liveVideoInputMediaId"] = Value::Null;
             live["liveVideoInputStartedAtMs"] = Value::Null;
@@ -364,6 +374,7 @@ pub(super) fn clear(live: &mut Value, action: &Value) {
     match layer {
         "all" => {
             clear_slide(live);
+            live["liveVideoInputSettings"] = Value::Null;
             live["liveVideoInputId"] = Value::Null;
             live["liveVideoInputMediaId"] = Value::Null;
             live["liveVideoInputStartedAtMs"] = Value::Null;
@@ -374,6 +385,7 @@ pub(super) fn clear(live: &mut Value, action: &Value) {
         }
         "prop" => live["livePropIds"] = json!([]),
         "video-input" => {
+            live["liveVideoInputSettings"] = Value::Null;
             live["liveVideoInputId"] = Value::Null;
             live["liveVideoInputMediaId"] = Value::Null;
             live["liveVideoInputStartedAtMs"] = Value::Null;
@@ -740,14 +752,14 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
     overrides.insert("endBehavior".into(), json!(end_behavior));
     if let Some(transport) = transport {
         overrides.insert("transport".into(), transport);
-        if matches!(
-            details["backgroundBehavior"].as_str(),
-            Some("background" | "foreground")
-        ) {
-            overrides.insert("behavior".into(), details["backgroundBehavior"].clone());
-        }
     } else {
         overrides.insert("transport".into(), Value::Null);
+    }
+    if matches!(
+        details["backgroundBehavior"].as_str(),
+        Some("background" | "foreground")
+    ) {
+        overrides.insert("behavior".into(), details["backgroundBehavior"].clone());
     }
     if matches!(
         details["backgroundScale"].as_str(),

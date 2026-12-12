@@ -3,17 +3,42 @@ use super::{
     content_document::DocumentKind,
     view::{CanvasEvent, SlideCanvas},
 };
+use crate::settings::rows::Choices;
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::{
     controls::{
-        ActionButton, ButtonVariant, EmptyState, Field, IconButton, PanelHeader, Select,
+        ActionButton, ButtonVariant, EmptyState, Field, IconButton, MenuItem, PanelHeader, Select,
         SelectOption,
     },
     ActiveTheme, Translator,
 };
 use serde_json::{json, Value};
 
+pub(super) struct PendingMedia {
+    pub asset: Value,
+    navigation: u64,
+    action: Option<String>,
+}
+
 impl SlideCanvas {
+    pub(super) fn pending_media(&self) -> Option<&PendingMedia> {
+        self.editor
+            .pending_media
+            .as_ref()
+            .filter(|pending| pending.navigation == self.navigation_id)
+    }
+
+    pub(super) fn media_preview_slide(&self) -> Option<Value> {
+        let pending = self.pending_media()?;
+        patch_action(
+            &self.slide,
+            "media",
+            pending.action.as_deref(),
+            pending.asset["id"].as_str(),
+        )
+        .ok()
+    }
+
     pub(super) fn theme_media_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
@@ -211,7 +236,7 @@ impl SlideCanvas {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(PanelHeader::new(t.t("gpui.editor.copyright")))
+                        .child(t.t("gpui.editor.copyright"))
                         .child(
                             orbit_ui::controls::CheckboxField::new(
                                 "ccli-display",
@@ -254,18 +279,48 @@ impl SlideCanvas {
                 }
             }
             "slide" => {
-                body = body.child(self.slide_controls(cx));
                 body = append!(&["slideEnabled"], body).child(separator(cx));
                 body = append!(&["slideShortcut"], body).child(separator(cx));
-                let group = fields
+                let label = fields
                     .iter()
-                    .position(|field| field.key == "slideGroup")
+                    .position(|field| field.key == "slideLabel")
                     .map(|index| fields.remove(index));
                 let color = fields
                     .iter()
                     .position(|field| field.key == "labelColor")
                     .map(|index| fields.remove(index));
-                if let (Some(group), Some(color)) = (group, color) {
+                if let (Some(label), Some(color)) = (label, color) {
+                    let mut options =
+                        vec![SelectOption::new(String::new(), t.t("cue.menu.noLabel"))];
+                    options.extend(
+                        crate::settings::slide_labels(
+                            &self.runtime.output.read(cx).settings["generalSettings"],
+                        )
+                        .into_iter()
+                        .map(|l| SelectOption::new(l.name.clone(), l.name)),
+                    );
+                    let weak = cx.weak_entity();
+                    let field = label.clone();
+                    let picker = Select::new(
+                        "editor-slide-labels",
+                        options,
+                        label.value.as_str().unwrap_or("").to_owned(),
+                    )
+                    .compact()
+                    .value_label(Some(String::new()))
+                    .label(t.t("gpui.editor.slideLabel"))
+                    .disabled(self.document_controls_disabled())
+                    .on_change(move |name, window, cx| {
+                        weak.update(cx, |view, cx| {
+                            if let Some(input) = view.editor.inputs.get("slideLabel") {
+                                input.update(cx, |input, cx| {
+                                    input.set_value(name.clone(), window, cx)
+                                });
+                            }
+                            view.patch_document_field(&field, &json!(name), cx);
+                        })
+                        .ok();
+                    });
                     body = body.child(
                         div()
                             .flex()
@@ -275,7 +330,13 @@ impl SlideCanvas {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(self.inspector_field(group, window, cx)),
+                                    .child(self.inspector_field(label, window, cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(theme.metrics.control_height)
+                                    .child(picker),
                             )
                             .child(
                                 div()
@@ -337,142 +398,410 @@ impl SlideCanvas {
         body.into_any_element()
     }
 
-    fn document_action_section(
+    pub(super) fn import_action_media(
         &mut self,
+        mut media: Value,
+        action: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = media["id"].as_str().map(str::to_owned) else {
+            self.status = "Selected media has no ID.".into();
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let host = runtime.host.clone();
+        let path = self.workspace.clone();
+        let scope = path.clone();
+        let navigation = self.navigation_id;
+        self.editor.picking_media_file = true;
+        self.editor.pending_media = Some(PendingMedia {
+            asset: media.clone(),
+            navigation,
+            action: action.clone(),
+        });
+        self.request_raster(cx);
+        cx.notify();
+        let answer = runtime.lanes.workspace(&path, move |_| {
+            let mut snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
+            let revision = snapshot["revision"]
+                .as_u64()
+                .ok_or("Workspace revision is required.")?;
+            if snapshot["workspace"]["mediaLibraries"]
+                .as_array()
+                .is_some_and(|libs| libs.iter().any(|lib| lib["id"] == "default-graphics"))
+            {
+                media["libraryId"] = json!("default-graphics");
+            }
+            let assets = snapshot["workspace"]["media"]
+                .as_array_mut()
+                .ok_or("Workspace media must be an array.")?;
+            assets.push(media);
+            host.invoke(
+                "saveMediaSettings",
+                vec![
+                    json!(scope),
+                    snapshot["workspace"]["media"].take(),
+                    json!(revision),
+                ],
+            )
+        });
+        cx.spawn(async move |view, cx| {
+            let result = match answer.await {
+                Ok(Ok(mut response)) if response["workspace"]["media"].is_array() => {
+                    Ok(response["workspace"]["media"].take())
+                }
+                Ok(Ok(_)) => Err("Saved workspace media must be an array.".into()),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err("The workspace queue stopped.".into()),
+            };
+            view.update(cx, |view, cx| {
+                view.editor.picking_media_file = false;
+                view.editor.pending_media = None;
+                cx.notify();
+                if runtime.content.read(cx).workspace_path != path {
+                    return;
+                }
+                match result {
+                    Ok(assets) => {
+                        runtime.content.update(cx, |content, cx| {
+                            std::sync::Arc::make_mut(&mut content.workspace)["media"] = assets;
+                            content.items_generation += 1;
+                            cx.notify();
+                        });
+                        if view.active
+                            && view.navigation_id == navigation
+                            && view.document.is_some()
+                        {
+                            view.patch_inline_action("media", action.as_deref(), Some(&id), cx);
+                        }
+                    }
+                    Err(error) => {
+                        view.status = error;
+                        view.request_raster(cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn document_action_section(
+        &self,
         kind: &'static str,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
-        let label = t.t(if kind == "media" {
+        let media = kind == "media";
+        let label = t.t(if media {
             "gpui.editor.mediaAction"
         } else {
             "gpui.editor.videoInputAction"
         });
-        let weak = cx.weak_entity();
-        let mut section = div().flex().flex_col().gap(theme.metrics.space_xs).child(
-            PanelHeader::new(label.clone()).action(
-                IconButton::new(
-                    SharedString::from(format!("add-{kind}-action")),
-                    "plus",
-                    label.clone(),
-                )
-                .disabled(self.document_controls_disabled())
-                .on_click(move |_, _, cx| {
-                    weak.update(cx, |view, cx| {
-                        view.editor.action_picker = if view.editor.action_picker == kind {
-                            String::new()
-                        } else {
-                            kind.into()
-                        };
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-            ),
-        );
-        let content = self.runtime.content.read(cx);
-        let source = content.workspace.clone();
-        let targets = crate::automation::validate::target_options(&source, kind, "");
-        let options: Vec<SelectOption<String>> = targets
-            .iter()
-            .filter_map(|target| {
-                Some(SelectOption::new(
-                    target["id"].as_str()?.to_string(),
-                    target["title"]
-                        .as_str()
-                        .or_else(|| target["name"].as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                ))
-            })
-            .collect();
-        let actions: Vec<Value> = self.slide["actions"]
+        let disabled = self.document_controls_disabled() || self.editor.picking_media_file;
+        let mut section = div().flex().flex_col().gap(theme.metrics.space_xs);
+        let preview = media.then(|| self.media_preview_slide()).flatten();
+        let actions = preview.as_ref().unwrap_or(&self.slide)["actions"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|action| action["type"] == kind)
-            .cloned()
-            .collect();
-        for action in actions {
-            let Some(id) = action["id"].as_str() else {
-                continue;
-            };
-            let id = id.to_string();
-            let target = action["targetId"].as_str().unwrap_or("").to_string();
-            let mut choices = options.clone();
-            if !choices.iter().any(|option| option.value == target) {
-                choices.push(SelectOption::new(target.clone(), target.clone()).disabled(true));
-            }
-            let weak = cx.weak_entity();
-            let change_id = id.clone();
-            let select = Select::new(
-                SharedString::from(format!("slide-action-{id}")),
-                choices,
-                target,
-            )
-            .compact()
-            .disabled(self.document_controls_disabled())
-            .label(label.clone())
-            .on_change(move |target, _, cx| {
-                weak.update(cx, |view, cx| {
-                    view.patch_inline_action(kind, Some(&change_id), Some(&target), cx)
-                })
-                .ok();
-            });
-            let weak = cx.weak_entity();
-            section = section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.metrics.space_xs)
-                    .child(div().flex_1().min_w_0().child(select))
-                    .child(
+            .filter(|a| a["type"] == kind);
+        let pending = self.editor.action_picker == kind;
+        let action_row = || {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .h(theme.metrics.header_height)
+                .text_size(theme.metrics.font_sm)
+                .child(div().min_w_0().truncate().child(label.clone()))
+        };
+        let empty = actions.clone().next().is_none();
+        if empty && !pending {
+            return section
+                .child(
+                    action_row().child(
                         IconButton::new(
-                            SharedString::from(format!("remove-action-{id}")),
-                            "x",
-                            t.t("common.remove"),
+                            SharedString::from(format!("add-{kind}-action")),
+                            "plus",
+                            label,
                         )
-                        .disabled(self.document_controls_disabled())
-                        .on_click(move |_, _, cx| {
-                            weak.update(cx, |view, cx| {
-                                view.patch_inline_action(kind, Some(&id), None, cx)
-                            })
-                            .ok();
-                        }),
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if media {
+                                view.pick_visual_file(None, None, cx);
+                            } else {
+                                view.editor.action_picker = kind.into();
+                                cx.notify();
+                            }
+                        })),
                     ),
-            );
+                )
+                .into_any_element();
         }
-        if self.editor.action_picker == kind {
-            if options.is_empty() {
-                section = section.child(EmptyState::new(t.t("gpui.editor.noActionTargets")));
-            } else {
-                let weak = cx.weak_entity();
-                let mut choices = vec![SelectOption::new(
-                    String::new(),
-                    t.t("automation.macros.chooseTarget"),
-                )];
-                choices.extend(options);
-                section = section.child(
-                    Select::new(
-                        SharedString::from(format!("new-{kind}-action")),
-                        choices,
-                        String::new(),
+        for action in actions.map(Some).chain(pending.then_some(None)) {
+            let id = action.and_then(|a| a["id"].as_str()).map(str::to_owned);
+            let remove = id.clone();
+            section = section.child(
+                action_row().child(
+                    IconButton::new(
+                        SharedString::from(format!("remove-{kind}-{:?}", id)),
+                        "trash",
+                        t.t("common.remove"),
                     )
-                    .label(label)
-                    .compact()
-                    .disabled(self.document_controls_disabled())
-                    .on_change(move |target, _, cx| {
-                        weak.update(cx, |view, cx| {
-                            view.patch_inline_action(kind, None, Some(&target), cx)
-                        })
-                        .ok();
-                    }),
-                );
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(id) = &remove {
+                            view.patch_inline_action(kind, Some(id), None, cx);
+                        } else {
+                            view.editor.action_picker.clear();
+                            cx.notify();
+                        }
+                    })),
+                ),
+            );
+            let target = action.and_then(|a| a["targetId"].as_str()).unwrap_or("");
+            let workspace = &self.runtime.content.read(cx).workspace;
+            let mut behavior = if media { "foreground" } else { "video-input" };
+            if media {
+                let asset = workspace["media"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(self.pending_media().map(|pending| &pending.asset))
+                    .find(|a| a["id"] == target || a["sourceId"] == target);
+                let path = asset
+                    .and_then(|a| a["sourcePath"].as_str())
+                    .map(str::to_owned);
+                let title = path
+                    .as_deref()
+                    .and_then(|path| std::path::Path::new(path).file_name()?.to_str())
+                    .or_else(|| asset?["title"].as_str())
+                    .unwrap_or(target)
+                    .to_owned();
+                let inspect = asset.and_then(|a| a["id"].as_str()).map(str::to_owned);
+                let choose = id.clone();
+                let glyph = if asset.is_some_and(|a| a["type"] == "video") {
+                    "video"
+                } else {
+                    "polaroid"
+                };
+                section = section
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.metrics.space_xs)
+                            .child(orbit_ui::icon(glyph).text_color(theme.colors.text_muted))
+                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .child(
+                                IconButton::new(
+                                    SharedString::from(format!("reveal-{id:?}")),
+                                    "search",
+                                    t.t("media.action.openFileLocation"),
+                                )
+                                .disabled(path.is_none())
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        if let Some(path) = &path {
+                                            crate::media::reveal_asset(
+                                                &view.runtime,
+                                                path.clone(),
+                                                cx,
+                                            )
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(theme.metrics.space_xs)
+                            .child(
+                                ActionButton::new(
+                                    SharedString::from(format!("inspect-{id:?}")),
+                                    t.t("media.action.inspector"),
+                                )
+                                .compact()
+                                .disabled(disabled || inspect.is_none())
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        if let Some(id) = &inspect {
+                                            cx.emit(CanvasEvent::InspectMedia(id.clone()))
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                ActionButton::new(
+                                    SharedString::from(format!("choose-{id:?}")),
+                                    t.t("theme.mediaAction.choose"),
+                                )
+                                .compact()
+                                .disabled(disabled)
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.pick_visual_file(None, choose.clone(), cx)
+                                    },
+                                )),
+                            ),
+                    );
+                if asset.is_some_and(|a| a["type"] == "audio") {
+                    continue;
+                }
+                if asset.is_some_and(|a| a["backgroundBehavior"] == "background") {
+                    behavior = "background";
+                }
+            } else {
+                let inputs = workspace["videoInputs"].as_array().into_iter().flatten();
+                let mut options = vec![SelectOption::new(
+                    String::new(),
+                    t.t("inputs.video.noSource"),
+                )];
+                let mut selected = String::new();
+                let mut missing = true;
+                for (i, input) in inputs.enumerate() {
+                    let Some(source) = input["id"].as_str() else {
+                        continue;
+                    };
+                    if source == target {
+                        selected = source.to_owned();
+                        missing = input["ndiSource"].is_null() && input["cameraSource"].is_null();
+                    }
+                    options.push(SelectOption::new(
+                        source.to_owned(),
+                        crate::media::video_inputs::video_input_label(input, i, &t),
+                    ));
+                }
+                let change = id.clone();
+                let inspect = action.cloned();
+                let selected_input_missing = selected.is_empty();
+                let host = self.runtime.host.clone();
+                section = section
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .when(missing, |row| {
+                                row.child(
+                                    orbit_ui::icon("clear-exclamation")
+                                        .text_color(theme.colors.warning),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().child(self.editor.action_menu.render(
+                                Choices {id:format!("slide-input-{id:?}"), options, selected, disabled,
+                                    extra:Some(MenuItem::new(t.t("inputs.video.configure")).on_click(move |_,_,_| crate::media::video_inputs::open_video_input_settings(&host)))},
+                                |view: &mut Self| &mut view.editor.action_menu,
+                                move |view, target, cx| {
+                                    view.patch_inline_action(
+                                        kind,
+                                        change.as_deref(),
+                                        (!target.is_empty()).then_some(target),
+                                        cx,
+                                    )
+                                },
+                                cx,
+                            ))),
+                    )
+                    .child(
+                        ActionButton::new(
+                            SharedString::from(format!("inspect-input-{id:?}")),
+                            t.t("media.action.inspector"),
+                        )
+                        .compact()
+                        .disabled(disabled || selected_input_missing)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(action) = &inspect {
+                                cx.emit(CanvasEvent::InspectVideoAction(
+                                    action.clone(),
+                                    view.navigation_id,
+                                ));
+                            }
+                        })),
+                    );
             }
+            let key = if media {
+                "backgroundBehavior"
+            } else {
+                "videoInputBehavior"
+            };
+            let behavior = action
+                .and_then(|a| a["details"][key].as_str())
+                .unwrap_or(behavior);
+            let mut choices = vec![
+                SelectOption::new("foreground".to_owned(), t.t("media.behavior.foreground")),
+                SelectOption::new("background".to_owned(), t.t("media.behavior.background")),
+            ];
+            if !media {
+                choices.push(SelectOption::new(
+                    "video-input".to_owned(),
+                    t.t("inputs.video.behavior"),
+                ));
+            }
+            section = section.child(Field::new(
+                t.t("media.behavior"),
+                self.editor.action_menu.render(
+                    Choices {
+                        id: format!("{kind}-behavior-{id:?}"),
+                        options: choices,
+                        selected: behavior.to_owned(),
+                        disabled: disabled || id.is_none(),
+                        extra: None,
+                    },
+                    |view: &mut Self| &mut view.editor.action_menu,
+                    move |view, value, cx| {
+                        view.patch_action_detail(kind, id.as_deref(), key, json!(value), cx)
+                    },
+                    cx,
+                ),
+            ));
         }
         section.into_any_element()
+    }
+
+    pub(crate) fn patch_video_setting(
+        &mut self,
+        navigation: u64,
+        id: &str,
+        key: &str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active
+            && self.navigation_id == navigation
+            && matches!(key, "scale" | "mediaEffects")
+        {
+            self.patch_action_detail("video-input", Some(id), key, value, cx);
+        }
+    }
+
+    fn patch_action_detail(
+        &mut self,
+        kind: &str,
+        id: Option<&str>,
+        key: &str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let mut slide = (*self.slide).clone();
+        if let Some(action) = slide["actions"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|a| a["type"] == kind && a["id"].as_str() == id)
+        {
+            if !action["details"].is_null() && !action["details"].is_object() {
+                self.status = "Action details must be an object.".into();
+                cx.notify();
+                return;
+            }
+            action["details"][key] = value;
+            self.save_inspector_slide(slide, cx);
+        }
     }
 
     fn patch_inline_action(
@@ -487,14 +816,20 @@ impl SlideCanvas {
         }
         if let Some(target) = target {
             let source = &self.runtime.content.read(cx).workspace;
-            if !crate::automation::validate::target_options(source, kind, "")
-                .iter()
-                .any(|entry| {
-                    entry["id"] == target
-                        && (self.kind != DocumentKind::Theme
-                            || matches!(entry["type"].as_str(), Some("image" | "video")))
-                })
-            {
+            // Slide actions can reference an input before its camera or NDI source is configured.
+            let valid = match kind {
+                "video-input" => source["videoInputs"]
+                    .as_array()
+                    .is_some_and(|inputs| inputs.iter().any(|entry| entry["id"] == target)),
+                "media" => source["media"].as_array().is_some_and(|assets| {
+                    assets.iter().any(|entry| {
+                        entry["id"] == target
+                            && matches!(entry["type"].as_str(), Some("image" | "video"))
+                    })
+                }),
+                _ => false,
+            };
+            if !valid {
                 self.status = cx
                     .global::<Translator>()
                     .t("automation.macros.targetInvalid");
@@ -585,8 +920,9 @@ impl SlideCanvas {
 fn separator(cx: &gpui::App) -> impl IntoElement {
     div()
         .w_full()
-        .border_t_1()
-        .border_color(cx.theme().colors.border)
+        .flex_none()
+        .h(gpui::px(1.))
+        .bg(cx.theme().colors.border)
 }
 
 fn patch_action(
@@ -611,6 +947,12 @@ fn patch_action(
             .position(|action| action["id"] == id && action["type"] == kind)
             .ok_or("The slide action was removed.")?;
         if let Some(target) = target {
+            if kind == "media" && actions[index]["targetId"] != target {
+                if let Some(details) = actions[index]["details"].as_object_mut() {
+                    details.remove("mediaTransport");
+                    details.remove("unsupportedMediaTransport");
+                }
+            }
             actions[index]["targetId"] = json!(target);
         } else {
             actions.remove(index);

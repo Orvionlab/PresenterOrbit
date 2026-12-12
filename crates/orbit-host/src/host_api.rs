@@ -431,6 +431,14 @@ impl Host {
         let mut scene = output_scene::build_output_scene_state(&input)?
             .remove("cue-preview")
             .ok_or("The cue preview scene was not built.")?;
+        if input["backgroundId"].is_null() {
+            if let Some(Value::Object(fields)) = native_compositor::preview_asset(snapshot, slide) {
+                scene
+                    .as_object_mut()
+                    .ok_or("Cue preview must be an object.")?
+                    .extend(fields);
+            }
+        }
         if let Some(background) = background {
             scene["backgroundCss"] = json!(background);
         }

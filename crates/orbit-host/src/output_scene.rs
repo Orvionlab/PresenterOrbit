@@ -269,6 +269,8 @@ pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub live_video_input_media_id: Option<String>,
     #[serde(default)]
+    pub live_video_input_settings: Option<Value>,
+    #[serde(default)]
     pub live_video_input_started_at_ms: Option<u64>,
     #[serde(default)]
     pub input_audio_transition_ms: u64,
@@ -665,6 +667,7 @@ const OUTPUT_SCENE_PATCH_FIELDS: &[&str] = &[
     "focusedPlaylistId",
     "videoInputs",
     "liveVideoInputId",
+    "liveVideoInputSettings",
     "liveVideoInputMediaId",
     "liveVideoInputStartedAtMs",
     "inputAudioTransitionMs",
@@ -1629,14 +1632,18 @@ fn build_screen_scene_base(
                     .filter(|size| *size > 0)
                     .ok_or("Video input canvas dimensions must be positive integers.")
             };
-            crate::video_input::scene(
+            let mut scene = crate::video_input::scene(
                 &input.video_inputs,
                 input.live_video_input_id.as_deref(),
                 input.live_video_input_media_id.as_deref(),
                 input.live_video_input_started_at_ms,
                 dimension("width")?,
                 dimension("height")?,
-            )?
+            )?;
+            if let (Some(slide), Some(settings)) = (&mut scene, &input.live_video_input_settings) {
+                crate::video_input::apply_action_settings(slide, settings)?;
+            }
+            scene
         } else {
             None
         };

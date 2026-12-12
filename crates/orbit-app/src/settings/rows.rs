@@ -5,7 +5,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{div, prelude::*, px, AnyElement, App, Bounds, Div, Pixels, SharedString, Window};
 use orbit_ui::controls::{
-    ActionButton, ButtonVariant, IconButton, Select, SelectOption, ToggleSwitch,
+    ActionButton, ButtonVariant, ContextMenu, IconButton, MenuEntry, MenuItem, Select,
+    SelectOption, ToggleSwitch,
 };
 use orbit_ui::{icon, ActiveTheme};
 
@@ -15,6 +16,105 @@ pub const CONTENT_MAX_WIDTH: f32 = 760.;
 pub(crate) fn source_menu_trigger(
     id: &'static str,
     label: String,
+    open: impl Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static,
+) -> Div {
+    menu_trigger(id, label, false, open)
+}
+
+#[derive(Default)]
+pub(crate) struct ChoiceMenu(Option<(String, Bounds<Pixels>, Option<gpui::FocusHandle>)>);
+
+pub(crate) struct Choices {
+    pub id: String,
+    pub options: Vec<SelectOption<String>>,
+    pub selected: String,
+    pub disabled: bool,
+    pub extra: Option<MenuItem>,
+}
+
+impl ChoiceMenu {
+    pub(crate) fn render<V: 'static>(
+        &self,
+        choices: Choices,
+        anchor: fn(&mut V) -> &mut Self,
+        change: impl Fn(&mut V, &str, &mut gpui::Context<V>) + 'static,
+        cx: &gpui::Context<V>,
+    ) -> Div {
+        let Choices {
+            id,
+            options,
+            selected,
+            disabled,
+            extra,
+        } = choices;
+        let label = options
+            .iter()
+            .find(|o| o.value == selected)
+            .map_or_else(String::new, |o| o.label.to_string());
+        let trigger = id.clone();
+        menu_trigger(
+            SharedString::from(id.clone()),
+            label,
+            disabled,
+            cx.listener(move |view, bounds, window, cx| {
+                anchor(view).0 = Some((trigger.clone(), *bounds, window.focused(cx)));
+                cx.notify();
+            }),
+        )
+        .children(
+            self.0
+                .as_ref()
+                .filter(|(key, _, _)| key == &id && !disabled)
+                .map(|(_, bounds, focus)| {
+                    let weak = cx.weak_entity();
+                    let change = std::rc::Rc::new(change);
+                    let mut entries: Vec<MenuEntry> = options
+                        .into_iter()
+                        .map(|option| {
+                            let weak = weak.clone();
+                            let change = change.clone();
+                            let checked = option.value == selected;
+                            MenuItem::new(option.label)
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    if !checked || option.value.is_empty() {
+                                        weak.update(cx, |view, cx| change(view, &option.value, cx))
+                                            .ok();
+                                    }
+                                })
+                                .into()
+                        })
+                        .collect();
+                    if let Some(extra) = extra {
+                        entries.extend([MenuEntry::Separator, extra.into()]);
+                    }
+                    let focus = focus.clone();
+                    ContextMenu::new(
+                        "editor-action-menu",
+                        bounds.bottom_left(),
+                        entries,
+                        move |_, window, cx| {
+                            weak.update(cx, |view, cx| {
+                                anchor(view).0 = None;
+                                cx.notify();
+                            })
+                            .ok();
+                            if let Some(focus) = &focus {
+                                focus.focus(window, cx);
+                            }
+                        },
+                    )
+                    .attached_to(*bounds)
+                    .width(bounds.size.width)
+                }),
+        )
+    }
+}
+
+fn menu_trigger(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    disabled: bool,
     open: impl Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static,
 ) -> Div {
     let bounds = Rc::new(Cell::new(None));
@@ -34,6 +134,7 @@ pub(crate) fn source_menu_trigger(
                 .compact()
                 .variant(ButtonVariant::Secondary)
                 .menu_trigger()
+                .disabled(disabled)
                 .on_click(move |_, window, cx| {
                     if let Some(bounds) = bounds.get() {
                         open(&bounds, window, cx);

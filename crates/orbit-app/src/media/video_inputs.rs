@@ -18,7 +18,7 @@ use crate::state::runtime::Runtime;
 /// `VIDEO_INPUT_PLAYLIST_ID`.
 pub const VIDEO_INPUT_LIBRARY: &str = "orbit:video-inputs";
 
-pub(super) fn open_video_input_settings(host: &orbit_host::Host) {
+pub(crate) fn open_video_input_settings(host: &orbit_host::Host) {
     host.emit_to(
         "main",
         "settings-panel-requested",
@@ -512,6 +512,7 @@ impl VideoInputs {
                 self.error.clear();
                 self.runtime.output.update(cx, |output, cx| {
                     output.edit_live(|live| {
+                        live["liveVideoInputSettings"] = Value::Null;
                         live["liveVideoInputId"] = json!(id);
                         live["liveVideoInputMediaId"] = json!(item);
                         live["liveVideoInputStartedAtMs"] =
@@ -646,6 +647,7 @@ impl VideoInputs {
                         if clear {
                             runtime.output.update(cx, |output, cx| {
                                 output.edit_live(|live| {
+                                    live["liveVideoInputSettings"] = Value::Null;
                                     live["liveVideoInputId"] = Value::Null;
                                     live["liveVideoInputMediaId"] = Value::Null;
                                     live["liveVideoInputStartedAtMs"] = Value::Null;
