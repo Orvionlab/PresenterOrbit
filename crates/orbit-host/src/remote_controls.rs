@@ -467,13 +467,14 @@ fn execute_resolved(
         }
     }
     let changed = next != cached;
-    let (revision, pending) = crate::commit_native_output_snapshot(
+    let (revision, pending) = crate::commit_output_with_cue(
         state,
         &mut output,
         next,
         &rss,
         crate::remote_media::transport(&cached, command, payload),
         None,
+        Some(&mut patch),
     )?;
     *registry = staged;
     if let Some(duration) = prop_auto_clear {

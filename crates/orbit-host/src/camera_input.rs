@@ -251,6 +251,12 @@ pub fn shutdown() {
 pub struct CameraPreview(Arc<()>);
 
 impl CameraPreview {
+    pub(crate) fn frame(&self, source: &CameraSource) -> Result<Option<Arc<DynamicImage>>, String> {
+        frame_with(source, Some(Arc::downgrade(&self.0)), || {
+            camera_devices::input_args(camera_devices::host(), source)
+        })
+    }
+
     pub fn reader(&self, source: CameraSource) -> CameraPreviewReader {
         CameraPreviewReader {
             source,

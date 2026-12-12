@@ -234,15 +234,10 @@ fn time_fill(object: &mut Map<String, Value>, prefix: &str, revision: u64) {
     if !untimed_fill(object, prefix) {
         return;
     }
-    let looping = !matches!(
-        object
-            .get(&format!("{prefix}Playback"))
-            .and_then(Value::as_str),
-        Some("Stop" | "Hold")
-    );
+    let looping = fill_loops(object, prefix);
     object.insert(
         format!("{prefix}PlaybackState"),
-        json!({ "status": "playing", "currentTime": 0, "clockRevision": revision, "loop": looping }),
+        json!({ "status": "playing", "currentTime": 0, "slideFill": true, "preparedStart": true, "inSeconds": 0, "clockRevision": revision, "loop": looping }),
     );
 }
 
@@ -250,7 +245,43 @@ fn untimed_fill(object: &Map<String, Value>, prefix: &str) -> bool {
     !object.contains_key(&format!("{prefix}PlaybackState")) && is_video_fill(object, prefix)
 }
 
-fn is_video_fill(object: &Map<String, Value>, prefix: &str) -> bool {
+fn fill_loops(object: &Map<String, Value>, prefix: &str) -> bool {
+    !matches!(
+        object
+            .get(&format!("{prefix}Playback"))
+            .and_then(Value::as_str),
+        Some("Stop" | "Hold")
+    )
+}
+
+/// Describe local fills without opening live inputs or resolving remote URLs.
+pub fn slide_fill_media(slide: &Value) -> Vec<Value> {
+    let mut items = Vec::new();
+    for layer in std::iter::once(slide).chain(slide["layers"].as_array().into_iter().flatten()) {
+        if layer["hidden"] == true {
+            continue;
+        }
+        for (object, prefix) in [(layer, "media"), (&layer["textStyle"], "mediaFill")] {
+            let Some(object) = object.as_object() else {
+                continue;
+            };
+            let Some(path) =
+                fill_source(object, prefix).filter(|path| Path::new(path).is_absolute())
+            else {
+                continue;
+            };
+            items.push(json!({
+                "sourcePath": path,
+                "type": if is_video_fill(object, prefix) { "video" } else { "image" },
+                "backgroundPlayback": if fill_loops(object, prefix) { "loop" } else { "stop" },
+                "mediaHardwareDecoding": object.get("mediaHardwareDecoding"),
+            }));
+        }
+    }
+    items
+}
+
+fn fill_source<'a>(object: &'a Map<String, Value>, prefix: &str) -> Option<&'a str> {
     let sources: &[&str] = if prefix == "media" {
         &[
             "sourcePath",
@@ -262,11 +293,14 @@ fn is_video_fill(object: &Map<String, Value>, prefix: &str) -> bool {
     } else {
         &["mediaFillSourcePath", "mediaFillUrl"]
     };
-    let Some(source) = sources
+    sources
         .iter()
         .filter_map(|key| object.get(*key).and_then(Value::as_str))
         .find(|source| !source.trim().is_empty())
-    else {
+}
+
+fn is_video_fill(object: &Map<String, Value>, prefix: &str) -> bool {
+    let Some(source) = fill_source(object, prefix) else {
         return false;
     };
     let video = |key: &str| {
@@ -290,12 +324,12 @@ pub(super) fn opacity(
     object: &Map<String, Value>,
     prefix: &str,
 ) -> f64 {
-    let playing = object
+    let Some(progress) = object
         .get(&format!("{prefix}PlaybackState"))
-        .and_then(|state| state.get("status"))
-        .and_then(Value::as_str)
-        == Some("playing");
-    let Some(progress) = renderer.video_progress(path).filter(|_| playing) else {
+        .and_then(Value::as_object)
+        .filter(|clock| clock.get("status").and_then(Value::as_str) == Some("playing"))
+        .and_then(|clock| renderer.video_progress(path, clock))
+    else {
         return 1.0;
     };
     let stops = object

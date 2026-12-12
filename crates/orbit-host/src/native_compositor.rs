@@ -76,6 +76,8 @@ pub fn validate_object_color_effects(
     Ok(())
 }
 
+pub use native_fill_playback::slide_fill_media;
+
 /// Resolve the visual media for a still without executing the slide's actions.
 pub fn slide_preview_media(
     workspace: &Value,
@@ -90,6 +92,28 @@ pub fn slide_preview_media(
 }
 
 fn preview_video_input(workspace: &Value, slide: &Value, live_id: Option<&str>) -> Option<Value> {
+    let dimension = |key: &str| {
+        slide[key]
+            .as_f64()
+            .filter(|v| *v > 0.)
+            .map(|v| v.round() as u32)
+    };
+    preview_video_input_at(
+        workspace,
+        slide,
+        live_id,
+        dimension("width")?,
+        dimension("height")?,
+    )
+}
+
+pub(crate) fn preview_video_input_at(
+    workspace: &Value,
+    slide: &Value,
+    live_id: Option<&str>,
+    width: u32,
+    height: u32,
+) -> Option<Value> {
     let action = slide["actions"]
         .as_array()?
         .iter()
@@ -110,19 +134,13 @@ fn preview_video_input(workspace: &Value, slide: &Value, live_id: Option<&str>) 
             return None;
         }
     }
-    let dimension = |key: &str| {
-        slide[key]
-            .as_f64()
-            .filter(|v| *v > 0.)
-            .map(|v| v.round() as u32)
-    };
     let mut input_slide = crate::video_input::scene(
         std::slice::from_ref(input),
         Some(id),
         None,
         None,
-        dimension("width")?,
-        dimension("height")?,
+        width,
+        height,
     )
     .ok()??;
     if !action["details"].is_null() {
@@ -302,11 +320,15 @@ pub fn render_scene_still(
     let mut content = content.clone();
     native_stage_previews::freeze_video_playback(&mut content);
     let mut compositor = NativeCompositor::new_static_preview();
+    if content["videoInputSlide"].is_object() {
+        compositor.renderer.camera_preview = Some(crate::CameraPreview::default());
+    }
     let deadline = Instant::now() + std::time::Duration::from_millis(1000);
     loop {
         let frame = compositor.try_render_preview_for("slide-still", &content, width, height)?;
         if !frame.dynamic_media
-            || content["videoInputSlide"].is_object()
+            || (content["videoInputSlide"].is_object()
+                && !compositor.renderer.first_frame_pending())
             || Instant::now() >= deadline
         {
             return Ok(frame);
@@ -587,6 +609,7 @@ struct LayerTransitionState {
     fading_video: Option<FadingVideo>,
     replace: bool,
     includes_media: bool,
+    pending_take: Option<(Value, Instant)>,
     /// The highest stacking rank the layer last occupied.
     rank: u8,
 }
@@ -1719,32 +1742,56 @@ impl NativeCompositor {
             .filter(|key| !key.is_null());
         let previous_slide = self
             .layer_transitions
-            .get(&(namespace.into(), TransitionLayer::Slide));
+            .get_mut(&(namespace.into(), TransitionLayer::Slide));
         let media_context = TransitionLayer::Media.context(content);
         let slide_has_media = slide_context
             .and_then(|context| context.get("includesMedia"))
             .and_then(Value::as_bool)
             == Some(true);
-        let removes_slide_media = previous_slide.is_some_and(|state| state.includes_media)
+        let removes_slide_media = previous_slide
+            .as_ref()
+            .is_some_and(|state| state.includes_media)
             && media_context
                 .and_then(|context| context.get("key"))
                 .is_none_or(Value::is_null);
         let previous_key = previous_slide
+            .as_ref()
             .map(|state| &state.key)
             .filter(|key| !key.is_null());
         let slide_media_take =
             (slide_has_media || removes_slide_media) && previous_key != slide_key;
+        // Keep the previous planes on air while the new sources start in parallel.
+        // A disconnected camera must never hold a take indefinitely.
+        let waiting_for_sources = previous_slide.is_some_and(|state| {
+            let Some(key) =
+                slide_key.filter(|key| **key != state.key && self.renderer.first_frame_pending())
+            else {
+                state.pending_take = None;
+                return false;
+            };
+            if state
+                .pending_take
+                .as_ref()
+                .is_none_or(|(pending, _)| pending != key)
+            {
+                state.pending_take = Some((key.clone(), timing.0));
+            }
+            state.pending_take.as_ref().is_some_and(|(_, start)| {
+                timing.1.saturating_duration_since(*start) < std::time::Duration::from_millis(200)
+            })
+        });
         let media_pending =
             (slide_media_take || media_context.is_some()) && self.background_media_pending(content);
-        let slide_waiting = slide_media_take
-            && media_pending
-            && slide_context
-                .and_then(|context| context.get("transition"))
-                .filter(|value| !value.is_null())
-                .map(native_transitions::resolve)
-                .transpose()?
-                .flatten()
-                .is_some();
+        let slide_waiting = waiting_for_sources
+            || slide_media_take
+                && media_pending
+                && slide_context
+                    .and_then(|context| context.get("transition"))
+                    .filter(|value| !value.is_null())
+                    .map(native_transitions::resolve)
+                    .transpose()?
+                    .flatten()
+                    .is_some();
         // Compose independent media before the slide, which may need it as a backdrop.
         for layer in [
             TransitionLayer::Messages,
@@ -1756,7 +1803,7 @@ impl NativeCompositor {
                 TransitionLayer::Media if slide_waiting => continue,
                 TransitionLayer::Media => media_pending,
                 TransitionLayer::Slide => slide_waiting,
-                _ => false,
+                _ => waiting_for_sources,
             };
             transitioning |= self.apply_layer_transition(
                 layer,
@@ -2919,16 +2966,19 @@ fn layer_pixel_bounds(
     let mut top = height;
     let mut right = 0;
     let mut bottom = 0;
-    for (index, pixel) in pixels.chunks_exact(4).enumerate() {
-        if pixel[3] == 0 {
+    // Only the two outermost nontransparent pixels on each row affect the bounds.
+    for (y, row) in pixels.chunks_exact(width * 4).enumerate() {
+        let mut row = row.chunks_exact(4);
+        let Some(first) = row.position(|pixel| pixel[3] != 0) else {
             continue;
-        }
-        let x = index % width;
-        let y = index / width;
-        left = left.min(x);
+        };
+        let last = row
+            .rposition(|pixel| pixel[3] != 0)
+            .map_or(first, |offset| first + 1 + offset);
+        left = left.min(first);
         top = top.min(y);
-        right = right.max(x + 1);
-        bottom = bottom.max(y + 1);
+        right = right.max(last + 1);
+        bottom = y + 1;
     }
     if right > left && bottom > top {
         Some(NativeLayerBounds {
@@ -4451,6 +4501,78 @@ fn local_media_path(value: &Value) -> Option<PathBuf> {
     resolve_media_path(value)
 }
 
+fn write_opaque_rgb(pixels: &mut [u8], rgb: &[u8]) {
+    for (dest, &[red, green, blue]) in pixels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(rgb.as_chunks::<3>().0)
+    {
+        *dest = [blue, green, red, 255];
+    }
+}
+
+// Use the same separable triangle filter as image::imageops::resize, but keep
+// only one row of floating-point samples instead of a full intermediate frame.
+fn paint_scaled_rgb(
+    pixels: &mut [u8],
+    stride: usize,
+    rgb: &image::RgbImage,
+    width: usize,
+    height: usize,
+) {
+    fn taps(source: usize, target: usize, index: usize, weights: &mut Vec<f32>) -> usize {
+        let ratio = source as f32 / target as f32;
+        let radius = ratio.max(1.);
+        let center = (index as f32 + 0.5) * ratio;
+        let first = (center - radius).floor() as usize;
+        let end = source.min((center + radius).ceil() as usize);
+        weights.clear();
+        weights.extend(
+            (first..end).map(|pos| (1. - ((pos as f32 - (center - 0.5)) / radius).abs()).max(0.)),
+        );
+        let sum: f32 = weights.iter().sum();
+        for weight in weights {
+            *weight /= sum;
+        }
+        first
+    }
+
+    let source_width = rgb.width() as usize;
+    let horizontal: Vec<_> = (0..width)
+        .map(|x| {
+            let mut weights = Vec::new();
+            let first = taps(source_width, width, x, &mut weights);
+            (first, weights)
+        })
+        .collect();
+    let mut vertical = Vec::new();
+    let mut row = vec![0f32; source_width * 3];
+    for y in 0..height {
+        let first = taps(rgb.height() as usize, height, y, &mut vertical);
+        row.fill(0.);
+        for (dy, &weight) in vertical.iter().enumerate() {
+            let start = (first + dy) * row.len();
+            let source = &rgb.as_raw()[start..start + row.len()];
+            for (value, &byte) in row.iter_mut().zip(source) {
+                *value += f32::from(byte) * weight;
+            }
+        }
+        let samples = row.as_chunks::<3>().0;
+        let dest = &mut pixels[y * stride..y * stride + width * 4];
+        for (pixel, (first, weights)) in dest.as_chunks_mut::<4>().0.iter_mut().zip(&horizontal) {
+            let mut color = [0f32; 3];
+            for (sample, &weight) in samples[*first..].iter().zip(weights) {
+                for channel in 0..3 {
+                    color[channel] += sample[channel] * weight;
+                }
+            }
+            let [red, green, blue] = color.map(|value| value.round() as u8);
+            *pixel = [blue, green, red, 255];
+        }
+    }
+}
+
 fn paint_image_background(
     pixels: &mut [u8],
     width: usize,
@@ -4466,6 +4588,24 @@ fn paint_image_background(
     hue: f64,
     saturation: f64,
 ) {
+    // FFmpeg supplies opaque RGB. Write directly into the output plane when no
+    // resampling or effects are needed, avoiding a full RGBA allocation and scan.
+    if cache.is_none()
+        && image.width() as usize == width
+        && image.height() as usize == height
+        && !scale.eq_ignore_ascii_case("blur")
+        && effects.is_empty()
+        && !desaturate
+        && brightness == 0.
+        && contrast == 1.
+        && hue == 0.
+        && saturation == 1.
+    {
+        if let Some(rgb) = image.as_rgb8() {
+            write_opaque_rgb(pixels, rgb.as_raw());
+            return;
+        }
+    }
     let normalized_scale = scale.to_ascii_lowercase();
     if let Some(cache) = cache {
         let cache_index = cache.iter().position(|cached| {
@@ -5439,16 +5579,25 @@ fn draw_slide_media_in_bounds(
     let image = if ndi {
         output.dynamic_media = true;
         // Video inputs reuse the live-input fill; the layer carries either an NDI or a camera source.
-        if let Some(source) = layer.get("cameraSource") {
+        let frame = if let Some(source) = layer.get("cameraSource") {
             serde_json::from_value(source.clone())
                 .ok()
-                .and_then(|source| crate::camera_input::frame(&source).ok().flatten())
+                .and_then(|source| {
+                    match &renderer.camera_preview {
+                        Some(preview) => preview.frame(&source),
+                        None => crate::camera_input::frame(&source),
+                    }
+                    .ok()
+                    .flatten()
+                })
         } else {
             layer
                 .get("ndiSource")
                 .and_then(|source| serde_json::from_value(source.clone()).ok())
                 .and_then(|source| crate::ndi_input::frame(&source).ok().flatten())
-        }
+        };
+        renderer.input_pending |= frame.is_none();
+        frame
     } else if web {
         output.dynamic_media = true;
         layer.get("webUrl").and_then(Value::as_str).and_then(|url| {
@@ -5615,11 +5764,10 @@ fn paint_image_in_rect(
     feather_amount: ShapeFeather,
     filter: image::imageops::FilterType,
 ) {
-    let source = image.to_rgba8();
     let target_width_f = target_width.max(1) as f64;
     let target_height_f = target_height.max(1) as f64;
-    let source_width = source.width().max(1) as f64;
-    let source_height = source.height().max(1) as f64;
+    let source_width = image.width().max(1) as f64;
+    let source_height = image.height().max(1) as f64;
     let normalized_scale = scale.to_ascii_lowercase();
     let fit = if normalized_scale.contains("stretch") {
         "stretch"
@@ -5645,6 +5793,42 @@ fn paint_image_in_rect(
     } else {
         (source_height * factor).round().max(1.0) as usize
     };
+    // The usual rectangular video fill needs neither an alpha plane nor per-pixel transforms.
+    if filter == image::imageops::FilterType::Triangle
+        && opacity == 1.0
+        && matches!(shape, None | Some(ShapeGeometry::Rectangle))
+        && feather_amount.amount == 0.0
+        && rendered_width == target_width
+        && rendered_height == target_height
+        && left >= 0
+        && top >= 0
+        && left as usize + target_width <= width
+        && top as usize + target_height <= height
+        && json_number(layer.get("mediaRotation")).is_none_or(|angle| angle == 0.0)
+        && ["mediaCrop", "mediaFlipX", "mediaFlipY"]
+            .iter()
+            .all(|key| layer.get(*key) != Some(&Value::Bool(true)))
+    {
+        if let Some(rgb) = image.as_rgb8() {
+            if rgb.width() as usize != target_width || rgb.height() as usize != target_height {
+                let start = (top as usize * width + left as usize) * 4;
+                paint_scaled_rgb(
+                    &mut pixels[start..],
+                    width * 4,
+                    rgb,
+                    target_width,
+                    target_height,
+                );
+                return;
+            }
+            for (y, row) in rgb.as_raw().chunks_exact(target_width * 3).enumerate() {
+                let start = ((top as usize + y) * width + left as usize) * 4;
+                write_opaque_rgb(&mut pixels[start..start + target_width * 4], row);
+            }
+            return;
+        }
+    }
+    let source = image.to_rgba8();
     let mut rendered = image::imageops::resize(
         &source,
         rendered_width as u32,

@@ -87,6 +87,7 @@ impl CanvasTextLayout {
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum VideoDecoderKey {
     Media(PathBuf),
+    SlideFill(PathBuf, bool),
     Prop { path: PathBuf, instance: String },
 }
 
@@ -206,6 +207,8 @@ pub struct NativeRenderRuntime {
     video_failures: HashMap<PathBuf, VideoFailureState>,
     video_frame_revision: u64,
     pub(crate) prepare_video_start: bool,
+    pub(crate) input_pending: bool,
+    pub(crate) camera_preview: Option<crate::CameraPreview>,
     video_error: Arc<Mutex<Option<String>>>,
     video_max_size: Option<(u32, u32)>,
     image_assets: HashMap<PathBuf, NativeImageAsset>,
@@ -755,6 +758,8 @@ impl NativeRenderRuntime {
             video_failures: HashMap::new(),
             video_frame_revision: 0,
             prepare_video_start: false,
+            input_pending: false,
+            camera_preview: None,
             video_error: Arc::new(Mutex::new(video_error)),
             video_max_size,
             image_assets: HashMap::new(),
@@ -798,7 +803,17 @@ impl NativeRenderRuntime {
     }
 
     pub fn begin_frame(&mut self) {
+        self.input_pending = false;
         self.video_frame_revision = self.video_frame_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn first_frame_pending(&self) -> bool {
+        self.input_pending
+            || self.video_decoders.values().any(|decoder| {
+                decoder.last_used_frame == self.video_frame_revision
+                    && decoder.latest_position.is_none()
+                    && !decoder.prepared_frame
+            })
     }
 
     pub(crate) fn video_frame_ready(&self, path: &Path) -> bool {
@@ -925,10 +940,11 @@ impl NativeRenderRuntime {
         playback_state: Option<&Map<String, Value>>,
         hardware_disabled: bool,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
-        let key = VideoDecoderKey::Media(path.to_path_buf());
         let Some(clock) = playback_state else {
+            let key = VideoDecoderKey::Media(path.to_path_buf());
             return self.video_frame(path, &key, None, hardware_disabled, None);
         };
+        let key = Self::playback_key(path, clock);
         self.clocked_video_frame(path, &key, clock, hardware_disabled)
     }
 
@@ -1279,12 +1295,13 @@ impl NativeRenderRuntime {
                     "Native video decoder limit of {MAX_ACTIVE_VIDEO_DECODERS} active layers was reached."
                 ));
             }
-            let prepare_start =
-                if playback_state.is_some_and(|state| state.contains_key("preparedStart")) {
-                    std::mem::take(&mut self.prepare_video_start)
-                } else {
-                    false
-                };
+            let prepare_start = if matches!(key, VideoDecoderKey::Media(_))
+                && playback_state.is_some_and(|state| state.contains_key("preparedStart"))
+            {
+                std::mem::take(&mut self.prepare_video_start)
+            } else {
+                false
+            };
             let prepared_seek = playback_state
                 .and_then(|state| state.get("seekStart"))
                 .and_then(json_number)
@@ -1300,7 +1317,7 @@ impl NativeRenderRuntime {
                 });
             let prepared = if prepared_seek.is_some() {
                 prepared_seek
-            } else if prepare_start
+            } else if (prepare_start || matches!(key, VideoDecoderKey::SlideFill(..)))
                 && rate > 0.0
                 && playback_state
                     .is_some_and(|state| state.get("preparedStart") == Some(&Value::Bool(true)))
@@ -1441,8 +1458,7 @@ impl NativeRenderRuntime {
                     while decoder.prepared.len() < VIDEO_BUFFER_FRAMES {
                         match decoder.receiver.try_recv() {
                             Ok(frame) => decoder.prepared.push_back(frame),
-                            Err(mpsc::TryRecvError::Disconnected) => break,
-                            Err(mpsc::TryRecvError::Empty) => return Ok(decoder.latest.clone()),
+                            Err(_) => break,
                         }
                     }
                     decoder.decoded_frame = !decoder.prepared.is_empty();
@@ -1625,8 +1641,19 @@ impl NativeRenderRuntime {
             .and_then(|decoder| decoder.latest.clone()))
     }
 
-    pub fn video_progress(&self, path: &Path) -> Option<VideoProgress> {
-        self.decoder_progress(&VideoDecoderKey::Media(path.to_path_buf()))
+    fn playback_key(path: &Path, clock: &Map<String, Value>) -> VideoDecoderKey {
+        if clock.get("slideFill") == Some(&Value::Bool(true)) {
+            VideoDecoderKey::SlideFill(
+                path.to_owned(),
+                clock.get("loop") == Some(&Value::Bool(true)),
+            )
+        } else {
+            VideoDecoderKey::Media(path.to_owned())
+        }
+    }
+
+    pub fn video_progress(&self, path: &Path, clock: &Map<String, Value>) -> Option<VideoProgress> {
+        self.decoder_progress(&Self::playback_key(path, clock))
     }
 
     fn decoder_progress(&self, key: &VideoDecoderKey) -> Option<VideoProgress> {

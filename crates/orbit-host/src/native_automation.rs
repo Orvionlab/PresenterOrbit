@@ -132,6 +132,78 @@ struct AutomationCueTarget {
     source_cue_id: Option<String>,
 }
 
+impl AutomationPresentationUpdate {
+    /// Resolve a visual take before publishing the slide. Other action sequences
+    /// stay with the scheduler so delays, markers and ordering remain intact.
+    pub(crate) fn apply_visual_actions(
+        &mut self,
+        snapshot: &mut Value,
+        patch: &mut Value,
+    ) -> Result<(), String> {
+        let Some(context) = self.presentation.as_mut() else {
+            return Ok(());
+        };
+        let mut media = None;
+        let mut input = None;
+        for action in context
+            .cue_actions
+            .iter()
+            .filter(|action| action["enabled"] != false)
+        {
+            if action
+                .get("delaySeconds")
+                .is_some_and(|delay| delay.as_f64() != Some(0.))
+                || action["details"].get("expectedMarkerSelectionId").is_some()
+            {
+                return Ok(());
+            }
+            match action["type"].as_str() {
+                Some("media") if media.is_none() => {
+                    let Some(selection) = crate::native_due_media_action(action) else {
+                        return Ok(());
+                    };
+                    media = Some(selection);
+                }
+                Some("video-input") if input.is_none() => input = Some(action),
+                _ => return Ok(()),
+            }
+        }
+        let Some(input) = input else { return Ok(()) };
+        let target = input["targetId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("Video input action requires a target.")?;
+        if !snapshot["videoInputs"]
+            .as_array()
+            .is_some_and(|inputs| inputs.iter().any(|slot| slot["id"] == target))
+        {
+            return Err(format!("Video input is unavailable: {target}"));
+        }
+        if let Some(selection) = media {
+            let Some(Value::Object(fields)) =
+                crate::apply_media_selection(snapshot, &selection, false)?
+            else {
+                return Ok(());
+            };
+            patch
+                .as_object_mut()
+                .ok_or("Cue patch must be an object.")?
+                .extend(fields);
+        }
+        for (key, value) in [
+            ("liveVideoInputId", json!(target)),
+            ("liveVideoInputSettings", input["details"].clone()),
+            ("liveVideoInputMediaId", Value::Null),
+            ("liveVideoInputStartedAtMs", Value::Null),
+        ] {
+            snapshot[key] = value.clone();
+            patch[key] = value;
+        }
+        context.cue_actions.clear();
+        Ok(())
+    }
+}
+
 pub(crate) struct AutomationPresentationUpdate {
     timeline_transport: Option<crate::native_timeline::TimelineTransport>,
     authored_timeline: Value,

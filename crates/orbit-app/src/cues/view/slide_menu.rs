@@ -309,8 +309,13 @@ fn media_behavior<'a>(
         .unwrap_or("foreground")
 }
 
-pub(super) fn connected_visual_layers(workspace: &Value, slide: &Value) -> [bool; 2] {
-    let mut layers = [false; 2];
+pub(super) fn connected_visual_layers(workspace: &Value, slide: &Value) -> [bool; 3] {
+    let mut layers = [false; 3];
+    layers[2] = slide["actions"].as_array().is_some_and(|actions| {
+        actions
+            .iter()
+            .any(|action| action["type"] == "video-input" && action["enabled"] != false)
+    });
     for (asset, action) in
         connected_media(workspace, slide).filter(|(asset, _)| asset["type"] != "audio")
     {

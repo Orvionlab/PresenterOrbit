@@ -4671,6 +4671,14 @@ fn select_media_in_output_snapshot(
     action: &NativeDueMediaAction,
 ) -> Result<Option<(Value, Value)>, String> {
     let mut snapshot = snapshot.clone();
+    Ok(apply_media_selection(&mut snapshot, action, true)?.map(|patch| (snapshot, patch)))
+}
+
+fn apply_media_selection(
+    snapshot: &mut Value,
+    action: &NativeDueMediaAction,
+    update_catalog: bool,
+) -> Result<Option<Value>, String> {
     let snapshot_object = snapshot
         .as_object_mut()
         .ok_or_else(|| "Cached output scene snapshot must be an object.".to_string())?;
@@ -4703,21 +4711,29 @@ fn select_media_in_output_snapshot(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Selected output media must have an id.".to_string())?
         .to_string();
-    for candidate in media
-        .iter_mut()
-        .filter(|candidate| candidate.get("id").and_then(Value::as_str) == Some(media_id.as_str()))
-    {
-        let media_object = candidate
-            .as_object_mut()
-            .ok_or_else(|| "Selected output media must be an object.".to_string())?;
-        media_object.insert("backgroundPlayback".to_string(), json!(action.playback));
-        media_object.insert(
-            "backgroundEndBehavior".to_string(),
-            json!(action.end_behavior),
-        );
+    if update_catalog {
+        for candidate in media.iter_mut().filter(|candidate| {
+            candidate.get("id").and_then(Value::as_str) == Some(media_id.as_str())
+        }) {
+            let media_object = candidate
+                .as_object_mut()
+                .ok_or_else(|| "Selected output media must be an object.".to_string())?;
+            media_object.insert("backgroundPlayback".to_string(), json!(action.playback));
+            media_object.insert(
+                "backgroundEndBehavior".to_string(),
+                json!(action.end_behavior),
+            );
+        }
     }
     let transport = media_action_transport(action.transport.as_ref(), &media[index]);
-    let media = media.clone();
+    let behavior = action.behavior.as_deref().unwrap_or_else(|| {
+        if media[index]["backgroundBehavior"] == "background" {
+            "background"
+        } else {
+            "foreground"
+        }
+    });
+    let catalog = update_catalog.then(|| media.clone());
     let selection_id = snapshot_object
         .get("backgroundSelectionId")
         .and_then(media_action_number_value)
@@ -4736,16 +4752,11 @@ fn select_media_in_output_snapshot(
         "backgroundSelectionId": selection_id,
         "backgroundPlayback": action.playback,
         "backgroundEndBehavior": action.end_behavior,
-        "backgroundTransition": action.transition,
-        "media": media
+        "backgroundTransition": action.transition
     });
-    let behavior = action.behavior.as_deref().unwrap_or_else(|| {
-        if media[index]["backgroundBehavior"] == "background" {
-            "background"
-        } else {
-            "foreground"
-        }
-    });
+    if let Some(media) = catalog {
+        patch["media"] = Value::Array(media);
+    }
     snapshot_object.insert("backgroundBehavior".into(), json!(behavior));
     patch["backgroundBehavior"] = json!(behavior);
     if let Some(scale) = &action.scale {
@@ -4783,7 +4794,7 @@ fn select_media_in_output_snapshot(
     );
     patch["backgroundTransportOverride"] = transport_override;
     resume_selected_output_layer(snapshot_object, "media", &mut patch)?;
-    Ok(Some((snapshot, patch)))
+    Ok(Some(patch))
 }
 
 fn select_audio_in_output_snapshot(
@@ -5125,7 +5136,7 @@ fn execute_native_remote_slide_navigation(
         }
         snapshot
     });
-    let Some((mut snapshot, renderer_patch)) = navigate_remote_slide_in_output_snapshot(
+    let Some((mut snapshot, mut renderer_patch)) = navigate_remote_slide_in_output_snapshot(
         visible.as_ref().unwrap_or(&cached_snapshot),
         direction,
     )?
@@ -5147,13 +5158,14 @@ fn execute_native_remote_slide_navigation(
         snapshot["slideTransition"] = transition.clone();
     }
     let changed = snapshot != cached_snapshot;
-    let (revision, pending_rss_urls) = commit_native_output_snapshot(
+    let (revision, pending_rss_urls) = commit_output_with_cue(
         state,
         &mut snapshot_state,
         snapshot,
         &rss_snapshot,
         None,
         None,
+        Some(&mut renderer_patch),
     )?;
     drop(snapshot_state);
     schedule_output_rss_refreshes(app, pending_rss_urls);
@@ -5666,8 +5678,36 @@ fn commit_native_output_snapshot(
     snapshot: Value,
     rss_snapshot: &rss_output::OutputRssSnapshot,
     transport_change: Option<(output_playback::PlaybackLayer, bool)>,
-    mut automation: Option<&mut native_automation::NativeAutomationScheduler>,
+    automation: Option<&mut native_automation::NativeAutomationScheduler>,
 ) -> Result<(u64, Vec<String>), String> {
+    commit_output_with_cue(
+        state,
+        snapshot_state,
+        snapshot,
+        rss_snapshot,
+        transport_change,
+        automation,
+        None,
+    )
+}
+
+fn commit_output_with_cue(
+    state: &AppState,
+    snapshot_state: &mut OutputSnapshotState,
+    mut snapshot: Value,
+    rss_snapshot: &rss_output::OutputRssSnapshot,
+    transport_change: Option<(output_playback::PlaybackLayer, bool)>,
+    mut automation: Option<&mut native_automation::NativeAutomationScheduler>,
+    cue_patch: Option<&mut Value>,
+) -> Result<(u64, Vec<String>), String> {
+    let cue_update = if let Some(patch) = cue_patch.filter(|patch| patch["liveSlide"].is_object()) {
+        let mut update =
+            native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?;
+        update.apply_visual_actions(&mut snapshot, patch)?;
+        Some(update)
+    } else {
+        None
+    };
     // Native takes use the same delta hash as protocol patches, without rehashing the unchanged theme catalog.
     let hash = match snapshot_state.cache.as_ref() {
         Some(cached)
@@ -5722,8 +5762,10 @@ fn commit_native_output_snapshot(
     }
     let live_props = native_props::capture_live(&snapshot, snapshot_state.cache.as_ref());
     let canonical_inputs = output_scene::build_live_output_scene_state(&snapshot, &live_props)?;
-    let automation_update =
-        native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?;
+    let automation_update = match cue_update {
+        Some(update) => update,
+        None => native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?,
+    };
     let (canonical_inputs, pending_rss_urls) =
         rss_output::resolve_output_scenes(canonical_inputs, rss_snapshot);
     let rebuilt_source_ids = canonical_inputs.keys().cloned().collect::<HashSet<_>>();

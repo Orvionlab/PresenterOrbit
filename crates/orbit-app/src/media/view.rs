@@ -2036,12 +2036,12 @@ impl MediaBin {
                 if *hovered
                     && !audio
                     && (this.preparation.hovered != hover_id
-                        || this.runtime.ui.read(cx).hovered_cue_media.is_some())
+                        || !this.runtime.ui.read(cx).hovered_cue_media.is_empty())
                 {
                     this.preparation.hovered = hover_id.clone();
-                    if this.runtime.ui.read(cx).hovered_cue_media.is_some() {
+                    if !this.runtime.ui.read(cx).hovered_cue_media.is_empty() {
                         this.runtime.ui.update(cx, |ui, cx| {
-                            ui.hovered_cue_media = None;
+                            ui.hovered_cue_media.clear();
                             cx.notify();
                         });
                     }

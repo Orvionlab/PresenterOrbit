@@ -451,6 +451,17 @@ fn render(
 ) -> Result<Rendered, String> {
     let cache_key = match source {
         Source::MediaSlide { media, .. } if media["videoInputSlide"].is_object() => None,
+        Source::Cue { item, index, .. }
+            if item.value["slides"][*index]["actions"]
+                .as_array()
+                .is_some_and(|actions| {
+                    actions
+                        .iter()
+                        .any(|action| action["type"] == "video-input" && action["enabled"] != false)
+                }) =>
+        {
+            None
+        }
         Source::Cue { key, .. }
         | Source::MediaSlide { key, .. }
         | Source::Still { key, .. }
@@ -552,7 +563,8 @@ fn render(
     frame.height.hash(&mut hasher);
     frame.pixels.hash(&mut hasher);
     let visual = hasher.finish();
-    let dynamic = frame.dynamic_media && cache_key.is_none();
+    let dynamic =
+        frame.dynamic_media && cache_key.is_none() && !matches!(source, Source::Cue { .. });
     let bytes = frame.pixels.len();
     let image = if previous == Some(visual) {
         None

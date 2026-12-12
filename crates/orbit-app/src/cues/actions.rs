@@ -15,28 +15,37 @@ pub fn error(runtime: &Runtime, cx: &mut App, error: String) {
     });
 }
 
-pub(super) fn prepare_hovered_video(runtime: &Runtime, cue: &Value, cx: &mut App) {
+pub(super) fn prepare_cue_media(runtime: &Runtime, cue: &Value, cx: &mut App) {
     let workspace = &runtime.content.read(cx).workspace;
-    let candidate = super::view::connected_media(workspace, cue)
-        .filter(|(asset, action)| {
-            asset["type"] == "video"
-                && asset["missing"] != true
-                && action.is_none_or(|action| action["enabled"] != false)
-        })
-        .find_map(|(asset, action)| {
-            let (transport, looping) = match action {
-                Some(action) => {
-                    let (transport, looping) = orbit_host::media_action_video_preparation(action)?;
-                    (transport, Some(looping))
-                }
-                None => (None, None),
-            };
-            Some(crate::state::slices::HoveredCueMedia {
-                asset_id: asset["id"].as_str()?.to_owned(),
-                transport,
-                looping,
-            })
+    let mut candidate = Vec::new();
+    for (asset, action) in super::view::connected_media(workspace, cue) {
+        if asset["missing"] == true
+            || action.is_some_and(|action| action["enabled"] == false)
+            || !matches!(asset["type"].as_str(), Some("image" | "video"))
+        {
+            continue;
+        }
+        let mut item = json!({
+            "sourcePath": asset["sourcePath"], "type": asset["type"],
+            "mediaHardwareDecoding": orbit_host::motion_background::media_decoding_mode(asset),
+            "backgroundPlayback": asset["backgroundPlayback"]
         });
+        if let Some(transport) = asset.get("mediaTransport") {
+            item["mediaTransport"] = transport.clone();
+        }
+        if let Some(action) = action.filter(|_| asset["type"] == "video") {
+            let Some((transport, looping)) = orbit_host::media_action_video_preparation(action)
+            else {
+                continue;
+            };
+            if let Some(transport) = transport {
+                item["mediaTransport"] = transport;
+            }
+            item["backgroundPlayback"] = json!(if looping { "loop" } else { "stop" });
+        }
+        candidate.push(item);
+    }
+    candidate.extend(orbit_host::native_compositor::slide_fill_media(cue));
     if runtime.ui.read(cx).hovered_cue_media != candidate {
         runtime.ui.update(cx, |ui, cx| {
             ui.hovered_cue_media = candidate;

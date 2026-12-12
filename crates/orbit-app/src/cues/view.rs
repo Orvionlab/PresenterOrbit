@@ -275,6 +275,7 @@ pub struct CueView {
     clipboard: Vec<Value>,
     viewport: Rc<RefCell<Option<gpui::Bounds<Pixels>>>>,
     live_key: (Value, Value, Value, Value),
+    next_media: Option<gpui::Task<()>>,
     workspace: String,
     playlist_rows: Vec<PlaylistRow>,
     playlist_scroll: ListState,
@@ -282,6 +283,42 @@ pub struct CueView {
     _subscriptions: Vec<Subscription>,
 }
 impl CueView {
+    fn prepare_next_media(&mut self, row: usize, cx: &mut Context<Self>) {
+        let (document, start, end) = self.rows[row];
+        let generation = self.loaded_generation;
+        let priority = self.runtime.ui.read(cx).hovered_cue_media.clone();
+        // Let the current take claim its standby decoder before preparing the next cue.
+        self.next_media = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if view.loading
+                    || view.loaded_generation != generation
+                    || view.runtime.ui.read(cx).hovered_cue_media != priority
+                {
+                    return;
+                }
+                let Some(document) = view.documents.get(document) else {
+                    return;
+                };
+                let live = &view.runtime.output.read(cx).live;
+                let Some(index) = document.cues.get(start..end).and_then(|row| {
+                    row.iter()
+                        .position(|cue| model::is_presentation_live(live, document, cue))
+                }) else {
+                    return;
+                };
+                if let Some(next) = document.cues[start + index + 1..]
+                    .iter()
+                    .find(|cue| cue["disabled"] != true)
+                {
+                    actions::prepare_cue_media(&view.runtime, next, cx);
+                }
+            });
+        }));
+    }
+
     fn open_timeline(&mut self, target: TimelineTarget, cx: &mut Context<Self>) {
         if !self.runtime.content.read(cx).items.contains(&target.item) {
             return;
@@ -449,6 +486,7 @@ impl CueView {
             clipboard: Vec::new(),
             viewport: Rc::new(RefCell::new(None)),
             live_key: Default::default(),
+            next_media: None,
             workspace: String::new(),
             playlist_rows: Vec::new(),
             playlist_scroll,
@@ -1580,7 +1618,7 @@ impl CueView {
         let media_layers = if !text_view || options.show_media_and_colors {
             slide_menu::connected_visual_layers(&self.runtime.content.read(cx).workspace, &cue)
         } else {
-            [false; 2]
+            [false; 3]
         };
         let completion = match cue["completionTargetType"].as_str() {
             Some("NEXT") => Some(("arrow-right", "completion.next")),
@@ -1726,7 +1764,7 @@ impl CueView {
                 .overflow_hidden()
                 .p(theme.metrics.space_sm)
                 .when(
-                    text_view && (!shortcut.is_empty() || media_layers[0]),
+                    text_view && (!shortcut.is_empty() || media_layers[0] || media_layers[2]),
                     |el| el.pt(theme.metrics.row_height),
                 )
                 .child(preview_text::text(
@@ -1831,7 +1869,8 @@ impl CueView {
                         && token.0 == this.key
                         && token.1 == this.loaded_generation
                     {
-                        actions::prepare_hovered_video(
+                        this.next_media = None;
+                        actions::prepare_cue_media(
                             &this.runtime,
                             &this.documents[document].cues[index],
                             cx,
@@ -1970,37 +2009,50 @@ impl CueView {
                         .children(copy.take()),
                 )
             })
-            .when(!shortcut.is_empty() || media_layers[0], |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(if table {
-                            theme.metrics.font_xl + theme.metrics.space_xs
-                        } else {
-                            theme.metrics.space_xs
-                        })
-                        .left(if table {
-                            theme.metrics.tabbar_height
-                                + row_height * (16. / 9.)
-                                + theme.metrics.space_xs
-                        } else {
-                            theme.metrics.space_xs
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(theme.metrics.space_2xs)
-                        .when(!shortcut.is_empty(), |row| {
-                            row.child(shortcut_badge(&shortcut, cx))
-                        })
-                        .when(media_layers[0], |row| {
-                            row.child(badge(
-                                "cue-media-background",
-                                "media.behavior.background",
-                                orbit_ui::icons::media_layer_icon(false, &theme).into_any_element(),
-                            ))
-                        }),
-                )
-            })
+            .when(
+                !shortcut.is_empty() || media_layers[0] || media_layers[2],
+                |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(if table {
+                                theme.metrics.font_xl + theme.metrics.space_xs
+                            } else {
+                                theme.metrics.space_xs
+                            })
+                            .left(if table {
+                                theme.metrics.tabbar_height
+                                    + row_height * (16. / 9.)
+                                    + theme.metrics.space_xs
+                            } else {
+                                theme.metrics.space_xs
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(theme.metrics.space_2xs)
+                            .when(!shortcut.is_empty(), |row| {
+                                row.child(shortcut_badge(&shortcut, cx))
+                            })
+                            .when(media_layers[0], |row| {
+                                row.child(badge(
+                                    "cue-media-background",
+                                    "media.behavior.background",
+                                    orbit_ui::icons::media_layer_icon(false, &theme)
+                                        .into_any_element(),
+                                ))
+                            })
+                            .when(media_layers[2], |row| {
+                                row.child(badge(
+                                    "cue-video-input",
+                                    "output.layer.videoInput",
+                                    orbit_ui::icon("video")
+                                        .text_color(theme.colors.text)
+                                        .into_any_element(),
+                                ))
+                            }),
+                    )
+                },
+            )
             .when(disabled, |el| el.opacity(0.55))
             .when(selected && self.show_selection && !live, |el| {
                 el.child(
@@ -4977,6 +5029,7 @@ impl Render for CueView {
         if live_key != self.live_key {
             let announced = live_key.3 != self.live_key.3 && !live_key.3.is_null();
             self.live_key = live_key;
+            self.next_media = None;
             if let Some(row) = self.rows.iter().position(|(document, start, end)| {
                 self.documents[*document].cues[*start..*end]
                     .iter()
@@ -4989,6 +5042,9 @@ impl Render for CueView {
                         }
                     })
             }) {
+                if !announced {
+                    self.prepare_next_media(row, cx);
+                }
                 if self.continuous {
                     if let Some(index) = self.playlist_rows.iter().position(
                         |entry| matches!(entry, PlaylistRow::Cues(index) if *index == row),

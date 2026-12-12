@@ -15,7 +15,8 @@ use std::{
 
 const CACHE_BYTES: usize = 256 * 1024 * 1024;
 const ASSET_BYTES: usize = 128 * 1024 * 1024;
-const MAX_STANDBY_FRAMES: usize = 61;
+// The standby decoder stays alive with its own queue. Leave room for other cue layers.
+const MAX_STANDBY_FRAMES: usize = VIDEO_BUFFER_FRAMES * 2;
 const CACHE_ENTRIES: usize = 128;
 const MAX_REQUESTS: usize = 4096;
 
@@ -50,10 +51,12 @@ struct Request {
 }
 
 impl Request {
+    fn key(&self) -> (&Path, &str, u64) {
+        (&self.path, &self.kind, self.start_seconds.abs().to_bits())
+    }
+
     fn same_asset(&self, other: &Self) -> bool {
-        self.path == other.path
-            && self.kind == other.kind
-            && self.start_seconds == other.start_seconds
+        self.key() == other.key()
     }
 }
 
@@ -79,6 +82,7 @@ struct Entry {
     stamp: ImageFileStamp,
     asset: Asset,
     used: u64,
+    priority: usize,
 }
 
 struct Standby {
@@ -173,6 +177,10 @@ pub(crate) fn prepare(value: Value) -> Result<Value, String> {
     {
         return Err("Media preparation accepts only one standby video.".into());
     }
+    let mut priorities = std::collections::HashMap::with_capacity(requests.len());
+    for (index, request) in requests.iter().enumerate() {
+        priorities.entry(request.key()).or_insert(index);
+    }
     let service = service()?;
     let mut state = service
         .state
@@ -185,6 +193,12 @@ pub(crate) fn prepare(value: Value) -> Result<Value, String> {
         })
     }) {
         state.standby = None;
+    }
+    for entry in &mut state.entries {
+        entry.priority = priorities
+            .get(&entry.request.key())
+            .copied()
+            .unwrap_or(usize::MAX);
     }
     state.requests = requests;
     state.processed = 0;
@@ -231,6 +245,9 @@ fn run(service: Arc<Service>) {
                 .state
                 .lock()
                 .map_err(|_| "Media preparation state is unavailable.")?;
+            if state.generation != generation {
+                return Ok((stamp, None));
+            }
             let cached = state
                 .entries
                 .iter()
@@ -246,10 +263,20 @@ fn run(service: Arc<Service>) {
                     .entries
                     .retain(|entry| !entry.request.same_asset(&request));
             }
-            drop(state);
             if cached && standby_ready {
                 return Ok((stamp, None));
             }
+            let protected = state.entries.iter().filter(|entry| entry.priority < index);
+            let remaining = CACHE_BYTES
+                - protected
+                    .clone()
+                    .map(|entry| entry.asset.bytes())
+                    .sum::<usize>();
+            if !cached && (remaining == 0 || protected.count() == CACHE_ENTRIES) {
+                state.skipped += 1;
+                return Ok((stamp, None));
+            }
+            drop(state);
             let (asset, standby) = if request.kind == "image" {
                 let mut image =
                     decode_native_image_asset(&request.path, stamp, 0, Some(ASSET_BYTES))?;
@@ -279,10 +306,23 @@ fn run(service: Arc<Service>) {
                 {
                     return Err("Video preparation must start before the end of the video.".into());
                 }
+                // Do not launch FFmpeg for videos whose first frame cannot be retained.
+                let available_frames =
+                    (remaining.min(ASSET_BYTES) as f64 / (frame_pixels * 3.)) as usize;
+                if available_frames == 0 {
+                    let mut state = service
+                        .state
+                        .lock()
+                        .map_err(|_| "Media preparation state is unavailable.")?;
+                    if state.generation == generation {
+                        state.skipped += 1;
+                    }
+                    return Ok((stamp, None));
+                }
                 let count = request
                     .standby
                     .map_or(VIDEO_BUFFER_FRAMES, |_| MAX_STANDBY_FRAMES)
-                    .min((ASSET_BYTES as f64 / (frame_pixels * 3.)) as usize);
+                    .min(available_frames);
                 let (frames, standby) = prepare_video_frames(
                     &request.path,
                     request.start_seconds,
@@ -320,11 +360,7 @@ fn run(service: Arc<Service>) {
                         .iter()
                         .enumerate()
                         .filter_map(|(entry_index, entry)| {
-                            let priority = state
-                                .requests
-                                .iter()
-                                .position(|request| request.same_asset(&entry.request))
-                                .unwrap_or(usize::MAX);
+                            let priority = entry.priority;
                             (priority > index).then_some((entry_index, priority, entry.used))
                         })
                         .max_by_key(|(_, priority, used)| (*priority, std::cmp::Reverse(*used)))
@@ -352,6 +388,7 @@ fn run(service: Arc<Service>) {
                         stamp,
                         asset,
                         used,
+                        priority: index,
                     });
                 } else {
                     state.skipped += 1;

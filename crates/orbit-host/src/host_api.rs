@@ -393,11 +393,12 @@ impl Host {
         )
     }
 
-    pub const CUE_PREVIEW_SCENE_FIELDS: [&'static str; 8] = [
+    pub const CUE_PREVIEW_SCENE_FIELDS: [&'static str; 9] = [
         "themes",
         "libraries",
         "playlist",
         "media",
+        "videoInputs",
         "backgrounds",
         "groupSettings",
         "countdownTimers",
@@ -438,6 +439,15 @@ impl Host {
                     .ok_or("Cue preview must be an object.")?
                     .extend(fields);
             }
+        }
+        if let Some(input) = native_compositor::preview_video_input_at(
+            snapshot,
+            slide,
+            snapshot["liveVideoInputId"].as_str(),
+            width,
+            height,
+        ) {
+            scene["videoInputSlide"] = input;
         }
         if let Some(background) = background {
             scene["backgroundCss"] = json!(background);

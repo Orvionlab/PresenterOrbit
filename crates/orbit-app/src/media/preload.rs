@@ -27,7 +27,7 @@ impl MediaBin {
         if self.preparation.busy {
             return;
         }
-        let cue_media = self.runtime.ui.read(cx).hovered_cue_media.as_ref();
+        let cue_media = &self.runtime.ui.read(cx).hovered_cue_media;
         let key = json!([
             self.workspace,
             self.preparation.revision,
@@ -53,33 +53,20 @@ impl MediaBin {
             .or_else(|| rows.iter().position(|item| item["id"] == self.selected))
             .unwrap_or(0);
         let mut standby = true;
-        let cue_item = cue_media.and_then(|cue| {
-            self.media.iter().find(|item| {
-                item["id"] == cue.asset_id && item["type"] == "video" && item["missing"] != true
-            })
-        });
-        let requests: Vec<_> = cue_item
-            .into_iter()
-            .chain(
-                rows[start..]
-                    .iter()
-                    .chain(&rows[..start])
-                    .copied()
-                    .filter(|item| cue_item.is_none_or(|cue| cue["id"] != item["id"])),
-            )
-            .map(|item| {
-                let cue = cue_media.filter(|cue| item["id"] == cue.asset_id);
-                let transport = cue
-                    .and_then(|cue| cue.transport.as_ref())
-                    .or_else(|| item.get("mediaTransport"));
-                let looping = cue
-                    .and_then(|cue| cue.looping)
-                    .unwrap_or_else(|| item["backgroundPlayback"] == "loop");
+        let mut seen = std::collections::HashSet::new();
+        let requests: Vec<_> = cue_media.iter()
+            .chain(rows[start..].iter().chain(&rows[..start]).copied())
+            .filter_map(|item| {
+                let transport = item.get("mediaTransport");
+                let looping = item["backgroundPlayback"] == "loop";
                 let start = if item["type"] == "video" {
                     transport.map_or(json!(0), |transport| transport["inSeconds"].clone())
                 } else {
                     json!(0)
                 };
+                if !seen.insert((&item["sourcePath"], &item["type"], start.clone())) {
+                    return None;
+                }
                 let mut request =
                     json!({"path":item["sourcePath"],"kind":item["type"],"startSeconds":start});
                 if item["type"] == "video"
@@ -98,7 +85,7 @@ impl MediaBin {
                             == Some("disabled"),
                     });
                 }
-                request
+                Some(request)
             })
             .collect();
         self.preparation.key = key;
