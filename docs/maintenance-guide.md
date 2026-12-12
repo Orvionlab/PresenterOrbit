@@ -15,7 +15,7 @@ The desktop app is Rust: GPUI views in `crates/orbit-app`, primitives in `crates
 - ProPresenter parsing, theme conversion, and workspace import live in the focused `propresenter_*` host modules.
 - Keep cross-domain coordination in composition modules rather than letting individual panels mutate unrelated state.
 - Only the UI process writes workspace and settings; the output process must not gain a writer.
-- When adding a UI-to-host payload, validate its shape in the owning host method, cover rejected input in the relevant end-to-end workflow, and wrap it with a typed function in `orbit-app`.
+- When adding a UI-to-host payload, validate its shape in the owning host method, verify rejected input according to the [five-workflow policy](e2e-testing.md), and wrap it with a typed function in `orbit-app`.
 
 ## Workspace compatibility
 

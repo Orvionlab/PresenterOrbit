@@ -282,11 +282,6 @@ pub struct CueView {
     _subscriptions: Vec<Subscription>,
 }
 impl CueView {
-    #[cfg(test)]
-    pub(crate) fn presented_thumbnail(&self, index: usize, cx: &App) -> Option<u64> {
-        self.visible.get(&(0, index))?.read(cx).presented_visual()
-    }
-
     fn open_timeline(&mut self, target: TimelineTarget, cx: &mut Context<Self>) {
         if !self.runtime.content.read(cx).items.contains(&target.item) {
             return;

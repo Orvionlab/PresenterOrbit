@@ -2,8 +2,8 @@
 
 ## Setup and first verification
 
-1. Install Rust (stable, with the MSVC toolchain on Windows), Node 26.5.1, and npm 12.0.2 (`.node-version` and `package.json` are authoritative). Node is used only for repository scripts.
-2. Run `npm ci` from a fresh clone (it also downloads the ProPresenter reference schemas that host tests read).
+1. Install Rust through rustup (MSVC on Windows), Node 26.5.1, and npm 12.0.2 (`.node-version` and `package.json` are authoritative). Node is used only for repository scripts.
+2. Run `npm ci` from a fresh clone. Install FFmpeg and ffprobe on your PATH for the [five core workflows](docs/e2e-testing.md).
 3. Run `npm run verify`. Run the app in an interactive desktop session when changing native windows, persistence, output, or NDI.
 4. Start with `cargo run -p orbit-app -- --data-dir <scratch folder>`, choose a new test workspace folder, make one small UI change, and rerun `npm run verify`.
 
@@ -17,4 +17,55 @@ Run `npm run check` after any change. Workspace version 1 is strict: do not add 
 
 ## Small first change walkthrough
 
-Add an English and Dutch ARB key (with the English `@key` description) for a non-critical settings label, use it in the view, add a focused assertion to the closest test, then run `npm run verify`. Include the command output and a rollback note in the pull request.
+Add an English and Dutch ARB key (with the English `@key` description) for a non-critical settings label, use it in the view, check the label in both languages, then run `npm run verify`. Include the command output and a rollback note in the pull request.
+
+## Development
+
+Run `npm run proto:prepare` to download the importer's reference snapshot into the Git-ignored `vendor/ProPresenter7-Proto` directory. It includes every schema directory in that commit and the upstream license. Add `-- --latest` to fetch the latest upstream snapshot into its own commit directory. Installation, builds, and tests run without the reference checkout.
+
+The **ProPresenter schema compatibility** workflow checks the latest upstream snapshot daily. Release builds adopt the latest ProPresenter version automatically when its `.proto` files match the pinned reference. If the check cannot confirm a match, packaging uses the pinned reference and the daily workflow reports the failure. Changed schemas need importer review and focused verification before the pin is updated. The importer reads known protobuf fields across releases and shows the versions it detected in the workspace import report.
+
+Run the app against a copy of a workspace:
+
+```bash
+cargo run -p orbit-app -- --workspace <folder with workspace.sqlite3>
+cargo run -p orbit-app -- --showcase
+```
+
+`npm start` and `npm run dev` run the same development app. On Windows they build into `target/dev-build` and launch a separate copy from `target/dev-run`, so a running app or MCP bridge cannot lock the next build. Pass app arguments with `npm run dev -- --workspace "<folder with workspace.sqlite3>"`.
+
+Always pass `--data-dir <scratch folder>` for test runs.
+
+Dev builds retain optimization level 2 for `orbit-host` (native output) and reduced debug information to shorten compilation and linking. Inspecting Rust variables in a debugger requires `CARGO_PROFILE_DEV_DEBUG=2`.
+
+`npm run dev:hot` enables GPUI hot reload with a separate build cache and private development data. UI render changes can be applied while the app stays open. See [Hot reload](docs/hot-reload.md) for setup, workspace copies, and changes that require a restart.
+
+Run the project checks locally.
+
+```bash
+npm run check     # script rules, locale consistency, fmt, clippy (none in orbit-app and orbit-ui)
+npm run verify    # check plus the focused end-to-end suite
+npm run test:e2e  # operator workflows only; no unit/component/timing suites
+```
+
+Linux needs the system libraries listed in `.github/workflows/gpui-ci.yml` (GTK 3, WebKitGTK 4.1, ALSA, X11/XCB, Vulkan, fontconfig). Physical output placement on Linux requires X11 or XWayland.
+
+## Packaging
+
+```bash
+npm run package:gpui:windows    # NSIS installer and portable ZIP in dist/gpui/
+npm run package:gpui:macos      # .app and .dmg (untested)
+npm run package:gpui:linux      # AppImage and .deb (untested)
+```
+
+Each platform builds on its own operating system. Options: `--x64`, `--arm64`, `--updater`, `--os-signed`, `--out <dir>`, `--skip-build`, `--makensis <path>`. The Windows installer needs NSIS (`makensis.exe` on `PATH`, `PRESENTER_ORBIT_MAKENSIS`, or `--makensis`); install it with `choco install nsis` or `winget install NSIS.NSIS`. The Windows portable ZIP contains the application, FFmpeg and ffprobe with their corresponding sources and licenses (`docs/bundled-ffmpeg.md`), the Sample Content, and the notices for the Rust dependencies. Run `node scripts/gpui-smoke.mts --dir <unpacked package>` to start a package on a private data folder.
+
+The standalone ZIP does not isolate application settings: they use the Windows user profile. Use `--data-dir` to place them elsewhere.
+
+Windows packages are unsigned by default. macOS packages use ad-hoc signing. See [package signing](docs/package-signing.md) for publisher certificates and [app updates](docs/app-updates.md) for signing and publishing update builds.
+
+## Releases
+
+Releases and the update feed are published manually. See [app updates](docs/app-updates.md) for the release procedure.
+
+The app reads the `.arb` files in `crates/orbit-ui/locales` directly; there is no generation step. Run `npm run i18n:metadata` to fill missing English `@key` descriptions, and `npm run maintenance:check` to validate the locales.

@@ -368,28 +368,6 @@ impl VideoInputs {
         view
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_settings_with_formats(
-        runtime: Runtime,
-        cameras: Vec<(String, Vec<CameraMode>)>,
-        sources: Vec<Value>,
-        audio_devices: Vec<Value>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut view = Self::for_settings(runtime, cx);
-        view.sources = sources;
-        view.audio_devices = Ok(audio_devices);
-        view.preview_updates = false;
-        view.cameras = cameras
-            .into_iter()
-            .map(|(name, modes)| CameraDevice {
-                name,
-                formats: CameraFormats::Available(modes),
-            })
-            .collect();
-        view
-    }
-
     pub fn show(&mut self, cx: &mut Context<Self>) {
         if self.shown {
             return;

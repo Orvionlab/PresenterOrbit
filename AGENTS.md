@@ -28,7 +28,7 @@ npm run gpui:smoke -- --dir <unpacked package>      # start a packaged build on 
 ```
 
 - `npm run check` runs, in order: the toolchain and workflow-pin checks, the orbit-app color-literal check (`scripts/check-architecture-boundaries.mts`), locale consistency (`scripts/check-i18n.mts`), version agreement, workspace compatibility, Prettier on scripts, syntax of the scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts` (clippy over the workspace: no findings in `orbit-app` and `orbit-ui`, `orbit-host` within its baseline in `scripts/maintenance-baseline.json`).
-- `npm run verify` adds `npm run test:e2e`: complete operator workflows through GPUI's test platform, real workspace files, and real output child processes. The internal unit/component/timing and Node unit suites were removed by product request. Do not reintroduce them; extend the small E2E suite for critical user flows.
+- `npm run verify` adds `npm run test:e2e`: complete operator workflows through GPUI's test platform, real workspace files, and real output child processes. The internal unit/component/timing and Node unit suites were removed by product request. Keep them out of the gate. Follow the five-workflow policy below.
 - A release-profile run of `orbit-app` without `--data-dir` uses `Orvionlab/OrbitPresenter` under the platform application data folder. Debug builds use `Orvionlab/OrbitPresenterDev`. Always pass `--data-dir <scratch>` for tests and smoke runs.
 
 ## Architecture Map
@@ -78,7 +78,7 @@ The development workspace format is strict SQLite version 1. Do not add migratio
 
 The UI reaches native capabilities only through the host: `Host::invoke(method, args)` in `crates/orbit-host/src/host_api.rs` or a focused module in `crates/orbit-host/`. Add a new capability in three places:
 
-1. A validated method in the host dispatcher or a focused host module, with malformed-payload coverage in a relevant end-to-end workflow.
+1. A validated method in the host dispatcher or a focused host module, with explicit rejection of malformed payloads. Verify rejection in a relevant core workflow or describe the focused check in the change summary.
 2. A typed wrapper in `orbit-app` next to the feature that uses it.
 3. Controller code that calls it from a background task, never on the UI thread.
 
@@ -133,6 +133,13 @@ npm run test:e2e
 `npm run verify` runs the whole gate. Prefer internal E2E automation through GPUI's test platform; leave routine visual verification to the user. Use computer-use tools only when needed and requested. See `docs/e2e-testing.md` for suite boundaries. Output-window, media, audio, and NDI changes often need hands-on verification because they depend on local hardware/runtime capabilities. Tests must seed settings and use temp folders so they never reach the real data.
 
 Do not leave known failing checks unexplained. If a check cannot be run because of local tooling, missing hardware, or environment limits, mention that explicitly.
+
+### Keep E2E coverage small
+
+- Keep the five workflows listed in `docs/e2e-testing.md`. A feature or bug fix alone does not justify another test. The runner checks the count. Only change the budget when the user explicitly requests a change in scope.
+- Each workflow protects one operator outcome. Add an assertion only if it detects a critical failure of that outcome using the same setup and actions. Replace redundant steps first. Never append a second journey to keep the count flat.
+- Keep menu variants, formatting, individual controls, hardware and feature-specific cases out of the suite. Describe a short manual check in the change summary when relevant.
+- When editing tests, review the diff for extra setup, fixtures and helpers. Remove obsolete test-only code and update the workflow list if coverage changes.
 
 ## Generated Files
 

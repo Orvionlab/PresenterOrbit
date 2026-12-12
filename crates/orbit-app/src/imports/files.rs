@@ -386,15 +386,6 @@ impl Imports {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(crate) fn open_test_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.form.draft["libraryId"] =
-            self.runtime.content.read(cx).workspace["libraries"][0]["id"].clone();
-        self.form.draft["playlistId"] = json!("");
-        self.file = Some(FileImport::Files(paths));
-        self.open_file_window(None, cx);
-    }
-
     fn open_file_window(&self, display_id: Option<DisplayId>, cx: &mut Context<Self>) {
         let entity = cx.entity();
         cx.defer(move |cx| {

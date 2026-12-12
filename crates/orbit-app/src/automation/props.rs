@@ -143,11 +143,6 @@ fn small(
 }
 
 impl PropsPanel {
-    #[cfg(test)]
-    pub(crate) fn presented_preview(&self, id: &str, cx: &gpui::App) -> Option<u64> {
-        self.previews.get(id)?.read(cx).presented_visual()
-    }
-
     pub fn new(runtime: Runtime, open: Opener, cx: &mut Context<Self>) -> Self {
         let size = orbit_ui::controls::range_state(0., 1., 0.01, 0.5, cx);
         cx.observe(&size, |_, _, cx| cx.notify()).detach();

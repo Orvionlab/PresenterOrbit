@@ -138,11 +138,6 @@ pub struct Preview {
 }
 
 impl Preview {
-    #[cfg(test)]
-    pub(crate) fn presented_visual(&self) -> Option<u64> {
-        self.visual.filter(|_| self.ready)
-    }
-
     pub fn new(host: Host, frames: Frames, cx: &mut Context<Self>) -> Self {
         let owner = cx.weak_entity();
         let frame = cx.new(|cx| {

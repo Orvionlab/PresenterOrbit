@@ -33,6 +33,23 @@ const app = artifacts.find(
 )?.executable;
 if (!app) throw new Error("Cargo did not report the orbit-app executable for end-to-end tests.");
 
+// Count the compiled scenarios. The crash test also launches an ignored helper as a child process.
+let scenarios = 0;
+for (const artifact of artifacts) {
+  if (artifact.reason !== "compiler-artifact" || !artifact.profile.test || !artifact.executable) continue;
+  const list = spawnSync(artifact.executable, ["--list", "--format", "terse"], { encoding: "utf8" });
+  if (list.error) throw list.error;
+  if (list.status !== 0) throw new Error(`Could not list E2E tests: ${list.stderr}`);
+  scenarios += list.stdout
+    .split(/\r?\n/)
+    .filter((line) => line.endsWith(": test") && line !== "stand_in_controller: test").length;
+}
+if (scenarios !== 5) {
+  throw new Error(
+    `Expected the five core E2E workflows, found ${scenarios}. See docs/e2e-testing.md before changing the suite.`,
+  );
+}
+
 const tests = spawnSync("cargo", [...command, "--", "--test-threads=1"], {
   stdio: "inherit",
   env: { ...process.env, PRESENTER_ORBIT_E2E_EXECUTABLE: app },

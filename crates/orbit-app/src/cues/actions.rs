@@ -692,11 +692,6 @@ pub fn clear_group(runtime: &Runtime, id: &str, cx: &mut App) {
     });
 }
 
-#[cfg(test)]
-pub fn mutate(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut App) {
-    mutate_checked(runtime, item_id, operation, cx).detach();
-}
-
 pub fn set_slide_labels(
     runtime: &Runtime,
     cx: &mut App,

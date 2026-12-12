@@ -173,11 +173,10 @@ impl Scenario {
     pub fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.main.window, cx)
     }
-    fn pump_until(&mut self, cx: &mut TestAppContext, deadline: Instant, animated: bool) {
+    fn pump_until(&mut self, cx: &mut TestAppContext, deadline: Instant) {
         let drain = |cx: &mut TestAppContext| {
             let mut ticks = 0;
             let mut slowest = Duration::ZERO;
-            let slice_started = Instant::now();
             loop {
                 let started = Instant::now();
                 if !cx.executor().tick() {
@@ -185,10 +184,6 @@ impl Scenario {
                 }
                 ticks += 1;
                 slowest = slowest.max(started.elapsed());
-                // A playing preview always has more work; sample its observable result between bounded slices.
-                if animated && slice_started.elapsed() >= Duration::from_millis(10) {
-                    break;
-                }
                 if Instant::now() >= deadline {
                     let diagnostic = cx.update(|cx| {
                         let runtime = &self.main.view.read(cx).runtime;
@@ -215,26 +210,9 @@ impl Scenario {
         cx: &mut TestAppContext,
         done: impl Fn(&Self, &mut TestAppContext) -> bool,
     ) {
-        self.wait_with(cx, done, false);
-    }
-    #[track_caller]
-    pub fn wait_animated(
-        &mut self,
-        cx: &mut TestAppContext,
-        done: impl FnMut(&Self, &mut TestAppContext) -> bool,
-    ) {
-        self.wait_with(cx, done, true);
-    }
-    #[track_caller]
-    fn wait_with(
-        &mut self,
-        cx: &mut TestAppContext,
-        mut done: impl FnMut(&Self, &mut TestAppContext) -> bool,
-        animated: bool,
-    ) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            self.pump_until(cx, deadline, animated);
+            self.pump_until(cx, deadline);
             if done(self, cx) {
                 return;
             }
@@ -305,48 +283,13 @@ impl Drop for Scenario {
     }
 }
 
-pub fn primary_shortcut(visual: &mut VisualTestContext, keys: &str) {
-    let modifier = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl"
-    };
-    visual.simulate_keystrokes(&format!("{modifier}-{keys}"));
-}
-
-pub fn click(visual: &mut VisualTestContext, selector: &str) {
-    let selector = Box::leak(selector.to_string().into_boxed_str());
+pub fn click(visual: &mut VisualTestContext, selector: &'static str) {
     let point = visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("'{selector}' was not painted"))
         .center();
     visual.simulate_click(point, Modifiers::default());
     visual.run_until_parked();
-}
-
-pub fn click_animated(visual: &mut VisualTestContext, selector: &'static str) {
-    let position = visual.debug_bounds(selector).unwrap().center();
-    visual.update(|window, cx| {
-        window.dispatch_event(
-            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                position,
-                button: gpui::MouseButton::Left,
-                modifiers: gpui::Modifiers::default(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                position,
-                button: gpui::MouseButton::Left,
-                modifiers: gpui::Modifiers::default(),
-                click_count: 1,
-            }),
-            cx,
-        );
-    });
 }
 
 pub fn hold_workspace_writes(
@@ -362,8 +305,7 @@ pub fn hold_workspace_writes(
     });
     release
 }
-pub fn context(visual: &mut VisualTestContext, selector: &str) {
-    let selector = Box::leak(selector.to_string().into_boxed_str());
+pub fn context(visual: &mut VisualTestContext, selector: &'static str) {
     let point = visual
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("'{selector}' was not painted"))
