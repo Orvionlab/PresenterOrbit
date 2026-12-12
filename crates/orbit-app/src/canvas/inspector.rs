@@ -78,14 +78,15 @@ pub struct Editor {
     custom_size: Option<Entity<crate::resolution::SizeDialog>>,
     pub(super) favorites: HashMap<String, String>,
     paragraph: Option<(usize, usize)>,
-    pub(super) note_paragraph: usize,
-    pub(super) note_open: bool,
+    pub(super) notes: super::notes::Preview,
     pub(super) shape_menu: bool,
     pub(super) stage_menu: Option<(super::stage_tools::StageMenu, gpui::Bounds<gpui::Pixels>)>,
     fill_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     text_settings_scope: Option<String>,
     pub(super) guides_hidden: bool,
-    pub(super) text_closed: bool,
+    pub(super) text_open: bool,
+    pub(super) editing_notes: bool,
+    pub(super) live_edit: bool,
     pub(super) notes_closed: bool,
     pub(super) transitions: Value,
     effects: Value,
@@ -235,6 +236,7 @@ impl SlideCanvas {
             self.redo.clear();
         }
         self.set_slide(Arc::new(slide));
+        self.update_live_slide(cx);
         self.editor.edit_nonce += 1;
         let nonce = self.editor.edit_nonce;
         let delay = if self.kind == DocumentKind::Mask {
@@ -272,6 +274,10 @@ impl SlideCanvas {
 
     fn patch_inspector(&mut self, spec: &Spec, value: Value, cx: &mut Context<Self>) {
         if spec.disabled || self.ccli_field_read_only(spec) {
+            return;
+        }
+        if spec.target == Target::Note && catalog::note_run_field(&spec.key) {
+            self.format_notes(&spec.key, value, cx);
             return;
         }
         if self.patch_document_field(spec, &value, cx) {
@@ -471,27 +477,38 @@ impl SlideCanvas {
             })(),
             Target::Document => Err("Unsupported document field.".into()),
             Target::Note => (|| {
-                let key = spec.key.strip_prefix("note:").unwrap_or(&spec.key);
-                let paragraph = self.editor.note_paragraph;
-                if key == "textRightIndentMode" {
-                    // The notes have no box of their own; the renderer's ruler is 400 wide.
-                    const WIDTH: f64 = 400.;
-                    let style = &self.slide["notesTextStyle"]["textParagraphStyles"][paragraph];
-                    let (field, edge) = if value == "absolute" {
-                        let inset = style["textRightIndent"].as_f64().unwrap_or(0.);
-                        ("textAbsoluteRightEdge", (WIDTH - inset).max(1.))
+                let key = spec.key.as_str();
+                let rich = self.rich.as_ref().ok_or("Slide notes are not open.")?;
+                let paragraphs = rich.notes.read(cx).note_paragraphs(cx);
+                let mut slide = (*self.slide).clone();
+                for paragraph in paragraphs {
+                    let (field, setting) = if key == "textRightIndentMode" {
+                        let width = self.editor.notes.width as f64;
+                        let style = &slide["notesTextStyle"]["textParagraphStyles"][paragraph];
+                        if value == "absolute" {
+                            (
+                                "textAbsoluteRightEdge",
+                                editing::numeric(
+                                    (width - style["textRightIndent"].as_f64().unwrap_or(0.))
+                                        .max(1.),
+                                ),
+                            )
+                        } else {
+                            (
+                                "textRightIndent",
+                                editing::numeric(
+                                    (width
+                                        - style["textAbsoluteRightEdge"].as_f64().unwrap_or(width))
+                                    .clamp(0., 1000.),
+                                ),
+                            )
+                        }
                     } else {
-                        let edge = style["textAbsoluteRightEdge"].as_f64().unwrap_or(WIDTH);
-                        ("textRightIndent", (WIDTH - edge).clamp(0., 1000.))
+                        (key, value.clone())
                     };
-                    return editing::patch_notes_style(
-                        &self.slide,
-                        field,
-                        editing::numeric(edge),
-                        paragraph,
-                    );
+                    slide = editing::patch_notes_style(&slide, field, setting, paragraph)?;
                 }
-                editing::patch_notes_style(&self.slide, key, value, paragraph)
+                Ok(slide)
             })(),
             Target::Object => self.patch_object(spec, value, cx),
             Target::Tab | Target::Timer | Target::Trigger | Target::Path | Target::Effect => {
@@ -1932,8 +1949,11 @@ impl SlideCanvas {
                 self.kind,
                 DocumentKind::Theme | DocumentKind::Stage | DocumentKind::Mask | DocumentKind::Prop
             );
-        let compact_control = (spec.target == Target::Object && spec.key.starts_with("visibility"))
+        let compact_control = (spec.target == Target::Note
+            && matches!(spec.key.as_str(), "fontFamily" | "fontWeight" | "fontSize"))
+            || (spec.target == Target::Object && spec.key.starts_with("visibility"))
             || (self.selected.is_some()
+                && spec.target != Target::Note
                 && matches!(
                     spec.key.as_str(),
                     "fillType"
@@ -2024,13 +2044,13 @@ impl SlideCanvas {
                 let weak = cx.weak_entity();
                 let picker = ColorPicker::new(
                     id,
-                    label,
+                    label.clone(),
                     spec.value
                         .as_str()
                         .unwrap_or(editing::DEFAULT_LAYER_COLOR)
                         .to_string(),
                 );
-                let picker = if spec.target == Target::Text
+                let picker = if matches!(spec.target, Target::Text | Target::Note)
                     || spec.label == "theme.gpui.textColor"
                     || spec.key.starts_with("textGradient")
                 {
@@ -2038,13 +2058,26 @@ impl SlideCanvas {
                 } else {
                     picker
                 };
-                picker
+                let note = spec.target == Target::Note;
+                let picker = picker
                     .disabled(disabled)
                     .on_change(move |value, _, cx| {
                         weak.update(cx, |view, cx| view.patch_inspector(&spec, json!(value), cx))
                             .ok();
                     })
-                    .into_any_element()
+                    .into_any_element();
+                if note {
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .text_size(cx.theme().metrics.font_sm)
+                        .child(label)
+                        .child(picker)
+                        .into_any_element()
+                } else {
+                    picker
+                }
             }
             Kind::Choice(options) => {
                 let weak = cx.weak_entity();
@@ -2502,6 +2535,25 @@ impl SlideCanvas {
             .into_any_element()
     }
 
+    pub(super) fn prepare_font(&self, spec: &mut Spec) {
+        if spec.key == "fontFamily" && !self.editor.fonts.is_empty() {
+            let mut options = self
+                .editor
+                .fonts
+                .iter()
+                .map(|font| (font.clone(), font.clone()))
+                .collect::<Vec<_>>();
+            if let Some(requested) = spec.value.as_str() {
+                if !options
+                    .iter()
+                    .any(|(font, _)| font.eq_ignore_ascii_case(requested))
+                {
+                    options.insert(0, (requested.into(), requested.into()));
+                }
+            }
+            spec.kind = Kind::Choice(options);
+        }
+    }
     pub(super) fn editor_inspector(
         &mut self,
         window: &mut Window,
@@ -2579,8 +2631,14 @@ impl SlideCanvas {
         if !show_build && self.editor.tab == "build" {
             self.editor.tab = "shape".into();
         }
+        let note_selection = self
+            .rich
+            .as_ref()
+            .filter(|_| self.editor.editing_notes)
+            .map(|rich| rich.notes.read(cx).canvas_selection(cx));
         let scope = format!(
-            "{}:{}:{}:{:?}:{}:{}",
+            "{:?}:{}:{}:{}:{:?}:{}:{}",
+            note_selection,
             self.workspace,
             self.theme_id,
             self.slide_id,
@@ -2614,6 +2672,14 @@ impl SlideCanvas {
             .border_color(theme.colors.border)
             .bg(theme.colors.panel_bg);
         let weak = cx.weak_entity();
+        if self.kind == DocumentKind::Slide
+            && self.editor.editing_notes
+            && !self.editor.notes_closed
+        {
+            return panel
+                .child(self.notes_inspector(window, cx))
+                .into_any_element();
+        }
         let document_tabs = self.document_tabs();
         let layout = matches!(
             self.kind,
@@ -2785,23 +2851,7 @@ impl SlideCanvas {
         }
         let mut prepared = Vec::new();
         for mut spec in specs {
-            if spec.key == "fontFamily" && !self.editor.fonts.is_empty() {
-                let mut options = self
-                    .editor
-                    .fonts
-                    .iter()
-                    .map(|font| (font.clone(), font.clone()))
-                    .collect::<Vec<_>>();
-                if let Some(requested) = spec.value.as_str() {
-                    if !options
-                        .iter()
-                        .any(|(font, _)| font.eq_ignore_ascii_case(requested))
-                    {
-                        options.insert(0, (requested.into(), requested.into()));
-                    }
-                }
-                spec.kind = Kind::Choice(options);
-            }
+            self.prepare_font(&mut spec);
             if spec.key == "linkedTextObjectId" {
                 spec.kind = Kind::Choice(
                     self.slide["layers"]

@@ -345,6 +345,88 @@ impl SlideCanvas {
             .into_any_element()
     }
 
+    pub(in crate::canvas) fn list_toggle(
+        &self,
+        field: Spec,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> (CheckboxField, bool) {
+        let enabled = field
+            .value
+            .as_str()
+            .is_some_and(|style| style != "none" && !style.is_empty());
+        let weak = cx.weak_entity();
+        let toggle = CheckboxField::new("object-list-enabled", label, enabled).on_change(
+            move |enabled, _, cx| {
+                weak.update(cx, |view, cx| {
+                    view.patch_inspector(&field, json!(if enabled { "disc" } else { "none" }), cx)
+                })
+                .ok();
+            },
+        );
+        (toggle, enabled)
+    }
+    pub(in crate::canvas) fn typography_controls(
+        &mut self,
+        mut section: gpui::Div,
+        fields: &mut Vec<Spec>,
+        advanced: Vec<Spec>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = *cx.theme();
+        let t = *cx.global::<Translator>();
+        if let Some(font) = take(fields, "fontFamily") {
+            section = section.child(self.object_field(font, window, cx));
+        }
+        let mut font_style = div().flex().gap(theme.metrics.space_xs).min_w_0();
+        if let Some(weight) = take(fields, "fontWeight") {
+            font_style = font_style.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.object_field(weight, window, cx)),
+            );
+        }
+        if let Some(size) = take(fields, "fontSize") {
+            font_style = font_style.child(
+                div()
+                    .flex_none()
+                    .w(theme.metrics.control_height * 2.5)
+                    .child(self.object_field(size, window, cx)),
+            );
+        }
+        section = section.child(font_style);
+        let mut formats = div().flex().gap(theme.metrics.space_2xs);
+        for key in ["bold", "italic", "underline", "strikethrough"] {
+            if let Some(field) = take(fields, key) {
+                let active = field.value == true;
+                formats = formats.child(
+                    IconButton::new(
+                        SharedString::from(format!("object-format-{key}")),
+                        key,
+                        t.t(&field.label),
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .selected(active)
+                    .disabled(self.saving)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.patch_inspector(&field, json!(!active), cx)
+                    })),
+                );
+            }
+        }
+        section = section.child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap(theme.metrics.space_xs)
+                .child(formats)
+                .child(self.text_settings_menu(advanced, window, cx)),
+        );
+        section
+    }
     fn text_settings_menu(
         &mut self,
         mut fields: Vec<Spec>,
@@ -416,7 +498,7 @@ impl SlideCanvas {
                 .border_color(theme.colors.border)
                 .bg(theme.colors.popover_bg);
             for mut field in fields {
-                if !self.show_object_field(&field) {
+                if field.target != Target::Note && !self.show_object_field(&field) {
                     continue;
                 }
                 let key = field.key.clone();
@@ -439,11 +521,14 @@ impl SlideCanvas {
                         )),
                 );
             }
-            menu = menu.content(panel.child(div().flex_none().child(self.editor_collections(
-                "paragraph",
-                window,
-                cx,
-            ))));
+            if !self.editor.editing_notes {
+                panel = panel.child(div().flex_none().child(self.editor_collections(
+                    "paragraph",
+                    window,
+                    cx,
+                )));
+            }
+            menu = menu.content(panel);
         }
         menu.into_any_element()
     }
@@ -1000,24 +1085,8 @@ impl SlideCanvas {
                     .find(|field| field.key == "textListStyle")
                     .cloned();
                 if let Some(field) = field {
-                    let enabled = field
-                        .value
-                        .as_str()
-                        .is_some_and(|style| style != "none" && !style.is_empty());
-                    let weak = cx.weak_entity();
-                    section = section.child(
-                        CheckboxField::new("object-list-enabled", t.t(label), enabled).on_change(
-                            move |enabled, _, cx| {
-                                let _ = weak.update(cx, |view, cx| {
-                                    view.patch_inspector(
-                                        &field,
-                                        json!(if enabled { "disc" } else { "none" }),
-                                        cx,
-                                    )
-                                });
-                            },
-                        ),
-                    );
+                    let (toggle, enabled) = self.list_toggle(field, t.t(label), cx);
+                    section = section.child(toggle);
                     enabled
                 } else {
                     false
@@ -1071,62 +1140,12 @@ impl SlideCanvas {
             };
             if enabled {
                 if tab == "text" && number == 0 {
-                    if let Some(font) = take(&mut fields, "fontFamily") {
-                        section = section.child(self.object_field(font, window, cx));
-                    }
-                    let mut font_style = div().flex().gap(theme.metrics.space_xs).min_w_0();
-                    if let Some(weight) = take(&mut fields, "fontWeight") {
-                        font_style = font_style.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.object_field(weight, window, cx)),
-                        );
-                    }
-                    if let Some(size) = take(&mut fields, "fontSize") {
-                        font_style = font_style.child(
-                            div()
-                                .flex_none()
-                                .w(theme.metrics.control_height * 2.5)
-                                .child(self.object_field(size, window, cx)),
-                        );
-                    }
-                    section = section.child(font_style);
-                    let mut formats = div().flex().gap(theme.metrics.space_2xs);
-                    for key in ["bold", "italic", "underline", "strikethrough"] {
-                        if let Some(field) = take(&mut fields, key) {
-                            let active = field.value == true;
-                            formats = formats.child(
-                                IconButton::new(
-                                    SharedString::from(format!("object-format-{key}")),
-                                    key,
-                                    t.t(&field.label),
-                                )
-                                .variant(ButtonVariant::Secondary)
-                                .selected(active)
-                                .disabled(self.saving)
-                                .on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        view.patch_inspector(&field, json!(!active), cx)
-                                    },
-                                )),
-                            );
-                        }
-                    }
                     let advanced = specs
                         .iter()
                         .filter(|field| group(&tab, &field.key) == 9)
                         .cloned()
                         .collect();
-                    section = section.child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .gap(theme.metrics.space_xs)
-                            .child(formats)
-                            .child(self.text_settings_menu(advanced, window, cx)),
-                    );
+                    section = self.typography_controls(section, &mut fields, advanced, window, cx);
                 }
                 if tab == "text" && number == 1 {
                     if let Some(mode) = take(&mut fields, "textFillMode") {

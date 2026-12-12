@@ -689,11 +689,35 @@ fn shown_text_field(key: &str, style: &Value) -> bool {
         _ => true,
     }
 }
-/// The paragraph fields of one note paragraph, resolved against the notes style. Their keys carry a `note:` prefix so
-/// the inspector's field state does not mix them up with the selected object's fields of the same name.
-pub fn note_fields(slide: &Value, paragraph: usize) -> Vec<Field> {
-    let pseudo =
-        json!({"layers": [{"id": "notes", "type": "Text", "textStyle": slide["notesTextStyle"]}]});
+pub fn note_run_field(key: &str) -> bool {
+    matches!(
+        key,
+        "fontFamily"
+            | "fontWeight"
+            | "fontSize"
+            | "bold"
+            | "italic"
+            | "underline"
+            | "strikethrough"
+            | "textColor"
+            | "strokeEnabled"
+            | "strokeWidth"
+            | "strokeColor"
+            | "capitalization"
+            | "superscript"
+            | "letterSpacing"
+    ) || key.starts_with("underline")
+        || key.starts_with("strikethrough")
+}
+pub fn note_fields(slide: &Value, paragraph: usize, run: &Value) -> Vec<Field> {
+    let mut style = json!({"fontSize":24,"bold":false,"textListStyle":"none"});
+    if let Some(base) = slide["notesTextStyle"].as_object() {
+        style.as_object_mut().unwrap().extend(base.clone());
+    }
+    if let Some(run) = run.as_object() {
+        style.as_object_mut().unwrap().extend(run.clone());
+    }
+    let pseudo = json!({"layers":[{"id":"notes","type":"Text","textStyle":style}]});
     fields(
         "text",
         &pseudo,
@@ -705,11 +729,18 @@ pub fn note_fields(slide: &Value, paragraph: usize) -> Vec<Field> {
     .filter(|field| {
         editing::PARAGRAPH_FIELDS.contains(&field.key.as_str())
             && !matches!(field.key.as_str(), "textTabStops" | "textBarTabStops")
-            || field.key == "textRightIndentMode"
+            || note_run_field(&field.key)
+            || matches!(
+                field.key.as_str(),
+                "textRightIndentMode"
+                    | "capitalization"
+                    | "strokeEnabled"
+                    | "strokeColor"
+                    | "strokeWidth"
+            )
     })
     .map(|mut field| {
         field.target = Target::Note;
-        field.key = format!("note:{}", field.key);
         field
     })
     .collect()

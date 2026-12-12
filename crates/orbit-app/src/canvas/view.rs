@@ -550,6 +550,7 @@ impl SlideCanvas {
         }
     }
     pub(super) fn select_only(&mut self, index: Option<usize>) {
+        self.editor.editing_notes = false;
         self.selected = index;
         self.additional_selection.clear();
         self.selection_anchor = None;
@@ -943,6 +944,7 @@ impl SlideCanvas {
     ) -> bool {
         if matches!(button, MouseButton::Left | MouseButton::Right) {
             self.editor.object_text = None;
+            self.editor.editing_notes = false;
         }
         self.focus.focus(window, cx);
         if self.editor.pen_tool && self.editor_pen_down(p, button, cx) {
@@ -1190,6 +1192,7 @@ impl SlideCanvas {
             self.select_only(None);
         }
         self.set_slide(Arc::new(slide.clone()));
+        self.update_live_slide(cx);
         self.request_raster(cx);
         let task = document.commit(slide, cx);
         cx.spawn(async move |view, cx| {
@@ -1680,7 +1683,22 @@ impl Render for SlideCanvas {
                 }),
             );
         let tools = self.editor_tools(cx);
+        let notes = self.rich_panel(window, cx);
         let inspector = self.editor_inspector(window, cx);
+        let inspector = if self.kind == DocumentKind::Slide {
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .w(gpui::px(self.inspector_width))
+                .bg(theme.colors.panel_bg)
+                .child(div().flex().flex_1().min_h_0().child(inspector))
+                .child(self.slide_footer(cx))
+                .into_any_element()
+        } else {
+            inspector
+        };
         let star_points = self.canvas_star_points(window, cx);
         let surface = div()
             .relative()
@@ -1819,7 +1837,7 @@ impl Render for SlideCanvas {
                                     )
                                     .child(toolbar),
                             )
-                            .children(self.rich_panel(window, cx)),
+                            .children(notes),
                     )
                     .child(inspector),
             )

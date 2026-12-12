@@ -260,7 +260,9 @@ use crate::native_media::{prefetch_content, resolve_media_path};
 pub use native_linked_text::content_has_dynamic_linked_text;
 pub(crate) use native_linked_text::format_ccli_text;
 use native_linked_text::resolve_linked_text;
-pub(crate) use native_linked_text::{apply_capitalization, apply_line_transform};
+pub(crate) use native_linked_text::{
+    apply_capitalization, apply_line_transform, transform_text_runs,
+};
 
 /// Binary framing used by the raw WebView transport.
 ///
@@ -322,7 +324,7 @@ pub struct CanvasRaster {
     pub text_layout: CanvasTextLayout,
 }
 
-pub use crate::native_render::{CanvasCaret, CanvasTextLayout};
+pub use crate::native_render::{CanvasCaret, CanvasTextLayout, NotesRenderer};
 
 #[derive(Debug, Clone)]
 pub struct NativeLayeredFrame {
@@ -6911,7 +6913,10 @@ fn draw_text_layer(
     let text_height = native_height
         .saturating_sub(margin_top)
         .saturating_sub(margin_bottom);
-    let linked_text = resolve_linked_text(base_text, &style, linked_text_context);
+    let mut linked_text = resolve_linked_text(base_text, &style, linked_text_context);
+    if style.get("preserveNotesFormat") == Some(&Value::Bool(true)) {
+        crate::native_render::apply_note_case(&mut linked_text, &mut style);
+    }
     if let Some(runs) = style.get("_textRuns").and_then(Value::as_array) {
         let original = runs
             .iter()

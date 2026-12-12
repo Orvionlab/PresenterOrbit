@@ -597,18 +597,52 @@ impl RichText {
         }
         self.last_typing = None;
     }
-    fn format(&mut self, field: &str, value: Value, cx: &mut Context<Self>) {
+    pub fn note_paragraphs(&self, cx: &App) -> std::ops::RangeInclusive<usize> {
+        let range = self.canvas_selection(cx);
+        let text = self.buffer.borrow().document.text();
+        let first = text[..range.start].matches('\n').count();
+        let last = first
+            + text[range.clone()]
+                .strip_suffix('\n')
+                .unwrap_or(&text[range])
+                .matches('\n')
+                .count();
+        first..=last
+    }
+    pub fn selection_style(&self, cx: &App) -> Value {
+        let range = self.input.read(cx).selected_range();
+        let offset = if range.is_empty() {
+            range.start.saturating_sub(1)
+        } else {
+            range.start
+        };
+        self.buffer
+            .borrow()
+            .document
+            .style_at(offset)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+    pub fn format(&mut self, field: &str, value: Value, cx: &mut Context<Self>) {
         if self.disabled {
             return;
         }
-        let range = self.input.read(cx).selected_range();
+        let selection = self.input.read(cx).selected_range();
+        let mut range = selection.clone();
+        if self.notes && range.is_empty() {
+            let text = self.buffer.borrow().document.text();
+            range.start = text[..selection.start].rfind('\n').map_or(0, |i| i + 1);
+            range.end = text[selection.start..]
+                .find('\n')
+                .map_or(text.len(), |i| selection.start + i);
+        }
         if range.is_empty() {
             return;
         }
         self.finish_composition();
         let before = Snapshot {
             document: self.buffer.borrow().document.clone(),
-            selection: range.clone(),
+            selection,
         };
         if matches!(field, "underline" | "strikethrough") {
             let other = if field == "underline" {
@@ -692,8 +726,8 @@ impl RichText {
         }
     }
 }
-impl Render for RichText {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl RichText {
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
         let mut tools = div()
@@ -794,7 +828,15 @@ impl Render for RichText {
                             .ok();
                     }),
             );
-        let decoration = self.notes.then(|| self.decoration_controls(t, cx));
+        tools
+    }
+}
+impl Render for RichText {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let tools = (!self.inline && (!self.notes || self.titled)).then(|| self.toolbar(cx));
+        let decoration = (self.notes && self.titled && !self.inline)
+            .then(|| self.decoration_controls(*cx.global::<Translator>(), cx));
         div()
             .flex()
             .flex_col()
@@ -804,8 +846,8 @@ impl Render for RichText {
             })
             .track_focus(&self.focus)
             .children(self.titled.then(|| PanelHeader::new(self.label.clone())))
-            .children((!self.inline).then_some(tools))
-            .children(decoration.filter(|_| !self.inline))
+            .children(tools)
+            .children(decoration)
             .capture_key_down(cx.listener(|view, _, window, cx| {
                 if view.composition.is_some()
                     && !view.input.update(cx, |input, cx| {

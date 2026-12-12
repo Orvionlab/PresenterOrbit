@@ -336,6 +336,11 @@ pub fn preserve_paragraph_overrides(
     else {
         return Ok(style.clone());
     };
+    let mut result = style.clone();
+    result["textParagraphStyles"] = remap_paragraphs(existing, previous, next)?;
+    Ok(result)
+}
+fn remap_paragraphs(existing: &[Value], previous: &str, next: &str) -> Result<Value, String> {
     if existing.len() > MAX_PARAGRAPHS {
         return Err("Too many paragraph style overrides.".into());
     }
@@ -377,9 +382,7 @@ pub fn preserve_paragraph_overrides(
     for offset in 0..suffix {
         mapped[next.len() - suffix + offset] = at(previous.len() - suffix + offset);
     }
-    let mut result = style.clone();
-    result["textParagraphStyles"] = Value::Array(mapped);
-    Ok(result)
+    Ok(Value::Array(mapped))
 }
 
 pub fn text_commit(slide: &Value, runs: Value, notes: bool) -> Result<Value, String> {
@@ -395,6 +398,13 @@ pub fn text_commit(slide: &Value, runs: Value, notes: bool) -> Result<Value, Str
     };
     if notes {
         if next["notesTextStyle"].is_object() {
+            if let Some(ruler) = next["notesTextStyle"].get_mut("editorRuler") {
+                *ruler = remap_paragraphs(
+                    ruler.as_array().ok_or("Invalid note ruler.")?,
+                    slide["notes"].as_str().unwrap_or(""),
+                    &content,
+                )?;
+            }
             next["notesTextStyle"] = preserve_paragraph_overrides(
                 &next["notesTextStyle"],
                 slide["notes"].as_str().unwrap_or(""),

@@ -1653,6 +1653,8 @@
   "slideEditor.undo": "Ongedaan maken",
   "slideEditor.redo": "Opnieuw uitvoeren",
   "slideEditor.restoreTheme": "Themaopmaak herstellen",
+  "slideEditor.notesBackgroundColor": "Achtergrondkleur",
+  "slideEditor.liveEdit": "Live bewerken",
   "slideEditor.show": "Dia tonen",
   "slideEditor.bold": "Vet",
   "slideEditor.italic": "Cursief",

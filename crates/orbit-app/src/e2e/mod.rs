@@ -1990,6 +1990,13 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     click(&mut visual, "cue-thumbnail-0");
     visual.update(|window, cx| assert!(commands.run("open-slide-canvas", false, window, cx)));
     visual.run_until_parked();
+    assert!(visual.debug_bounds("slide-notes-panel").is_some());
+    click(&mut visual, "button-toggle-slide-notes");
+    assert!(visual.debug_bounds("slide-notes-panel").is_none());
+    click(&mut visual, "button-toggle-slide-notes");
+    assert!(visual.debug_bounds("notes-inspector").is_some());
+    assert!(visual.debug_bounds("button-object-format-bold").is_some());
+    assert!(visual.debug_bounds("button-show").is_some());
     let slide_name = visual
         .debug_bounds("authoring-slide-name-0")
         .unwrap()
@@ -2023,6 +2030,164 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             })
     });
     assert!(visual.debug_bounds("canvas-slide-rename").is_none());
+    click(&mut visual, "button-show");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["liveSlide"]["name"] == "Opening title")
+    });
+    let viewport = visual.debug_bounds("canvas-viewport").unwrap();
+    let notes_bounds = visual.debug_bounds("notes-content").unwrap();
+    click(&mut visual, "button-notes-ruler");
+    assert!(visual.debug_bounds("notes-measure").is_none());
+    assert_eq!(visual.debug_bounds("canvas-viewport").unwrap(), viewport);
+    let expanded = visual.debug_bounds("notes-content").unwrap();
+    assert!(expanded.top() < notes_bounds.top());
+    assert_eq!(expanded.bottom(), notes_bounds.bottom());
+    for id in ["notes-stop-0", "notes-stop-1", "notes-stop-2"] {
+        assert!(visual.debug_bounds(id).is_some());
+    }
+    click(&mut visual, "button-notes-ruler");
+    assert_eq!(visual.debug_bounds("canvas-viewport").unwrap(), viewport);
+    assert_eq!(visual.debug_bounds("notes-content").unwrap(), notes_bounds);
+    let start = visual.debug_bounds("notes-stop-2").unwrap().center();
+    let end = gpui::point(start.x - gpui::px(80.), start.y);
+    visual.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Default::default());
+    visual.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("notes-stop-2").unwrap().center().x < start.x);
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("notes-rendered-text").is_some()
+    });
+    click(&mut visual, "notes-content");
+    visual.simulate_input("Speaker note");
+    visual.run_until_parked();
+    assert_ne!(
+        cx.update(|cx| runtime.output.read(cx).live["liveSlide"]["notes"].clone()),
+        "Speaker note"
+    );
+    click(&mut visual, "slide-live-edit");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| runtime.output.read(cx).live["liveSlide"]["notes"] == "Speaker note")
+    });
+    click(&mut visual, "button-object-format-bold");
+    app.wait(cx, |_, cx| {
+        cx.update(|cx| {
+            runtime.output.read(cx).live["liveSlide"]["notesRuns"][0]["style"]["bold"] == true
+        })
+    });
+    click(&mut visual, "slide-live-edit");
+    click(&mut visual, "button-object-format-bold");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["id"] == item_id && item["slides"][0]["notesRuns"][0]["style"]["bold"] == false
+            })
+    });
+    assert!(cx.update(
+        |cx| runtime.output.read(cx).live["liveSlide"]["notesRuns"][0]["style"]["bold"] == true
+    ));
+    click(&mut visual, "notes-content");
+    visual.simulate_keystrokes("end");
+    visual.simulate_input("\nSecond line");
+    visual.run_until_parked();
+    click(&mut visual, "button-object-format-italic");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                let slide = &item["slides"][0];
+                item["id"] == item_id
+                    && slide["notes"] == "Speaker note\nSecond line"
+                    && slide["notesRuns"].as_array().is_some_and(|runs| {
+                        runs.iter()
+                            .any(|r| r["text"] == "Second line" && r["style"]["italic"] == true)
+                            && runs[0]["style"]["italic"] != true
+                    })
+            })
+    });
+    click(&mut visual, "notes-content");
+    visual.simulate_keystrokes("ctrl-end shift-left shift-left shift-left shift-left");
+    visual.run_until_parked();
+    assert!(visual
+        .debug_bounds("canvas-object-text-selection")
+        .is_some());
+    click(&mut visual, "button-object-format-underline");
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                let slide = &item["slides"][0];
+                item["id"] == item_id
+                    && slide["notesRuns"].as_array().is_some_and(|runs| {
+                        if runs.iter().any(|r| r["style"]["underline"] == true) {
+                            assert!(
+                            runs.iter()
+                                .any(|r| r["text"] == "line" && r["style"]["underline"] == true),
+                            "{runs:?}"
+                        );
+                            true
+                        } else {
+                            false
+                        }
+                    })
+            })
+    });
+    click(&mut visual, "notes-content");
+    visual.simulate_keystrokes("ctrl-end");
+    visual.run_until_parked();
+    let triangle = visual.debug_bounds("notes-stop-0").unwrap().center();
+    let first = visual.debug_bounds("notes-stop-1").unwrap().center();
+    assert!(first.x > triangle.x);
+    let moved = gpui::point(first.x + gpui::px(55.), first.y);
+    visual.simulate_mouse_down(first, gpui::MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(moved, Some(gpui::MouseButton::Left), Default::default());
+    visual.simulate_mouse_up(moved, gpui::MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        visual.debug_bounds("notes-stop-1").unwrap().center().x,
+        moved.x
+    );
+    assert_eq!(
+        visual.debug_bounds("notes-stop-0").unwrap().center().x,
+        triangle.x
+    );
+    click(&mut visual, "notes-content");
+    visual.simulate_keystrokes("ctrl-home");
+    visual.run_until_parked();
+    assert_eq!(
+        visual.debug_bounds("notes-stop-1").unwrap().center().x,
+        first.x
+    );
+    visual.simulate_keystrokes("ctrl-end");
+    visual.run_until_parked();
+    assert_eq!(
+        visual.debug_bounds("notes-stop-1").unwrap().center().x,
+        moved.x
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    app.wait(cx, |app, _| {
+        app.snapshot()["library"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                let slide = &item["slides"][0];
+                let rulers = &slide["notesTextStyle"]["editorRuler"];
+                item["id"] == item_id
+                    && slide["notes"] == "Speaker note\nSecond line"
+                    && rulers[0]["first"].is_null()
+                    && rulers[1]["first"].is_number()
+                    && rulers[0]["right"].is_number()
+            })
+    });
     let path = cx.update(|cx| runtime.content.read(cx).workspace_path.clone());
     let revision = app
         .host

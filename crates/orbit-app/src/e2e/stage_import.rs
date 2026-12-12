@@ -101,6 +101,12 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
         }
         assert!(start > 0);
     }
+    let note = message(
+        1,
+        br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\f0\fs48\li400\fi600\ri800 Speaker \b note\b0\par\li1200\fi-200\ri400 Next line}",
+    );
+    let action = message(23, &message(2, &message(2, &note)));
+    presentation.extend(message(13, &message(10, &action)));
     std::fs::write(library.join("media.pro"), presentation).unwrap();
     std::fs::write(
         assets.join("line-004.json"),
@@ -162,6 +168,24 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
         .unwrap();
     let workspace = &imported["workspace"];
     assert_eq!(workspace["library"][0]["title"], "Media references");
+    let note = workspace["library"][0]["slides"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(note["notes"], "Speaker note\nNext line");
+    let styles = &note["notesTextStyle"]["textParagraphStyles"];
+    for (index, left, first, right) in [(0, 20., 50., 40.), (1, 60., 50., 20.)] {
+        let style = &styles[index];
+        assert_eq!(style["textLeftIndent"].as_f64(), Some(left));
+        assert_eq!(style["textFirstLineIndent"].as_f64(), Some(first - left));
+        assert_eq!(style["textRightIndent"].as_f64(), Some(right));
+    }
+    assert!(note["notesRuns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["text"] == "note" && r["style"]["bold"] == true));
     assert!(workspace["importWarnings"]
         .as_array()
         .unwrap()

@@ -327,6 +327,13 @@ impl Theme {
         }
     }
 
+    pub fn ruler_background(&self) -> Rgba {
+        match self.appearance {
+            Appearance::Light => self.colors.surface_raised_bg,
+            Appearance::Dark => mix_srgb(self.colors.text_muted, 0.12, self.colors.panel_bg_soft),
+        }
+    }
+
     /// The dialog elevation.
     pub fn shadow(&self) -> Vec<BoxShadow> {
         vec![drop_shadow(18., 50., self.shadow_color)]

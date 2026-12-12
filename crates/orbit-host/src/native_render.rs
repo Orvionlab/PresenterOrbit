@@ -101,6 +101,100 @@ pub(crate) struct PropVideoFrame {
     pub ended_for: Option<Duration>,
 }
 
+pub(crate) fn apply_note_case(text: &mut String, style: &mut Map<String, Value>) {
+    let base = style
+        .get("capitalization")
+        .and_then(Value::as_str)
+        .unwrap_or("None")
+        .to_owned();
+    let Some(runs) = style.get_mut("_textRuns").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if !runs
+        .iter()
+        .any(|r| r["style"]["capitalization"].is_string())
+        || runs
+            .iter()
+            .filter_map(|r| r["text"].as_str())
+            .collect::<String>()
+            != *text
+    {
+        return;
+    }
+
+    let mut display = String::with_capacity(text.len());
+    for run in runs {
+        let part = crate::native_compositor::apply_capitalization(
+            run["text"].as_str().unwrap_or_default(),
+            run["style"]["capitalization"].as_str().unwrap_or(&base),
+        );
+        display.push_str(&part);
+        run["text"] = Value::String(part);
+    }
+    *text = display;
+    style.insert("capitalization".into(), json!("None"));
+}
+
+/// Uses the same shaping, wrapping, glyph masks and caret positions as an editable text layer.
+#[derive(Default)]
+pub struct NotesRenderer(Option<NativeRenderRuntime>);
+impl NotesRenderer {
+    pub fn render(
+        &mut self,
+        mut text: String,
+        mut style: Map<String, Value>,
+        width: usize,
+        ink: [u8; 4],
+    ) -> Result<(Vec<u8>, CanvasTextLayout), String> {
+        let renderer = self
+            .0
+            .get_or_insert_with(NativeRenderRuntime::new_static_preview);
+        let source = text.clone();
+        apply_note_case(&mut text, &mut style);
+        if let Some(mode) = style
+            .get("capitalization")
+            .and_then(Value::as_str)
+            .filter(|mode| *mode != "None")
+        {
+            text = crate::native_compositor::apply_capitalization(&text, mode);
+            if let Some(runs) = style.get("_textRuns").and_then(Value::as_array) {
+                if let Some(runs) =
+                    crate::native_compositor::transform_text_runs(runs, None, mode, "None", None)
+                {
+                    style.insert("_textRuns".into(), Value::Array(runs));
+                }
+            }
+        }
+        let size = style_number(&style, "fontSize", 24.).clamp(1., 1024.);
+        let color = style_color(&style, "textColor", ink);
+        let (blocks, _) = renderer.wrapped_text_blocks(&text, width, size, &style);
+        let height = text_height(&blocks).ceil().max(size * 1.3) as usize + 4;
+        if width == 0 || width.saturating_mul(height) > 16_777_216 {
+            return Err("Slide notes exceed the preview size limit.".into());
+        }
+        drop(blocks);
+        let mut pixels = vec![0; width * height * 4];
+        renderer.canvas_text_layout = CanvasTextLayout::default();
+        renderer.draw_text_box_with_media(
+            &mut pixels,
+            width,
+            height,
+            &text,
+            0,
+            0,
+            width,
+            height,
+            size,
+            color,
+            &style,
+            None,
+            None,
+            Some(&source),
+        );
+        Ok((pixels, std::mem::take(&mut renderer.canvas_text_layout)))
+    }
+}
+
 pub struct NativeRenderRuntime {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -1979,6 +2073,8 @@ impl NativeRenderRuntime {
             .text_animation
             .map_or(Grouping::All, |animation| animation.grouping);
         let mut groups = BTreeMap::<GroupKey, GlyphGroup>::new();
+        let strokes = run_strokes(style, scale);
+        let mut outlines = BTreeMap::<(usize, [u8; 4]), GlyphGroup>::new();
         draw_blocks(
             &blocks,
             &mut self.font_system,
@@ -1991,7 +2087,7 @@ impl NativeRenderRuntime {
             initial_visible_underlines,
             isolated_underline_child,
             grouping,
-            |key, x, y, width, height, color, opacity| {
+            |key, x, y, width, height, color, opacity, source| {
                 let alpha = (color.a() as f32 * opacity).round() as u8;
                 let run_color = (color != default_color).then_some(color);
                 let y = y as isize + vertical_offset;
@@ -1999,6 +2095,15 @@ impl NativeRenderRuntime {
                     for column in
                         (x as isize).max(0)..(x as isize + width as isize).min(box_width as isize)
                     {
+                        if let Some(stroke) = source.and_then(|i| strokes.get(i)).copied().flatten()
+                        {
+                            outlines.entry(stroke).or_default().put(
+                                column as i32,
+                                row as i32,
+                                alpha,
+                                None,
+                            );
+                        }
                         if self.text_animation.is_some() {
                             groups.entry(key).or_default().put(
                                 column as i32,
@@ -2091,7 +2196,31 @@ impl NativeRenderRuntime {
             );
         }
 
-        if style.get("strokeEnabled").and_then(Value::as_bool) == Some(true) {
+        for ((radius, mut color), group) in outlines {
+            let [x, y, right, bottom] = group.bounds;
+            let width = (right - x) as usize + 2 * radius;
+            let height = (bottom - y) as usize + 2 * radius;
+            let mut coverage = vec![0u8; width * height];
+            for (col, row, alpha, _) in group.pixels {
+                let pixel = &mut coverage
+                    [((row - y) as usize + radius) * width + (col - x) as usize + radius];
+                *pixel = (*pixel).max(alpha);
+            }
+            let outline = dilate_alpha_mask(&coverage, width, height, radius);
+            color[3] = (color[3] as f32 * layer_opacity).round() as u8;
+            rendered |= paint_alpha_mask(
+                pixels,
+                canvas_width,
+                canvas_height,
+                &outline,
+                width,
+                height,
+                left + x as isize - radius as isize,
+                top + y as isize - radius as isize,
+                color,
+            );
+        }
+        if strokes.is_empty() && style.get("strokeEnabled").and_then(Value::as_bool) == Some(true) {
             // CSS text strokes are centered on the glyph outline. The mask
             // is painted before the fill, so only the outside half remains
             // visible; dilating by the full width made native strokes twice
@@ -2764,10 +2893,46 @@ fn text_runs(style: &Map<String, Value>, text: &str, scale: f32) -> Vec<TextRun>
                 .and_then(|value| i32::try_from(value).ok()),
         });
     }
-    if end != text.len() || runs.iter().all(TextRun::is_plain) {
+    if end != text.len()
+        || (runs.iter().all(TextRun::is_plain)
+            && !source
+                .iter()
+                .any(|r| r["style"]["strokeEnabled"].is_boolean()))
+    {
         return Vec::new();
     }
     runs
+}
+
+fn run_strokes(style: &Map<String, Value>, scale: f32) -> Vec<Option<(usize, [u8; 4])>> {
+    let Some(runs) = style
+        .get("_textRuns")
+        .and_then(Value::as_array)
+        .filter(|runs| {
+            runs.iter()
+                .any(|r| r["style"]["strokeEnabled"].is_boolean())
+        })
+    else {
+        return Vec::new();
+    };
+    let default_width = style_number(style, "strokeWidth", 2.);
+    let default_color = style_color(style, "strokeColor", [0, 0, 0, 255]);
+    runs.iter()
+        .map(|run| {
+            let local = run["style"].as_object().unwrap_or(style);
+            if !local
+                .get("strokeEnabled")
+                .or_else(|| style.get("strokeEnabled"))
+                .is_some_and(|enabled| enabled == true)
+            {
+                return None;
+            }
+            let radius = (style_number(local, "strokeWidth", default_width) * scale / 2.)
+                .round()
+                .clamp(0., 64.) as usize;
+            (radius > 0).then(|| (radius, style_color(local, "strokeColor", default_color)))
+        })
+        .collect()
 }
 
 /// Glyph coverage of a text box: `all` drives the shadow and stroke, `fill` the text fill when

@@ -11,6 +11,7 @@ use orbit_ui::ActiveTheme;
 
 pub(super) const RULER_TOP: f32 = 18.;
 pub(super) const RULER_LEFT: f32 = 24.;
+pub(super) const TICK_WIDTH: f32 = 2.;
 
 /// True when `p`, relative to the surface, lies under a ruler.
 fn on_ruler(p: Point) -> bool {
@@ -381,7 +382,7 @@ impl Element for Surface {
                     .left_0()
                     .right_0()
                     .h(px(RULER_TOP))
-                    .bg(theme.colors.panel_bg_soft),
+                    .bg(theme.ruler_background()),
             );
             root = root.child(
                 div()
@@ -390,7 +391,7 @@ impl Element for Surface {
                     .left_0()
                     .bottom_0()
                     .w(px(RULER_LEFT))
-                    .bg(theme.colors.panel_bg_soft),
+                    .bg(theme.ruler_background()),
             );
             let step = [10., 20., 50., 100., 200., 500., 1000.]
                 .into_iter()
@@ -417,23 +418,27 @@ impl Element for Surface {
                             label.left(px(1.)).top(px(p.y + 2.))
                         });
                     }
-                    let length = if major { 5. } else { 2. };
+                    let length = if major { 6. } else { 3. };
                     let tick = div()
                         .absolute()
-                        .bg(theme.colors.border_strong)
+                        .bg(if major {
+                            theme.colors.text_muted
+                        } else {
+                            theme.colors.text_subtle
+                        })
                         .when(!major, |tick| {
                             tick.debug_selector(|| "canvas-ruler-minor-tick".into())
                         });
                     root = root.child(if horizontal {
                         tick.left(px(p.x))
                             .top(px(RULER_TOP - length))
-                            .w(px(1.))
+                            .w(px(TICK_WIDTH))
                             .h(px(length))
                     } else {
                         tick.left(px(RULER_LEFT - length))
                             .top(px(p.y))
                             .w(px(length))
-                            .h(px(1.))
+                            .h(px(TICK_WIDTH))
                     });
                     mark += 1;
                 }

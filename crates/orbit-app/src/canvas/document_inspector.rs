@@ -254,6 +254,7 @@ impl SlideCanvas {
                 }
             }
             "slide" => {
+                body = body.child(self.slide_controls(cx));
                 body = append!(&["slideEnabled"], body).child(separator(cx));
                 body = append!(&["slideShortcut"], body).child(separator(cx));
                 let group = fields

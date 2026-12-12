@@ -13,6 +13,7 @@ mod guides;
 mod inspector;
 pub(crate) use inspector::slide_shortcut_key;
 mod nodes;
+mod notes;
 mod object_fields;
 mod presets;
 mod prop_inspector;

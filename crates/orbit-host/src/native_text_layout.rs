@@ -1018,7 +1018,16 @@ pub(crate) fn draw_blocks(
     initial_visible_underlines: usize,
     isolated_child: Option<usize>,
     grouping: crate::native_text_animation::Grouping,
-    mut callback: impl FnMut(crate::native_text_animation::GroupKey, i32, i32, u32, u32, Color, f32),
+    mut callback: impl FnMut(
+        crate::native_text_animation::GroupKey,
+        i32,
+        i32,
+        u32,
+        u32,
+        Color,
+        f32,
+        Option<usize>,
+    ),
 ) {
     for (block_index, block) in blocks.iter().enumerate() {
         let paragraph_opacity = paragraph_opacities
@@ -1038,6 +1047,7 @@ pub(crate) fn draw_blocks(
                     height.ceil() as u32,
                     color,
                     paragraph_opacity,
+                    None,
                 );
             }
         }
@@ -1091,6 +1101,7 @@ pub(crate) fn draw_blocks(
                             1,
                             pixel,
                             reveal_opacity,
+                            decoration_source_index(glyph.metadata),
                         )
                     },
                 );

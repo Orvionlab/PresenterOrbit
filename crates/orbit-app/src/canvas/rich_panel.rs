@@ -11,8 +11,8 @@ use gpui::{
 use orbit_host::native_compositor::{CanvasCaret, CanvasTextLayout};
 use orbit_ui::{
     controls::{
-        ActionButton, ButtonVariant, Disclosure, RichText, RichTextEvent, RunDocument, Select,
-        SelectOption,
+        ActionButton, ButtonVariant, CheckboxField, ColorPicker, Disclosure, IconButton,
+        PanelHeader, RichText, RichTextEvent, RunDocument,
     },
     ActiveTheme, FrameSize, Translator,
 };
@@ -29,6 +29,19 @@ pub(super) struct ObjectText {
     _subscriptions: [Subscription; 2],
 }
 
+fn nearest(layout: &CanvasTextLayout, x: f32, y: f32) -> Option<usize> {
+    let distance = |caret: &CanvasCaret| {
+        let (dx, dy) = (caret.bottom.0 - caret.top.0, caret.bottom.1 - caret.top.1);
+        let (px, py) = (x - caret.top.0, y - caret.top.1);
+        let along = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+        (px - along * dx).hypot(py - along * dy)
+    };
+    layout
+        .carets
+        .iter()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .map(|caret| caret.offset)
+}
 impl ObjectText {
     pub(super) fn matches(&self, layer: &Value) -> bool {
         layer["id"] == self.layer && layer["locked"] != true && layer["hidden"] != true
@@ -40,17 +53,7 @@ impl ObjectText {
             point.x * self.caret_size.width as f32 / view.slide.x,
             point.y * self.caret_size.height as f32 / view.slide.y,
         );
-        let distance = |caret: &CanvasCaret| {
-            let (dx, dy) = (caret.bottom.0 - caret.top.0, caret.bottom.1 - caret.top.1);
-            let (px, py) = (x - caret.top.0, y - caret.top.1);
-            let along = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-            (px - along * dx).hypot(py - along * dy)
-        };
-        self.layout
-            .carets
-            .iter()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-            .map(|caret| caret.offset)
+        nearest(&self.layout, x, y)
     }
 
     fn drag_selection(
@@ -87,7 +90,7 @@ impl ObjectText {
 
 pub struct RichPanel {
     text: Entity<RichText>,
-    notes: Entity<RichText>,
+    pub(super) notes: Entity<RichText>,
     text_revision: u64,
     notes_revision: u64,
     corpus_generation: Option<u64>,
@@ -378,29 +381,41 @@ impl SlideCanvas {
 
     pub(super) fn object_text_marks(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let editor = self.editor.object_text.as_ref()?;
-        let text = editor.text.read(cx);
-        let (offset, _) = text.canvas_caret(cx);
-        let selection = text.canvas_selection(cx);
         let to_view = |(x, y): (f32, f32)| {
             self.view.to_view(Point::new(
                 x * self.view.slide.x / editor.caret_size.width as f32,
                 y * self.view.slide.y / editor.caret_size.height as f32,
             ))
         };
-        let native = editor
-            .layout
+        Some(Self::text_marks(
+            &editor.text,
+            &editor.layout,
+            editor.text.read(cx).canvas_caret(cx).0,
+            to_view,
+            cx,
+        ))
+    }
+    pub(super) fn text_marks(
+        entity: &Entity<RichText>,
+        layout: &CanvasTextLayout,
+        offset: usize,
+        to_view: impl Fn((f32, f32)) -> Point,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let text = entity.read(cx);
+        let selection = text.canvas_selection(cx);
+        let native = layout
             .carets
             .binary_search_by_key(&offset, |caret| caret.offset)
             .ok()
             .map(|index| {
-                let caret = editor.layout.carets[index];
+                let caret = layout.carets[index];
                 (to_view(caret.top), to_view(caret.bottom))
             });
         let highlights: Vec<_> = if selection.is_empty() {
             Vec::new()
         } else {
-            editor
-                .layout
+            layout
                 .spans
                 .iter()
                 .filter(|span| {
@@ -415,68 +430,65 @@ impl SlideCanvas {
                         span.end.bottom,
                         span.start.bottom,
                     ]
-                    .map(to_view)
+                    .map(&to_view)
                 })
                 .collect()
         };
         let selection_color = cx.theme().colors.selected.opacity(0.36);
-        let editor = editor.text.clone();
-        Some(
-            div()
-                .absolute()
-                .size_full()
-                .when(!highlights.is_empty(), |mark| {
-                    mark.debug_selector(|| "canvas-object-text-selection".into())
-                })
-                .child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, cx| {
-                            let position = |point: Point| {
-                                bounds.origin + gpui::point(px(point.x), px(point.y))
-                            };
-                            let mut highlight = gpui::PathBuilder::fill();
-                            if !highlights.is_empty() {
-                                for [a, b, c, d] in &highlights {
-                                    highlight.move_to(position(*a));
-                                    for point in [b, c, d] {
-                                        highlight.line_to(position(*point));
-                                    }
-                                    highlight.close();
+        let editor = entity.clone();
+        div()
+            .absolute()
+            .size_full()
+            .when(!highlights.is_empty(), |mark| {
+                mark.debug_selector(|| "canvas-object-text-selection".into())
+            })
+            .child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        let position =
+                            |point: Point| bounds.origin + gpui::point(px(point.x), px(point.y));
+                        let mut highlight = gpui::PathBuilder::fill();
+                        if !highlights.is_empty() {
+                            for [a, b, c, d] in &highlights {
+                                highlight.move_to(position(*a));
+                                for point in [b, c, d] {
+                                    highlight.line_to(position(*point));
                                 }
-                                if let Ok(path) = highlight.build() {
-                                    window.paint_path(path, selection_color);
-                                }
+                                highlight.close();
                             }
-                            let text = editor.read(cx);
-                            if !text.input_focus(cx).is_focused(window) {
-                                return;
+                            if let Ok(path) = highlight.build() {
+                                window.paint_path(path, selection_color);
                             }
-                            let (top, bottom) = if let Some((top, bottom)) = native {
-                                (position(top), position(bottom))
-                            } else if let Some(caret) = text.canvas_caret(cx).1 {
-                                (caret.origin, gpui::point(caret.origin.x, caret.bottom()))
-                            } else {
-                                return;
-                            };
-                            for (width, color) in [3., 1.]
-                                .into_iter()
-                                .zip(orbit_ui::theme::CANVAS_CARET_COLORS)
-                            {
-                                let mut line = gpui::PathBuilder::stroke(px(width));
-                                line.move_to(top);
-                                line.line_to(bottom);
-                                if let Ok(path) = line.build() {
-                                    window.paint_path(path, color);
-                                }
+                        }
+                        let text = editor.read(cx);
+                        if !text.input_focus(cx).is_focused(window) {
+                            return;
+                        }
+                        let (top, bottom) = if let Some((top, bottom)) = native {
+                            (position(top), position(bottom))
+                        } else if let Some(caret) = text.canvas_caret(cx).1 {
+                            (caret.origin, gpui::point(caret.origin.x, caret.bottom()))
+                        } else {
+                            return;
+                        };
+                        for (width, color) in [3., 1.]
+                            .into_iter()
+                            .zip(orbit_ui::theme::CANVAS_CARET_COLORS)
+                        {
+                            let mut line = gpui::PathBuilder::stroke(px(width));
+                            line.move_to(top);
+                            line.line_to(bottom);
+                            if let Ok(path) = line.build() {
+                                window.paint_path(path, color);
                             }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
+                        }
+                    },
                 )
-                .into_any_element(),
-        )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
     }
     pub(super) fn rich_panel(
         &mut self,
@@ -507,6 +519,7 @@ impl SlideCanvas {
                 cx.new(|cx| RichText::new(text, t.t("slideEditor.slideText"), false, window, cx));
             let notes = cx.new(|cx| {
                 RichText::new(notes, t.t("theme.linkedText.slideNotes"), true, window, cx)
+                    .on_canvas(TextAlign::Left, cx)
             });
             let mut subscriptions = Vec::new();
             for (notes_field, entity) in [(false, &text), (true, &notes)] {
@@ -532,6 +545,16 @@ impl SlideCanvas {
                     },
                 ));
             }
+            subscriptions.push(cx.observe(&notes, |view, _, cx| {
+                if view.editor.editing_notes {
+                    cx.notify();
+                }
+            }));
+            let focus = notes.read(cx).input_focus(cx);
+            subscriptions.push(cx.on_focus(&focus, window, |view, _, cx| {
+                view.editor.editing_notes = true;
+                cx.notify();
+            }));
             self.rich = Some(RichPanel {
                 text,
                 notes,
@@ -564,120 +587,312 @@ impl SlideCanvas {
             });
         }
         let theme = *cx.theme();
-        let (text_owner, notes_owner) = (cx.weak_entity(), cx.weak_entity());
+        if self.editor.notes_closed {
+            return None;
+        }
+        let owner = cx.weak_entity();
+        let background = self.slide["notesTextStyle"]["editorBackground"]
+            .as_str()
+            .filter(|value| orbit_ui::controls::hex_alpha(value) != 0)
+            .unwrap_or("transparent")
+            .to_owned();
+        let ruler = IconButton::new("notes-ruler", "ruler-2", t.t("theme.rulers.toggle"))
+            .variant(ButtonVariant::Ghost)
+            .selected(!self.editor.notes.ruler_hidden)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.editor.notes.ruler_hidden = !view.editor.notes.ruler_hidden;
+                cx.notify();
+            }));
+        let editor = self.notes_editor(notes, background.to_owned(), cx);
+        let picker = ColorPicker::new(
+            "notes-background",
+            t.t("slideEditor.notesBackgroundColor"),
+            background,
+        )
+        .compact()
+        .anchor(gpui::Anchor::BottomRight)
+        .close_on_selection()
+        .disabled(self.saving)
+        .on_change(move |color, _, cx| {
+            owner
+                .update(cx, |view, cx| {
+                    let mut slide = (*view.slide).clone();
+                    slide["notesTextStyle"]["editorBackground"] = json!(color);
+                    view.draft(slide, cx);
+                })
+                .ok();
+        });
+        Some(
+            div()
+                .id("slide-notes-panel")
+                .debug_selector(|| "slide-notes-panel".into())
+                .flex_none()
+                .border_t_1()
+                .border_color(theme.colors.border)
+                .child(
+                    PanelHeader::new(t.t("theme.linkedText.slideNotes"))
+                        .action(ruler)
+                        .action(
+                            div()
+                                .text_size(theme.metrics.font_sm)
+                                .font_weight(FontWeight::NORMAL)
+                                .child(t.t("slideEditor.notesBackgroundColor")),
+                        )
+                        .action(picker),
+                )
+                .child(editor)
+                .into_any_element(),
+        )
+    }
+    pub(super) fn slide_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let text_owner = cx.weak_entity();
         let mut actions = div().flex().flex_wrap().gap(theme.metrics.space_xs);
         for (action, key) in [
             ("undo", "slideEditor.undo"),
             ("redo", "slideEditor.redo"),
             ("restore", "slideEditor.restoreTheme"),
             ("reflow", "toolbar.reflow"),
-            ("show", "slideEditor.show"),
             ("actions", "automation.slideActions.title"),
         ] {
             actions = actions.child(
                 ActionButton::new(action, t.t(key))
+                    .compact()
                     .variant(ButtonVariant::Ghost)
                     .disabled(self.saving)
                     .on_click(cx.listener(move |view, _, _, cx| view.slide_action(action, cx))),
             );
         }
-        Some(
-            div()
-                .flex_none()
-                .max_h(theme.metrics.row_height * 12.)
-                .id("slide-rich-fields")
-                .overflow_y_scroll()
-                .border_t_1()
-                .border_color(theme.colors.border)
-                .child(actions)
-                .child(
-                    Disclosure::new(
-                        "slide-text-panel",
-                        t.t("slideEditor.slideText"),
-                        !self.editor.text_closed,
-                    )
-                    .on_toggle(move |open, _, cx| {
-                        text_owner
-                            .update(cx, |view, cx| {
-                                view.editor.text_closed = !open;
-                                cx.notify();
-                            })
-                            .ok();
-                    })
-                    .child(text),
-                )
-                .child(
-                    Disclosure::new(
-                        "slide-notes-panel",
-                        t.t("theme.linkedText.slideNotes"),
-                        !self.editor.notes_closed,
-                    )
-                    .on_toggle(move |open, _, cx| {
-                        notes_owner
-                            .update(cx, |view, cx| {
-                                view.editor.notes_closed = !open;
-                                cx.notify();
-                            })
-                            .ok();
-                    })
-                    .child(notes)
-                    .child(self.note_paragraph_panel(window, cx)),
-                )
-                .into_any_element(),
-        )
-    }
-    /// `NoteParagraphControls`: the paragraph styles of the slide notes, one paragraph at a time.
-    fn note_paragraph_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Disclosure {
-        let t = *cx.global::<Translator>();
-        let count = editing::paragraphs(self.slide["notes"].as_str().unwrap_or("")).len();
-        self.editor.note_paragraph = self.editor.note_paragraph.min(count - 1);
-        let selected = self.editor.note_paragraph;
-        let weak = cx.weak_entity();
-        let options = (0..count)
-            .map(|index| {
-                SelectOption::new(
-                    index.to_string(),
-                    format!("{} {}", t.t("theme.text.paragraph"), index + 1),
-                )
-            })
-            .collect();
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(cx.theme().metrics.space_xs)
+
+        let text = self.rich.as_ref().map(|rich| rich.text.clone());
+        div()
+            .flex_none()
+            .child(actions)
             .child(
-                Select::new("note-paragraph", options, selected.to_string())
-                    .label(t.t("theme.text.paragraph"))
-                    .on_change(move |value: String, _, cx| {
+                Disclosure::new(
+                    "slide-text-panel",
+                    t.t("slideEditor.slideText"),
+                    self.editor.text_open,
+                )
+                .on_toggle(move |open, _, cx| {
+                    text_owner
+                        .update(cx, |view, cx| {
+                            view.editor.text_open = open;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+                .child(div().children(text)),
+            )
+            .into_any_element()
+    }
+    pub(super) fn slide_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let weak = cx.weak_entity();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.metrics.space_xs)
+            .p(theme.metrics.space_xs)
+            .border_t_1()
+            .border_color(theme.colors.border)
+            .child(
+                ActionButton::new("toggle-slide-notes", t.t("theme.linkedText.slideNotes"))
+                    .compact()
+                    .variant(ButtonVariant::Secondary)
+                    .selected(!self.editor.notes_closed)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.editor.notes_closed = !view.editor.notes_closed;
+                        view.editor.editing_notes = !view.editor.notes_closed;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                div().debug_selector(|| "slide-live-edit".into()).child(
+                    CheckboxField::new(
+                        "live-edit",
+                        t.t("slideEditor.liveEdit"),
+                        self.editor.live_edit,
+                    )
+                    .compact()
+                    .on_change(move |enabled, _, cx| {
                         weak.update(cx, |view, cx| {
-                            if let Ok(index) = value.parse::<usize>() {
-                                view.editor.note_paragraph = index;
-                                view.editor.scope.clear();
-                                cx.notify();
+                            view.editor.live_edit = enabled;
+                            if enabled {
+                                view.update_live_slide(cx);
                             }
+                            cx.notify();
                         })
                         .ok();
                     }),
-            );
-        if self.editor.note_open {
-            for spec in catalog::note_fields(&self.slide, selected) {
-                body = body.child(self.inspector_field(spec, window, cx));
+                ),
+            )
+            .child(
+                ActionButton::new("show", t.t("toolbar.show"))
+                    .compact()
+                    .disabled(self.saving || self.document.is_none())
+                    .on_click(cx.listener(|view, _, _, cx| view.slide_action("show", cx))),
+            )
+            .into_any_element()
+    }
+    pub(super) fn update_live_slide(&mut self, cx: &mut Context<Self>) {
+        if !self.editor.live_edit || self.kind != DocumentKind::Slide || self.document.is_none() {
+            return;
+        }
+        let live = &self.runtime.output.read(cx).live;
+        if live["liveItemId"] != self.theme_id || live["liveSlideId"] != self.slide_id {
+            return;
+        }
+        let content = self.runtime.content.read(cx);
+        let Some(source) = content
+            .items
+            .get(&self.theme_id)
+            .and_then(|item| item.value["slides"].as_array())
+            .and_then(|slides| slides.iter().find(|slide| slide["id"] == self.slide_id))
+        else {
+            return;
+        };
+        let theme = orbit_host::authoring::slide_theme_ref(&content.workspace, source);
+        let slide = match orbit_host::authoring::store(source, &self.slide, theme) {
+            Ok(slide) => slide,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        if live["liveSlide"] == slide {
+            return;
+        }
+        self.runtime.output.update(cx, |output, cx| {
+            output.edit_live(|live| {
+                if let Some(current) = live["liveItem"]["slides"]
+                    .as_array_mut()
+                    .and_then(|slides| slides.iter_mut().find(|s| s["id"] == self.slide_id))
+                {
+                    *current = slide.clone();
+                }
+                live["liveSlide"] = slide;
+            });
+            cx.notify();
+        });
+    }
+    pub(super) fn format_notes(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        let Some(rich) = &self.rich else {
+            return;
+        };
+        let (key, value) = match key {
+            "fontWeight" => ("bold", json!(value == "Bold")),
+            "superscript" => (
+                key,
+                match value.as_str() {
+                    Some("1") => json!(1),
+                    Some("-1") => json!(-1),
+                    Some("0") => json!(0),
+                    _ => return,
+                },
+            ),
+            _ => (key, value),
+        };
+        if self.slide["notes"] == "" || self.slide["notes"].is_null() {
+            let mut slide = (*self.slide).clone();
+            slide["notesTextStyle"][key] = value;
+            self.draft(slide, cx);
+        } else {
+            rich.notes
+                .update(cx, |notes, cx| notes.format(key, value, cx));
+        }
+    }
+    pub(super) fn notes_inspector(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let Some(rich) = &self.rich else {
+            return div().into_any_element();
+        };
+        let run = rich.notes.read(cx).selection_style(cx);
+        let selected = *rich.notes.read(cx).note_paragraphs(cx).start();
+        let mut fields = catalog::note_fields(&self.slide, selected, &run);
+        for field in &mut fields {
+            self.prepare_font(field);
+        }
+        let mut advanced = Vec::new();
+        let mut stroke = Vec::new();
+        let mut list = Vec::new();
+        let mut main = Vec::new();
+        for field in fields {
+            match field.key.as_str() {
+                "fontFamily" | "fontWeight" | "fontSize" | "bold" | "italic" | "underline"
+                | "strikethrough" | "capitalization" | "textColor" => main.push(field),
+                key if key.starts_with("stroke") => stroke.push(field),
+                key if key.starts_with("textList") => list.push(field),
+                _ => advanced.push(field),
             }
         }
-        let weak = cx.weak_entity();
-        Disclosure::new(
-            "note-paragraphs",
-            t.t("theme.text.paragraphScope"),
-            self.editor.note_open,
-        )
-        .on_toggle(move |open, _, cx| {
-            weak.update(cx, |view, cx| {
-                view.editor.note_open = open;
-                cx.notify();
-            })
-            .ok();
-        })
-        .child(body)
+        let top = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_xs);
+        let mut panel = div()
+            .id("notes-inspector")
+            .debug_selector(|| "notes-inspector".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(theme.metrics.space_sm)
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_xs)
+            .child(PanelHeader::new(t.t("theme.linkedText.slideNotes")))
+            .child(self.typography_controls(top, &mut main, advanced, window, cx));
+        for field in main {
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .child(self.inspector_field(field, window, cx)),
+            );
+        }
+        for (mut fields, key, label) in [
+            (stroke, "strokeEnabled", "theme.stroke"),
+            (list, "textListStyle", "theme.text.listStyle"),
+        ] {
+            let Some(index) = fields.iter().position(|f| f.key == key) else {
+                continue;
+            };
+            let mut section = div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(theme.metrics.space_xs)
+                .pt(theme.metrics.space_xs)
+                .border_t_1()
+                .border_color(theme.colors.border);
+            let active = if key == "textListStyle" {
+                let (toggle, active) = self.list_toggle(fields[index].clone(), t.t(label), cx);
+                section = section.child(toggle);
+                active
+            } else {
+                let mut toggle = fields.remove(index);
+                toggle.label = label.into();
+                let active = toggle.value == true;
+                section = section.child(self.inspector_field(toggle, window, cx));
+                active
+            };
+            if active {
+                for field in fields {
+                    section = section.child(self.inspector_field(field, window, cx));
+                }
+            }
+            panel = panel.child(section);
+        }
+        panel.into_any_element()
     }
     pub(super) fn flush_rich(&mut self, cx: &mut Context<Self>) {
         let Some(rich) = &self.rich else {
@@ -714,6 +929,7 @@ impl SlideCanvas {
                     }
                     self.editor.edit_nonce += 1;
                     self.set_slide(Arc::new(slide));
+                    self.update_live_slide(cx);
                     self.request_raster(cx);
                 }
                 if let Some(rich) = &mut self.rich {
@@ -744,6 +960,7 @@ impl SlideCanvas {
                 if let Some(base) = self.editor.base.take() {
                     self.redo.push(self.slide.clone());
                     self.set_slide(base);
+                    self.update_live_slide(cx);
                     self.rich = None;
                     self.select_only(None);
                     self.editor.reset();
@@ -790,7 +1007,7 @@ impl SlideCanvas {
                 self.editor.after_slide_action = Some(action.to_string());
                 if self.editor.base.is_some() {
                     self.save((*self.slide).clone(), History::Edit, cx);
-                } else {
+                } else if self.pending_saves == 0 {
                     self.finish_slide_action(cx);
                 }
             }

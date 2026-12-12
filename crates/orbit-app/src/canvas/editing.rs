@@ -255,28 +255,43 @@ pub fn patch_notes_style(
     if !PARAGRAPH_FIELDS.contains(&field) {
         return Err("Unknown note paragraph field.".into());
     }
+    let mut next = slide.clone();
+    let mut patch = Map::new();
+    patch.insert(field.into(), value);
+    apply_paragraph(note_override(&mut next, paragraph, false)?, &patch);
+    Ok(next)
+}
+
+pub(super) fn note_override(
+    slide: &mut Value,
+    paragraph: usize,
+    ruler: bool,
+) -> Result<&mut Value, String> {
     let count = paragraphs(slide["notes"].as_str().unwrap_or("")).len();
     if paragraph >= count || count > 2000 {
         return Err("Invalid paragraph style range.".into());
     }
-    let mut next = slide.clone();
-    if !next["notesTextStyle"].is_object() {
-        next["notesTextStyle"] = json!({});
+    let style = &mut slide["notesTextStyle"];
+    if style.is_null() {
+        *style = json!({});
     }
-    let style = &mut next["notesTextStyle"];
-    if !style["textParagraphStyles"].is_array() {
-        style["textParagraphStyles"] = json!([]);
-    }
-    let overrides = style["textParagraphStyles"]
+    let style = style.as_object_mut().ok_or("Invalid note style.")?;
+    let overrides = style
+        .entry(if ruler {
+            "editorRuler"
+        } else {
+            "textParagraphStyles"
+        })
+        .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or("Invalid paragraph styles.")?;
     while overrides.len() < count {
         overrides.push(json!({}));
     }
-    let mut patch = Map::new();
-    patch.insert(field.into(), value);
-    apply_paragraph(&mut overrides[paragraph], &patch);
-    Ok(next)
+    if !overrides[paragraph].is_object() {
+        return Err("Invalid note paragraph.".into());
+    }
+    Ok(&mut overrides[paragraph])
 }
 pub fn format_rss(style: &Value) -> Result<String, String> {
     let items: Vec<Value> = serde_json::from_str(
