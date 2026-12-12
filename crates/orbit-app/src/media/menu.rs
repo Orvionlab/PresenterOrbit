@@ -243,14 +243,6 @@ impl MediaBin {
                         MenuItem::new(t.t(label)).on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.menu_position = None;
-                                if !end {
-                                    let id = this.selected.clone();
-                                    this.take(&id, cx);
-                                    this.runtime.output.update(cx, |output, cx| {
-                                        output.edit_live(|live| live[field] = json!(value));
-                                        cx.notify();
-                                    });
-                                }
                                 this.patch_asset(field, json!(value), cx);
                             });
                         })
