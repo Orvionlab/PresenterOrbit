@@ -15,7 +15,7 @@ use super::editors;
 use super::form::Form;
 use super::macros::{self, Clipboard, Library};
 use super::validate;
-use super::{action_list, action_palette};
+use super::{action_list, action_palette, media_drop};
 use crate::collections::selection::dismiss_on_click_outside;
 use crate::state::runtime::Runtime;
 
@@ -94,6 +94,7 @@ pub struct Panels {
     macro_rename: Option<MacroRename>,
     macro_scroll: gpui::ScrollHandle,
     macro_drop: Option<(String, bool)>,
+    macro_media_drop: Option<media_drop::Target>,
     message_rename: Option<MessageRename>,
     message_autosave: Option<Value>,
     message_drop: Option<(String, bool)>,
@@ -240,6 +241,7 @@ impl Panels {
             macro_rename: None,
             macro_scroll: gpui::ScrollHandle::new(),
             macro_drop: None,
+            macro_media_drop: None,
             message_rename: None,
             message_autosave: None,
             message_drop: None,
@@ -1604,32 +1606,46 @@ impl Panels {
         } else {
             "automation.macros.save"
         });
-        body = body.children(self.status_line(t)).child(
-            div()
-                .flex()
-                .gap(gap)
-                .child(
-                    button(
-                        "editor-save",
-                        save_label,
-                        ButtonVariant::Primary,
-                        cx,
-                        |this, cx| this.save(cx),
-                    )
-                    .disabled(self.busy),
-                )
-                .child(button(
-                    "editor-cancel",
-                    t.t("common.cancel"),
-                    ButtonVariant::Secondary,
-                    cx,
-                    |this, cx| {
-                        this.close_editor();
-                        cx.notify();
-                    },
-                )),
-        );
-        body.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .p(gap)
+                    .children(self.status_line(t))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(gap)
+                            .child(
+                                button(
+                                    "editor-save",
+                                    save_label,
+                                    ButtonVariant::Primary,
+                                    cx,
+                                    |this, cx| this.save(cx),
+                                )
+                                .disabled(self.busy),
+                            )
+                            .child(button(
+                                "editor-cancel",
+                                t.t("common.cancel"),
+                                ButtonVariant::Secondary,
+                                cx,
+                                |this, cx| {
+                                    this.close_editor();
+                                    cx.notify();
+                                },
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// `selectMacroImage`: a picture replaces the built-in icon; removing it brings the icon back.
@@ -1780,6 +1796,9 @@ impl Render for Panels {
             self.macro_menu = None;
             self.macro_drop = None;
         }
+        if self.panel != Panel::Macros || !cx.has_active_drag() {
+            self.macro_media_drop = None;
+        }
         if self.panel == Panel::Messages {
             return self.messages_view(window, cx);
         }
@@ -1817,9 +1836,10 @@ impl Render for Panels {
         let selection_order: std::sync::Arc<[String]> =
             rows.iter().map(|(id, _)| id.clone()).collect();
         let theme = *cx.theme();
+        let media_drops = media_drop::List::new(table);
         column
-            .child(
-                div()
+            .child({
+                let list = div()
                     .id("automation-rows")
                     .debug_selector(|| "macro-rows".into())
                     .track_focus(&self.macro_focus)
@@ -1853,7 +1873,7 @@ impl Render for Panels {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.macro_scroll)
-                    .children(rows.into_iter().map(|(id, title)| {
+                    .children(rows.into_iter().enumerate().map(|(index, (id, title))| {
                         let rename = self.macro_rename.as_ref().filter(|rename| rename.id == id);
                         let renaming = rename.is_some();
                         let menu_id = id.clone();
@@ -2106,9 +2126,29 @@ impl Render for Panels {
                             .flex_none()
                             .when(table, |column| column.w_full())
                             .when(!table, |column| column.w(cx.theme().metrics.space_lg * 6.))
-                            .child(row)
-                    })),
-            )
+                            .child(media_drops.row(
+                                row,
+                                index,
+                                &id,
+                                self.macro_media_drop.as_ref(),
+                                cx,
+                            ))
+                    }));
+                media_drops.attach(
+                    div()
+                        .id("macros-media-drop")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(list),
+                    self.macro_media_drop == Some(media_drop::Target::End),
+                    |view| &mut view.macro_media_drop,
+                    Self::accepts_media,
+                    Self::drop_media,
+                    cx,
+                )
+            })
             .child(footer)
             .children(menu)
             .into_any_element()

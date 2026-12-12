@@ -2,10 +2,14 @@ use super::*;
 use gpui::{DragMoveEvent, Focusable, Stateful, Subscription, WeakEntity};
 use orbit_ui::controls::{ColorPicker, ContextMenu, MenuEntry, MenuItem};
 
+#[path = "macro_media_menu.rs"]
+mod media_menu;
+
 #[derive(Clone)]
 pub(super) enum MacroEditor {
     Icon,
     Action(Value, Option<action_palette::Choice>),
+    MediaNumber(Value, crate::media::video_loop::LoopNumber),
 }
 
 pub(super) struct MacroRename {
@@ -117,6 +121,39 @@ fn action(kind: &str, fields: Value) -> Value {
 }
 
 impl Panels {
+    pub(super) fn accepts_media(&self, drag: &crate::media::AssetDrag, cx: &gpui::App) -> bool {
+        let content = self.runtime.content.read(cx);
+        super::media_drop::asset(drag, &content.workspace_path, &content.workspace, true).is_some()
+    }
+
+    pub(super) fn drop_media(
+        &mut self,
+        target: super::media_drop::Target,
+        drag: &crate::media::AssetDrag,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_macro_rename(cx);
+        let workspace = self.workspace(cx);
+        let mut fields = json!({"targetId": drag.id});
+        match &drag.video_playback {
+            Ok(Some(settings)) => fields["details"] = settings.clone(),
+            Ok(None) => {}
+            Err(error) => {
+                self.save_change(Err(error.clone()), cx);
+                return;
+            }
+        }
+        self.save_change(
+            macros::drop_media(
+                &Library::of(&workspace),
+                &self.active_collection(cx),
+                target,
+                action("media", fields),
+            ),
+            cx,
+        );
+    }
+
     pub(super) fn draggable_macro(
         &self,
         row: Stateful<gpui::Div>,
@@ -284,6 +321,14 @@ impl Panels {
         );
     }
 
+    fn remove_macro_action(&mut self, id: &str, action_id: &str, cx: &mut Context<Self>) {
+        self.change_macro(id, cx, |entry| {
+            if let Some(actions) = entry["actions"].as_array_mut() {
+                actions.retain(|action| action["id"] != action_id);
+            }
+        });
+    }
+
     pub fn apply_palette_action(
         &mut self,
         id: &str,
@@ -312,7 +357,7 @@ impl Panels {
         }
         self.change_macro(id, cx, |entry| {
             let mut actions = entry["actions"].as_array().cloned().unwrap_or_default();
-            actions.push(action);
+            macros::insert_action(&mut actions, action);
             entry["actions"] = json!(actions);
         });
     }
@@ -333,7 +378,7 @@ impl Panels {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            actions.push(action);
+            macros::insert_action(&mut actions, action);
             self.form.set("actions", json!(actions));
         }
         self.macro_editor = Some(mode);
@@ -374,6 +419,16 @@ impl Panels {
                     });
                 ("automation.macros.action", specs)
             }
+            MacroEditor::MediaNumber(id, field) => (
+                field.title(),
+                media_menu::action_index(draft, id).map_or_else(Vec::new, |index| {
+                    vec![super::super::form::Spec::new(
+                        format!("actions.{index}.details.{}", field.key()),
+                        t.t(field.label()),
+                        super::super::form::Kind::Number,
+                    )]
+                }),
+            ),
         };
         let mut body = div()
             .id("automation-editor")
@@ -507,6 +562,14 @@ impl Panels {
             ];
             entries.extend(self.macro_action_entries(id, workspace, cx));
             for action in entry["actions"].as_array().into_iter().flatten() {
+                if action["type"] == "media" {
+                    entries.extend(
+                        media_menu::entries(id, action, workspace, cx)
+                            .into_iter()
+                            .flatten(),
+                    );
+                    continue;
+                }
                 let Some(action_id) = action["id"].as_str() else {
                     continue;
                 };
@@ -532,13 +595,7 @@ impl Panels {
                     command(
                         &owner,
                         t.format("cue.menu.removeAction", &[("name", &name)]),
-                        move |this, cx| {
-                            this.change_macro(&id, cx, |entry| {
-                                if let Some(actions) = entry["actions"].as_array_mut() {
-                                    actions.retain(|action| action["id"] != action_id);
-                                }
-                            });
-                        },
+                        move |this, cx| this.remove_macro_action(&id, &action_id, cx),
                     )
                     .into(),
                 );

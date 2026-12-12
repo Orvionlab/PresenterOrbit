@@ -290,6 +290,18 @@ impl MediaBin {
         options: &[(&str, &str)],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        self.choice_with_disabled(key, label, value, options, false, cx)
+    }
+
+    pub(super) fn choice_with_disabled(
+        &self,
+        key: &'static str,
+        label: &str,
+        value: &str,
+        options: &[(&str, &str)],
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
         let t = *cx.global::<Translator>();
         let weak = cx.weak_entity();
         Field::new(
@@ -303,7 +315,7 @@ impl MediaBin {
                 value.to_string(),
             )
             .compact()
-            .disabled(self.edits_blocked())
+            .disabled(disabled || self.edits_blocked())
             .on_change(move |value, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     let value = if key == "mediaRotation" {
@@ -1023,24 +1035,7 @@ impl MediaBin {
                         .bg(theme.colors.border_strong)
                         .my(metrics.space_xs),
                 )
-                .child(self.choice(
-                    "backgroundPlayback",
-                    "media.playbackBehavior",
-                    item["backgroundPlayback"].as_str().unwrap_or("stop"),
-                    &[
-                        ("stop", "media.playback.stop"),
-                        ("loop", "media.playback.loop"),
-                    ],
-                    cx,
-                ))
-                .child(
-                    CheckboxField::new(
-                        "media-soft-loop",
-                        t.t("media.transport.softLoopUnavailable"),
-                        false,
-                    )
-                    .disabled(true),
-                );
+                .child(self.video_loop_fields(&item, cx));
         }
         if tab == 1 && playable {
             if let Some(duration) = self.preview_duration() {

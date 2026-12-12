@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-pub(super) const MEDIA_SCALES: [(&str, &str); 4] = [
+pub(crate) const MEDIA_SCALES: [(&str, &str); 4] = [
     ("fit", "media.scale.fit"),
     ("fill", "media.scale.fill"),
     ("stretch", "media.scale.stretch"),

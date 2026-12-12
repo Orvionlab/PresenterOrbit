@@ -91,7 +91,9 @@ impl MediaBin {
                     request["standby"] = json!({
                         "loopInput": looping
                             && start.as_f64() == Some(0.0)
-                            && transport.is_none_or(|transport| transport["outSeconds"].is_null()),
+                            && transport.is_none_or(|transport| {
+                                transport["outSeconds"].is_null() && transport["loopOptions"].is_null()
+                            }),
                         "hardwareDisabled": orbit_host::motion_background::media_decoding_mode(item)
                             == Some("disabled"),
                     });

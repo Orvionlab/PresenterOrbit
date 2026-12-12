@@ -3,6 +3,7 @@
 //! action, so single mode and auto-clear behave as for a macro. Every edit is one `mutateProps` intent.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,11 +15,14 @@ use orbit_ui::controls::{
     Dialog, EmptyState, FilterInput, IconButton, InputEvent, InputState, MenuEntry, MenuItem,
     NativeButton, PanelHeader, RangeInput, SegmentedControl, SegmentedOption, SliderState,
 };
-use orbit_ui::ActiveTheme;
+use orbit_ui::{ActiveTheme, FrameSize};
 use serde_json::{json, Value};
 
 use super::form::{get, Form, Kind, Spec};
+use super::media_drop::{self, Target};
 use crate::canvas::DocumentKind;
+use crate::media::AssetDrag;
+use crate::output::preview::{Preview, Source};
 use crate::state::runtime::Runtime;
 
 /// Opens the authoring canvas on a document: kind, document id, slide id.
@@ -96,6 +100,8 @@ pub struct PropsPanel {
     menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     transition_editor: Option<Entity<crate::transitions::TransitionDefaults>>,
     drop_target: Option<(String, bool)>,
+    media_drop: Option<Target>,
+    previews: HashMap<String, Entity<Preview>>,
     clipboard: Option<Value>,
     status: String,
     /// The prop whose name is being edited.
@@ -137,6 +143,11 @@ fn small(
 }
 
 impl PropsPanel {
+    #[cfg(test)]
+    pub(crate) fn presented_preview(&self, id: &str, cx: &gpui::App) -> Option<u64> {
+        self.previews.get(id)?.read(cx).presented_visual()
+    }
+
     pub fn new(runtime: Runtime, open: Opener, cx: &mut Context<Self>) -> Self {
         let size = orbit_ui::controls::range_state(0., 1., 0.01, 0.5, cx);
         cx.observe(&size, |_, _, cx| cx.notify()).detach();
@@ -156,6 +167,7 @@ impl PropsPanel {
                 this.menu = None;
                 this.renaming = None;
                 this.timer_spans.clear();
+                this.previews.clear();
             }
             cx.notify();
         })
@@ -216,6 +228,8 @@ impl PropsPanel {
             menu: None,
             transition_editor: None,
             drop_target: None,
+            media_drop: None,
+            previews: HashMap::new(),
             clipboard: None,
             status: String::new(),
             renaming: None,
@@ -425,6 +439,95 @@ impl PropsPanel {
     }
     fn send(&mut self, mutation: Value, cx: &mut Context<Self>) {
         self.mutate(mutation, |_, _| {}, cx);
+    }
+
+    fn accepts_media(&self, drag: &AssetDrag, cx: &gpui::App) -> bool {
+        let content = self.runtime.content.read(cx);
+        media_drop::asset(drag, &content.workspace_path, &content.workspace, false).is_some_and(
+            |asset| {
+                asset["sourcePath"]
+                    .as_str()
+                    .is_some_and(|path| !path.is_empty())
+            },
+        )
+    }
+
+    fn drop_media(&mut self, target: Target, drag: &AssetDrag, cx: &mut Context<Self>) {
+        let mut mutation = json!({
+            "type": "addMedia", "mediaId": drag.id, "folder": self.collection_now(cx),
+        });
+        match &drag.video_playback {
+            Ok(Some(settings)) => mutation["videoPlayback"] = settings.clone(),
+            Ok(None) => {}
+            Err(error) => {
+                self.status = error.clone();
+                cx.notify();
+                return;
+            }
+        }
+        mutation["placement"] = json!(match target {
+            Target::Item(id) => {
+                mutation["targetPropId"] = json!(id);
+                "on"
+            }
+            Target::Insert { anchor, after } => {
+                mutation["targetPropId"] = json!(anchor);
+                if after {
+                    "after"
+                } else {
+                    "before"
+                }
+            }
+            Target::End => "end",
+        });
+        self.send(mutation, cx);
+    }
+
+    fn preview(
+        &mut self,
+        id: &str,
+        slide: &Value,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Preview>> {
+        let dimension = |key| {
+            slide[key]
+                .as_f64()
+                .filter(|value| *value >= 1.)
+                .map(|value| value.ceil() as u32)
+        };
+        let size = FrameSize {
+            width: dimension("width")?,
+            height: dimension("height")?,
+        };
+        let mut hasher = DefaultHasher::new();
+        self.runtime
+            .content
+            .read(cx)
+            .workspace_path
+            .hash(&mut hasher);
+        slide.hash(&mut hasher);
+        let preview = self
+            .previews
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                cx.new(|cx| {
+                    Preview::new(self.runtime.host.clone(), self.runtime.frames.clone(), cx)
+                })
+            })
+            .clone();
+        preview.update(cx, |preview, cx| {
+            preview.set_source(
+                Some(Source::Still {
+                    key: format!("prop:{:x}", hasher.finish()),
+                    slide: Arc::new(slide.clone()),
+                    transparent: true,
+                }),
+                Some(size),
+                0,
+                cx,
+            );
+        });
+        Some(preview)
     }
 
     fn toggle(&mut self, prop: &Value, cx: &mut Context<Self>) {
@@ -819,6 +922,7 @@ impl Render for PropsPanel {
             .iter()
             .filter_map(|prop| prop["id"].as_str().map(str::to_owned))
             .collect();
+        self.previews.retain(|id, _| order.contains(id));
         let menu = self.menu.as_ref().and_then(|(id, position)| {
             shown
                 .iter()
@@ -845,6 +949,27 @@ impl Render for PropsPanel {
             .child(editor)
         });
         let filter = self.filter_bar(window, cx);
+        if !cx.has_active_drag() {
+            self.media_drop = None;
+        }
+        let media_drops = media_drop::List::new(!self.grid);
+        let empty_target = self.media_drop == Some(Target::End);
+        let wrap_list = |list, cx: &Context<Self>| {
+            media_drops.attach(
+                div()
+                    .id("props-media-drop")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list),
+                empty_target,
+                |view| &mut view.media_drop,
+                Self::accepts_media,
+                Self::drop_media,
+                cx,
+            )
+        };
         let mut column = div().flex().flex_col().flex_1().min_h_0().child(header);
         if !self.status.is_empty() {
             column = column.child(
@@ -856,7 +981,7 @@ impl Render for PropsPanel {
         }
         if shown.is_empty() {
             return column
-                .child(
+                .child(wrap_list(
                     div()
                         .id("props-rows")
                         .track_focus(&self.list_focus)
@@ -866,8 +991,10 @@ impl Render for PropsPanel {
                             "props.empty"
                         } else {
                             "collections.filter.empty"
-                        }))),
-                )
+                        })))
+                        .into_any_element(),
+                    cx,
+                ))
                 .child(filter)
                 .children(transition_editor)
                 .into_any_element();
@@ -924,7 +1051,7 @@ impl Render for PropsPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        for prop in shown {
+        for (index, prop) in shown.into_iter().enumerate() {
             let id = prop["id"].as_str().unwrap_or("").to_string();
             let on_air = live
                 .as_array()
@@ -1003,14 +1130,7 @@ impl Render for PropsPanel {
                         })),
                     )
             });
-            let background = (prop["slide"]["backgroundEnabled"] != false)
-                .then(|| {
-                    prop["slide"]["background"]
-                        .as_str()
-                        .and_then(crate::cues::parse_hex_color)
-                })
-                .flatten();
-            let checker = background.is_none_or(|color| color.a < 1.);
+            let preview = self.preview(&id, &prop["slide"], cx);
             let toggled = prop.clone();
             let menu_id = id.clone();
             let select_id = id.clone();
@@ -1032,14 +1152,12 @@ impl Render for PropsPanel {
                 .border_1()
                 .border_color(theme.colors.border_strong)
                 .rounded(theme.metrics.radius_sm)
-                .when(checker, |preview| {
-                    preview.child(crate::media::transparency_background(
-                        &format!("prop-{id}"),
-                        cx,
-                    ))
-                })
-                .when_some(background, |preview, color| {
-                    preview.child(div().absolute().inset_0().bg(color))
+                .child(crate::media::transparency_background(
+                    &format!("prop-{id}"),
+                    cx,
+                ))
+                .when_some(preview, |thumbnail, preview| {
+                    thumbnail.child(div().absolute().inset_0().child(preview))
                 })
                 .child(
                     NativeButton::new(SharedString::from(format!("prop-toggle-{id}")))
@@ -1196,10 +1314,10 @@ impl Render for PropsPanel {
                         },
                     ));
             }
-            list = list.child(row);
+            list = list.child(media_drops.row(row, index, &id, self.media_drop.as_ref(), cx));
         }
         column
-            .child(list)
+            .child(wrap_list(list.into_any_element(), cx))
             .child(filter)
             .children(menu)
             .children(transition_editor)

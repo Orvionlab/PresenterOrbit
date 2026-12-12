@@ -203,11 +203,15 @@ pub fn action_error(action: &Value, facts: &Facts, excluded_macro: &str) -> Opti
         }
     }
     if kind == "media" {
+        if orbit_host::MediaLoop::from_action(details).is_err() {
+            return Some("media.loop.invalid".into());
+        }
         if let Some(transport) = details.get("mediaTransport") {
             let video = facts.workspace["media"].as_array().is_some_and(|media| {
-                media
-                    .iter()
-                    .any(|item| item["id"] == action["targetId"] && item["type"] == "video")
+                media.iter().any(|item| {
+                    item["type"] == "video"
+                        && super::runner::source_matches(item, text(action, "targetId"))
+                })
             });
             if !video || orbit_host::validate_preview_media_transport(transport).is_err() {
                 return invalid();

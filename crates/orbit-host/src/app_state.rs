@@ -196,6 +196,7 @@ pub(crate) struct OutputSnapshotCache {
     pub(crate) revision: u64,
     pub(crate) hash: String,
     pub(crate) snapshot: Value,
+    pub(crate) live_props: HashMap<String, Value>,
     pub(crate) dirty: bool,
 }
 

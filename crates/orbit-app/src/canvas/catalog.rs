@@ -35,6 +35,7 @@ pub struct Field {
     pub target: Target,
     pub value: Value,
     pub integer: bool,
+    pub disabled: bool,
 }
 impl Field {
     pub fn new(key: &str, target: Target, kind: Kind, value: Value) -> Self {
@@ -44,6 +45,7 @@ impl Field {
             kind,
             target,
             value,
+            disabled: false,
             integer: target == Target::Bounds
                 || matches!(
                     key,

@@ -17,6 +17,7 @@ pub mod inputs;
 pub mod link;
 pub mod macros;
 pub mod markers;
+mod media_drop;
 pub mod panels;
 pub mod props;
 pub mod remote;

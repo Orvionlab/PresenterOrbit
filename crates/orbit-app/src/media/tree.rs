@@ -25,6 +25,7 @@ pub(crate) struct AssetDrag {
     pub(super) title: String,
     pub(crate) workspace: String,
     pub(crate) slide_media: std::sync::Arc<[String]>,
+    pub(crate) video_playback: Result<Option<Value>, String>,
 }
 pub(super) struct DragLabel(pub String);
 impl Render for DragLabel {

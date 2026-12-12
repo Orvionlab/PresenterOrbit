@@ -119,6 +119,7 @@ mod output_canvas;
 mod output_delay;
 pub mod output_layout;
 mod output_playback;
+pub use output_playback::{default_media_transport, video_playback_from_asset, MediaLoop};
 mod output_scene;
 pub use output_scene::resolve_stage_layout;
 
@@ -164,6 +165,7 @@ pub use workspace::{
 };
 mod workspace_export;
 mod workspace_import;
+pub use workspace_import::unique_import_title as unique_suffixed_title;
 mod workspace_import_selection;
 mod workspace_registry;
 mod workspace_routing;
@@ -816,11 +818,12 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
             .lock()
             .map_err(|_| "Network Link state is unavailable.")?
             .set_network_enabled(remote_settings["enabled"] == true);
-        state
+        let mcp_error = state
             .remote_server
             .lock()
             .map_err(|_| "Remote server state is unavailable.".to_string())?
             .update_settings(remote_settings, app)?;
+        settings["localMcpError"] = json!(mcp_error);
     }
 
     settings["settingsRevision"] = json!(revision);
@@ -893,6 +896,7 @@ fn save_settings_locked(
     normalize_native_settings(&mut merged)?;
     if let Some(document) = merged.as_object_mut() {
         document.remove("settingsRevision");
+        document.remove("localMcpError");
     }
     let serialized = serde_json::to_string_pretty(&merged).map_err(|error| error.to_string())?;
     app.desktop()
@@ -916,7 +920,8 @@ fn save_settings_locked(
             .remote_server
             .lock()
             .map_err(|_| "Remote server state is unavailable.".to_string())?;
-        remote.update_settings(remote_settings, app)?;
+        let mcp_error = remote.update_settings(remote_settings, app)?;
+        merged["localMcpError"] = json!(mcp_error);
     }
     app.emit("settings-changed", merged.clone())
         .map_err(|error| error.to_string())?;
@@ -2733,6 +2738,11 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
         .native_props
         .lock()
         .map_err(|_| "Native prop state is unavailable.")? = native_props::PropRuntime::default();
+    settings["localMcpError"] = json!(state
+        .remote_server
+        .lock()
+        .map_err(|_| "Remote server state is unavailable.")?
+        .local_mcp_error());
     settings["settingsRevision"] = json!(
         state
             .settings_revision
@@ -4257,7 +4267,8 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
 
     // Build all per-screen choices before playback, audio, or NDI state is
     // mutated. Every output target then consumes the same canonical scenes.
-    let canonical_inputs = output_scene::build_output_scene_state(&snapshot)?;
+    let live_props = native_props::capture_live(&snapshot, snapshot_state.cache.as_ref());
+    let canonical_inputs = output_scene::build_live_output_scene_state(&snapshot, &live_props)?;
     let automation_update =
         native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?;
     let (canonical_inputs, pending_rss_urls) =
@@ -4277,6 +4288,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
         revision,
         hash: hash.clone(),
         snapshot,
+        live_props,
         dirty: false,
     });
     advance_output_snapshot_protocol(
@@ -4326,7 +4338,7 @@ fn standalone_native_due_action(event: &Value) -> Option<&Value> {
     Some(action)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum NativeDueOutputAction {
     ClearAudio,
     ClearBackground,
@@ -4336,7 +4348,7 @@ enum NativeDueOutputAction {
     SetMediaPaused(bool),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct NativeDueMediaAction {
     target_id: String,
     playback: String,
@@ -4347,6 +4359,8 @@ struct NativeDueMediaAction {
     /// The action's own media effect chain, which replaces the asset's chain.
     effects: Option<Value>,
     transport: Option<Value>,
+    loop_options: Option<output_playback::MediaLoop>,
+    inherit_asset_loop: bool,
 }
 
 fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
@@ -4407,7 +4421,10 @@ fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
 
 pub fn media_action_video_preparation(action: &Value) -> Option<(Option<Value>, bool)> {
     let action = native_due_media_action(action)?;
-    Some((action.transport, action.playback == "loop"))
+    Some((
+        action.transport,
+        action.playback == "loop" && action.loop_options.is_none(),
+    ))
 }
 
 fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
@@ -4507,6 +4524,11 @@ fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
         scale: scale.map(str::to_string),
         effects,
         transport,
+        loop_options: output_playback::MediaLoop::from_action(
+            action.get("details").unwrap_or(&Value::Null),
+        )
+        .ok()?,
+        inherit_asset_loop: false,
     })
 }
 
@@ -4719,6 +4741,16 @@ fn select_media_in_output_snapshot(
         .transport
         .clone()
         .or_else(|| media[index].get("mediaTransport").cloned());
+    let transport = match action.loop_options.clone() {
+        Some(options) if media[index]["type"] == "video" => Some(options.apply_to(transport)),
+        _ if !action.inherit_asset_loop => transport.map(|mut transport| {
+            if let Some(fields) = transport.as_object_mut() {
+                fields.remove("loopOptions");
+            }
+            transport
+        }),
+        _ => transport,
+    };
     let media = media.clone();
     let selection_id = snapshot_object
         .get("backgroundSelectionId")
@@ -4769,13 +4801,16 @@ fn select_media_in_output_snapshot(
         effects_override.clone(),
     );
     patch["backgroundEffectsOverride"] = effects_override;
-    let transport_override = transport.as_ref().map_or(Value::Null, |transport| {
-        let mut value = json!({"selectionId":selection_id,"transport":transport});
-        if let Some(behavior) = &action.behavior {
-            value["behavior"] = json!(behavior);
-        }
-        value
+    let mut transport_override = json!({
+        "selectionId":selection_id, "playback":action.playback, "endBehavior":action.end_behavior,
+        "transport":transport
     });
+    if let Some(behavior) = &action.behavior {
+        transport_override["behavior"] = json!(behavior);
+    }
+    if let Some(scale) = &action.scale {
+        transport_override["scale"] = json!(scale);
+    }
     snapshot_object.insert(
         "backgroundTransportOverride".into(),
         transport_override.clone(),
@@ -5719,7 +5754,8 @@ fn commit_native_output_snapshot(
             return Ok((current_revision, Vec::new()));
         }
     }
-    let canonical_inputs = output_scene::build_output_scene_state(&snapshot)?;
+    let live_props = native_props::capture_live(&snapshot, snapshot_state.cache.as_ref());
+    let canonical_inputs = output_scene::build_live_output_scene_state(&snapshot, &live_props)?;
     let automation_update =
         native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?;
     let (canonical_inputs, pending_rss_urls) =
@@ -5730,6 +5766,7 @@ fn commit_native_output_snapshot(
         revision,
         hash,
         snapshot,
+        live_props,
         dirty: true,
     });
     let commit_result = (|| -> Result<(), String> {
@@ -5953,16 +5990,13 @@ fn rebuild_output_from_latest_rss(app: &Host) -> Result<(), String> {
         .output_snapshot
         .lock()
         .map_err(|_| "Output snapshot state is unavailable.".to_string())?;
-    let Some(raw_snapshot) = snapshot_state
-        .cache
-        .as_ref()
-        .map(|cached| cached.snapshot.clone())
-    else {
+    let Some(cached) = snapshot_state.cache.as_ref() else {
         drop(snapshot_state);
         return Ok(());
     };
 
-    let canonical_inputs = output_scene::build_output_scene_state(&raw_snapshot)?;
+    let canonical_inputs =
+        output_scene::build_live_output_scene_state(&cached.snapshot, &cached.live_props)?;
     let (canonical_inputs, pending_rss_urls) =
         rss_output::resolve_output_scenes(canonical_inputs, &rss_snapshot);
     if canonical_output_content_changed(&state, &canonical_inputs)? {

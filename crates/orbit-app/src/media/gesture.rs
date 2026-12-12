@@ -67,6 +67,20 @@ impl MediaBin {
             return;
         }
         press.position = position;
+        let viewport = if press.audio {
+            &self.audio_grid_bounds
+        } else {
+            &self.grid_bounds
+        };
+        if !viewport
+            .borrow()
+            .is_some_and(|bounds| bounds.contains(&position))
+        {
+            if self.graphics_drop.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if !press.audio && !press.active && press.started.elapsed() >= LONG_PRESS {
             press.active = true;
             self.suppress_click = true;
@@ -135,6 +149,9 @@ impl MediaBin {
         .borrow() else {
             return;
         };
+        if !bounds.contains(&position) {
+            return;
+        }
         let zone = cx.theme().metrics.control_height;
         let top = scroll.0.borrow().base_handle.logical_scroll_top().0;
         let columns = if !audio && self.grid {

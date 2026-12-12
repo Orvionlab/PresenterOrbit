@@ -735,6 +735,11 @@ impl ShowcaseView {
                 .into(),
             MenuItem::new("Copy").icon("copy").meta("Ctrl+C").into(),
             MenuEntry::SelectableSubmenu {
+                item: MenuItem::new("Edit media action")
+                    .icon_element(orbit_ui::icons::media_layer_icon(true, cx.theme())),
+                entries: vec![MenuItem::new("Inspector…").into()],
+            },
+            MenuEntry::SelectableSubmenu {
                 item: MenuItem::new("Selected")
                     .checked(true)
                     .on_click(|_, _, _| {}),

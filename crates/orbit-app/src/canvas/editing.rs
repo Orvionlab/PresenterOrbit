@@ -385,6 +385,32 @@ pub fn patch_shape(
     }
     let mut slide = slide.clone();
     let layer = &mut slide["layers"][index];
+    if let Some(key) = field.strip_prefix("propMedia.") {
+        use crate::media::video_loop::{LoopNumber, LOOP};
+        let settings = &mut layer["propMedia"];
+        if settings.is_null() {
+            *settings = json!({"playback": LOOP});
+        }
+        if key == "softLoop" {
+            settings[key] = json!(value == "soft");
+        } else {
+            settings[key] = value;
+        }
+        for number in [
+            LoopNumber::PlayCount,
+            LoopNumber::LoopTime,
+            LoopNumber::SoftLoop,
+        ] {
+            let enabled = number.playback().map_or_else(
+                || settings["softLoop"] == true,
+                |mode| settings["playback"] == mode,
+            );
+            if enabled && settings[number.key()].is_null() {
+                settings[number.key()] = number.initial();
+            }
+        }
+        return Ok(slide);
+    }
     match field {
         "starPoints" => {
             if layer["shape"] != "star" || layer["locked"] == true {

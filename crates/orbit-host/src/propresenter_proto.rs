@@ -1868,20 +1868,20 @@ fn presentation_slide(action: &[Field]) -> Option<Value> {
     let slide_action = nested_field(action, 23)?;
     let presentation_slide = nested_field(&slide_action, 2)?;
     let base_slide = nested_field(&presentation_slide, 1)?;
-    Some(decode_base_slide_with_runs(&base_slide, None))
+    Some(decode_base_slide_with_runs(&base_slide, None, false))
 }
 
 /// A slide without character formatting runs, for the themes, props, masks and stage layouts that
 /// do not edit per-run formatting.
-fn decode_base_slide(base_slide: &[Field], name: Option<String>) -> Value {
-    let mut slide = decode_base_slide_with_runs(base_slide, name);
+fn decode_base_slide(base_slide: &[Field], name: Option<String>, prop: bool) -> Value {
+    let mut slide = decode_base_slide_with_runs(base_slide, name, prop);
     if let Some(object) = slide.as_object_mut() {
         object.remove("contentRuns");
     }
     slide
 }
 
-fn decode_base_slide_with_runs(base_slide: &[Field], name: Option<String>) -> Value {
+fn decode_base_slide_with_runs(base_slide: &[Field], name: Option<String>, prop: bool) -> Value {
     let width = nested_field(&base_slide, 6).and_then(|size| f64_field(&size, 1));
     let height = nested_field(&base_slide, 6).and_then(|size| f64_field(&size, 2));
     let background_enabled = bool_field(&base_slide, 4);
@@ -1905,7 +1905,7 @@ fn decode_base_slide_with_runs(base_slide: &[Field], name: Option<String>) -> Va
         };
         let info = varint_field(&element, 4).unwrap_or(0);
         let is_text = info & 2 != 0;
-        let mut layer = decode_graphics_element(&graphics, index, is_text);
+        let mut layer = decode_graphics_element(&graphics, index, is_text, prop);
         // Data links and build metadata belong to the Slide.Element wrapper,
         // not Graphics.Element.  Keep the portable values that the renderer
         // can execute instead of silently discarding them.
@@ -2045,7 +2045,12 @@ fn slide_build_start(value: u64) -> &'static str {
     }
 }
 
-fn decode_graphics_element(fields: &[Field], index: usize, is_text: bool) -> Map<String, Value> {
+fn decode_graphics_element(
+    fields: &[Field],
+    index: usize,
+    is_text: bool,
+    prop: bool,
+) -> Map<String, Value> {
     let text = nested_field(fields, 13).filter(|_| is_text);
     let fill = nested_field(fields, 9);
     let path = nested_field(fields, 8);
@@ -2330,6 +2335,7 @@ fn decode_graphics_element(fields: &[Field], index: usize, is_text: bool) -> Map
         match layer.get("mediaType").and_then(Value::as_str) {
             Some("web") => decode_web_fill(&media, &mut layer),
             Some("live-video") => decode_live_video_fill(&media, &mut layer),
+            Some("video") if prop => decode_prop_video_playback(&media, &mut layer),
             _ => {}
         }
     }
@@ -3330,7 +3336,7 @@ pub fn decode_template(bytes: &[u8], source: &Path, fallback_title: &str) -> Opt
         .filter_map(|slide| {
             let base = nested_field(&slide, 1)?;
             let name = string_field(&slide, 2);
-            Some(decode_base_slide(&base, name))
+            Some(decode_base_slide(&base, name, false))
         })
         .enumerate()
         .map(|(index, mut slide)| {
@@ -3603,7 +3609,7 @@ pub fn decode_masks(bytes: &[u8], source: &Path) -> Option<Vec<Value>> {
             let base = nested_field(&mask, 1)?;
             let title = string_field(&mask, 2).unwrap_or_else(|| format!("Mask {}", index + 1));
             let id = uuid(&base, 7).unwrap_or_else(|| format!("mask-{}", index + 1));
-            let mut slide = decode_base_slide(&base, Some(title.clone()));
+            let mut slide = decode_base_slide(&base, Some(title.clone()), false);
             if let Some(object) = slide.as_object_mut() {
                 object.insert("text".to_string(), json!(""));
                 object.insert("content".to_string(), json!(""));
@@ -3705,7 +3711,7 @@ pub fn decode_stage(bytes: &[u8], source: &Path) -> Option<Vec<Value>> {
                 "title": title,
                 "sourcePath": source.to_string_lossy(),
                 "sourceType": "propresenter",
-                "slide": decode_base_slide(&slide, Some(title)),
+                "slide": decode_base_slide(&slide, Some(title), false),
             }))
         })
         .collect::<Vec<_>>();
@@ -3820,7 +3826,7 @@ pub fn decode_props(bytes: &[u8], source: &Path) -> Option<Vec<Value>> {
                     value.insert("folder".to_string(), json!(folder));
                     value.insert("sourcePath".to_string(), json!(source.to_string_lossy()));
                     value.insert("sourceType".to_string(), json!("propresenter"));
-                    let mut slide = decode_base_slide(&base, Some(title.clone()));
+                    let mut slide = decode_base_slide(&base, Some(title.clone()), true);
                     if let Some(object) = slide.as_object_mut() {
                         object.entry("layers").or_insert_with(|| json!([]));
                         object.insert(
@@ -6137,7 +6143,7 @@ fn decode_action(fields: &[Field], index: usize) -> Value {
                     if let Some(id) = uuid(&base, 7) {
                         value.insert("targetId".to_string(), json!(id));
                     }
-                    details.insert("slide".to_string(), decode_base_slide(&base, None));
+                    details.insert("slide".to_string(), decode_base_slide(&base, None, true));
                 }
                 if let Some(seconds) = prop_auto_clear_seconds(&prop) {
                     details.insert("durationSeconds".to_string(), json!(seconds));
@@ -6440,17 +6446,18 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         .unwrap_or_default();
     action.insert("targetId".to_string(), json!(target_id));
 
-    // The previous importer only exposed the media details when the action
-    // directly addresses a URL. Keep that shape here so both hosts hand the
-    // renderer the same action contract for background/empty media actions.
-    let Some(source_url) = source_url else {
+    let video = nested_field(media, 7);
+    let kind = element.as_deref().map(media_action_type);
+    if source_url.is_none() && kind != Some("video") && video.is_none() {
         return;
-    };
+    }
 
     let mut details = Map::new();
-    details.insert("sourceUrl".to_string(), json!(source_url));
-    if let Some(element) = element.as_ref() {
-        details.insert("mediaType".to_string(), json!(media_action_type(element)));
+    if let Some(source_url) = source_url {
+        details.insert("sourceUrl".to_string(), json!(source_url));
+    }
+    if let Some(kind) = kind.or_else(|| video.as_ref().map(|_| "video")) {
+        details.insert("mediaType".to_string(), json!(kind));
     }
 
     if let Some(transport) = decode_video_transport(media) {
@@ -6472,45 +6479,10 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         }
         _ => {}
     }
-    let playback = element
-        .as_ref()
-        .and_then(|value| media_element_playback(value))
-        .or_else(|| {
-            nested_field(media, 7)
-                .and_then(|video| varint_field(&video, 1).map(media_playback_value))
-        })
-        .unwrap_or_default();
-    details.insert("playback".to_string(), json!(playback));
-
-    let video = nested_field(media, 7);
-    details.insert(
-        "loopTime".to_string(),
-        json!(video
-            .as_ref()
-            .and_then(|value| finite_f64_field(value, 3))
-            .unwrap_or(0.0)),
-    );
-    details.insert(
-        "timesToLoop".to_string(),
-        json!(video
-            .as_ref()
-            .and_then(|value| varint_field(value, 4))
-            .unwrap_or(0)),
-    );
-    details.insert(
-        "softLoop".to_string(),
-        json!(video
-            .as_ref()
-            .and_then(|value| bool_field(value, 5))
-            .unwrap_or(false)),
-    );
-    details.insert(
-        "softLoopDuration".to_string(),
-        json!(video
-            .as_ref()
-            .and_then(|value| finite_f64_field(value, 6))
-            .unwrap_or(0.0)),
-    );
+    details.extend(decode_video_loop_details(
+        media,
+        element.as_deref().unwrap_or(&[]),
+    ));
     details.insert(
         "layerType".to_string(),
         json!(varint_field(media, 10)
@@ -6635,11 +6607,47 @@ fn decode_video_transport(media: &[Field]) -> Option<Result<Value, String>> {
     })())
 }
 
-fn media_element_playback(element: &[Field]) -> Option<String> {
-    nested_field(element, 6)
-        .and_then(|video| nested_field(&video, 3))
-        .and_then(|transport| varint_field(&transport, 12))
-        .map(media_playback_value)
+fn decode_video_loop_details(media: &[Field], element: &[Field]) -> Map<String, Value> {
+    let element = nested_field(element, 6).unwrap_or_default();
+    let transport = nested_field(&element, 3).unwrap_or_default();
+    let properties = nested_field(&element, 4).unwrap_or_default();
+    let action = nested_field(media, 7).unwrap_or_default();
+    Map::from_iter([
+        (
+            "playback".into(),
+            json!(varint_field(&transport, 12)
+                .or_else(|| varint_field(&action, 1))
+                .map(media_playback_value)
+                .unwrap_or_default()),
+        ),
+        (
+            "loopTime".into(),
+            json!(finite_f64_field(&transport, 13)
+                .filter(|time| *time != 0.)
+                .or_else(|| finite_f64_field(&action, 3))
+                .unwrap_or(0.)),
+        ),
+        (
+            "timesToLoop".into(),
+            json!(varint_field(&transport, 14)
+                .filter(|count| *count != 0)
+                .or_else(|| varint_field(&action, 4))
+                .unwrap_or(0)),
+        ),
+        (
+            "softLoop".into(),
+            json!(bool_field(&properties, 5)
+                .or_else(|| bool_field(&action, 5))
+                .unwrap_or(false)),
+        ),
+        (
+            "softLoopDuration".into(),
+            json!(finite_f64_field(&properties, 6)
+                .filter(|time| *time != 0.)
+                .or_else(|| finite_f64_field(&action, 6))
+                .unwrap_or(0.)),
+        ),
+    ])
 }
 
 fn media_element_end_behavior(element: &[Field]) -> Option<String> {
@@ -6647,6 +6655,28 @@ fn media_element_end_behavior(element: &[Field]) -> Option<String> {
         .and_then(|video| nested_field(&video, 4))
         .and_then(|properties| varint_field(&properties, 4))
         .map(media_end_behavior_value)
+}
+
+fn decode_prop_video_playback(media: &[Field], layer: &mut Map<String, Value>) {
+    let mut details = decode_video_loop_details(&[], media);
+    // Protobuf omits zero-valued enums, which mean Stop and Hold for a video fill.
+    if details["playback"] == "" {
+        details.insert("playback".into(), json!(media_playback_value(0)));
+    }
+    let end = media_element_end_behavior(media).unwrap_or_else(|| media_end_behavior_value(0));
+    details.insert("endBehavior".into(), json!(end));
+    for key in ["timesToLoop", "loopTime", "softLoopDuration"] {
+        if details[key].as_f64().is_some_and(|value| value <= 0.) {
+            details.remove(key);
+        }
+    }
+    let settings = Value::Object(details);
+    match crate::native_compositor::PropVideoSettings::read(&settings) {
+        Ok(_) => {
+            layer.insert("propMedia".into(), settings);
+        }
+        Err(error) => note_unsupported(layer, vec![error]),
+    }
 }
 
 fn media_action_type(element: &[Field]) -> &'static str {
@@ -7246,32 +7276,67 @@ fn media_bin_transport(
     media: &[Field],
     element: &[Field],
 ) -> Option<Result<Map<String, Value>, String>> {
-    let transport = decode_video_transport(media)?;
-    Some(transport.and_then(|mut transport| {
+    nested_field(element, 6)?;
+    let decoded = decode_video_transport(media);
+    let details = Value::Object(decode_video_loop_details(media, element));
+    let has_playback = details["playback"]
+        .as_str()
+        .is_some_and(|mode| !mode.is_empty());
+    if decoded.is_none() && !has_playback && details["softLoop"] != true {
+        return None;
+    }
+    Some((|| {
+        let transport = decoded.transpose()?;
         let delay = match f64_field(action, 4) {
             Some(value) => value,
             None if !action.iter().any(|field| field.number == 4) => 0.0,
             None => return Err("ProPresenter media delay requires a number.".to_string()),
         };
-        transport["delaySeconds"] = json!(delay);
-        crate::output_playback::validate_media_transport(&transport)?;
         let behavior = match varint_field(media, 10).unwrap_or(0) {
             0 => "background",
             1 => "foreground",
             value => return Err(format!("Unsupported ProPresenter video layer: {value}")),
         };
-        let playback =
-            if media_element_playback(element).is_some_and(|value| value.contains("LOOP")) {
-                "loop"
-            } else {
-                "stop"
-            };
-        Ok(Map::from_iter([
-            ("mediaTransport".into(), transport),
+        let playback = if details["playback"]
+            .as_str()
+            .is_some_and(|mode| mode.contains("LOOP"))
+        {
+            "loop"
+        } else {
+            "stop"
+        };
+        let mut settings = Map::from_iter([
             ("backgroundBehavior".into(), json!(behavior)),
             ("backgroundPlayback".into(), json!(playback)),
-        ]))
-    }))
+        ]);
+        if let Some(end) = media_element_end_behavior(element).or_else(|| {
+            nested_field(media, 7)
+                .and_then(|video| varint_field(&video, 2).map(media_end_behavior_value))
+        }) {
+            let end = match end.as_str() {
+                "END_BEHAVIOR_STOP_ON_BLACK" => "black",
+                "END_BEHAVIOR_STOP_ON_CLEAR" => "clear",
+                "END_BEHAVIOR_FADE_TO_BLACK" => "fade-black",
+                "END_BEHAVIOR_FADE_TO_CLEAR" => "fade-clear",
+                _ => "hold",
+            };
+            settings.insert("backgroundEndBehavior".into(), json!(end));
+        }
+        let loop_options = crate::output_playback::MediaLoop::from_action(&details)?;
+        let transport = match loop_options {
+            Some(options) => Some(options.apply_to(transport)),
+            None if delay != 0. && transport.is_none() => {
+                Some(crate::output_playback::default_media_transport())
+            }
+            None => transport,
+        };
+        if let Some(mut transport) = transport {
+            transport["delaySeconds"] = json!(delay);
+            crate::output_playback::validate_media_transport(&transport)?;
+            settings.insert("mediaTransport".into(), transport);
+        }
+        Ok(settings)
+    })())
 }
 
 fn decode_effect(fields: &[Field]) -> Map<String, Value> {

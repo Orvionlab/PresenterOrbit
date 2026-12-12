@@ -84,12 +84,31 @@ impl CanvasTextLayout {
     }
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+enum VideoDecoderKey {
+    Media(PathBuf),
+    Prop { path: PathBuf, instance: String },
+}
+
+struct PropVideoClock {
+    track: crate::output_playback::PlaybackTrack,
+    last_used_frame: u64,
+    ended_at: Option<Instant>,
+}
+
+pub(crate) struct PropVideoFrame {
+    pub image: Option<Arc<DynamicImage>>,
+    pub ended_for: Option<Duration>,
+}
+
 pub struct NativeRenderRuntime {
     font_system: FontSystem,
     swash_cache: SwashCache,
     video_available: bool,
-    video_decoders: HashMap<PathBuf, VideoDecoder>,
-    outgoing_video_decoders: HashMap<PathBuf, VideoDecoder>,
+    video_decoders: HashMap<VideoDecoderKey, VideoDecoder>,
+    outgoing_video_decoders: HashMap<VideoDecoderKey, VideoDecoder>,
+    loop_video_decoders: HashMap<VideoDecoderKey, LoopVideoDecoder>,
+    prop_video_clocks: HashMap<VideoDecoderKey, PropVideoClock>,
     video_failures: HashMap<PathBuf, VideoFailureState>,
     video_frame_revision: u64,
     pub(crate) prepare_video_start: bool,
@@ -285,6 +304,7 @@ struct MarkerPosition {
     seconds: f64,
     loop_iteration: u64,
     observed_at: Instant,
+    duration: Option<f64>,
 }
 
 static MARKER_POSITIONS: OnceLock<Mutex<HashMap<(PathBuf, String), MarkerPosition>>> =
@@ -333,6 +353,7 @@ pub(crate) fn publish_loop_marker_position(
         seconds,
         loop_iteration,
         Instant::now(),
+        None,
     );
 }
 
@@ -342,6 +363,7 @@ fn insert_marker_position(
     seconds: f64,
     loop_iteration: u64,
     observed_at: Instant,
+    duration: Option<f64>,
 ) {
     let now = Instant::now();
     if let Ok(mut positions) = MARKER_POSITIONS
@@ -359,6 +381,7 @@ fn insert_marker_position(
                     seconds,
                     loop_iteration,
                     observed_at,
+                    duration,
                 },
             );
         }
@@ -420,6 +443,7 @@ pub(crate) fn accept_marker_positions(positions: &Value) -> Result<Value, String
             seconds,
             iteration,
             now.checked_sub(age).unwrap_or(now),
+            None,
         );
     }
     Ok(json!({ "ok": true, "accepted": entries.len() }))
@@ -433,6 +457,13 @@ pub(crate) fn measured_marker_sample(
     let positions = MARKER_POSITIONS.get()?.lock().ok()?;
     let position = positions.get(&(path.to_path_buf(), selection_id.to_string()))?;
     (position.observed_at >= after).then_some((position.seconds, position.loop_iteration))
+}
+
+pub(crate) fn measured_video_duration(path: &Path, selection_id: &Value) -> Option<f64> {
+    let positions = MARKER_POSITIONS.get()?.lock().ok()?;
+    positions
+        .get(&(path.to_path_buf(), selection_id.to_string()))?
+        .duration
 }
 
 fn decoded_frame_position(line: &str) -> Option<f64> {
@@ -511,6 +542,32 @@ struct VideoDecoder {
     completion_published: bool,
     reverse_control: Option<Arc<ReverseVideoControl>>,
     decode_error: Arc<Mutex<Option<String>>>,
+}
+
+struct LoopVideoDecoder {
+    decoder: VideoDecoder,
+    selection: Option<Value>,
+    iteration: u64,
+}
+
+fn blend_loop_frames(
+    from: Arc<DynamicImage>,
+    to: &DynamicImage,
+    progress: f64,
+) -> Arc<DynamicImage> {
+    let (Some(a), Some(b)) = (from.as_rgb8(), to.as_rgb8()) else {
+        return from;
+    };
+    if a.dimensions() != b.dimensions() {
+        return from;
+    }
+    let mut image = a.clone();
+    let weight = (progress.clamp(0., 1.) * 256.).round() as u16;
+    for (out, incoming) in image.as_mut().iter_mut().zip(b.as_raw()) {
+        *out =
+            ((u16::from(*out) * (256 - weight) + u16::from(*incoming) * weight + 128) >> 8) as u8;
+    }
+    Arc::new(DynamicImage::ImageRgb8(image))
 }
 
 struct ReverseVideoControl {
@@ -599,6 +656,8 @@ impl NativeRenderRuntime {
             video_available,
             video_decoders: HashMap::new(),
             outgoing_video_decoders: HashMap::new(),
+            loop_video_decoders: HashMap::new(),
+            prop_video_clocks: HashMap::new(),
             video_failures: HashMap::new(),
             video_frame_revision: 0,
             prepare_video_start: false,
@@ -626,7 +685,9 @@ impl NativeRenderRuntime {
         }
         self.video_max_size = video_max_size;
         self.video_decoders.clear();
+        self.prop_video_clocks.clear();
         self.outgoing_video_decoders.clear();
+        self.loop_video_decoders.clear();
     }
 
     pub(crate) fn set_preview_video_max_size(&mut self, size: (u32, u32)) {
@@ -647,10 +708,12 @@ impl NativeRenderRuntime {
     }
 
     pub(crate) fn video_frame_ready(&self, path: &Path) -> bool {
-        self.video_decoders.get(path).is_some_and(|decoder| {
-            decoder.last_used_frame == self.video_frame_revision
-                && (decoder.latest_position.is_some() || decoder.prepared_frame)
-        })
+        self.video_decoders
+            .get(&VideoDecoderKey::Media(path.to_path_buf()))
+            .is_some_and(|decoder| {
+                decoder.last_used_frame == self.video_frame_revision
+                    && (decoder.latest_position.is_some() || decoder.prepared_frame)
+            })
     }
 
     pub fn end_frame(&mut self) {
@@ -659,6 +722,10 @@ impl NativeRenderRuntime {
             .retain(|_, decoder| decoder.last_used_frame == current_frame);
         self.outgoing_video_decoders
             .retain(|_, decoder| decoder.last_used_frame == current_frame);
+        self.loop_video_decoders
+            .retain(|_, warm| warm.decoder.last_used_frame == current_frame);
+        self.prop_video_clocks
+            .retain(|_, clock| clock.last_used_frame == current_frame);
         self.video_failures.retain(|path, _| path.is_file());
     }
 
@@ -764,7 +831,167 @@ impl NativeRenderRuntime {
         playback_state: Option<&Map<String, Value>>,
         hardware_disabled: bool,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
-        self.video_frame(path, playback_state, hardware_disabled, None)
+        let key = VideoDecoderKey::Media(path.to_path_buf());
+        let Some(clock) = playback_state else {
+            return self.video_frame(path, &key, None, hardware_disabled, None);
+        };
+        self.clocked_video_frame(path, &key, clock, hardware_disabled)
+    }
+
+    pub(crate) fn prop_video_frame(
+        &mut self,
+        path: &Path,
+        instance: &str,
+        looping: bool,
+        options: Option<crate::MediaLoop>,
+        hardware_disabled: bool,
+    ) -> Result<PropVideoFrame, String> {
+        use crate::output_playback::{unix_time_millis, PlaybackStatus, PlaybackTrack};
+
+        let key = VideoDecoderKey::Prop {
+            path: path.to_path_buf(),
+            instance: instance.to_owned(),
+        };
+        let now = Instant::now();
+        let duration = self
+            .decoder_progress(&key)
+            .and_then(|progress| progress.duration);
+        let clock = self
+            .prop_video_clocks
+            .entry(key.clone())
+            .or_insert_with(|| PropVideoClock {
+                track: PlaybackTrack::for_video_fill(looping, options, now),
+                last_used_frame: self.video_frame_revision,
+                ended_at: None,
+            });
+        clock.last_used_frame = self.video_frame_revision;
+        let state = clock.track.sample_video_fill(duration, now);
+        let ended_for = (state.status == PlaybackStatus::Ended)
+            .then(|| now.saturating_duration_since(*clock.ended_at.get_or_insert(now)));
+        let state = state.to_value(unix_time_millis());
+        let state = state
+            .as_object()
+            .ok_or("Prop video clock must be an object.")?;
+        let image = self.clocked_video_frame(path, &key, state, hardware_disabled)?;
+        Ok(PropVideoFrame { image, ended_for })
+    }
+
+    fn clocked_video_frame(
+        &mut self,
+        path: &Path,
+        key: &VideoDecoderKey,
+        clock: &Map<String, Value>,
+        hardware_disabled: bool,
+    ) -> Result<Option<Arc<DynamicImage>>, String> {
+        let revision = clock
+            .get("clockRevision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let iteration = clock
+            .get("loopIteration")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let selection = clock.get("selectionId");
+        if self.loop_video_decoders.get(key).is_some_and(|warm| {
+            warm.selection.as_ref() == selection
+                && warm.iteration == iteration
+                && warm.decoder.clock_revision == revision
+                && warm.decoder.latest.is_some()
+                && warm.decoder.hardware_disabled == hardware_disabled
+        }) {
+            if let Some(mut warm) = self.loop_video_decoders.remove(key) {
+                warm.decoder.selection_id = warm.selection;
+                self.video_decoders.insert(key.clone(), warm.decoder);
+            }
+        }
+        let frame = self.video_frame(path, key, Some(clock), hardware_disabled, None)?;
+        let Some(soft_loop) = clock.get("softLoop") else {
+            return Ok(frame);
+        };
+        let (Some(time), Some(progress), Some(start)) = (
+            json_number(&soft_loop["time"]),
+            json_number(&soft_loop["progress"]),
+            clock.get("inSeconds").and_then(json_number),
+        ) else {
+            return Ok(frame);
+        };
+        let next = self.loop_video_frame(path, key, clock, start, time, hardware_disabled);
+        Ok(match (frame, next.filter(|_| progress > 0.)) {
+            (Some(from), Some(to)) => Some(blend_loop_frames(from, &to, progress)),
+            (frame, _) => frame,
+        })
+    }
+
+    fn loop_video_frame(
+        &mut self,
+        path: &Path,
+        key: &VideoDecoderKey,
+        clock: &Map<String, Value>,
+        start: f64,
+        time: f64,
+        hardware_disabled: bool,
+    ) -> Option<Arc<DynamicImage>> {
+        let revision = clock.get("clockRevision")?.as_u64()?.saturating_add(1);
+        let iteration = clock.get("loopIteration")?.as_u64()?.saturating_add(1);
+        let selection = clock.get("selectionId");
+        if self.loop_video_decoders.get(key).is_some_and(|warm| {
+            warm.selection.as_ref() != selection
+                || warm.iteration != iteration
+                || warm.decoder.clock_revision != revision
+                || warm.decoder.hardware_disabled != hardware_disabled
+        }) {
+            self.loop_video_decoders.remove(key);
+        }
+        if !self.loop_video_decoders.contains_key(key) {
+            if self.video_decoders.len()
+                + self.outgoing_video_decoders.len()
+                + self.loop_video_decoders.len()
+                >= MAX_ACTIVE_VIDEO_DECODERS
+            {
+                return None;
+            }
+            let mut decoder = spawn_video_decoder(
+                path.to_path_buf(),
+                start,
+                false,
+                revision,
+                self.video_frame_revision,
+                Arc::new(Mutex::new(None)),
+                VideoDecodeOptions {
+                    max_size: self.video_max_size,
+                    hardware_disabled,
+                },
+            )
+            .ok()?;
+            decoder.hardware_disabled = hardware_disabled;
+            self.loop_video_decoders.insert(
+                key.clone(),
+                LoopVideoDecoder {
+                    decoder,
+                    selection: selection.cloned(),
+                    iteration,
+                },
+            );
+        }
+        let decoder = &mut self.loop_video_decoders.get_mut(key)?.decoder;
+        decoder.last_used_frame = self.video_frame_revision;
+        for _ in 0..=VIDEO_BUFFER_FRAMES {
+            let Some(frame) = decoder
+                .next_frame
+                .take()
+                .or_else(|| decoder.receiver.try_recv().ok())
+            else {
+                break;
+            };
+            decoder.decoded_frame = true;
+            if frame.position > time {
+                decoder.next_frame = Some(frame);
+                break;
+            }
+            decoder.latest_position = Some(frame.position);
+            decoder.latest = Some(frame.image);
+        }
+        decoder.latest.clone()
     }
 
     pub(crate) fn outgoing_video_frame(
@@ -775,23 +1002,24 @@ impl NativeRenderRuntime {
         elapsed: f64,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
         let selection = playback_state.and_then(|state| state.get("selectionId"));
+        let key = VideoDecoderKey::Media(path.to_path_buf());
         let parked = self
             .outgoing_video_decoders
-            .get(path)
+            .get(&key)
             .is_some_and(|decoder| decoder.selection_id.as_ref() == selection);
         if !parked {
-            return self.video_frame(path, playback_state, hardware_disabled, Some(elapsed));
+            return self.video_frame(path, &key, playback_state, hardware_disabled, Some(elapsed));
         }
 
         // A take can use the same file at a different position. Advance the old decoder
         // without changing the new selection's decoder or its transport.
         let (key, outgoing) = self
             .outgoing_video_decoders
-            .remove_entry(path)
+            .remove_entry(&key)
             .expect("outgoing decoder was checked");
         let incoming = self.video_decoders.insert(key.clone(), outgoing);
-        let frame = self.video_frame(path, playback_state, hardware_disabled, Some(elapsed));
-        if let Some(outgoing) = self.video_decoders.remove(path) {
+        let frame = self.video_frame(path, &key, playback_state, hardware_disabled, Some(elapsed));
+        if let Some(outgoing) = self.video_decoders.remove(&key) {
             self.outgoing_video_decoders.insert(key.clone(), outgoing);
         }
         if let Some(incoming) = incoming {
@@ -803,6 +1031,7 @@ impl NativeRenderRuntime {
     fn video_frame(
         &mut self,
         path: &Path,
+        key: &VideoDecoderKey,
         playback_state: Option<&Map<String, Value>>,
         hardware_disabled: bool,
         outgoing_elapsed: Option<f64>,
@@ -877,28 +1106,28 @@ impl NativeRenderRuntime {
             }
         }
         let now = Instant::now();
-        let first_frame_timed_out = self.video_decoders.get(path).is_some_and(|decoder| {
+        let first_frame_timed_out = self.video_decoders.get(key).is_some_and(|decoder| {
             video_first_frame_timed_out(decoder.decoded_frame, decoder.started_at, now)
         });
         if first_frame_timed_out {
-            self.video_decoders.remove(path);
+            self.video_decoders.remove(key);
             if outgoing_elapsed.is_none() {
                 self.record_video_failure(path);
             }
             return Err("Native video decoder timed out before its first frame.".to_string());
         }
-        let restart = self.video_decoders.get(path).is_some_and(|decoder| {
+        let restart = self.video_decoders.get(key).is_some_and(|decoder| {
             decoder.clock_revision != clock_revision
                 || decoder.selection_id != selection_id
                 || decoder.hardware_disabled != hardware_disabled
         });
-        if outgoing_elapsed.is_some() && (restart || !self.video_decoders.contains_key(path)) {
+        if outgoing_elapsed.is_some() && (restart || !self.video_decoders.contains_key(key)) {
             return Ok(None);
         }
         let previous_frame = restart
             .then(|| {
                 self.video_decoders
-                    .remove_entry(path)
+                    .remove_entry(key)
                     .and_then(|(key, decoder)| {
                         let last = decoder.latest.clone();
                         if last.is_some()
@@ -914,7 +1143,7 @@ impl NativeRenderRuntime {
                     })
             })
             .flatten();
-        if !self.video_decoders.contains_key(path) {
+        if !self.video_decoders.contains_key(key) {
             if let Some(id) = playback_state.and_then(|state| state.get("selectionId")) {
                 if let Some(ends) = MEDIA_ENDS.get() {
                     if let Ok(mut ends) = ends.lock() {
@@ -922,7 +1151,9 @@ impl NativeRenderRuntime {
                     }
                 }
             }
-            if self.video_decoders.len() + self.outgoing_video_decoders.len()
+            if self.video_decoders.len()
+                + self.outgoing_video_decoders.len()
+                + self.loop_video_decoders.len()
                 >= MAX_ACTIVE_VIDEO_DECODERS
             {
                 let stale_path = self
@@ -945,7 +1176,9 @@ impl NativeRenderRuntime {
                     }
                 }
             }
-            if self.video_decoders.len() + self.outgoing_video_decoders.len()
+            if self.video_decoders.len()
+                + self.outgoing_video_decoders.len()
+                + self.loop_video_decoders.len()
                 >= MAX_ACTIVE_VIDEO_DECODERS
             {
                 return Err(format!(
@@ -1049,11 +1282,11 @@ impl NativeRenderRuntime {
                 .front()
                 .map(|frame| frame.image.clone())
                 .or(previous_frame);
-            self.video_decoders.insert(path.to_path_buf(), decoder);
+            self.video_decoders.insert(key.clone(), decoder);
         }
         if let Some(error) = self
             .video_decoders
-            .get(path)
+            .get(key)
             .and_then(|decoder| decoder.decode_error.lock().ok()?.clone())
         {
             return Err(error);
@@ -1062,7 +1295,7 @@ impl NativeRenderRuntime {
         let mut decoder_drained = false;
         let mut forward_target = None;
         let frame_received = {
-            let decoder = self.video_decoders.get_mut(path).expect("decoder inserted");
+            let decoder = self.video_decoders.get_mut(key).expect("decoder inserted");
             decoder.last_used_frame = self.video_frame_revision;
             if let Some(control) = &decoder.reverse_control {
                 if let Ok(mut target) = control.target_seconds.lock() {
@@ -1214,7 +1447,7 @@ impl NativeRenderRuntime {
                 received
             }
         };
-        let decoder = self.video_decoders.get_mut(path).expect("decoder inserted");
+        let decoder = self.video_decoders.get_mut(key).expect("decoder inserted");
         if decoder_drained && decoder.successful_eof.load(Ordering::Acquire) {
             let duration = playback_state
                 .and_then(|state| state.get("duration"))
@@ -1225,8 +1458,17 @@ impl NativeRenderRuntime {
             decoder.ended = forward_target.is_none_or(|target| target >= duration);
         }
         if outgoing_elapsed.is_none() && status != "paused" && playback_state.is_some() {
+            let limit_reached = status == "ended"
+                && playback_state
+                    .is_some_and(|state| state.get("loopLimitReached") == Some(&Value::Bool(true)))
+                && decoder.latest.is_some()
+                && (decoder_drained || decoder.next_frame.is_some());
             if !decoder.completion_published
-                && (reached_trim_end || (decoder.ended && decoder.latest.is_some()))
+                && !playback_state
+                    .is_some_and(|state| state.get("willLoop") == Some(&Value::Bool(true)))
+                && (limit_reached
+                    || reached_trim_end
+                    || (decoder.ended && decoder.latest.is_some()))
             {
                 if let Some(selection_id) =
                     playback_state.and_then(|state| state.get("selectionId"))
@@ -1237,7 +1479,7 @@ impl NativeRenderRuntime {
             }
         }
         if frame_received {
-            if let Some(decoder) = self.video_decoders.get_mut(path) {
+            if let Some(decoder) = self.video_decoders.get_mut(key) {
                 decoder.prepared_frame = false;
             }
             if outgoing_elapsed.is_none() {
@@ -1248,10 +1490,15 @@ impl NativeRenderRuntime {
                     playback_state.and_then(|state| state.get("selectionId"))
                 {
                     if let Some((decoder, position)) =
-                        self.video_decoders.get(path).and_then(|decoder| {
+                        self.video_decoders.get(key).and_then(|decoder| {
                             decoder.latest_position.map(|position| (decoder, position))
                         })
                     {
+                        let measured_duration =
+                            f64::from_bits(decoder.duration.load(Ordering::Acquire));
+                        let measured_duration = (measured_duration.is_finite()
+                            && measured_duration > 0.)
+                            .then_some(measured_duration);
                         let duration = playback_state
                             .and_then(|state| state.get("duration"))
                             .and_then(json_number)
@@ -1266,11 +1513,13 @@ impl NativeRenderRuntime {
                                 base.saturating_add((position / duration).floor() as u64)
                             },
                         );
-                        publish_loop_marker_position(
+                        insert_marker_position(
                             path,
-                            selection_id,
+                            selection_id.to_string(),
                             duration.map_or(position, |duration| position % duration),
                             iteration,
+                            now,
+                            measured_duration,
                         );
                     }
                 }
@@ -1278,12 +1527,16 @@ impl NativeRenderRuntime {
         }
         Ok(self
             .video_decoders
-            .get(path)
+            .get(key)
             .and_then(|decoder| decoder.latest.clone()))
     }
 
     pub fn video_progress(&self, path: &Path) -> Option<VideoProgress> {
-        self.video_decoders.get(path).map(|decoder| VideoProgress {
+        self.decoder_progress(&VideoDecoderKey::Media(path.to_path_buf()))
+    }
+
+    fn decoder_progress(&self, key: &VideoDecoderKey) -> Option<VideoProgress> {
+        self.video_decoders.get(key).map(|decoder| VideoProgress {
             position: decoder.latest_position,
             duration: Some(f64::from_bits(decoder.duration.load(Ordering::Acquire)))
                 .filter(|seconds| *seconds > 0.0),

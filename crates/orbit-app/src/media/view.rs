@@ -20,7 +20,7 @@ mod maintenance;
 mod markers;
 #[path = "menu.rs"]
 mod menu;
-pub(super) use menu::choice_submenu;
+pub(crate) use menu::choice_submenu;
 pub(crate) use menu::reveal_asset;
 #[path = "motion_background.rs"]
 mod motion_background;
@@ -47,6 +47,9 @@ use orbit_ui::controls::{
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
+
+#[path = "video_loop.rs"]
+pub(crate) mod video_loop;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,6 +60,7 @@ pub(crate) use tree::AssetDrag;
 mod preload;
 
 pub struct MediaBin {
+    loop_dialog: Option<video_loop::LoopDialog>,
     pub sidebar_width: f32,
     pub sidebar_collapsed: bool,
     asset_preview_busy: bool,
@@ -310,6 +314,7 @@ impl MediaBin {
             }
         });
         Self {
+            loop_dialog: None,
             asset_preview_busy: false,
             preview_playing: false,
             preview_offset: 0.,
@@ -495,6 +500,7 @@ impl MediaBin {
             }
             self.preparation.hovered.clear();
             self.workspace = path;
+            self.loop_dialog = None;
             self.library.clear();
             self.audio_library.clear();
             self.selected.clear();
@@ -1427,6 +1433,13 @@ impl MediaBin {
                     ] {
                         live[key] = item.get(key).cloned().unwrap_or_else(|| json!(default));
                     }
+                    if item["type"] == "video" {
+                        live["backgroundTransportOverride"] = json!({
+                            "selectionId": selection,
+                            "transport": item["mediaTransport"],
+                            "playback": live["backgroundPlayback"],
+                        });
+                    }
                     if suppress && item["type"] == "video" {
                         model::pause_on_first_frame(live);
                     }
@@ -1571,6 +1584,7 @@ impl MediaBin {
             id: id.clone(),
             title: title.clone(),
             workspace: self.workspace.clone(),
+            video_playback: orbit_host::video_playback_from_asset(&item),
             slide_media: if let Some(selection) =
                 selection.filter(|_| matches!(item["type"].as_str(), Some("image" | "video")))
             {
@@ -2151,7 +2165,7 @@ impl Render for MediaBin {
             .child(TextInput::new("media-title", &input))
             .child(
                 ActionButton::new("media-rename", t.t("common.rename"))
-                    .disabled(self.busy)
+                    .disabled(self.edits_blocked())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let title = input.read(cx).value().to_string();
                         if title.trim().is_empty() {
@@ -2381,6 +2395,7 @@ impl Render for MediaBin {
             .when_some(menu, |element, menu| element.child(menu))
             .when_some(self.motion_menu(cx), |element, menu| element.child(menu))
             .child(content)
+            .children(self.render_video_loop_dialog(cx))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drop_files(paths, cx);
             }))

@@ -778,6 +778,27 @@ pub fn build_output_scene_state(value: &Value) -> Result<Map<String, Value>, Str
     build_output_scene_state_from_input(&scene_state_input(value)?, None)
 }
 
+pub(super) fn build_live_output_scene_state(
+    value: &Value,
+    live_props: &std::collections::HashMap<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    let mut input = scene_state_input(value)?;
+    for prop in &mut input.props {
+        if let Some(captured) = prop["id"].as_str().and_then(|id| live_props.get(id)) {
+            *prop = captured.clone();
+        }
+    }
+    for id in &input.live_prop_ids {
+        if let Some(captured) = live_props
+            .get(id)
+            .filter(|_| !input.props.iter().any(|prop| prop["id"] == id.as_str()))
+        {
+            input.props.push(captured.clone());
+        }
+    }
+    build_output_scene_state_from_input(&input, None)
+}
+
 pub(super) fn build_stage_editor_scene(value: &Value, slide: &Value) -> Result<Value, String> {
     let input = scene_state_input(value)?;
     let context = build_linked_text_context(
@@ -1456,25 +1477,41 @@ fn build_screen_scene_base(
         let object = value
             .as_object()
             .ok_or("Media transport override must be an object.")?;
-        if object
-            .keys()
-            .any(|key| !["selectionId", "transport", "behavior"].contains(&key.as_str()))
-            || !object.get("selectionId").is_some_and(Value::is_number)
+        if object.keys().any(|key| {
+            ![
+                "selectionId",
+                "transport",
+                "behavior",
+                "scale",
+                "playback",
+                "endBehavior",
+            ]
+            .contains(&key.as_str())
+        }) || !object.get("selectionId").is_some_and(Value::is_number)
         {
             return Err("Media transport override requires an exact numeric selection id.".into());
         }
-        crate::output_playback::validate_media_transport(
-            object
-                .get("transport")
-                .ok_or("Media transport override requires transport settings.")?,
-        )?;
-        if object
-            .get("behavior")
-            .is_some_and(|value| !matches!(value.as_str(), Some("background" | "foreground")))
+        if let Some(transport) = object
+            .get("transport")
+            .filter(|transport| !transport.is_null())
         {
-            return Err(
-                "Media transport override behavior must be background or foreground.".into(),
-            );
+            crate::output_playback::validate_media_transport(transport)?;
+        }
+        for (field, allowed) in [
+            ("behavior", &["background", "foreground"][..]),
+            ("scale", &["fit", "fill", "stretch", "blur"][..]),
+            ("playback", &["stop", "loop"][..]),
+            (
+                "endBehavior",
+                &["hold", "black", "clear", "fade-black", "fade-clear"][..],
+            ),
+        ] {
+            if object
+                .get(field)
+                .is_some_and(|value| !value.as_str().is_some_and(|value| allowed.contains(&value)))
+            {
+                return Err(format!("Media transport override has an invalid {field}."));
+            }
         }
     }
     for media in &input.media {
@@ -2039,6 +2076,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         transport = transport_override
             .and_then(|value| value.get("transport"))
             .or_else(|| media.get("mediaTransport"))
+            .filter(|transport| !transport.is_null())
             .cloned();
         if let Some(value) = transport_override
             .and_then(|value| value.get("behavior"))
@@ -2073,10 +2111,14 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             .and_then(|overrides| string_field(overrides, "scale"))
             .or_else(|| string_field(media, "backgroundScale").filter(|value| !value.is_empty()))
             .unwrap_or(scale);
-        playback = string_field(media, "backgroundPlayback")
+        playback = transport_override
+            .and_then(|overrides| string_field(overrides, "playback"))
+            .or_else(|| string_field(media, "backgroundPlayback"))
             .filter(|value| !value.is_empty())
             .unwrap_or(playback);
-        end_behavior = string_field(media, "backgroundEndBehavior")
+        end_behavior = transport_override
+            .and_then(|overrides| string_field(overrides, "endBehavior"))
+            .or_else(|| string_field(media, "backgroundEndBehavior"))
             .filter(|value| !value.is_empty())
             .unwrap_or(end_behavior);
     } else if let Some(background) = background_id.as_deref().and_then(|id| {

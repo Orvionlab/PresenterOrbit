@@ -174,7 +174,9 @@ impl NativeAutomationScheduler {
             !completion.media_end && !completion.foreground_video_paths.is_empty();
         if !(completion.media_end || after_foreground_video)
             || scene.get("backgroundMediaType").and_then(Value::as_str) != Some("video")
-            || scene.get("backgroundPlayback").and_then(Value::as_str) == Some("loop")
+            || (scene["backgroundPlayback"] == "loop"
+                && scene["backgroundTransport"]["loopOptions"]["count"].is_null()
+                && scene["backgroundTransport"]["loopOptions"]["seconds"].is_null())
         {
             self.completion_media = None;
             return;

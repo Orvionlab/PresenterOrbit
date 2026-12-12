@@ -109,13 +109,54 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
     .unwrap();
     let video = include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-video.mp4");
     std::fs::write(assets.join("test-background.mp4"), video).unwrap();
+    let legacy = assets.join("legacy-loop.mp4");
+    std::fs::write(&legacy, video).unwrap();
+    let url = |path: &std::path::Path| url::Url::from_file_path(path).unwrap().to_string();
+    let mut transport = fixed64(1, 1.);
+    transport.extend([96, 2, 112, 3]); // TransportProperties.playback_behavior and times_to_loop.
+    let mut properties = vec![40, 1]; // VideoProperties.soft_loop.
+    properties.extend(fixed64(6, 0.25));
+    let mut modern_video = message(3, &transport);
+    modern_video.extend(message(4, &properties));
+    let video_action = |path: &std::path::Path, video: &[u8], legacy: &[u8]| {
+        let mut element = message(2, &message(1, url(path).as_bytes()));
+        element.extend(message(6, video));
+        let mut media = message(5, &element);
+        media.extend(message(7, legacy));
+        let mut action = vec![48, 1, 72, 2]; // Action.is_enabled and action_type (media).
+        action.extend(message(20, &media));
+        action
+    };
+    let modern = video_action(&assets.join("test-background.mp4"), &modern_video, &[]);
+    let mut legacy_options = vec![8, 3, 40, 1]; // Action.Media.VideoType playback_behavior and soft_loop.
+    legacy_options.extend(fixed64(3, 7.5));
+    legacy_options.extend(fixed64(6, 0.75));
+    let legacy_action = video_action(&legacy, &[], &legacy_options);
+    let mut playlist = message(2, b"Loops");
+    playlist.extend([24, 1]);
+    for (name, action) in [("Counted loop", &modern), ("Timed loop", &legacy_action)] {
+        let mut cue = message(2, name.as_bytes());
+        cue.extend(message(10, action));
+        playlist.extend(message(8, &cue));
+    }
+    std::fs::create_dir(source.0.join("Playlists")).unwrap();
+    std::fs::write(source.0.join("Playlists/Media"), message(3, &playlist)).unwrap();
+    std::fs::create_dir_all(source.0.join("Configuration/Macros")).unwrap();
+    let mut macro_document = message(1, &message(1, b"12345678-0000-0000-0000-000000000001"));
+    macro_document.extend(message(2, b"Imported loop"));
+    macro_document.extend(message(4, &modern));
+    std::fs::write(
+        source.0.join("Configuration/Macros/Loop"),
+        message(2, &macro_document),
+    )
+    .unwrap();
     let imported = app
         .host
         .invoke(
             "selectProPresenterWorkspace",
             vec![
                 json!(source.0),
-                json!({"libraries": ["Fixture"], "categories": []}),
+                json!({"libraries": ["Fixture"], "categories": ["media", "macros"]}),
             ],
         )
         .unwrap();
@@ -144,15 +185,131 @@ fn propresenter_import_warns_about_unsupported_media_and_keeps_playable_assets(
         .unwrap();
     assert!(copied.starts_with(app.workspace.0.canonicalize().unwrap()));
     assert_eq!(std::fs::read(copied).unwrap(), video);
+    let asset = |name| {
+        workspace["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|asset| asset["title"] == name)
+            .unwrap()
+    };
+    let counted = &asset("Counted loop")["mediaTransport"]["loopOptions"];
+    assert_eq!(counted["count"], 3);
+    assert_eq!(counted["crossfadeSeconds"], 0.25);
+    let timed = &asset("Timed loop")["mediaTransport"]["loopOptions"];
+    assert_eq!(timed["seconds"], 7.5);
+    assert_eq!(timed["crossfadeSeconds"], 0.75);
+    let imported_macro = workspace["macros"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["title"] == "Imported loop")
+        .expect("macro with video settings was not imported");
+    let action = &imported_macro["actions"][0];
+    assert_eq!(
+        action["details"]["playback"],
+        "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT"
+    );
+    assert_eq!(action["details"]["timesToLoop"], 3);
+    assert_eq!(action["details"]["softLoop"], true);
+    assert_eq!(action["details"]["softLoopDuration"], 0.25);
+}
+
+#[gpui::test]
+fn propresenter_import_preserves_playback_settings_for_each_prop_video(cx: &mut TestAppContext) {
+    let app = Scenario::new(cx, false, |_| {});
+    let source = Folder::new();
+    let clip = source.0.join("Media/Assets/prop-video.mp4");
+    let bytes = include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-video.mp4");
+    std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
+    std::fs::write(&clip, bytes).unwrap();
+    std::fs::create_dir(source.0.join("Libraries")).unwrap();
+    std::fs::create_dir(source.0.join("Configuration")).unwrap();
+    let url = url::Url::from_file_path(&clip).unwrap();
+    let layer = |name: &str, transport: &[u8], video_properties: &[u8]| {
+        let mut video = message(3, transport);
+        video.extend(message(4, video_properties));
+        let mut media = message(2, &message(1, url.as_str().as_bytes()));
+        media.extend(message(6, &video));
+        let mut fill = message(3, &media);
+        fill.extend([32, 1]); // Fill.enable
+        let mut graphics = message(2, name.as_bytes());
+        graphics.extend(message(9, &fill));
+        message(1, &message(1, &graphics)) // Slide.elements[].element
+    };
+    let mut properties = vec![32, 4, 40, 1]; // Fade to clear, Soft Loop.
+    properties.extend(fixed64(6, 0.25));
+    let mut timed = vec![96, 3];
+    timed.extend(fixed64(13, 7.5));
+    let mut base_slide = layer("Counted", &[96, 2, 112, 3], &properties);
+    base_slide.extend(layer("Timed", &timed, &[32, 2]));
+    base_slide.extend(layer("Continuous", &[96, 1], &[]));
+    base_slide.extend(layer("Defaults", &[], &[])); // Proto3 omits Stop and Hold.
+    let mut size = fixed64(1, 1920.);
+    size.extend(fixed64(2, 1080.));
+    base_slide.extend(message(6, &size));
+    let action = message(23, &message(3, &message(1, &base_slide)));
+    let mut cue = message(2, b"Video layers");
+    cue.extend(message(10, &action));
+    std::fs::write(source.0.join("Configuration/Props"), message(2, &cue)).unwrap();
+
+    let imported = app
+        .host
+        .invoke(
+            "selectProPresenterWorkspace",
+            vec![
+                json!(source.0),
+                json!({"libraries": [], "categories": ["props"]}),
+            ],
+        )
+        .unwrap();
+    let reloaded = app
+        .host
+        .invoke(
+            "loadWorkspace",
+            vec![imported["workspace"]["workspacePath"].clone()],
+        )
+        .unwrap();
+    let layers = reloaded["workspace"]["props"][0]["slide"]["layers"]
+        .as_array()
+        .unwrap();
+    assert_eq!(layers.len(), 4);
+    let find =
+        |name: &str| &layers.iter().find(|layer| layer["name"] == name).unwrap()["propMedia"];
+    let counted = find("Counted");
+    assert_eq!(counted["playback"], "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT");
+    assert_eq!(counted["timesToLoop"], 3);
+    assert_eq!(counted["softLoop"], true);
+    assert_eq!(counted["softLoopDuration"], 0.25);
+    assert_eq!(counted["endBehavior"], "END_BEHAVIOR_FADE_TO_CLEAR");
+    let timed = find("Timed");
+    assert_eq!(timed["playback"], "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME");
+    assert_eq!(timed["loopTime"], 7.5);
+    assert_eq!(timed["softLoop"], false);
+    assert_eq!(timed["endBehavior"], "END_BEHAVIOR_STOP_ON_CLEAR");
+    assert_eq!(find("Continuous")["playback"], "PLAYBACK_BEHAVIOR_LOOP");
+    let defaults = find("Defaults");
+    assert_eq!(defaults["playback"], "PLAYBACK_BEHAVIOR_STOP");
+    assert_eq!(defaults["endBehavior"], "END_BEHAVIOR_STOP");
+    for key in ["timesToLoop", "loopTime", "softLoopDuration"] {
+        assert!(defaults.get(key).is_none());
+    }
+}
+
+fn fixed64(tag: u8, value: f64) -> Vec<u8> {
+    let mut field = vec![tag * 8 + 1];
+    field.extend(value.to_le_bytes());
+    field
 }
 
 fn message(tag: u8, bytes: &[u8]) -> Vec<u8> {
-    let length = bytes.len() as u16;
-    let mut field = vec![tag * 8 + 2];
-    if length >= 128 {
-        field.extend([length as u8 | 128, (length >> 7) as u8]);
-    } else {
-        field.push(length as u8);
+    let mut field = Vec::new();
+    for mut value in [usize::from(tag) * 8 + 2, bytes.len()] {
+        while value >= 128 {
+            field.push((value as u8 & 127) | 128);
+            value >>= 7;
+        }
+        field.push(value as u8);
     }
     field.extend(bytes);
     field

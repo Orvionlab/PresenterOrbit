@@ -1681,6 +1681,9 @@ pub fn plan_props_mutation(
             }));
             created_prop_id = Some(id);
         }
+        "addMedia" => {
+            created_prop_id = add_prop_media(document, mutation, &mut props, &prop_folders)?;
+        }
         "createFolder" => {
             let base_title = required_mutation_string(
                 mutation,
@@ -2386,6 +2389,14 @@ fn validate_props_mutation_keys(
 ) -> Result<(), String> {
     let allowed = match operation {
         "create" => &["type", "baseTitle", "folder"][..],
+        "addMedia" => &[
+            "type",
+            "mediaId",
+            "folder",
+            "targetPropId",
+            "placement",
+            "videoPlayback",
+        ][..],
         "createFolder" => &["type", "baseTitle"][..],
         "renameFolder" => &["type", "folder", "title"][..],
         "duplicateFolder" | "deleteFolder" => &["type", "folder"][..],
@@ -2414,6 +2425,136 @@ fn optional_mutation_string(
         Some(Value::String(value)) => Ok(Some(value.trim().to_string())),
         Some(_) => Err(message.to_string()),
     }
+}
+
+fn add_prop_media(
+    workspace: &Map<String, Value>,
+    mutation: &Map<String, Value>,
+    props: &mut Vec<Value>,
+    folders: &[String],
+) -> Result<Option<String>, String> {
+    let media_id = required_mutation_string(mutation, "mediaId", "Prop media id is required.")?;
+    let asset = workspace
+        .get("media")
+        .and_then(Value::as_array)
+        .and_then(|media| {
+            media.iter().find(|asset| {
+                asset["id"] == media_id && matches!(asset["type"].as_str(), Some("image" | "video"))
+            })
+        })
+        .ok_or("Prop image or video was not found.")?;
+    let source = asset["sourcePath"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .ok_or("Prop media source path is required.")?;
+    let folder = mutation
+        .get("folder")
+        .and_then(Value::as_str)
+        .ok_or("Prop folder must be a string.")?;
+    let in_folder = |prop: &Value| prop["folder"].as_str().unwrap_or_default() == folder;
+    if !folder.is_empty()
+        && !folders.iter().any(|known| known == folder)
+        && !props.iter().any(in_folder)
+    {
+        return Err("Prop folder was not found.".into());
+    }
+
+    let placement = mutation.get("placement").and_then(Value::as_str);
+    let target = match placement {
+        Some("on" | "before" | "after") => {
+            let id =
+                required_mutation_string(mutation, "targetPropId", "Target prop id is required.")?;
+            Some(
+                props
+                    .iter()
+                    .position(|prop| prop["id"] == id && in_folder(prop))
+                    .ok_or("Target prop was not found in the collection.")?,
+            )
+        }
+        Some("end") if !mutation.contains_key("targetPropId") => None,
+        _ => return Err("Prop media placement is invalid.".into()),
+    };
+    let playback = match mutation.get("videoPlayback") {
+        Some(playback) if asset["type"] == "video" => {
+            let fields = playback
+                .as_object()
+                .ok_or("Prop video playback must be an object.")?;
+            validate_mutation_keys(
+                fields,
+                &[
+                    "playback",
+                    "endBehavior",
+                    "softLoop",
+                    "timesToLoop",
+                    "loopTime",
+                    "softLoopDuration",
+                ],
+                "prop video playback",
+            )?;
+            crate::native_compositor::PropVideoSettings::read(playback)?;
+            Some(playback.clone())
+        }
+        Some(_) => return Err("Only prop videos can have playback settings.".into()),
+        None => crate::video_playback_from_asset(asset)?,
+    };
+    let add_layer = |slide: &mut Value| -> Result<(), String> {
+        let width = slide["width"]
+            .as_f64()
+            .filter(|width| *width > 0.)
+            .ok_or("Prop slide width must be positive.")?;
+        let height = slide["height"]
+            .as_f64()
+            .filter(|height| *height > 0.)
+            .ok_or("Prop slide height must be positive.")?;
+        let layers = slide["layers"]
+            .as_array_mut()
+            .ok_or("Prop slide layers must be an array.")?;
+        let mut layer = json!({
+            "id": uuid::Uuid::new_v4().to_string(), "name": asset["title"],
+            "type": "Media", "role": "custom", "hidden": false,
+            "bounds": {"x": 0, "y": 0, "width": width, "height": height},
+            "fill": "Media", "fillType": "media", "fillEnabled": true,
+            "mediaId": media_id, "mediaType": asset["type"], "mediaTitle": asset["title"],
+            "mediaSourcePath": source, "mediaScale": "Scale to Fit",
+        });
+        if let Some(playback) = &playback {
+            layer["propMedia"] = playback.clone();
+        }
+        layers.push(layer);
+        Ok(())
+    };
+    if let Some(target) = target.filter(|_| placement == Some("on")) {
+        add_layer(&mut props[target]["slide"])?;
+        return Ok(None);
+    }
+    let title = crate::unique_suffixed_title("Prop", |candidate| {
+        props.iter().any(|prop| {
+            prop["title"]
+                .as_str()
+                .is_some_and(|title| title.trim().eq_ignore_ascii_case(candidate))
+        })
+    });
+    let id = unique_prop_id(&title, props);
+    let slide_id = unique_prop_slide_id(&id, props);
+    let mut slide = json!({
+        "id": slide_id, "name": title, "text": "", "backgroundEnabled": false,
+        "width": 1920, "height": 1080, "layers": [],
+    });
+    add_layer(&mut slide)?;
+    let index = target.map_or_else(
+        || {
+            props
+                .iter()
+                .rposition(in_folder)
+                .map_or(props.len(), |index| index + 1)
+        },
+        |index| index + usize::from(placement == Some("after")),
+    );
+    props.insert(
+        index,
+        json!({"id": id, "title": title, "folder": folder, "slide": slide}),
+    );
+    Ok(Some(id))
 }
 
 fn clone_prop_snapshot(

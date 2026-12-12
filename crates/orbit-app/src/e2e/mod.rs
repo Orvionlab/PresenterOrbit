@@ -1,11 +1,45 @@
 //! Operator workflows through the real UI, host, workspace files, and output process on GPUI's test platform.
+mod media_drop;
 mod output_freeze;
 mod stage_import;
 mod support;
 mod video_outputs;
+
 use gpui::{AppContext, TestAppContext};
 use serde_json::{json, Value};
 use support::{click, context, Scenario};
+
+#[gpui::test]
+fn startup_loads_the_workspace_when_the_local_mcp_port_is_unavailable(cx: &mut TestAppContext) {
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = occupied.local_addr().unwrap();
+    let port = address.port();
+    let app = Scenario::new(cx, false, |host| {
+        let settings = host.invoke("getSettings", vec![]).unwrap();
+        let saved = host
+            .invoke(
+                "saveSettings",
+                vec![
+                    json!({"remoteSettings": {"mcpEnabled": true, "mcpPort": port}}),
+                    settings["settingsRevision"].clone(),
+                ],
+            )
+            .unwrap();
+        assert!(saved["localMcpError"]
+            .as_str()
+            .unwrap()
+            .contains(&port.to_string()));
+    });
+    let settings = app.host.invoke("getSettings", vec![]).unwrap();
+    assert!(settings["localMcpError"].is_string());
+    assert_eq!(settings["remoteSettings"]["mcpPort"], port);
+    let runtime = app.runtime(cx);
+    cx.update(|cx| assert!(runtime.output.read(cx).settings["localMcpError"].is_string()));
+    drop(occupied);
+    let recovered = app.host.invoke("getSettings", vec![]).unwrap();
+    assert!(recovered["localMcpError"].is_null());
+    assert!(std::net::TcpStream::connect(address).is_ok());
+}
 
 fn seed(host: &orbit_host::Host) {
     let settings = host.invoke("getSettings", vec![]).unwrap();

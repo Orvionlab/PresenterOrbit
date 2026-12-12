@@ -49,6 +49,9 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   that same coordinator and sends revisioned patches back to a connected
   authoring store. Document/playlist item navigation remains UI-owned;
   the UI does not construct or push a second remote-status projection.
+  The coordinator captures each live prop definition at take time and reuses
+  it for scene rebuilds until the prop is cleared. Macro media settings are
+  scoped to the current media selection.
   Audience scenes composite active announcements over the main slide when
   the look enables announcements. A manual announcement also enables its
   layer on the previewed audience screen for that take. Clearing the player

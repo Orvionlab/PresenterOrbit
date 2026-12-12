@@ -48,6 +48,7 @@ pub struct Spec {
     pub stacked: bool,
     pub bare: bool,
     pub label_width: Option<gpui::Pixels>,
+    pub disabled: bool,
 }
 
 impl Spec {
@@ -62,6 +63,7 @@ impl Spec {
             stacked: false,
             bare: false,
             label_width: None,
+            disabled: false,
         }
     }
 
@@ -558,6 +560,7 @@ impl Form {
                         current,
                     )
                     .compact()
+                    .disabled(spec.disabled)
                     .on_change(move |chosen: String, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             owner(this).write(&target, json!(chosen));
@@ -580,6 +583,7 @@ impl Form {
                     current,
                 )
                 .compact()
+                .disabled(spec.disabled)
                 .on_change(move |chosen: String, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         let form = owner(this);

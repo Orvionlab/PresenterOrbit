@@ -22,6 +22,7 @@ use crate::scene::{
 mod native_chart;
 #[path = "native_fill_playback.rs"]
 mod native_fill_playback;
+pub(crate) use native_fill_playback::PropVideoSettings;
 #[path = "native_linked_text.rs"]
 mod native_linked_text;
 pub(crate) use native_linked_text::{format_timer_value_with_style, format_wall_clock_timer};
@@ -1558,7 +1559,11 @@ impl NativeCompositor {
             .entry(namespace.to_string())
             .or_insert_with(|| native_fill_playback::FillClock::new(entry_key.clone()))
             .observe(entry_key);
-        native_fill_playback::with_slide_fill_clocks(content, revision)
+        let mut timed = native_fill_playback::with_slide_fill_clocks(content, revision);
+        if !self.renderer.static_images {
+            native_fill_playback::bind_prop_videos(content, namespace, &mut timed);
+        }
+        timed
     }
 
     /// Replaces each changing layer (slide, media, props, messages) with a blend of what it
@@ -5324,16 +5329,31 @@ fn draw_slide_media_in_bounds(
         })
     } else if let Some(path) = media_layer_path(layer) {
         if is_video {
-            let frame = renderer
-                .video_frame_with_clock(
+            let hardware_disabled =
+                layer.get("mediaHardwareDecoding").and_then(Value::as_str) == Some("disabled");
+            if let Some(instance) = layer.get("propVideoInstance").and_then(Value::as_str) {
+                let (frame, opacity) = native_fill_playback::prop_video(
+                    renderer,
                     &path,
-                    layer.get("mediaPlaybackState").and_then(Value::as_object),
-                    layer.get("mediaHardwareDecoding").and_then(Value::as_str) == Some("disabled"),
+                    instance,
+                    layer,
+                    hardware_disabled,
                 )
-                .ok()
-                .flatten();
-            playback_opacity = native_fill_playback::opacity(renderer, &path, layer, "media");
-            frame
+                .unwrap_or((None, 0.));
+                playback_opacity = opacity;
+                frame
+            } else {
+                let frame = renderer
+                    .video_frame_with_clock(
+                        &path,
+                        layer.get("mediaPlaybackState").and_then(Value::as_object),
+                        hardware_disabled,
+                    )
+                    .ok()
+                    .flatten();
+                playback_opacity = native_fill_playback::opacity(renderer, &path, layer, "media");
+                frame
+            }
         } else {
             renderer.image_frame(&path).ok().map(|frame| {
                 output.dynamic_media |= frame.dynamic;

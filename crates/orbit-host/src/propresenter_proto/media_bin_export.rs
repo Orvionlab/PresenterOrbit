@@ -598,7 +598,24 @@ fn encode_action_media(
                 .get("backgroundPlayback")
                 .and_then(Value::as_str)
                 .unwrap_or("stop");
-            put_varint(1, playback_enum(playback)?, &mut video_action);
+            let options = &media["mediaTransport"]["loopOptions"];
+            let behavior = match (
+                playback,
+                options["count"].as_u64(),
+                options["seconds"].as_f64(),
+            ) {
+                ("loop", Some(count), _) => {
+                    put_varint(4, count, &mut video_action);
+                    2
+                }
+                ("loop", _, Some(seconds)) => {
+                    put_f64(3, seconds, &mut video_action);
+                    3
+                }
+                _ => playback_enum(playback)?,
+            };
+            put_varint(1, behavior, &mut video_action);
+            encode_soft_loop(options, &mut video_action);
             if let Some(end_behavior) = media.get("backgroundEndBehavior").and_then(Value::as_str) {
                 put_varint(2, end_behavior_enum(end_behavior)?, &mut video_action);
             }
@@ -1006,6 +1023,7 @@ fn encode_type_properties(media: &Value, kind: &str) -> Result<(u32, Vec<u8>), S
             if let Some(end_behavior) = media.get("backgroundEndBehavior").and_then(Value::as_str) {
                 put_varint(4, end_behavior_enum(end_behavior)?, &mut video);
             }
+            encode_soft_loop(&media["mediaTransport"]["loopOptions"], &mut video);
             put_message(4, video, &mut properties);
             Ok((field, properties))
         }
@@ -1025,6 +1043,13 @@ fn encode_type_properties(media: &Value, kind: &str) -> Result<(u32, Vec<u8>), S
             Ok((field, properties))
         }
         _ => Err(format!("Media item has unsupported type {kind:?}.")),
+    }
+}
+
+fn encode_soft_loop(options: &Value, video: &mut Vec<u8>) {
+    if let Some(duration) = options["crossfadeSeconds"].as_f64() {
+        put_varint(5, 1, video);
+        put_f64(6, duration, video);
     }
 }
 
@@ -1228,6 +1253,16 @@ fn style_value(media: &Value, kind: &str) -> Value {
                     "mediaPlayback".into(),
                     json!(if playback == "loop" { "Loop" } else { "Stop" }),
                 );
+                if playback == "loop" {
+                    let options = &media["mediaTransport"]["loopOptions"];
+                    for (field, key) in
+                        [("count", "mediaTimesToLoop"), ("seconds", "mediaLoopTime")]
+                    {
+                        if let Some(value) = options.get(field).filter(|value| !value.is_null()) {
+                            style.insert(key.into(), value.clone());
+                        }
+                    }
+                }
             }
         }
         "audio" => {

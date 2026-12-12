@@ -2,6 +2,7 @@
 //! of a [`Form`]. The fields an action type shows come from [`specs`], which is pure; [`render`] lays them out with
 //! the enable, order, and remove buttons.
 
+use crate::media::video_loop::{LoopNumber, END, LOOP, PLAYBACK, STOP};
 use gpui::{div, prelude::*, Context, SharedString, Window};
 use orbit_ui::controls::{ActionButton, ButtonVariant};
 use orbit_ui::{ActiveTheme, Translator};
@@ -256,13 +257,84 @@ pub fn specs(
             }
         }
         "media" => {
-            let video = source["media"].as_array().is_some_and(|media| {
-                media
+            let asset = action["targetId"].as_str().and_then(|id| {
+                source["media"]
+                    .as_array()?
                     .iter()
-                    .any(|item| item["id"] == action["targetId"] && item["type"] == "video")
+                    .find(|asset| super::runner::source_matches(asset, id))
+            });
+            let video = asset.map_or(action["details"]["mediaType"] == "video", |asset| {
+                asset["type"] == "video"
             });
             if video {
-                let seed = json!({"inSeconds": 0, "outSeconds": null, "rate": 1, "delaySeconds": 0, "retrigger": "restart"});
+                let details = &action["details"];
+                let playback = details["playback"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(STOP);
+                let soft = details["softLoop"] == true;
+                let finite = [LoopNumber::PlayCount, LoopNumber::LoopTime];
+                let options =
+                    PLAYBACK
+                        .into_iter()
+                        .map(|(value, key)| (value.to_owned(), label(key)))
+                        .chain(finite.into_iter().filter_map(|field| {
+                            Some((field.playback()?.into(), label(field.title())))
+                        }))
+                        .collect();
+                specs.push(Spec::new(
+                    at("details.playback"),
+                    label("media.playbackBehavior"),
+                    Kind::Hook(options, set_video_playback, playback.into()),
+                ));
+                for field in finite {
+                    if field.playback() == Some(playback) {
+                        specs.push(Spec::new(
+                            at(&format!("details.{}", field.key())),
+                            label(field.label()),
+                            Kind::Number,
+                        ));
+                    }
+                }
+                let mut loop_style = Spec::new(
+                    at("details.softLoop"),
+                    label("media.loopBehavior"),
+                    Kind::Hook(
+                        vec![
+                            ("standard".into(), label("media.loop.standard")),
+                            ("soft".into(), label("media.loop.soft")),
+                        ],
+                        set_video_loop_style,
+                        if soft { "soft" } else { "standard" }.into(),
+                    ),
+                );
+                loop_style.disabled = playback == STOP;
+                specs.push(loop_style);
+                if soft && playback != STOP {
+                    let field = LoopNumber::SoftLoop;
+                    specs.push(Spec::new(
+                        at(&format!("details.{}", field.key())),
+                        label(field.label()),
+                        Kind::Number,
+                    ));
+                }
+                let end = details["endBehavior"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(END[0].0);
+                let mut end_behavior = Spec::new(
+                    at("details.endBehavior"),
+                    label("media.endBehavior"),
+                    Kind::Hook(
+                        END.map(|(value, key)| (value.to_owned(), label(key)))
+                            .to_vec(),
+                        |form, path, value| form.set(path, json!(value)),
+                        end.to_owned(),
+                    ),
+                );
+                end_behavior.disabled = playback == LOOP;
+                specs.push(end_behavior);
+                let seed = orbit_host::default_media_transport();
                 let field = |name: &str, key: &str, kind: Kind| {
                     let spec = Spec::new(
                         at(&format!("details.mediaTransport.{name}")),
@@ -345,6 +417,35 @@ pub fn specs(
         Kind::On,
     ));
     specs
+}
+
+fn set_video_playback(form: &mut Form, path: &str, value: &str) {
+    form.set(path, json!(value));
+    if let Some(field) = [LoopNumber::PlayCount, LoopNumber::LoopTime]
+        .into_iter()
+        .find(|field| field.playback() == Some(value))
+    {
+        seed_loop_number(form, path, field);
+    }
+}
+
+fn set_video_loop_style(form: &mut Form, path: &str, value: &str) {
+    form.set(path, json!(value == "soft"));
+    if value == "soft" {
+        seed_loop_number(form, path, LoopNumber::SoftLoop);
+    }
+}
+
+fn seed_loop_number(form: &mut Form, path: &str, field: LoopNumber) {
+    if let Some((details, _)) = path.rsplit_once('.') {
+        let key = format!("{details}.{}", field.key());
+        if get(&form.draft, &key)
+            .as_f64()
+            .is_none_or(|value| value <= 0.)
+        {
+            form.set(&key, field.initial());
+        }
+    }
 }
 
 /// Moves the action at `index` of the array at `prefix` by `offset`; a move past either end does nothing.

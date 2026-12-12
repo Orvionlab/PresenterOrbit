@@ -139,7 +139,7 @@ impl MediaBin {
             .chain(self.rows.iter())
             .find(|item| item["id"] == self.selected)?;
         let weak = cx.weak_entity();
-        let blocked = item["type"] != "audio" && self.busy;
+        let blocked = self.edits_blocked();
         let rename = MenuItem::new(t.t("common.rename"))
             .disabled(blocked)
             .on_click(move |_, window, cx| {
@@ -215,47 +215,42 @@ impl MediaBin {
                     model::MEDIA_SCALES.to_vec(),
                 ),
                 (
-                    "backgroundPlayback",
-                    "media.playbackBehavior",
-                    vec![
-                        ("stop", "media.playback.stop"),
-                        ("loop", "media.playback.loop"),
-                    ],
-                ),
-                (
                     "backgroundEndBehavior",
                     "media.endBehavior",
-                    vec![
-                        ("hold", "media.end.hold"),
-                        ("black", "media.end.black"),
-                        ("clear", "media.end.clear"),
-                        ("fade-black", "media.end.fadeBlack"),
-                        ("fade-clear", "media.end.fadeClear"),
-                    ],
+                    super::video_loop::BIN_END.to_vec(),
                 ),
             ] {
-                if item["type"] != "video"
-                    && matches!(field, "backgroundPlayback" | "backgroundEndBehavior")
-                {
-                    continue;
+                if field == "backgroundEndBehavior" {
+                    if item["type"] != "video" {
+                        continue;
+                    }
+                    visual_options.extend(self.video_loop_entries(item, cx));
                 }
-                let current = option_value(item, &live, field);
+                let end = field == "backgroundEndBehavior";
+                let current = if end {
+                    item[field].as_str().unwrap_or("hold").to_owned()
+                } else {
+                    option_value(item, &live, field)
+                };
+                let unlimited = super::video_loop::bin_playback(item) == super::video_loop::LOOP;
                 visual_options.push(choice_submenu(
                     t.t(label).into(),
                     options,
                     &current,
-                    self.busy,
+                    blocked || end && unlimited,
                     |value, label| {
                         let weak = cx.weak_entity();
                         MenuItem::new(t.t(label)).on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.menu_position = None;
-                                let id = this.selected.clone();
-                                this.take(&id, cx);
-                                this.runtime.output.update(cx, |output, cx| {
-                                    output.edit_live(|live| live[field] = json!(value));
-                                    cx.notify();
-                                });
+                                if !end {
+                                    let id = this.selected.clone();
+                                    this.take(&id, cx);
+                                    this.runtime.output.update(cx, |output, cx| {
+                                        output.edit_live(|live| live[field] = json!(value));
+                                        cx.notify();
+                                    });
+                                }
                                 this.patch_asset(field, json!(value), cx);
                             });
                         })
@@ -340,7 +335,7 @@ impl MediaBin {
     }
 }
 
-pub(in crate::media) fn choice_submenu(
+pub(crate) fn choice_submenu(
     label: SharedString,
     choices: impl IntoIterator<Item = (&'static str, &'static str)>,
     selected: &str,

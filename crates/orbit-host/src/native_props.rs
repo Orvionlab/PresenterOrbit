@@ -10,6 +10,33 @@ pub struct PropRuntime {
     deadlines: HashMap<String, Instant>,
 }
 
+/// Capture the definition on take. The authoring snapshot can change while the take stays on air.
+pub(crate) fn capture_live(
+    snapshot: &Value,
+    previous: Option<&crate::app_state::OutputSnapshotCache>,
+) -> HashMap<String, Value> {
+    let previous = previous.filter(|cached| {
+        cached.snapshot["playbackWorkspacePath"] == snapshot["playbackWorkspacePath"]
+    });
+    snapshot["livePropIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| {
+            let id = id.as_str()?;
+            let prop = previous
+                .and_then(|cached| cached.live_props.get(id))
+                .or_else(|| {
+                    snapshot["props"]
+                        .as_array()?
+                        .iter()
+                        .find(|prop| prop["id"] == id)
+                })?;
+            Some((id.to_owned(), prop.clone()))
+        })
+        .collect()
+}
+
 pub fn auto_clear_duration(prop: &Value) -> Result<Option<Duration>, String> {
     match prop.get("autoClearSeconds") {
         None | Some(Value::Null) => Ok(None),

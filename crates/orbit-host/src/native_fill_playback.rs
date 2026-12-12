@@ -5,16 +5,21 @@
 //! clears the fill at the end. Ramp In fades the fill in from its start; Ramp Out fades
 //! a stopping fill out before its end.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
+use image::DynamicImage;
 use serde_json::{json, Map, Value};
 
 use super::is_video_media_path;
 use crate::native_render::NativeRenderRuntime;
+use crate::output_playback::MediaLoop;
 
 const PLAYBACK_MODES: [&str; 3] = ["Loop", "Stop", "Hold"];
 
 pub(super) fn validate(object: &Map<String, Value>) -> Result<(), String> {
+    if let Some(settings) = object.get("propMedia") {
+        PropVideoSettings::read(settings)?;
+    }
     for prefix in ["media", "mediaFill"] {
         let field = format!("{prefix}Playback");
         if let Some(value) = object.get(&field) {
@@ -38,6 +43,126 @@ pub(super) fn validate(object: &Map<String, Value>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(crate) struct PropVideoSettings {
+    pub looping: bool,
+    pub options: Option<MediaLoop>,
+}
+
+impl PropVideoSettings {
+    pub fn read(value: &Value) -> Result<Self, String> {
+        let playback = value["playback"]
+            .as_str()
+            .ok_or("Prop video playback is required.")?;
+        if !matches!(
+            playback,
+            "PLAYBACK_BEHAVIOR_STOP"
+                | "PLAYBACK_BEHAVIOR_LOOP"
+                | "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT"
+                | "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME"
+        ) {
+            return Err("Invalid prop video playback behavior.".into());
+        }
+        if value.get("endBehavior").is_some_and(|end| {
+            !matches!(
+                end.as_str(),
+                Some(
+                    "END_BEHAVIOR_STOP"
+                        | "END_BEHAVIOR_STOP_ON_BLACK"
+                        | "END_BEHAVIOR_STOP_ON_CLEAR"
+                        | "END_BEHAVIOR_FADE_TO_BLACK"
+                        | "END_BEHAVIOR_FADE_TO_CLEAR"
+                )
+            )
+        }) {
+            return Err("Invalid prop video end behavior.".into());
+        }
+        if value.get("softLoop").is_some_and(|soft| !soft.is_boolean()) {
+            return Err("Prop video soft loop must be a boolean.".into());
+        }
+        let options = MediaLoop::from_action(value)?;
+        let looping = playback != "PLAYBACK_BEHAVIOR_STOP";
+        Ok(Self {
+            looping,
+            options: options.filter(|_| looping),
+        })
+    }
+}
+
+pub(super) fn bind_prop_videos(content: &Value, namespace: &str, timed: &mut Option<Value>) {
+    let has_prop_videos = content["propSlides"].as_array().is_some_and(|slides| {
+        slides.iter().any(|slide| {
+            slide["layers"]
+                .as_array()
+                .is_some_and(|layers| layers.iter().any(|layer| layer.get("propMedia").is_some()))
+        })
+    });
+    if !has_prop_videos {
+        return;
+    }
+    let scoped = timed.get_or_insert_with(|| content.clone());
+    if let Some(slides) = scoped["propSlides"].as_array_mut() {
+        for slide in slides {
+            let id = slide["id"].clone();
+            if let Some(layers) = slide["layers"].as_array_mut() {
+                for (index, layer) in layers.iter_mut().enumerate() {
+                    if layer.get("propMedia").is_some() && layer.get("mediaPlaybackState").is_none()
+                    {
+                        let identity = json!([namespace, id, layer["id"], index]);
+                        layer["propVideoInstance"] = json!(identity.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn prop_video(
+    renderer: &mut NativeRenderRuntime,
+    path: &Path,
+    instance: &str,
+    layer: &Map<String, Value>,
+    hardware_disabled: bool,
+) -> Result<(Option<Arc<DynamicImage>>, f64), String> {
+    let settings = &layer["propMedia"];
+    let config = PropVideoSettings::read(settings)?;
+    let frame = renderer.prop_video_frame(
+        path,
+        instance,
+        config.looping,
+        config.options,
+        hardware_disabled,
+    )?;
+    let Some(elapsed) = frame.ended_for else {
+        return Ok((frame.image, 1.));
+    };
+    let fade = (1. - elapsed.as_secs_f64() / 0.3).max(0.);
+    match settings["endBehavior"].as_str() {
+        Some("END_BEHAVIOR_STOP_ON_CLEAR") => Ok((frame.image, 0.)),
+        Some("END_BEHAVIOR_FADE_TO_CLEAR") => Ok((frame.image, fade)),
+        Some("END_BEHAVIOR_STOP_ON_BLACK" | "END_BEHAVIOR_FADE_TO_BLACK") => {
+            let brightness = if settings["endBehavior"] == "END_BEHAVIOR_FADE_TO_BLACK" {
+                fade
+            } else {
+                0.
+            };
+            let image = frame.image.map(|image| {
+                if brightness == 1. {
+                    return image;
+                }
+                let mut pixels = image.to_rgba8();
+                for pixel in pixels.pixels_mut() {
+                    for channel in &mut pixel.0[..3] {
+                        *channel = (f64::from(*channel) * brightness).round() as u8;
+                    }
+                }
+                Arc::new(DynamicImage::ImageRgba8(pixels))
+            });
+            Ok((image, 1.))
+        }
+        _ => Ok((frame.image, 1.)),
+    }
 }
 
 /// The fill clock of one output: a new revision each time another slide occurrence is shown.

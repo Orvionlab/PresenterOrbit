@@ -82,7 +82,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Empty region | `EmptyState` |
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |
 | Determinate progress | `ProgressBar` with an accessible label describing the current work |
-| Menu | `ContextMenu` with `MenuItem` and `MenuEntry`. Use `Header` to group destinations, `Control` for fields that keep the menu open, `SelectableSubmenu` for a choice with secondary actions on hover, and `MenuItem::content` for rich previews |
+| Menu | `ContextMenu` with `MenuItem` and `MenuEntry`. Use `Header` to group destinations, `Control` for fields that keep the menu open, `SelectableSubmenu` for a choice with secondary actions on hover, `MenuItem::icon_element` for a composed status glyph in the icon column, and `MenuItem::content` for rich previews |
 | Anchored overlay | `Popover` |
 | Collection selector | `CollectionPicker` with `CollectionOption` and `CollectionAction`: add, inline rename, duplicate, confirmed delete and drag insertion in one popover. Use `.management(create, manage)` for a checked selection menu and a separate management dialog. For an existing selection menu without collection actions, `ActionButton::picker_trigger` sizes the trigger to its label and uses the same stacked arrows |
 | Slide text and notes | `RichText` (shared field colors, compact formatting controls, focus ring, IME, commit on blur; weight, style, decoration and color per run) |

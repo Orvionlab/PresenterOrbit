@@ -151,6 +151,75 @@ impl Editor {
         self.rows.reset();
     }
 }
+fn prop_video_fields(layer: &Value) -> Vec<Spec> {
+    use crate::media::video_loop::{LoopNumber, END, LOOP, PLAYBACK, STOP};
+
+    let settings = &layer["propMedia"];
+    let playback = settings["playback"].as_str().unwrap_or(LOOP);
+    let numbers = [LoopNumber::PlayCount, LoopNumber::LoopTime];
+    let options = PLAYBACK
+        .into_iter()
+        .chain(
+            numbers
+                .into_iter()
+                .filter_map(|field| Some((field.playback()?, field.title()))),
+        )
+        .collect::<Vec<_>>();
+    let field = |key, label, kind, value| {
+        Spec::new(&format!("propMedia.{key}"), Target::Shape, kind, value).named(label)
+    };
+    let number = |setting: LoopNumber| {
+        let count = matches!(setting, LoopNumber::PlayCount);
+        let mut spec = field(
+            setting.key(),
+            setting.label(),
+            Kind::Number(if count { 1. } else { 0.001 }, f64::from(u32::MAX)),
+            settings
+                .get(setting.key())
+                .cloned()
+                .unwrap_or_else(|| setting.initial()),
+        );
+        spec.integer = count;
+        spec
+    };
+    let mut fields = vec![field(
+        "playback",
+        "media.playbackBehavior",
+        super::catalog::labeled(&options),
+        json!(playback),
+    )];
+    fields.extend(
+        numbers
+            .into_iter()
+            .filter(|setting| setting.playback() == Some(playback))
+            .map(number),
+    );
+    let soft = settings["softLoop"] == true;
+    let mut loop_style = field(
+        "softLoop",
+        "media.loopBehavior",
+        super::catalog::labeled(&[
+            ("standard", "media.loop.standard"),
+            ("soft", "media.loop.soft"),
+        ]),
+        json!(if soft { "soft" } else { "standard" }),
+    );
+    loop_style.disabled = playback == STOP;
+    fields.push(loop_style);
+    if soft && playback != STOP {
+        fields.push(number(LoopNumber::SoftLoop));
+    }
+    let mut end = field(
+        "endBehavior",
+        "media.endBehavior",
+        super::catalog::labeled(&END),
+        json!(settings["endBehavior"].as_str().unwrap_or(END[0].0)),
+    );
+    end.disabled = playback == LOOP;
+    fields.push(end);
+    fields
+}
+
 impl SlideCanvas {
     pub(super) fn emit_close_if_requested(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.editor.close_after_save) {
@@ -202,7 +271,7 @@ impl SlideCanvas {
     }
 
     fn patch_inspector(&mut self, spec: &Spec, value: Value, cx: &mut Context<Self>) {
-        if self.ccli_field_read_only(spec) {
+        if spec.disabled || self.ccli_field_read_only(spec) {
             return;
         }
         if self.patch_document_field(spec, &value, cx) {
@@ -1490,6 +1559,25 @@ impl SlideCanvas {
                 );
             }
         }
+        if self.kind == DocumentKind::Prop
+            && !text
+            && media
+            && ["mediaType", "type"].into_iter().any(|key| {
+                self.slide["layers"][index][key]
+                    .as_str()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("video"))
+            })
+        {
+            let specs = prop_video_fields(&self.slide["layers"][index]);
+            for spec in specs {
+                body = body.child(self.inspector_field_with_label_width(
+                    spec,
+                    Some(theme.metrics.space_lg * 7.),
+                    window,
+                    cx,
+                ));
+            }
+        }
         fields.retain(|field| {
             !field
                 .key
@@ -1871,7 +1959,8 @@ impl SlideCanvas {
                         | "height"
                 ));
         let editable_mask_name = self.accepts_mask_list_changes() && spec.key == "documentTitle";
-        let disabled = (self.document_controls_disabled() && !editable_mask_name)
+        let disabled = spec.disabled
+            || (self.document_controls_disabled() && !editable_mask_name)
             || self.ccli_field_read_only(&spec)
             || ((spec.target == Target::Bounds || spec.key == "rotation")
                 && self

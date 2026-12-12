@@ -167,6 +167,78 @@ pub fn save(library: &Library, entry: &Value, canonical_hotkey: impl Fn(&str) ->
     persist(library, macros, None)
 }
 
+pub(super) fn insert_action(actions: &mut Vec<Value>, action: Value) {
+    let mut index = actions.len();
+    if action["type"] == "media" {
+        index = actions
+            .iter()
+            .position(|action| action["type"] == "media")
+            .unwrap_or(index);
+        actions.retain(|action| action["type"] != "media");
+    }
+    actions.insert(index, action);
+}
+
+pub(super) fn drop_media(
+    library: &Library,
+    collection: &str,
+    target: super::media_drop::Target,
+    action: Value,
+) -> Result<Change, String> {
+    use super::media_drop::Target;
+
+    if let Target::Item(id) = target {
+        let mut entry = library
+            .macro_entry(&id)
+            .cloned()
+            .ok_or("automation.macros.missing")?;
+        if !collection.is_empty() && !member(&entry, collection) {
+            return Err("automation.macros.collections.targetInvalid".into());
+        }
+        let actions = entry["actions"]
+            .as_array_mut()
+            .ok_or("automation.macros.responseInvalid")?;
+        insert_action(actions, action);
+        return Ok(save(library, &entry, super::validate::canonical_shortcut));
+    }
+
+    let prepared = ensure_default(library, true, &uuid::Uuid::new_v4().to_string());
+    let library = Library {
+        macros: prepared
+            .as_ref()
+            .map_or(library.macros, |change| &change.macros),
+        collections: prepared
+            .as_ref()
+            .and_then(|change| change.collections.as_deref())
+            .unwrap_or(library.collections),
+    };
+    let collection = active_collection(library.collections, collection);
+    let title = orbit_host::unique_suffixed_title("Macro", |candidate| {
+        library.macros.iter().any(|entry| {
+            entry["title"]
+                .as_str()
+                .is_some_and(|title| title.trim().eq_ignore_ascii_case(candidate))
+        })
+    });
+    let id = uuid::Uuid::new_v4().to_string();
+    let entry =
+        json!({"id": id, "title": title, "actions": [action], "collectionIds": [&collection]});
+    let mut change = save(&library, &entry, super::validate::canonical_shortcut);
+    if let Target::Insert { anchor, after } = target {
+        let saved = Library {
+            macros: &change.macros,
+            collections: change.collections.as_deref().unwrap_or(library.collections),
+        };
+        if let Some(reordered) = reorder(&saved, &id, &anchor, after, &collection)? {
+            return Ok(reordered);
+        }
+    }
+    if change.collections.is_none() {
+        change.collections = prepared.and_then(|change| change.collections);
+    }
+    Ok(change)
+}
+
 pub fn delete(library: &Library, ids: &[String]) -> Result<Change, String> {
     for id in ids {
         library.macro_entry(id).ok_or("automation.macros.missing")?;

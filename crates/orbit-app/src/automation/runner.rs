@@ -688,7 +688,7 @@ fn audience_look(live: &mut Value, facts: &Facts, id: &str) -> Result<(), String
     Ok(())
 }
 
-fn source_matches(asset: &Value, id: &str) -> bool {
+pub(super) fn source_matches(asset: &Value, id: &str) -> bool {
     !id.is_empty() && (asset["id"] == id || asset["sourceId"] == id)
 }
 
@@ -747,22 +747,40 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
         .as_str()
         .or_else(|| details["transition"]["effect"]["name"].as_str())
         .unwrap_or("dissolve");
-    live["backgroundId"] = asset["id"].clone();
-    live["backgroundSelectionId"] = json!(selection);
-    live["backgroundPlaybackState"] = json!({"selectionId":selection,"status":"playing"});
     let transport = details
         .get("mediaTransport")
         .or_else(|| asset.get("mediaTransport"))
         .filter(|value| value.is_object());
+    let loop_options = if asset["type"] == "video" {
+        orbit_host::MediaLoop::from_action(details)?
+    } else {
+        None
+    };
+    let transport = match loop_options {
+        Some(options) => Some(options.apply_to(transport.cloned())),
+        None => transport.cloned().map(|mut transport| {
+            if let Some(fields) = transport.as_object_mut() {
+                fields.remove("loopOptions");
+            }
+            transport
+        }),
+    };
+    live["backgroundId"] = asset["id"].clone();
+    live["backgroundSelectionId"] = json!(selection);
+    live["backgroundPlaybackState"] = json!({"selectionId":selection,"status":"playing"});
     let mut overrides = serde_json::Map::new();
+    overrides.insert("playback".into(), json!(playback));
+    overrides.insert("endBehavior".into(), json!(end_behavior));
     if let Some(transport) = transport {
-        overrides.insert("transport".into(), transport.clone());
+        overrides.insert("transport".into(), transport);
         if matches!(
             details["backgroundBehavior"].as_str(),
             Some("background" | "foreground")
         ) {
             overrides.insert("behavior".into(), details["backgroundBehavior"].clone());
         }
+    } else {
+        overrides.insert("transport".into(), Value::Null);
     }
     if matches!(
         details["backgroundScale"].as_str(),
@@ -770,12 +788,8 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
     ) {
         overrides.insert("scale".into(), details["backgroundScale"].clone());
     }
-    live["backgroundTransportOverride"] = if overrides.is_empty() {
-        Value::Null
-    } else {
-        overrides.insert("selectionId".into(), json!(selection));
-        Value::Object(overrides)
-    };
+    overrides.insert("selectionId".into(), json!(selection));
+    live["backgroundTransportOverride"] = Value::Object(overrides);
     live["backgroundEffectsOverride"] = match details["mediaEffects"].as_array() {
         Some(chain) => json!({"selectionId":selection,"chain":chain}),
         None => Value::Null,

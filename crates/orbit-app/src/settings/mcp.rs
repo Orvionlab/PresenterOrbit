@@ -1,6 +1,6 @@
-use gpui::{AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Window};
+use gpui::{div, AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, Window};
 use orbit_ui::controls::{ActionButton, ButtonVariant};
-use orbit_ui::Translator;
+use orbit_ui::{ActiveTheme, Translator};
 use serde_json::json;
 
 use super::{remote::valid_port, rows, ui, SettingsView};
@@ -48,6 +48,11 @@ impl SettingsView {
         };
         rows::column(cx)
             .child(ui::title(t.t("settings.remote.mcp.title"), cx))
+            .children(settings["localMcpError"].as_str().map(|error| {
+                div()
+                    .text_color(cx.theme().colors.warning)
+                    .child(t.format("settings.remote.mcp.startError", &[("error", error)]))
+            }))
             .child(rows::group(
                 [
                     toggle("mcp-enabled", "settings.remote.mcp.enabled", "mcpEnabled"),

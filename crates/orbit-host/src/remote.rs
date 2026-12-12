@@ -176,6 +176,7 @@ pub struct RemoteServer {
     hub: Arc<EventHub>,
     pro7: remote_pro7::Pro7Server,
     mcp: remote_pro7::Pro7Server,
+    local_mcp_error: Option<String>,
     tcp: remote_pro7::tcp::TcpServer,
 }
 
@@ -657,6 +658,7 @@ impl RemoteServer {
             hub: Arc::new(EventHub::new()),
             pro7: remote_pro7::Pro7Server::new(),
             mcp: remote_pro7::Pro7Server::new(),
+            local_mcp_error: None,
             tcp: remote_pro7::tcp::TcpServer::new(),
         }
     }
@@ -668,7 +670,7 @@ impl RemoteServer {
         }
     }
 
-    pub fn update_settings(&mut self, value: &Value, app: &Host) -> Result<Value, String> {
+    pub fn update_settings(&mut self, value: &Value, app: &Host) -> Result<Option<String>, String> {
         validate_settings_value(value)?;
         let next = normalize_settings(value);
         let previous = self
@@ -724,14 +726,19 @@ impl RemoteServer {
         } else {
             Ok(())
         };
-        let mcp_result = if restart_mcp && next.mcp.enabled {
-            self.mcp.start_local_mcp(backend(true), next.mcp.port)
-        } else {
-            Ok(())
-        };
+        if restart_mcp {
+            self.local_mcp_error = if next.mcp.enabled {
+                self.mcp.start_local_mcp(backend(true), next.mcp.port).err()
+            } else {
+                None
+            };
+        }
         network_result?;
-        mcp_result?;
-        Ok(remote_status(&next, None))
+        Ok(self.local_mcp_error.clone())
+    }
+
+    pub fn local_mcp_error(&self) -> Option<&str> {
+        self.local_mcp_error.as_deref()
     }
 
     pub fn stop(&mut self) {
@@ -911,16 +918,6 @@ pub fn normalize_settings_value(value: &Value) -> Value {
         "tcpEnabled": settings.tcp_enabled,
         "tcpPort": settings.tcp_port,
         "proPresenterStagePassword": settings.pro7.stage_password,
-    })
-}
-
-fn remote_status(settings: &RemoteSettings, error: Option<&str>) -> Value {
-    json!({
-        "enabled": settings.enabled,
-        "port": settings.port,
-        "passwordConfigured": !settings.password.is_empty(),
-        "running": settings.enabled && error.is_none(),
-        "error": error,
     })
 }
 

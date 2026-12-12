@@ -8,6 +8,108 @@ use serde_json::{json, Map, Value};
 const MEDIA_LAYER: &str = "media";
 const MUSIC_LAYER: &str = "music";
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaLoop {
+    count: Option<u64>,
+    seconds: Option<f64>,
+    crossfade_seconds: Option<f64>,
+}
+
+impl MediaLoop {
+    pub fn from_action(details: &Value) -> Result<Option<Self>, String> {
+        let positive = |key| {
+            details[key]
+                .as_f64()
+                .filter(|value| value.is_finite() && *value > 0.)
+        };
+        let playback = details["playback"].as_str().unwrap_or_default();
+        let mut settings = Self::default();
+        if playback == "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT" {
+            settings.count = Some(
+                details["timesToLoop"]
+                    .as_u64()
+                    .filter(|count| *count > 0)
+                    .ok_or("Video play count must be a positive integer.")?,
+            );
+        }
+        if playback == "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME" {
+            settings.seconds =
+                Some(positive("loopTime").ok_or("Video loop time must be positive.")?);
+        }
+        if details["softLoop"] == true {
+            settings.crossfade_seconds =
+                Some(positive("softLoopDuration").ok_or("Soft loop duration must be positive.")?);
+        }
+        Ok((settings != Self::default()).then_some(settings))
+    }
+
+    pub fn apply_to(self, transport: Option<Value>) -> Value {
+        let mut transport = transport.unwrap_or_else(default_media_transport);
+        if let Some(fields) = transport.as_object_mut() {
+            fields.insert("loopOptions".into(), json!(self));
+        }
+        transport
+    }
+}
+
+pub fn video_playback_from_asset(asset: &Value) -> Result<Option<Value>, String> {
+    if asset["type"] != "video" {
+        return Ok(None);
+    }
+    let options = asset["mediaTransport"].get("loopOptions").map_or_else(
+        || Ok(MediaLoop::default()),
+        |options| {
+            serde_json::from_value::<MediaLoop>(options.clone()).map_err(|error| error.to_string())
+        },
+    )?;
+    let playback = match asset.get("backgroundPlayback") {
+        None | Some(Value::Null) => "stop",
+        Some(value) => value
+            .as_str()
+            .ok_or("Video playback behavior must be a string.")?,
+    };
+    let playback = match (playback, options.count, options.seconds) {
+        ("stop", _, _) => "PLAYBACK_BEHAVIOR_STOP",
+        ("loop", Some(_), None) => "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT",
+        ("loop", None, Some(_)) => "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME",
+        ("loop", None, None) => "PLAYBACK_BEHAVIOR_LOOP",
+        _ => return Err("Invalid media bin video playback behavior.".into()),
+    };
+    let end = match asset.get("backgroundEndBehavior") {
+        None | Some(Value::Null) => Some("hold"),
+        Some(value) => value.as_str(),
+    };
+    let end = match end {
+        Some("hold") => "END_BEHAVIOR_STOP",
+        Some("black") => "END_BEHAVIOR_STOP_ON_BLACK",
+        Some("clear") => "END_BEHAVIOR_STOP_ON_CLEAR",
+        Some("fade-black") => "END_BEHAVIOR_FADE_TO_BLACK",
+        Some("fade-clear") => "END_BEHAVIOR_FADE_TO_CLEAR",
+        _ => return Err("Invalid media bin video end behavior.".into()),
+    };
+    let mut details = json!({
+        "playback": playback,
+        "endBehavior": end,
+        "softLoop": options.crossfade_seconds.is_some(),
+    });
+    if let Some(count) = options.count {
+        details["timesToLoop"] = json!(count);
+    }
+    if let Some(seconds) = options.seconds {
+        details["loopTime"] = json!(seconds);
+    }
+    if let Some(seconds) = options.crossfade_seconds {
+        details["softLoopDuration"] = json!(seconds);
+    }
+    MediaLoop::from_action(&details)?;
+    Ok(Some(details))
+}
+
+pub fn default_media_transport() -> Value {
+    json!({"inSeconds":0,"outSeconds":null,"rate":1,"delaySeconds":0,"retrigger":"restart"})
+}
+
 pub fn validate_media_transport(value: &Value) -> Result<(), String> {
     let object = value
         .as_object()
@@ -38,6 +140,19 @@ pub fn validate_media_transport(value: &Value) -> Result<(), String> {
         return Err(
             "Media transport retrigger must be restart, continue or automatic.".to_string(),
         );
+    }
+    if let Some(options) = object.get("loopOptions") {
+        let options: MediaLoop =
+            serde_json::from_value(options.clone()).map_err(|error| error.to_string())?;
+        if options.count == Some(0)
+            || (options.count.is_some() && options.seconds.is_some())
+            || [options.seconds, options.crossfade_seconds]
+                .into_iter()
+                .flatten()
+                .any(|seconds| !seconds.is_finite() || seconds <= 0.)
+        {
+            return Err("Video loop options require positive values and one limit.".into());
+        }
     }
     Ok(())
 }
@@ -186,6 +301,9 @@ pub struct PlaybackSnapshot {
     pub seek_start: Option<f64>,
     pub out_seconds: Option<f64>,
     pub error: Option<String>,
+    soft_loop: Option<Value>,
+    will_loop: bool,
+    loop_limit_reached: bool,
 }
 
 impl PlaybackSnapshot {
@@ -218,6 +336,15 @@ impl PlaybackSnapshot {
         }
         value.insert("outSeconds".to_string(), json!(self.out_seconds));
         value.insert("error".to_string(), json!(self.error));
+        if let Some(soft_loop) = &self.soft_loop {
+            value.insert("softLoop".into(), soft_loop.clone());
+        }
+        if self.will_loop {
+            value.insert("willLoop".into(), json!(true));
+        }
+        if self.loop_limit_reached {
+            value.insert("loopLimitReached".into(), json!(true));
+        }
         Value::Object(value)
     }
 
@@ -235,7 +362,7 @@ impl PlaybackSnapshot {
 }
 
 #[derive(Clone, Debug)]
-struct PlaybackTrack {
+pub(crate) struct PlaybackTrack {
     identity: String,
     selection_id: Option<Value>,
     duration: Option<f64>,
@@ -256,9 +383,39 @@ struct PlaybackTrack {
     prepared_start: bool,
     seek_start: Option<f64>,
     error: Option<String>,
+    loop_options: Option<MediaLoop>,
+    loop_time_remaining: Option<f64>,
 }
 
 impl PlaybackTrack {
+    pub(crate) fn for_video_fill(looping: bool, options: Option<MediaLoop>, now: Instant) -> Self {
+        let mut track = Self::new(
+            String::new(),
+            None,
+            None,
+            0.,
+            PlaybackStatus::Playing,
+            looping,
+            now,
+        );
+        track.video = true;
+        track.loop_from_start = true;
+        track.prepared_start = false;
+        track.loop_options = options;
+        track.reset_repeats();
+        track
+    }
+
+    pub(crate) fn sample_video_fill(
+        &mut self,
+        duration: Option<f64>,
+        now: Instant,
+    ) -> PlaybackSnapshot {
+        if self.duration.is_none() {
+            self.duration = normalize_duration(duration);
+        }
+        self.snapshot_at(now)
+    }
     fn new(
         identity: String,
         selection_id: Option<Value>,
@@ -308,6 +465,8 @@ impl PlaybackTrack {
             prepared_start: position == 0.0,
             seek_start: None,
             error: None,
+            loop_options: None,
+            loop_time_remaining: None,
         }
     }
 
@@ -330,6 +489,9 @@ impl PlaybackTrack {
             seek_start: self.seek_start,
             out_seconds: self.out_seconds,
             error: self.error.clone(),
+            soft_loop: self.soft_loop_frame(),
+            will_loop: self.video && self.can_repeat(),
+            loop_limit_reached: self.loop_time_remaining == Some(0.0),
         }
     }
 
@@ -347,6 +509,56 @@ impl PlaybackTrack {
             && self.rate > 0.0
             && self.in_seconds == 0.0
             && self.out_seconds.is_none()
+            && self.loop_options.is_none()
+    }
+
+    fn repeats_left(&self) -> u64 {
+        self.loop_options
+            .as_ref()
+            .and_then(|options| options.count)
+            .map_or(u64::MAX, |count| {
+                count.saturating_sub(1).saturating_sub(self.loop_iteration)
+            })
+    }
+
+    fn can_repeat(&self) -> bool {
+        self.looping
+            && !self.shuttle
+            && self.repeats_left() > 0
+            && self.status != PlaybackStatus::Ended
+            && self.loop_time_remaining != Some(0.0)
+    }
+
+    fn crossfade(&self, end: f64) -> f64 {
+        self.loop_options
+            .as_ref()
+            .and_then(|options| options.crossfade_seconds)
+            .map_or(0.0, |seconds| seconds.min((end - self.in_seconds) / 2.))
+    }
+
+    fn soft_loop_frame(&self) -> Option<Value> {
+        if !self.can_repeat() || self.rate <= 0. {
+            return None;
+        }
+        let end = self.out_seconds.or(self.duration)?;
+        let duration = self.crossfade(end);
+        if duration <= 0.
+            || self
+                .loop_time_remaining
+                .is_some_and(|remaining| remaining * self.rate < end - self.position)
+        {
+            return None;
+        }
+        let elapsed = (self.position - (end - duration)).clamp(0., duration);
+        Some(json!({"time": self.in_seconds + elapsed, "progress": elapsed / duration}))
+    }
+
+    fn reset_repeats(&mut self) {
+        self.loop_iteration = 0;
+        self.loop_time_remaining = self
+            .loop_options
+            .as_ref()
+            .and_then(|options| options.seconds);
     }
 
     fn restart_decoder(&mut self, from_start: bool) {
@@ -364,8 +576,14 @@ impl PlaybackTrack {
         if elapsed <= 0.0 {
             return;
         }
-        let playback_elapsed = (elapsed - self.delay_remaining).max(0.0);
+        let mut playback_elapsed = (elapsed - self.delay_remaining).max(0.0);
         self.delay_remaining = (self.delay_remaining - elapsed).max(0.0);
+        if self.looping && !self.shuttle {
+            if let Some(remaining) = &mut self.loop_time_remaining {
+                playback_elapsed = playback_elapsed.min(*remaining);
+                *remaining = (*remaining - playback_elapsed).max(0.);
+            }
+        }
         let next = self.position + playback_elapsed * self.rate;
         if self.rate < 0.0 && next <= self.in_seconds {
             self.position = self.in_seconds;
@@ -374,16 +592,25 @@ impl PlaybackTrack {
             return;
         }
         match self.out_seconds.or(self.duration) {
-            Some(duration) if self.looping && !self.shuttle && duration > 0.0 => {
+            Some(duration) if self.looping && !self.shuttle && duration > self.in_seconds => {
                 let length = duration - self.in_seconds;
-                self.position = self.in_seconds + (next - self.in_seconds) % length;
+                let stride = length - self.crossfade(duration);
+                self.position = next;
                 if next >= duration {
-                    self.prepared_start = false;
-                    self.loop_iteration = self
-                        .loop_iteration
-                        .saturating_add(((next - self.in_seconds) / length).floor() as u64);
-                    if !self.loops_in_video_decoder() {
-                        self.restart_decoder(true);
+                    let crossings = (((next - duration) / stride).floor() as u64)
+                        .saturating_add(1)
+                        .min(self.repeats_left());
+                    self.position = next - crossings as f64 * stride;
+                    if crossings > 0 {
+                        self.prepared_start = false;
+                        self.loop_iteration = self.loop_iteration.saturating_add(crossings);
+                        if !self.loops_in_video_decoder() {
+                            self.restart_decoder(true);
+                        }
+                    }
+                    if self.position >= duration {
+                        self.position = duration;
+                        self.status = PlaybackStatus::Ended;
                     }
                 }
                 self.anchor = now;
@@ -397,6 +624,9 @@ impl PlaybackTrack {
                 self.position = next;
                 self.anchor = now;
             }
+        }
+        if self.loop_time_remaining == Some(0.0) {
+            self.status = PlaybackStatus::Ended;
         }
     }
 
@@ -420,6 +650,7 @@ impl PlaybackTrack {
                     if self.status == PlaybackStatus::Ended {
                         self.position = self.in_seconds;
                         self.prepared_start = true;
+                        self.reset_repeats();
                     }
                     self.status = PlaybackStatus::Playing;
                     self.deck_stopped = false;
@@ -438,6 +669,7 @@ impl PlaybackTrack {
                 if self.status == PlaybackStatus::Ended {
                     self.position = self.in_seconds;
                     self.prepared_start = true;
+                    self.reset_repeats();
                 }
                 self.status = PlaybackStatus::Playing;
             }
@@ -575,6 +807,12 @@ impl PlaybackRegistry {
             json!(source.scroll_content_key),
         );
         let captured_at = unix_time_millis();
+        sync_decoded_video_duration(source.media.as_mut(), content, now);
+        sync_decoded_video_duration(
+            source.announcement.as_mut(),
+            &content["announcementOverlay"],
+            now,
+        );
         let media_snapshot = source.media.as_mut().map(|track| track.snapshot_at(now));
         let music_snapshot = source.music.as_mut().map(|track| track.snapshot_at(now));
         if let Some(overlay) = value
@@ -790,6 +1028,28 @@ fn set_track_duration(track: &mut PlaybackTrack, duration: f64, now: Instant) {
     track.anchor = now;
     if !track.video || previous != (track.position, track.status, track.out_seconds) {
         track.restart_decoder(track.position == 0.0);
+    }
+}
+
+fn sync_decoded_video_duration(track: Option<&mut PlaybackTrack>, scene: &Value, now: Instant) {
+    let Some(track) =
+        track.filter(|track| track.duration.is_none() && track.loop_options.is_some())
+    else {
+        return;
+    };
+    let Some(path) = scene
+        .get("backgroundMediaPath")
+        .or_else(|| scene.get("backgroundMediaUrl"))
+        .and_then(crate::native_media::resolve_media_path)
+    else {
+        return;
+    };
+    if let Some(duration) = track
+        .selection_id
+        .as_ref()
+        .and_then(|id| crate::native_render::measured_video_duration(&path, id))
+    {
+        set_track_duration(track, duration, now);
     }
 }
 
@@ -1140,6 +1400,10 @@ fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Ins
         .get("backgroundTransport")
         .and_then(Value::as_object)
     {
+        track.loop_options = transport
+            .get("loopOptions")
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
+        track.reset_repeats();
         track.in_seconds = transport
             .get("inSeconds")
             .and_then(json_number)
@@ -1170,7 +1434,13 @@ fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Ins
             track.position = position;
             track.status = status;
             track.delay_remaining = delay;
-            track.loop_iteration = iteration;
+            if track
+                .loop_options
+                .as_ref()
+                .is_none_or(|options| options.count.is_none())
+            {
+                track.loop_iteration = iteration;
+            }
         }
         track.position = track.position.max(track.in_seconds);
         if let Some(end) = track.out_seconds.or(track.duration) {

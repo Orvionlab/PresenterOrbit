@@ -20,6 +20,7 @@ const WINDOW_MARGIN: Pixels = px(8.);
 pub struct MenuItem {
     label: SharedString,
     icon: Option<SharedString>,
+    icon_element: Option<AnyElement>,
     checked: bool,
     meta: Option<SharedString>,
     disabled: bool,
@@ -32,6 +33,7 @@ impl MenuItem {
         Self {
             label: label.into(),
             icon: None,
+            icon_element: None,
             checked: false,
             meta: None,
             disabled: false,
@@ -43,6 +45,22 @@ impl MenuItem {
     pub fn icon(mut self, name: impl Into<SharedString>) -> Self {
         self.icon = Some(name.into());
         self
+    }
+
+    pub fn icon_element(mut self, icon: impl IntoElement) -> Self {
+        self.icon_element = Some(icon.into_any_element());
+        self
+    }
+
+    fn marker(&mut self, color: gpui::Rgba) -> Option<AnyElement> {
+        if self.checked {
+            return Some(icon("check").text_color(color).into_any_element());
+        }
+        self.icon_element.take().or_else(|| {
+            self.icon
+                .as_ref()
+                .map(|name| icon(name).text_color(color).into_any_element())
+        })
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
@@ -380,7 +398,7 @@ fn render_entries(
                     .my(theme.metrics.space_2xs)
                     .bg(theme.colors.menu_separator)
                     .into_any_element(),
-                MenuEntry::Item(item) => {
+                MenuEntry::Item(mut item) => {
                     let custom = item.content.is_some();
                     let label = item.label.clone();
                     let (open_path, parent) = (context.open_path.clone(), path.to_vec());
@@ -390,13 +408,7 @@ fn render_entries(
                         theme.colors.text
                     };
                     let close = context.close.clone();
-                    let marker = item
-                        .checked
-                        .then(|| icon("check").text_color(row_text).into_any_element())
-                        .or_else(|| {
-                            item.icon
-                                .map(|name| icon(&name).text_color(row_text).into_any_element())
-                        });
+                    let marker = item.marker(row_text);
                     let body = match item.content {
                         Some(content) => div()
                             .flex()
@@ -443,7 +455,7 @@ fn render_entries(
                         .into_any_element()
                 }
                 entry @ (MenuEntry::Submenu { .. } | MenuEntry::SelectableSubmenu { .. }) => {
-                    let (item, entries) = match entry {
+                    let (mut item, entries) = match entry {
                         MenuEntry::Submenu {
                             label,
                             disabled,
@@ -452,10 +464,14 @@ fn render_entries(
                         MenuEntry::SelectableSubmenu { item, entries } => (item, entries),
                         _ => unreachable!(),
                     };
+                    let marker = item.marker(if item.disabled {
+                        theme.colors.disabled_text
+                    } else {
+                        theme.colors.text
+                    });
                     let MenuItem {
                         label,
                         disabled,
-                        checked,
                         on_click,
                         ..
                     } = item;
@@ -550,7 +566,7 @@ fn render_entries(
                                 }
                             })
                         })
-                        .child(icon_column().children(checked.then(|| icon("check"))))
+                        .child(icon_column().children(marker))
                         .child(row_label(label))
                         .child(icon("chevron-right").text_color(if disabled {
                             theme.colors.disabled_text

@@ -986,6 +986,11 @@
     "description": "Label for the local Model Context Protocol settings and switch."
   },
   "settings.remote.mcp.enabled": "Enable local MCP",
+  "settings.remote.mcp.startError": "Local MCP is offline. Choose another port or turn off Local MCP. {error}",
+  "@settings.remote.mcp.startError": {
+    "description": "Warning in Local MCP settings when its listener fails to start.",
+    "placeholders": { "error": { "type": "String" } }
+  },
   "@settings.remote.mcp.enabled": {
     "description": "Switch for the loopback-only MCP service."
   },
@@ -2144,6 +2149,22 @@
     "description": "Media is in front of a theme slide background."
   },
   "media.playbackBehavior": "Playback Behavior",
+  "media.loopBehavior": "Loop Behavior",
+  "@media.loopBehavior": {
+    "description": "Macro media action submenu for playing a video once or looping it."
+  },
+  "media.playback.forCount": "Loop for Play Count…",
+  "@media.playback.forCount": {"description": "Menu command setting the total number of video plays."},
+  "media.playback.forTime": "Loop for Time…",
+  "@media.playback.forTime": {"description": "Menu command setting the duration of repeated video playback."},
+  "media.loop.standard": "Standard",
+  "@media.loop.standard": {"description": "Standard video loop that cuts from the end back to the start."},
+  "media.loop.soft": "Soft Loop…",
+  "@media.loop.soft": {"description": "Menu command setting a video loop crossfade."},
+  "media.loop.duration": "Crossfade duration (seconds)",
+  "@media.loop.duration": {"description": "Number of seconds to blend the end of a video into its start."},
+  "media.loop.invalid": "Enter a positive duration or a positive whole number of plays.",
+  "@media.loop.invalid": {"description": "Validation error for a macro video loop's count, time or crossfade."},
   "@media.playbackBehavior": {
     "description": "User-facing playback behavior text in the media interface."
   },
@@ -6550,8 +6571,6 @@
   "@media.transport.hardwareDecoding": {"description":"Media inspector property label or option."},
   "media.transport.hardwareDisabled": "Disabled",
   "@media.transport.hardwareDisabled": {"description":"Media inspector property label or option."},
-  "media.transport.softLoopUnavailable": "Soft Loop (unavailable)",
-  "@media.transport.softLoopUnavailable": {"description":"Media inspector property label or option."},
   "media.rotation.0": "0\u00b0",
   "@media.rotation.0": {"description":"Media inspector property label or option."},
   "media.rotation.90": "90\u00b0",
