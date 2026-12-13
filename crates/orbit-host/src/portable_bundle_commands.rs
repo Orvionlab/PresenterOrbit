@@ -1,8 +1,82 @@
 use super::*;
 use crate::workspace_import::{same_title, Duplicate};
+use workspace::presentation_files::{self, has_extension, is_text};
 
 /// Source picked by an import that stopped to ask how duplicate titles are handled, keyed by workspace.
 static PENDING_DUPLICATE_IMPORT: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+
+pub(super) struct ExternalImport {
+    pub source: PathBuf,
+    pub title: String,
+    pub id: String,
+    pub reuse: bool,
+}
+
+pub(super) enum ExternalSelection {
+    Ready(ExternalImport),
+    Answer(Value),
+}
+
+static PENDING_EXTERNAL: Mutex<Option<(Vec<Value>, PathBuf)>> = Mutex::new(None);
+
+pub(super) fn external_selection(
+    path: &Path,
+    library: &str,
+    args: &[Value],
+    count: usize,
+    dialog: FileDialog,
+) -> Result<ExternalSelection, String> {
+    let (source, choice) = match args.get(count) {
+        None => {
+            let Some(source) = dialog.pick_file() else {
+                return Ok(ExternalSelection::Answer(json!({"canceled":true})));
+            };
+            (source, None)
+        }
+        Some(value) => {
+            let choice = Duplicate::parse(value.as_str().ok_or("Invalid duplicate choice.")?)?;
+            let (_, source) = PENDING_EXTERNAL
+                .lock()
+                .map_err(|_| "Import lock failed.")?
+                .take()
+                .filter(|(request, _)| request == &args[..count])
+                .ok_or("The pending import changed. Select the file again.")?;
+            (source, Some(choice))
+        }
+    };
+    let title = source
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Missing presentation title.")?
+        .to_owned();
+    let workspace = workspace::read_workspace(path)?;
+    let (id, title, reuse) = match (same_title(&workspace, library, &title), choice) {
+        (Some(_), None) => {
+            *PENDING_EXTERNAL.lock().map_err(|_| "Import lock failed.")? =
+                Some((args.to_vec(), source));
+            return Ok(ExternalSelection::Answer(
+                json!({"canceled":false,"duplicates":[title]}),
+            ));
+        }
+        (Some(id), Some(Duplicate::UseExisting)) => (id, title, true),
+        (Some(id), Some(Duplicate::Replace)) => (id, title, false),
+        _ => (
+            uuid::Uuid::new_v4().to_string(),
+            crate::workspace_import::unique_import_title(&title, |name| {
+                same_title(&workspace, library, name).is_some()
+            }),
+            false,
+        ),
+    };
+    Ok(ExternalSelection::Ready(ExternalImport {
+        source,
+        title,
+        id,
+        reuse,
+    }))
+}
 
 pub(super) fn export(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
@@ -163,44 +237,37 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
     Ok(json!({"canceled":false,"workspace":workspace,"revision":revision}))
 }
 
-const PRO_PRESENTER: &[&str] = &["pro", "probundle", "proplaylist"];
-const TEXT: &[&str] = &["txt", "rtf", "md", "csv"];
-
-fn has_extension(path: &Path, extensions: &[&str]) -> bool {
-    path.extension().is_some_and(|extension| {
-        extensions
-            .iter()
-            .any(|kind| extension.eq_ignore_ascii_case(kind))
-    })
-}
-
 pub(super) fn select_files(pro_presenter_only: bool) -> Result<Value, String> {
     let extensions = if pro_presenter_only {
-        PRO_PRESENTER.to_vec()
+        presentation_files::pro_presenter_extensions()
     } else {
-        [TEXT, PRO_PRESENTER].concat()
+        presentation_files::extensions()
     };
-    let Some(paths) = FileDialog::new()
+    let mut dialog = FileDialog::new()
         .set_title("Import presentation files")
         .add_filter(
             if pro_presenter_only {
                 "ProPresenter files"
             } else {
-                "Presentation files"
+                "All supported files"
             },
             &extensions,
-        )
-        .pick_files()
-    else {
+        );
+    if !pro_presenter_only {
+        for (label, kinds) in presentation_files::GROUPS {
+            dialog = dialog.add_filter(*label, kinds);
+        }
+    }
+    let Some(paths) = dialog.pick_files() else {
         return Ok(json!({"canceled": true}));
     };
     if paths.iter().any(|path| !has_extension(path, &extensions)) {
         return Err("Unsupported presentation file type.".into());
     }
     if let [path] = paths.as_slice() {
-        if has_extension(path, TEXT) {
+        if is_text(path) {
             return Ok(
-                json!({"type": "text", "filePath": path, "text": local_text::read_text(path)?}),
+                json!({"type": "text", "filePath": path, "text": presentation_files::read_text(path)?}),
             );
         }
     }
@@ -213,6 +280,8 @@ struct PresentationFileImport {
     sources: Vec<PathBuf>,
     library_id: String,
     playlist_id: Option<String>,
+    placeholder_id: Option<String>,
+    after_entry: Option<String>,
     text_draft: Option<serde_json::Map<String, Value>>,
     first_duplicate: Option<String>,
     duplicate: Option<String>,
@@ -229,13 +298,15 @@ pub(super) fn import_files(
     let path = active_workspace(state, argument(args, 0)?)?;
     let request: PresentationFileImport =
         serde_json::from_value(argument(args, 1)?).map_err(|error| error.to_string())?;
+    let extensions = presentation_files::extensions();
+    let pro_presenter = presentation_files::pro_presenter_extensions();
     if request.sources.is_empty()
-        || request.sources.iter().any(|source| {
-            !source.is_absolute()
-                || !(has_extension(source, TEXT) || has_extension(source, PRO_PRESENTER))
-        })
+        || request
+            .sources
+            .iter()
+            .any(|source| !source.is_absolute() || !has_extension(source, &extensions))
         || request.text_draft.is_some()
-            && !matches!(request.sources.as_slice(), [source] if has_extension(source, TEXT))
+            && !matches!(request.sources.as_slice(), [source] if is_text(source))
         || request.library_id.trim().is_empty()
         || request
             .playlist_id
@@ -280,6 +351,21 @@ pub(super) fn import_files(
         }
     }
 
+    let mut after_entry = request.after_entry.clone();
+    if request.placeholder_id.is_some() && request.playlist_id.is_none()
+        || after_entry.is_some() && request.placeholder_id.is_none()
+        || request
+            .placeholder_id
+            .as_ref()
+            .is_some_and(|id| id.trim().is_empty())
+        || after_entry.as_ref().is_some_and(|id| id.trim().is_empty())
+        || request.text_draft.as_ref().is_some_and(|draft| {
+            draft.contains_key("placeholderId")
+                || request.placeholder_id.is_some() && draft.contains_key("playlistTitle")
+        })
+    {
+        return Err("Invalid placeholder import destination.".into());
+    }
     let mut current = original.clone();
     let mut changed = std::collections::BTreeSet::new();
     let mut roots = Vec::new();
@@ -292,8 +378,18 @@ pub(super) fn import_files(
             break;
         }
         let choice = first_duplicate.take().or(duplicate);
-        let prepared = if has_extension(source, TEXT) {
+        let prepared = if is_text(source) {
             prepare_text_import(&current, source, &request, choice)
+        } else if !has_extension(source, &pro_presenter) {
+            presentation_files::prepare(
+                app,
+                &path,
+                &current,
+                source,
+                &request.library_id,
+                request.playlist_id.as_deref(),
+                choice,
+            )
         } else {
             prepare_import(
                 &path,
@@ -310,10 +406,27 @@ pub(super) fn import_files(
                 break;
             }
             Ok(Import::Prepared {
-                patch,
+                mut patch,
                 warnings: file_warnings,
                 assets,
             }) => {
+                if let (Some(playlist), Some(placeholder)) =
+                    (&request.playlist_id, &request.placeholder_id)
+                {
+                    match presentation_files::position_import(
+                        &current,
+                        &mut patch,
+                        playlist,
+                        placeholder,
+                        after_entry.as_deref(),
+                    ) {
+                        Ok(cursor) => after_entry = Some(cursor),
+                        Err(error) => {
+                            failures.push(format!("{}: {error}", source.display()));
+                            continue;
+                        }
+                    }
+                }
                 changed.extend(patch.keys().cloned());
                 current
                     .as_object_mut()
@@ -327,6 +440,7 @@ pub(super) fn import_files(
         }
     }
     let mut answer = json!({
+        "afterEntry":after_entry,
         "importedFiles": imported,
         "warnings": warnings,
         "failures": failures,
@@ -376,7 +490,7 @@ fn prepare_text_import(
     let mut draft = match &request.text_draft {
         Some(draft) => draft.clone(),
         None => {
-            let text = local_text::read_text(source)?;
+            let text = presentation_files::read_text(source)?;
             if text.trim().is_empty() {
                 return Err("The selected file contains no presentation text.".into());
             }

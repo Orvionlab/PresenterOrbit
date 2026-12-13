@@ -27,6 +27,7 @@ pub struct Imports {
     status: String,
     /// The titles an import found in its destination library, while the operator decides what to do with them.
     duplicates: Vec<String>,
+    pending_method: Option<&'static str>,
     close: std::rc::Rc<dyn Fn(&mut gpui::App)>,
 }
 fn form(this: &mut Imports) -> &mut Form {
@@ -174,10 +175,11 @@ impl Imports {
             busy: false,
             status: String::new(),
             duplicates: Vec::new(),
+            pending_method: None,
             close,
         }
     }
-    fn create_text(&mut self, cx: &mut Context<Self>) {
+    fn create_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.form.draft.clone();
         if self.busy {
             return;
@@ -190,7 +192,7 @@ impl Imports {
                 Ok(mutation)
             },
         );
-        let mutation = match mutation {
+        let mut mutation = match mutation {
             Ok(mutation) => mutation,
             Err(error) => {
                 self.status = error;
@@ -198,9 +200,26 @@ impl Imports {
                 return;
             }
         };
+        let decision = crate::collections::names::resolve(
+            &self.runtime,
+            &text(&mutation, "libraryId"),
+            &text(&mutation, "title"),
+            window,
+            cx,
+        );
         self.busy = true;
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
+            let Some(duplicate) = decision.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.busy = false;
+                    cx.notify();
+                });
+                return;
+            };
+            if !duplicate.is_null() {
+                mutation["duplicate"] = duplicate;
+            }
             let answer = runtime
                 .persist(
                     cx,
@@ -264,6 +283,7 @@ impl Imports {
                         method,
                         "importKeynotePresentation" | "importPowerPointImages"
                     ) && v["canceled"] != true
+                        && v["duplicates"].is_null()
                     {
                         imported_item(&v, &draft, method)?;
                     }
@@ -284,54 +304,6 @@ impl Imports {
             {
                 return;
             }
-            if let Ok(v) = &answer {
-                if v["canceled"] != true
-                    && matches!(
-                        method,
-                        "importKeynotePresentation" | "importPowerPointImages"
-                    )
-                {
-                    let id = text(v, "itemId");
-                    let playlist = if method == "importKeynotePresentation" {
-                        text(&draft, "playlistId")
-                    } else {
-                        String::new()
-                    };
-                    let index = entries(&v["workspace"]["playlist"])
-                        .iter()
-                        .find(|p| p["id"] == playlist)
-                        .and_then(|p| {
-                            entries(&p["items"])
-                                .iter()
-                                .position(|e| e["id"] == v["playlistEntryId"])
-                        });
-                    cx.update(|cx| {
-                        runtime.ui.update(cx, |ui, cx| {
-                            ui.selected_library_id = text(&draft, "libraryId");
-                            ui.selected_library_ids = vec![ui.selected_library_id.clone()];
-                            ui.selected_library_item_id = id.clone();
-                            ui.selected_playlist_id = playlist.clone();
-                            ui.selected_playlist_ids = if playlist.is_empty() {
-                                vec![]
-                            } else {
-                                vec![playlist.clone()]
-                            };
-                            ui.selected_documents =
-                                vec![crate::state::slices::Selected { item_id: id, index }];
-                            ui.selected_document_source = Some(if playlist.is_empty() {
-                                crate::state::slices::Source::Library
-                            } else {
-                                crate::state::slices::Source::Playlist
-                            });
-                            ui.selected_document_playlist_id = playlist;
-                            ui.library_anchor = None;
-                            ui.playlist_anchor = None;
-                            ui.document_anchor = None;
-                            cx.notify();
-                        })
-                    });
-                }
-            }
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.status = if this.form.draft != draft {
@@ -343,6 +315,7 @@ impl Imports {
                         Ok(v) => match duplicate_titles(&v) {
                             Err(error) => error,
                             Ok(titles) => {
+                                this.pending_method = titles.as_ref().map(|_| method);
                                 this.duplicates = titles.unwrap_or_default();
                                 if !this.duplicates.is_empty() {
                                     String::new()
@@ -423,7 +396,7 @@ impl Render for Imports {
         body = body.child(
             ActionButton::new("text-import-create", t.t("appMenu.newPresentation"))
                 .disabled(self.busy)
-                .on_click(cx.listener(|this, _, _, cx| this.create_text(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.create_text(window, cx))),
         );
         let questions = self.duplicates.clone();
         let asking = !questions.is_empty();
@@ -444,6 +417,7 @@ impl Render for Imports {
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.duplicates.clear();
+                                    this.pending_method = None;
                                     this.status = "portableBundle.canceled".into();
                                     cx.notify();
                                 })),
@@ -463,7 +437,9 @@ impl Render for Imports {
                                 .disabled(self.busy)
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.run("importPresentationBundle", Some(choice), cx)
+                                        if let Some(method) = this.pending_method {
+                                            this.run(method, Some(choice), cx)
+                                        }
                                     },
                                 ))
                             }),

@@ -14,8 +14,8 @@ use gpui::{
 };
 use orbit_host::Host;
 use orbit_ui::controls::{
-    BarButton, BrandButton, BusyDialog, ContextMenu, Dialog, EmptyState, MenuEntry, MenuItem,
-    PanelHeader, TabItem, TabList, ToolButton,
+    ActionButton, BarButton, BrandButton, BusyDialog, ContextMenu, Dialog, EmptyState, MenuEntry,
+    MenuItem, PanelHeader, TabItem, TabList, ToolButton,
 };
 use orbit_ui::{follow_theme, set_appearance_settings, ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -229,6 +229,38 @@ pub struct AppView {
 impl EventEmitter<HostEvent> for AppView {}
 
 impl AppView {
+    fn start_import(
+        &mut self,
+        clipboard: bool,
+        display: Option<gpui::DisplayId>,
+        target: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus_file_import(cx) {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let owner = cx.weak_entity();
+        self.imports = Some(cx.new(|cx| {
+            let mut imports = crate::imports::Imports::new(
+                runtime.clone(),
+                move |cx| {
+                    let _ = owner.update(cx, |view, cx| {
+                        view.imports = None;
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+            if clipboard {
+                imports.load_clipboard(cx);
+            } else {
+                imports.pick_file(display, target, cx);
+            }
+            imports
+        }));
+        cx.notify();
+    }
     fn focus_file_import(&self, cx: &mut gpui::App) -> bool {
         let Some(import) = self
             .imports
@@ -536,6 +568,17 @@ impl AppView {
         ));
         subscriptions.push(cx.subscribe(
             &cue_thumbnails,
+            |view, _, event: &crate::cues::ImportPlaceholder, cx| {
+                view.start_import(
+                    false,
+                    event.display,
+                    Some((event.playlist.clone(), event.entry.clone())),
+                    cx,
+                );
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &cue_thumbnails,
             |view, _, request: &action_palette::Request, cx| {
                 view.palette_request(request, cx);
             },
@@ -608,6 +651,9 @@ impl AppView {
                 }
             }),
             cx.observe(&runtime.ui, |this, _, cx| {
+                if this.runtime.ui.read(cx).name_error.is_some() {
+                    cx.notify();
+                }
                 this.runtime.remember_selection(cx);
                 crate::output::scene::sync(&this.runtime, cx)
             }),
@@ -882,33 +928,14 @@ impl AppView {
         }
         for (id, clipboard) in [("import-files", false), ("import-clipboard", true)] {
             let weak = cx.weak_entity();
-            let runtime = self.runtime.clone();
             self.commands.register(id, false, move |window, cx| {
-                let owner = weak.clone();
                 let _ = weak.update(cx, |view, cx| {
-                    if view.focus_file_import(cx) {
-                        return;
-                    }
-                    let display = window.display(cx).map(|display| display.id());
-                    view.imports = Some(cx.new(|cx| {
-                        let mut imports = crate::imports::Imports::new(
-                            runtime.clone(),
-                            move |cx| {
-                                let _ = owner.update(cx, |view, cx| {
-                                    view.imports = None;
-                                    cx.notify();
-                                });
-                            },
-                            cx,
-                        );
-                        if clipboard {
-                            imports.load_clipboard(cx);
-                        } else {
-                            imports.pick_file(display, cx);
-                        }
-                        imports
-                    }));
-                    cx.notify();
+                    view.start_import(
+                        clipboard,
+                        window.display(cx).map(|display| display.id()),
+                        None,
+                        cx,
+                    );
                 });
             });
         }
@@ -2998,6 +3025,16 @@ pub fn request_auxiliary(
     .detach();
 }
 
+impl AppView {
+    fn close_name_error(&self, cx: &mut Context<Self>) {
+        self.runtime.ui.update(cx, |ui, cx| {
+            ui.name_error = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The hidden startup window gets its drawable size only on its first frame.
@@ -3079,6 +3116,24 @@ impl Render for AppView {
                         MenuId::Workspace => px(WORKSPACE_MENU_WIDTH),
                         _ => px(MENU_WIDTH),
                     })
+                });
+                let name_error = self.runtime.ui.read(cx).name_error.map(|key| {
+                    let owner = cx.weak_entity();
+                    let close = move |(), _: &mut Window, cx: &mut App| {
+                        let _ = owner.update(cx, |this, cx| this.close_name_error(cx));
+                    };
+                    Dialog::new(
+                        "collection-name-error",
+                        t.t(key),
+                        t.t("common.close"),
+                        close,
+                    )
+                    .width(px(420.))
+                    .child(div().child(t.t("names.chooseAnother")))
+                    .child(
+                        ActionButton::new("collection-name-ok", t.t("common.ok"))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_name_error(cx))),
+                    )
                 });
                 let error = self.window_error.clone().map(|error| {
                     Dialog::new(
@@ -3210,6 +3265,7 @@ impl Render for AppView {
                 .child(self.confirm.clone())
                 .child(self.startup_update.clone())
                 .child(self.import_report.clone())
+                .children(name_error)
                 .children(self.workspaces.read(cx).switching.clone().map(|name| {
                     BusyDialog::new(
                         "workspace-switching",

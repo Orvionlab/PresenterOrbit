@@ -10,6 +10,7 @@ pub mod model;
 
 pub mod search;
 
+pub(crate) mod names;
 pub mod selection;
 pub mod song_metadata;
 pub mod tree_actions;

@@ -30,25 +30,6 @@ impl ThemeAssignment {
             Some(_) => Self::Inherit,
         }
     }
-
-    /// The `assignment` of `mutatePresentationLibrary` / `mutatePresentationPlaylist` `setTheme`.
-    pub fn mutation_value(&self) -> Value {
-        match self {
-            Self::Inherit => json!("inherit"),
-            Self::NoTheme => Value::Null,
-            Self::Theme(id) => json!(id),
-        }
-    }
-
-    /// `parsePresentationThemeAction`: `presentation-theme:<value>`.
-    pub fn parse_action(action: &str) -> Option<Self> {
-        let value = action.strip_prefix("presentation-theme:")?;
-        Some(match value {
-            "inherit" => Self::Inherit,
-            "none" => Self::NoTheme,
-            id => Self::Theme(id.to_string()),
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -522,7 +503,12 @@ pub fn unique_collection_id(prefix: &str, title: &str, ids: &[&str]) -> String {
 }
 
 pub fn unique_title(base: &str, titles: &[&str]) -> String {
-    let taken = |title: &str| titles.iter().any(|existing| existing.trim() == title);
+    available_title(base, |title| {
+        titles.iter().any(|existing| existing.trim() == title)
+    })
+}
+
+pub fn available_title(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_string();
     }

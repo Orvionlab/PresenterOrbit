@@ -1146,6 +1146,16 @@ impl SlideCanvas {
                 if root["title"] == title {
                     return true;
                 }
+                if self.kind == DocumentKind::Slide
+                    && crate::collections::names::item_conflict(
+                        self.runtime.content.read(cx),
+                        &self.theme_id,
+                        title,
+                    )
+                {
+                    crate::collections::names::error(&self.runtime, "names.presentationExists", cx);
+                    return true;
+                }
                 match self.kind {
                     DocumentKind::Slide => (
                         "mutatePresentationLibrary",

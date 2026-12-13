@@ -30,7 +30,7 @@ pub(super) enum FileImport {
     Choosing,
     Text(PathBuf),
     Files(Vec<PathBuf>),
-    Running(Batch),
+    Running(Box<Batch>),
     Done(FileReport),
 }
 
@@ -51,6 +51,8 @@ struct FileRequest<'a> {
     sources: &'a [PathBuf],
     library_id: &'a str,
     playlist_id: Option<&'a str>,
+    placeholder_id: Option<&'a str>,
+    after_entry: Option<&'a str>,
     text_draft: Option<&'a Value>,
     first_duplicate: Option<&'a str>,
     duplicate: Option<&'a str>,
@@ -62,6 +64,7 @@ pub(super) struct Batch {
     cancelled: Arc<AtomicBool>,
     library_id: String,
     playlist_id: Option<String>,
+    after_entry: Option<String>,
     text_draft: Option<Value>,
     duplicate_choice: Option<&'static str>,
     report: FileReport,
@@ -78,6 +81,7 @@ pub(super) struct FileReport {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GroupReport {
+    after_entry: Option<String>,
     imported_files: usize,
     warnings: Vec<String>,
     failures: Vec<String>,
@@ -317,7 +321,12 @@ impl Imports {
         });
     }
 
-    pub fn pick_file(&mut self, display: Option<DisplayId>, cx: &mut Context<Self>) {
+    pub fn pick_file(
+        &mut self,
+        display: Option<DisplayId>,
+        target: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         self.file = Some(FileImport::Choosing);
         let content = self.runtime.content.read(cx);
         let scope = content.workspace_path.clone();
@@ -330,7 +339,12 @@ impl Imports {
             .library(&self.runtime.ui.read(cx).selected_library_id)
             .or_else(|| content.libraries.first());
         self.form.draft["libraryId"] = json!(library.map(|library| &library.id));
-        self.form.draft["playlistId"] = json!("");
+        if let Some((playlist, entry)) = target {
+            self.form.draft["playlistId"] = json!(playlist);
+            self.form.draft["placeholderId"] = json!(entry);
+        } else {
+            self.form.draft["playlistId"] = json!("");
+        }
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let picked = call(
@@ -461,19 +475,9 @@ impl Imports {
             .as_str()
             .filter(|id| !id.is_empty() && self.form.draft["createPlaylist"] != true)
             .map(str::to_owned);
-        self.runtime.edit_ui(cx, |content, ui| {
-            use crate::collections::selection::{select_library, select_playlist};
-            if let Some(id) = &playlist_id {
-                if ui.selected_playlist_id != *id {
-                    select_playlist(content, ui, id, None, Default::default());
-                }
-            } else if ui.selected_library_id != library_id || !ui.selected_playlist_id.is_empty() {
-                select_library(content, ui, library_id, None, Default::default());
-            }
-        });
         self.status.clear();
         self.file_menu = None;
-        self.file = Some(FileImport::Running(Batch {
+        self.file = Some(FileImport::Running(Box::new(Batch {
             report: FileReport {
                 total: paths.len(),
                 ..Default::default()
@@ -483,9 +487,10 @@ impl Imports {
             cancelled: Arc::default(),
             library_id: library_id.to_string(),
             playlist_id,
+            after_entry: None,
             text_draft: draft,
             duplicate_choice: None,
-        }));
+        })));
         self.import_next(None, cx);
     }
 
@@ -507,6 +512,8 @@ impl Imports {
             sources: batch.pending.make_contiguous(),
             library_id: &batch.library_id,
             playlist_id: batch.playlist_id.as_deref(),
+            placeholder_id: self.form.draft["placeholderId"].as_str(),
+            after_entry: batch.after_entry.as_deref(),
             text_draft: batch.text_draft.as_ref(),
             first_duplicate: duplicate,
             duplicate: batch.duplicate_choice,
@@ -554,6 +561,7 @@ impl Imports {
                             this.status = "portableBundle.incomplete".into();
                         } else {
                             batch.pending.drain(..processed);
+                            batch.after_entry = report.after_entry;
                             batch.report.imported_files += report.imported_files;
                             batch.report.warnings.extend(report.warnings);
                             batch.report.failures.extend(report.failures);
@@ -733,7 +741,8 @@ impl Imports {
                     &libraries,
                     cx,
                 ));
-                if self.form.draft["createPlaylist"] != true {
+                let linking = self.form.draft["placeholderId"].is_string();
+                if !linking && self.form.draft["createPlaylist"] != true {
                     body = body.child(self.destination_field(
                         "playlistId",
                         t.t("handout.playlist"),
@@ -769,6 +778,11 @@ impl Imports {
                     );
                 } else {
                     for spec in text_fields(t) {
+                        if linking
+                            && (spec.path == "createPlaylist" || spec.path == "playlistTitle")
+                        {
+                            continue;
+                        }
                         if spec.path != "playlistTitle" || self.form.draft["createPlaylist"] == true
                         {
                             body =

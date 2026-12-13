@@ -280,6 +280,7 @@ pub struct Ui {
     pub selected_document_source: Option<Source>,
     pub selected_document_playlist_id: String,
     pub document_anchor: Option<Anchor>,
+    pub name_error: Option<&'static str>,
     pub rename_library_id: String,
     pub rename_playlist_id: String,
     pub rename_item_id: String,

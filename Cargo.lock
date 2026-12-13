@@ -6259,6 +6259,7 @@ dependencies = [
  "pollster 0.4.0",
  "prost",
  "prost-reflect",
+ "rasterlottie",
  "raw-window-handle",
  "resvg 0.48.1",
  "rfd",
@@ -7174,6 +7175,22 @@ name = "rangemap"
 version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
+
+[[package]]
+name = "rasterlottie"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec0be5cbb669d6a8685a7175f7c45b0beb9d704c6ac9b0c2322ea5cc64c28da"
+dependencies = [
+ "base64 0.23.1",
+ "image",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tiny-skia 0.12.0",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rav1e"

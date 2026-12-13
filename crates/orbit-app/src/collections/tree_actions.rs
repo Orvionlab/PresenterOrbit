@@ -1,4 +1,4 @@
-//! Library and playlist tree actions: create, rename, reorder, theme assignment, collapse, duplicate, and delete.
+//! Library and playlist tree actions: create, rename, reorder, collapse, duplicate, and delete.
 //! Ports of `collection-actions-controller.ts`, `collection-library-*.ts`, `collection-playlist-*.ts`,
 //! `playlist-copy-delete-controller.ts`, and `collection-theme-assignment-actions.ts`. Each action applies its
 //! optimistic change, sends one semantic mutation, and adopts the identities the host allocated.
@@ -71,32 +71,51 @@ fn id_of(response: &Option<Value>, field: &str) -> Option<String> {
 /// `createPresentationLibrary`.
 pub fn create_library(runtime: &Runtime, cx: &mut App) -> Task<()> {
     let base_title = translator(cx).t("collections.default.newLibrary");
-    let (title, id, position) = {
+    let (title, id, position, after) = {
         let content = runtime.content.read(cx);
-        let titles: Vec<&str> = content.libraries.iter().map(|l| l.title.as_str()).collect();
-        let title = unique_title(&base_title, &titles);
+        let title = super::model::available_title(&base_title, |title| {
+            content
+                .libraries
+                .iter()
+                .any(|l| super::names::same(&l.title, title))
+        });
         let ids: Vec<&str> = content.libraries.iter().map(|l| l.id.as_str()).collect();
+        let ui = runtime.ui.read(cx);
+        let active = content
+            .libraries
+            .iter()
+            .position(|l| ui.selected_playlist_id.is_empty() && l.id == ui.selected_library_id);
         (
             title.clone(),
             unique_collection_id("library", &title, &ids),
-            content.libraries.len(),
+            active.map_or(ids.len(), |i| i + 1),
+            active.map(|i| ids[i].to_owned()),
         )
     };
     let provisional = id.clone();
+    let mut mutation = json!({ "type": "create", "baseTitle": base_title });
+    if let Some(after) = after {
+        mutation["afterId"] = json!(after);
+    }
     let request = Persist::new(
         Kind::Library,
-        json!({ "type": "create", "baseTitle": base_title }),
+        mutation,
         move |content: &mut Content, ui: &mut Ui| {
-            content.libraries.push(Library {
-                id: id.clone(),
-                title,
-                item_ids: Vec::new(),
-                theme: ThemeAssignment::Inherit,
-            });
+            content.libraries.insert(
+                position,
+                Library {
+                    id: id.clone(),
+                    title,
+                    item_ids: Vec::new(),
+                    theme: ThemeAssignment::Inherit,
+                },
+            );
             ui.selected_library_id = id.clone();
             ui.selected_library_ids = vec![id.clone()];
             ui.library_anchor = Some(position);
             ui.selected_playlist_id.clear();
+            ui.rename_playlist_id.clear();
+            ui.selected_playlist_ids.clear();
             ui.rename_library_id = id;
             ui.create_menu = None;
         },
@@ -136,6 +155,20 @@ pub fn commit_library_title(
             ui.rename_library_id.clear();
             cx.notify();
         });
+        return None;
+    }
+    if runtime
+        .content
+        .read(cx)
+        .libraries
+        .iter()
+        .any(|l| l.id != library_id && super::names::same(&l.title, &title))
+    {
+        runtime.ui.update(cx, |ui, cx| {
+            ui.rename_library_id.clear();
+            cx.notify();
+        });
+        super::names::error(runtime, "names.libraryExists", cx);
         return None;
     }
     let id = library_id.to_string();
@@ -355,39 +388,6 @@ fn remove_items_from_playlists(content: &mut Content, removed: &HashSet<String>)
     }
 }
 
-/// `assignThemeToLibraries`: only a known theme layout can be assigned to a library.
-pub fn assign_theme_to_libraries(
-    runtime: &Runtime,
-    cx: &mut App,
-    library_ids: Vec<String>,
-    assignment: ThemeAssignment,
-) -> Option<Task<()>> {
-    let known = matches!(&assignment, ThemeAssignment::Theme(id) if theme_is_known(runtime.content.read(cx), id));
-    if !known {
-        runtime.ui.update(cx, |ui, cx| {
-            ui.library_menu = None;
-            cx.notify();
-        });
-        return None;
-    }
-    let request = Persist::new(
-        Kind::Library,
-        json!({ "type": "setTheme", "libraryIds": library_ids, "assignment": assignment.mutation_value() }),
-        move |content: &mut Content, ui: &mut Ui| {
-            for library in content
-                .libraries
-                .iter_mut()
-                .filter(|l| library_ids.contains(&l.id))
-            {
-                library.theme = assignment.clone();
-            }
-            ui.selected_library_ids = library_ids;
-            ui.library_menu = None;
-        },
-    );
-    Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
-}
-
 /// `isKnownPresentationThemeId`: `<theme id>::<slide id>` names a slide of a theme.
 pub fn theme_is_known(content: &Content, selection: &str) -> bool {
     let Some((theme_id, slide_id)) = selection
@@ -412,19 +412,31 @@ pub fn create_playlist(
     base_title: String,
     kind: Option<&str>,
 ) -> Task<()> {
-    let (title, id, position) = {
+    let (title, id, position, after, parent_id) = {
         let content = runtime.content.read(cx);
         let titles: Vec<&str> = content.playlists.iter().map(|p| p.title.as_str()).collect();
         let title = unique_title(&base_title, &titles);
         let ids: Vec<&str> = content.playlists.iter().map(|p| p.id.as_str()).collect();
+        let active_id = &runtime.ui.read(cx).selected_playlist_id;
+        let active = super::trees::playlist_rows(&content.playlists)
+            .into_iter()
+            .find(|(i, _)| ids[*i] == active_id)
+            .map(|(i, _)| i);
         (
             title.clone(),
             unique_collection_id("playlist", &title, &ids),
-            content.playlists.len(),
+            active.map_or(ids.len(), |i| i + 1),
+            active.map(|i| ids[i].to_owned()),
+            active
+                .map(|i| content.playlists[i].parent_id.clone())
+                .unwrap_or_default(),
         )
     };
     let provisional = id.clone();
     let mut mutation = json!({ "type": "create", "baseTitle": base_title });
+    if let Some(after) = after {
+        mutation["afterId"] = json!(after);
+    }
     // The template carries what the playlist is made from, as `playlistData` does in the TypeScript controller.
     let mut template = json!({ "title": base_title });
     if let Some(kind) = kind {
@@ -437,18 +449,23 @@ pub fn create_playlist(
         Kind::Playlist,
         mutation,
         move |content: &mut Content, ui: &mut Ui| {
-            content.playlists.push(Playlist {
-                id: id.clone(),
-                title,
-                kind: kind_name,
-                parent_id: String::new(),
-                collapsed: false,
-                theme: ThemeAssignment::Inherit,
-                entries: Vec::new(),
-            });
+            content.playlists.insert(
+                position,
+                Playlist {
+                    id: id.clone(),
+                    title,
+                    kind: kind_name,
+                    parent_id,
+                    collapsed: false,
+                    theme: ThemeAssignment::Inherit,
+                    entries: Vec::new(),
+                },
+            );
             ui.selected_playlist_id = id.clone();
             ui.selected_playlist_ids = vec![id.clone()];
             ui.playlist_anchor = Some(position);
+            ui.rename_library_id.clear();
+            ui.selected_library_ids.clear();
             ui.rename_playlist_id = id;
             ui.create_menu = None;
         },
@@ -624,42 +641,6 @@ pub fn toggle_playlist_collapsed(
             if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
                 playlist.collapsed = collapsed;
             }
-        },
-    );
-    Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
-}
-
-/// `assignThemeToPlaylists`: a playlist can also inherit or have no theme.
-pub fn assign_theme_to_playlists(
-    runtime: &Runtime,
-    cx: &mut App,
-    playlist_ids: Vec<String>,
-    assignment: ThemeAssignment,
-) -> Option<Task<()>> {
-    let valid = match &assignment {
-        ThemeAssignment::Theme(id) => theme_is_known(runtime.content.read(cx), id),
-        _ => true,
-    };
-    if !valid {
-        runtime.ui.update(cx, |ui, cx| {
-            ui.playlist_menu = None;
-            cx.notify();
-        });
-        return None;
-    }
-    let request = Persist::new(
-        Kind::Playlist,
-        json!({ "type": "setTheme", "playlistIds": playlist_ids, "assignment": assignment.mutation_value() }),
-        move |content: &mut Content, ui: &mut Ui| {
-            for playlist in content
-                .playlists
-                .iter_mut()
-                .filter(|p| playlist_ids.contains(&p.id))
-            {
-                playlist.theme = assignment.clone();
-            }
-            ui.selected_playlist_ids = playlist_ids;
-            ui.playlist_menu = None;
         },
     );
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
@@ -886,10 +867,6 @@ pub fn handle_library_menu_action(
         });
         return LibraryMenuOutcome::Done;
     }
-    if let Some(assignment) = ThemeAssignment::parse_action(action) {
-        assign_theme_to_libraries(runtime, cx, ids, assignment).detach_task();
-        return LibraryMenuOutcome::Done;
-    }
     match action {
         "rename" => {
             runtime.ui.update(cx, |ui, cx| {
@@ -934,14 +911,9 @@ pub fn handle_playlist_menu_action(
     if !exists || ids.is_empty() {
         return close(runtime, cx);
     }
-    let theme = ThemeAssignment::parse_action(action);
     let multi = ids.len() > 1;
-    if multi && theme.is_none() && !["duplicate", "delete"].contains(&action) {
+    if multi && !["duplicate", "delete"].contains(&action) {
         return close(runtime, cx);
-    }
-    if let Some(assignment) = theme {
-        assign_theme_to_playlists(runtime, cx, ids, assignment).detach_task();
-        return;
     }
     match action {
         "rename" => runtime.ui.update(cx, |ui, cx| {

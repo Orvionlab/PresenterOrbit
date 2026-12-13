@@ -69,23 +69,20 @@ pub fn require_library(workspace: &Value, library_id: &str) -> Result<(), String
 pub fn insert_images(
     workspace_path: &Path,
     library_id: &str,
-    source: &Path,
+    import: &crate::portable_bundle_commands::ExternalImport,
     directory: &ImportDirectory,
     images: &ExportedSlideImages,
 ) -> Result<(Value, String), String> {
     let current = crate::workspace::read_workspace(workspace_path)?;
     require_library(&current, library_id)?;
     validate_images(workspace_path, directory, images)?;
-    let title = source
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .ok_or("PowerPoint file name is required.")?;
+    let source = &import.source;
+    let title = &import.title;
     let file_name = source
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("PowerPoint file name must be valid Unicode.")?;
-    let item_id = Uuid::new_v4().to_string();
+    let item_id = import.id.clone();
     let theme_id = Uuid::new_v4().to_string();
     let width = images.slides[0].width;
     let height = images.slides[0].height;
@@ -112,18 +109,23 @@ pub fn insert_images(
         .iter_mut()
         .find(|entry| entry["id"].as_str() == Some(library_id))
         .ok_or("Destination library is unavailable.")?;
-    library["itemIds"]
+    let ids = library["itemIds"]
         .as_array_mut()
-        .ok_or("Destination library itemIds are required.")?
-        .push(json!(item_id));
+        .ok_or("Missing destination item IDs.")?;
+    if !ids.contains(&json!(item_id)) {
+        ids.push(json!(item_id));
+    }
     let mut items = current["library"]
         .as_array()
         .ok_or("Workspace presentations are required.")?
         .clone();
-    items.push(
-        json!({"id":item_id,"title":title,"sourceType":"presenter-orbit","sourcePath":"",
-        "slides":slides,"importedFrom":{"format":"powerpoint-images","fileName":file_name}}),
-    );
+    let item = json!({"id":item_id,"title":title,"sourceType":"presenter-orbit","sourcePath":"",
+        "slides":slides,"importedFrom":{"format":"powerpoint-images","fileName":file_name}});
+    if let Some(old) = items.iter_mut().find(|v| v["id"] == item_id) {
+        *old = item;
+    } else {
+        items.push(item);
+    }
     let mut themes = current["themes"]
         .as_array()
         .ok_or("Workspace themes are required.")?

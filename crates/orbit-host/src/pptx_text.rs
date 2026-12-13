@@ -30,10 +30,6 @@ struct Style {
     family: Option<String>,
 }
 
-const BULLET_SETTINGS: [&str; 7] = [
-    "buFont", "buClr", "buSzPct", "buSzPts", "buSzTx", "buClrTx", "buFontTx",
-];
-
 fn flag(value: Option<&str>) -> Option<bool> {
     value.map(|value| matches!(value, "1" | "true"))
 }
@@ -112,17 +108,75 @@ pub fn plain_text(body: Node<'_, '_>) -> String {
         .join("\n")
 }
 
-fn has_bullet(levels: &[Node<'_, '_>]) -> bool {
-    levels
-        .iter()
-        .find_map(|level| {
-            level
-                .children()
-                .filter(Node::is_element)
-                .map(|node| node.tag_name().name())
-                .find(|name| name.starts_with("bu") && !BULLET_SETTINGS.contains(name))
+fn marker(
+    levels: &[Node<'_, '_>],
+    level: usize,
+    counters: &mut [Option<(String, i64)>; 9],
+) -> Result<Option<String>, String> {
+    use crate::native_text_list::{format_number, ListStyle};
+    counters[level + 1..].fill(None);
+    let previous = counters[level].take();
+    let Some(node) = levels.iter().find_map(|p| {
+        p.children().find(|n| {
+            matches!(
+                n.tag_name().name(),
+                "buChar" | "buAutoNum" | "buNone" | "buBlip"
+            )
         })
-        .is_some_and(|name| name != "buNone")
+    }) else {
+        return Ok(None);
+    };
+    let mark = match node.tag_name().name() {
+        "buNone" => return Ok(None),
+        "buChar" => match node.attribute("char").ok_or("missing bullet character")? {
+            "\u{f0b7}" => "\u{2022}".into(),
+            "\u{f0a7}" => "\u{25aa}".into(),
+            "\u{f0fc}" => "\u{2713}".into(),
+            symbol => symbol.to_string(),
+        },
+        "buAutoNum" => {
+            let kind = node.attribute("type").ok_or("missing numbering type")?;
+            let style = if kind.starts_with("alphaLc") {
+                ListStyle::LowerAlpha
+            } else if kind.starts_with("alphaUc") {
+                ListStyle::UpperAlpha
+            } else if kind.starts_with("romanLc") {
+                ListStyle::LowerRoman
+            } else if kind.starts_with("romanUc") {
+                ListStyle::UpperRoman
+            } else if kind.starts_with("arabic") {
+                ListStyle::Decimal
+            } else {
+                return Err(format!("unsupported numbering type {kind}"));
+            };
+            let start = node
+                .attribute("startAt")
+                .map(|v| v.parse::<u16>())
+                .transpose()
+                .map_err(|_| "invalid numbering start")?
+                .unwrap_or(1);
+            let number = match previous {
+                Some((last, n)) if last == kind && (start == 1 || n >= i64::from(start)) => n + 1,
+                _ => i64::from(start),
+            };
+            let value = format_number(style, number);
+            let mark = if kind.ends_with("ParenBoth") {
+                format!("({value})")
+            } else if kind.ends_with("ParenR") {
+                format!("{value})")
+            } else if kind.ends_with("Period") {
+                format!("{value}.")
+            } else if kind.ends_with("Plain") {
+                value
+            } else {
+                return Err(format!("unsupported numbering type {kind}"));
+            };
+            counters[level] = Some((kind.to_string(), number));
+            mark
+        }
+        _ => return Err("picture bullets are unsupported".into()),
+    };
+    Ok(Some(format!("{}{mark} ", "    ".repeat(level))))
 }
 
 pub fn convert<'a>(
@@ -152,6 +206,7 @@ pub fn convert<'a>(
     let scale = px_per_pt * font_scale;
     let mut runs: Vec<(String, Style)> = Vec::new();
     let mut alignments = Vec::new();
+    let mut counters = Default::default();
     for (index, paragraph) in children(body, "p").enumerate() {
         let properties = child(paragraph, "pPr");
         let level = properties
@@ -168,16 +223,14 @@ pub fn convert<'a>(
             .chain(levels.iter().copied())
             .collect::<Vec<_>>();
         alignments.push(alignment(attribute(&own, "algn").unwrap_or("l")));
-        if has_bullet(&levels) {
-            report.push(format!("{at}: bullets and numbering are not imported"));
-        }
         if index > 0 {
             let style = runs.last().map_or_else(
-                || run_style(None, &levels, theme, scale),
+                || run_style(None, &own, theme, scale),
                 |(_, style)| style.clone(),
             );
             runs.push(("\n".to_string(), style));
         }
+        let first_run = runs.len();
         for run in paragraph.children().filter(Node::is_element) {
             let text = match run.tag_name().name() {
                 "r" | "fld" => child(run, "t")
@@ -188,8 +241,18 @@ pub fn convert<'a>(
             };
             runs.push((
                 text.to_string(),
-                run_style(child(run, "rPr"), &levels, theme, scale),
+                run_style(child(run, "rPr"), &own, theme, scale),
             ));
+        }
+        if runs[first_run..]
+            .iter()
+            .any(|(text, _)| !text.trim().is_empty())
+        {
+            match marker(&own, level, &mut counters) {
+                Ok(Some(mark)) => runs[first_run].0.insert_str(0, &mark),
+                Ok(None) => {}
+                Err(message) => report.push(format!("{at}: {message}")),
+            }
         }
     }
     let mut merged: Vec<(String, Style)> = Vec::new();
@@ -207,14 +270,6 @@ pub fn convert<'a>(
         return None;
     }
     let first = merged[0].1.clone();
-    if merged
-        .iter()
-        .any(|(_, style)| style.size != first.size || style.family != first.family)
-    {
-        report.push(format!(
-            "{at}: font size or family varies inside one text box; the first run is used"
-        ));
-    }
     if alignments.iter().any(|value| *value != alignments[0]) {
         report.push(format!(
             "{at}: paragraph alignment varies inside one text box; the first paragraph is used"
@@ -246,6 +301,12 @@ pub fn convert<'a>(
                     "bold": style.bold, "italic": style.italic,
                     "underline": style.underline, "strikethrough": style.strike
                 });
+                if style.size != first.size {
+                    value["fontSize"] = json!(style.size);
+                }
+                if let Some(family) = &style.family {
+                    value["fontFamily"] = json!(family);
+                }
                 if let Some(color) = &style.color {
                     value["textColor"] = json!(color);
                 }

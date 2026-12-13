@@ -20,21 +20,29 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
         io.require_revision(&path, expected_revision)?;
         powerpoint_import::require_library(&workspace::read_workspace(&path)?, library)?;
     }
-    let Some(source) = FileDialog::new()
+    let dialog = FileDialog::new()
         .set_title("Import PowerPoint as images")
-        .add_filter("PowerPoint", &["ppt", "pptx", "pps", "ppsx"])
-        .pick_file()
-    else {
-        return Ok(json!({"canceled":true}));
-    };
+        .add_filter("PowerPoint", &["ppt", "pptx", "pps", "ppsx"]);
+    let import =
+        match portable_bundle_commands::external_selection(&path, library, args, 3, dialog)? {
+            portable_bundle_commands::ExternalSelection::Ready(import) => import,
+            portable_bundle_commands::ExternalSelection::Answer(response) => return Ok(response),
+        };
+    if import.reuse {
+        let mut io = lock_workspace_io(state)?;
+        io.require_revision(&path, expected_revision)?;
+        return Ok(
+            json!({"canceled":false,"unchanged":true,"workspace":workspace::read_workspace(&path)?,"revision":expected_revision,"itemId":import.id}),
+        );
+    }
     let mut directory = powerpoint_import::ImportDirectory::create(&path)?;
     let images = app
         .state::<external_presentation::ExternalPresentationService>()
-        .export_images(&source, &directory.path)?;
+        .export_images(&import.source, &directory.path)?;
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, expected_revision)?;
     let (workspace, item_id) =
-        powerpoint_import::insert_images(&path, library, &source, &directory, &images)?;
+        powerpoint_import::insert_images(&path, library, &import, &directory, &images)?;
     directory.commit();
     Ok(
         json!({"canceled":false,"workspace":workspace,"revision":io.advance_revision(&path),

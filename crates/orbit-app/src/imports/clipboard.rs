@@ -282,7 +282,7 @@ impl Imports {
         let import = ActionButton::new("clipboard-import", t.t("appMenu.import"))
             .variant(ButtonVariant::Primary)
             .disabled(!can_import)
-            .on_click(cx.listener(|this, _, _, cx| this.create_text(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.create_text(window, cx)));
         let width = m.control_height * if editing { 34. } else { 17. };
         let mut dialog = Dialog::new(
             "clipboard-import",

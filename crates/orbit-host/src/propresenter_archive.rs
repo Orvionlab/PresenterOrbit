@@ -1,7 +1,9 @@
 //! Import of ProPresenter presentations and ZIP bundles into an existing Orbit workspace.
 
 use super::{
-    content_themes, propresenter_assets, propresenter_proto, read_workspace, safe_name,
+    content_themes,
+    presentation_files::{has_extension, pro_presenter_extensions},
+    propresenter_assets, propresenter_legacy, propresenter_proto, read_workspace, safe_name,
     save_read_workspace, unique_id, unique_presentation_entry_id,
 };
 use crate::workspace_import::{place, same_title, unique_import_title, Duplicate};
@@ -49,11 +51,14 @@ fn read_entry(entry: &mut zip::read::ZipFile<'_, fs::File>, name: &str) -> Resul
 }
 
 fn open(path: &Path) -> Result<Archive, String> {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pro"))
-    {
-        let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut signature = [0; 4];
+    file.read_exact(&mut signature).map_err(|e| e.to_string())?;
+    std::io::Seek::rewind(&mut file).map_err(|e| e.to_string())?;
+    if signature != *b"PK\x03\x04" {
+        if has_extension(path, &["probundle", "proplaylist"]) {
+            return Err("ProPresenter archive is not a valid bundle.".into());
+        }
         let mut bytes = Vec::new();
         (&mut file)
             .take(MAX_DOCUMENT_BYTES + 1)
@@ -66,6 +71,14 @@ fn open(path: &Path) -> Result<Archive, String> {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or("ProPresenter file name is invalid.")?;
+        if propresenter_legacy::playlist_file(path) {
+            return Ok(Archive {
+                zip: None,
+                documents: Vec::new(),
+                playlist: Some(bytes),
+                media: Vec::new(),
+            });
+        }
         return Ok(Archive {
             zip: None,
             documents: vec![(name.into(), bytes)],
@@ -73,13 +86,12 @@ fn open(path: &Path) -> Result<Archive, String> {
             media: Vec::new(),
         });
     }
-    let file = fs::File::open(path)
-        .map_err(|error| format!("ProPresenter archive could not be opened: {error}"))?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|error| format!("ProPresenter archive is not a valid bundle: {error}"))?;
     let mut documents = Vec::new();
     let mut playlist = None;
     let mut media = Vec::new();
+    let extensions = pro_presenter_extensions();
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|error| error.to_string())?;
         if entry.is_dir() {
@@ -95,16 +107,33 @@ fn open(path: &Path) -> Result<Archive, String> {
             })?
             .to_string_lossy()
             .replace('\\', "/");
-        if name == "data" {
+        if has_extension(path, &["protheme"])
+            && (name == "data"
+                || Path::new(&name)
+                    .file_name()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("theme")))
+        {
+            let title = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("Theme file name is invalid.")?;
+            documents.push((title.to_owned(), read_entry(&mut entry, &name)?));
+        } else if name == "data"
+            || (propresenter_legacy::playlist_file(path)
+                && propresenter_legacy::playlist_file(Path::new(&name)))
+        {
             playlist = Some(read_entry(&mut entry, &name)?);
-        } else if name.to_ascii_lowercase().ends_with(".pro") {
+        } else if has_extension(Path::new(&name), &["pro"])
+            || (!has_extension(path, &["probundle", "proplaylist"])
+                && has_extension(Path::new(&name), &extensions))
+        {
             let bytes = read_entry(&mut entry, &name)?;
             documents.push((name, bytes));
         } else {
             media.push((index, name));
         }
     }
-    if documents.is_empty() {
+    if documents.is_empty() && !(playlist.is_some() && propresenter_legacy::playlist_file(path)) {
         return Err("ProPresenter archive contains no presentation documents.".into());
     }
     Ok(Archive {
@@ -412,16 +441,30 @@ fn title(item: &Value, name: &str) -> String {
         })
 }
 
+fn decode_document(name: &str, bytes: &[u8]) -> Result<Value, String> {
+    let path = Path::new(name);
+    if has_extension(path, &["protheme"]) {
+        let title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("Theme name is invalid.")?;
+        let theme = propresenter_proto::decode_template(bytes, path, title)
+            .ok_or("Unsupported ProPresenter theme.")?;
+        return Ok(json!({"title":title,"slides":theme["slides"]}));
+    }
+    if !has_extension(path, &["pro"]) {
+        return propresenter_legacy::presentation(bytes, name);
+    }
+    propresenter_proto::decode_presentation(bytes, path)
+        .ok_or_else(|| format!("Not a supported ProPresenter presentation: {name}"))
+}
+
 /// Titles the archive's presentations will be imported under.
 pub fn archive_titles(archive_path: &Path) -> Result<Vec<String>, String> {
     open(archive_path)?
         .documents
         .iter()
-        .map(|(name, bytes)| {
-            propresenter_proto::decode_presentation(bytes, Path::new(name))
-                .map(|item| title(&item, name))
-                .ok_or_else(|| format!("Not a supported ProPresenter presentation: {name}"))
-        })
+        .map(|(name, bytes)| decode_document(name, bytes).map(|item| title(&item, name)))
         .collect()
 }
 
@@ -507,8 +550,7 @@ pub(crate) fn prepare_import(
     let mut conflicts = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (name, bytes) in &archive.documents {
-        let mut item = propresenter_proto::decode_presentation(bytes, Path::new(name))
-            .ok_or_else(|| format!("Not a supported ProPresenter presentation: {name}"))?;
+        let mut item = decode_document(name, bytes)?;
         let title = title(&item, name);
         let matching_item = |candidate: &str| {
             let key = candidate.trim().to_lowercase();
@@ -591,12 +633,28 @@ pub(crate) fn prepare_import(
     let existing_themes = themes.len();
     content_themes::import_layouts(&mut items, &mut themes)?;
     let mut new_themes = themes.split_off(existing_themes);
-    let playlist = archive
-        .playlist
-        .take()
-        .map(|bytes| playlists(&bytes, &documents, workspace))
-        .transpose()?
-        .unwrap_or_default();
+    let mut notices = Vec::new();
+    if archive
+        .documents
+        .iter()
+        .any(|(name, _)| !has_extension(Path::new(name), &["pro", "protheme"]))
+    {
+        notices.push("Legacy ProPresenter import preserves slide text and order. Original formatting, media and cues are omitted.".to_string());
+    }
+    let playlist = match archive.playlist.take() {
+        Some(bytes) if propresenter_legacy::playlist_file(archive_path) => {
+            let name = archive_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or("Playlist name is invalid.")?;
+            let (playlist, warnings) =
+                propresenter_legacy::playlist(&bytes, name, &documents, workspace, library_id)?;
+            notices.extend(warnings);
+            vec![playlist]
+        }
+        Some(bytes) => playlists(&bytes, &documents, workspace)?,
+        None => Vec::new(),
+    };
 
     let source = archive_path
         .canonicalize()
@@ -607,7 +665,7 @@ pub(crate) fn prepare_import(
     let container = propresenter_assets::media_directory(workspace_path, "ProPresenter Bundles")?;
     let root = container.join(uuid::Uuid::new_v4().to_string());
     let assets = crate::workspace_import::Destination::reserve(&root.join("assets"))?;
-    let warnings = if archive.zip.is_some() {
+    let mut warnings = if archive.zip.is_some() {
         let mut extractor = Extractor {
             archive: &mut archive,
             root: root.clone(),
@@ -625,6 +683,7 @@ pub(crate) fn prepare_import(
         }
         capture.warnings
     };
+    warnings.extend(notices);
     let mut media = Vec::new();
     for item in &items {
         media_items(item, &root, workspace, &mut media);

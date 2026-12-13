@@ -101,6 +101,13 @@ pub struct EditSlide {
     pub item: String,
     pub slide: String,
 }
+pub struct ImportPlaceholder {
+    pub playlist: String,
+    pub entry: String,
+    pub display: Option<gpui::DisplayId>,
+}
+impl gpui::EventEmitter<ImportPlaceholder> for CueView {}
+
 impl gpui::EventEmitter<EditSlide> for CueView {}
 /// The operator notes bar under the header: edited in place, saved when it loses focus.
 struct Notes {
@@ -1749,8 +1756,11 @@ impl CueView {
                 .and_then(parse_hex_color)
                 .unwrap_or(theme.colors.stage_bg)
         } else if text_view {
-            authored_color
-                .or_else(|| options.thumbnail_color.as_deref().and_then(parse_hex_color))
+            options
+                .thumbnail_color
+                .as_deref()
+                .and_then(parse_hex_color)
+                .or(authored_color)
                 .unwrap_or(theme.colors.preview_matte_bg)
         } else {
             theme.colors.preview_matte_bg
@@ -1858,7 +1868,9 @@ impl CueView {
             } else {
                 theme.colors.text
             })
-            .hover(|style| style.bg(theme.colors.control_bg_hover))
+            .when(!text_view, |tile| {
+                tile.hover(|style| style.bg(theme.colors.control_bg_hover))
+            })
             .when(!dragging, |el| el.cursor_pointer())
             .when(!disabled, |tile| {
                 let token = token.clone();
@@ -2338,7 +2350,7 @@ impl CueView {
         header: PanelHeader,
         playlist: &str,
         entry: &Entry,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> PanelHeader {
         let t = *cx.global::<Translator>();
         let runtime = self.runtime.clone();
@@ -2360,6 +2372,8 @@ impl CueView {
                 }),
             );
         }
+        let owner = cx.weak_entity();
+        let target = (playlist.clone(), entry_id.clone());
         let create = (runtime.clone(), playlist.clone(), entry_id.clone());
         header
             .action(
@@ -2376,6 +2390,24 @@ impl CueView {
                         create.1.clone(),
                         create.2.clone(),
                     );
+                }),
+            )
+            .action(
+                IconButton::new(
+                    format!("cue-import-{entry_id}"),
+                    "download",
+                    t.t("fileImport.title"),
+                )
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let display = window.display(cx).map(|d| d.id());
+                    let _ = owner.update(cx, |_, cx| {
+                        cx.emit(ImportPlaceholder {
+                            playlist: target.0.clone(),
+                            entry: target.1.clone(),
+                            display,
+                        })
+                    });
                 }),
             )
             .action(
@@ -5102,7 +5134,7 @@ impl Render for CueView {
                         .playlist(&self.runtime.ui.read(cx).selected_playlist_id)
                         .filter(|_| self.continuous)
                         .map(|playlist| playlist.title.clone())
-                        .unwrap_or_else(|| t.t("search.preview.empty"))
+                        .unwrap_or_default()
                 }),
         );
         let header = if let Some((index, entry)) = marker {
@@ -5115,12 +5147,11 @@ impl Render for CueView {
         };
         let body = if self.rows.is_empty() && (!self.continuous || self.playlist_rows.is_empty()) {
             self.visible.clear();
-            EmptyState::new(t.t(if self.loading {
-                "status.workspace.loading"
+            if self.loading {
+                EmptyState::new(t.t("status.workspace.loading")).into_any_element()
             } else {
-                "search.preview.empty"
-            }))
-            .into_any_element()
+                div().flex_1().into_any_element()
+            }
         } else if self.continuous {
             gpui::list(
                 self.playlist_scroll.clone(),

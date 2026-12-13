@@ -163,6 +163,14 @@ pub fn commit_item_title(
         });
         return None;
     }
+    if super::names::item_conflict(runtime.content.read(cx), item_id, &title) {
+        runtime.ui.update(cx, |ui, cx| {
+            ui.rename_item_id.clear();
+            cx.notify();
+        });
+        super::names::error(runtime, "names.presentationExists", cx);
+        return None;
+    }
     let id = item_id.to_string();
     let request = Persist::new(
         Kind::Library,
@@ -438,6 +446,21 @@ pub fn move_documents_to_library(
     if !valid {
         close_document_menu(runtime, cx);
         return None;
+    }
+    let content = runtime.content.read(cx);
+    if let Some(target) = content.library(library_id) {
+        let mut titles = HashSet::new();
+        if content
+            .items
+            .by_ids(&target.item_ids)
+            .filter(|item| !ids.contains(&item.id))
+            .chain(content.items.by_ids(&ids))
+            .any(|item| !titles.insert(item.title.trim().to_lowercase()))
+        {
+            close_document_menu(runtime, cx);
+            super::names::error(runtime, "names.presentationExists", cx);
+            return None;
+        }
     }
     let (target, moved) = (library_id.to_string(), ids.clone());
     let request = Persist::new(
@@ -1454,6 +1477,7 @@ pub fn create_presentation(
     runtime: &Runtime,
     cx: &mut App,
     draft: NewPresentation,
+    duplicate: Value,
     after: impl FnOnce(bool, &mut App) + 'static,
 ) -> Task<()> {
     let mutation = json!({
@@ -1469,26 +1493,35 @@ pub fn create_presentation(
         "playlistId": (!draft.playlist_id.is_empty()).then_some(&draft.playlist_id),
     });
     let mut mutation = mutation;
+    if !duplicate.is_null() {
+        mutation["duplicate"] = duplicate;
+    }
     if draft.playlist_id.is_empty() {
         mutation.as_object_mut().map(|o| o.remove("playlistId"));
     }
     if let Some(id) = &draft.placeholder_id {
         mutation["placeholderId"] = json!(id);
     }
-    let library_id = draft.library_id.clone();
-    let request = Persist::new(
-        Kind::Library,
-        mutation,
-        move |_: &mut Content, ui: &mut Ui| {
-            ui.selected_library_id = library_id;
-            ui.create_menu = None;
-        },
-    );
+    let selection = |ui: &Ui| {
+        (
+            ui.selected_library_id.clone(),
+            ui.selected_playlist_id.clone(),
+            ui.selected_library_item_id.clone(),
+            ui.selected_documents.clone(),
+        )
+    };
+    let before = selection(runtime.ui.read(cx));
+    let request = Persist::new(Kind::Library, mutation, |_: &mut Content, ui: &mut Ui| {
+        ui.create_menu = None;
+    });
     spawn_persist(runtime, cx, request, move |runtime, response, cx| {
         let created = response
             .as_ref()
             .and_then(|r| r["createdItemId"].as_str().map(str::to_string));
-        if let Some(created) = &created {
+        if let Some(created) = created
+            .as_ref()
+            .filter(|_| selection(runtime.ui.read(cx)) == before)
+        {
             let playlist = draft.playlist_id.clone();
             let index = runtime.content.read(cx).playlist(&playlist).and_then(|p| {
                 p.entries
@@ -1504,6 +1537,9 @@ pub fn create_presentation(
                 created.clone()
             };
             runtime.ui.update(cx, |ui, cx| {
+                ui.selected_library_id = draft.library_id;
+                ui.selected_library_ids.clear();
+                ui.selected_playlist_ids.clear();
                 ui.selected_library_item_id = created.clone();
                 ui.selected_playlist_id = playlist.clone();
                 ui.selected_documents = vec![Selected {

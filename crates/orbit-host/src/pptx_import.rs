@@ -80,37 +80,24 @@ pub fn import(
         .iter()
         .filter_map(|item| item["id"].as_str())
         .collect::<Vec<_>>();
-    let title = title(source);
-    let id = match (same_title(&workspace, library_id, title), duplicate) {
+    let mut title = title(source).to_string();
+    let id = match (same_title(&workspace, library_id, &title), duplicate) {
         (Some(_), Duplicate::UseExisting) => return Ok((workspace, Vec::new())),
         (Some(existing), Duplicate::Replace) => existing,
-        _ => unique_id(&safe_name(title, "presentation"), taken.into_iter()),
+        _ => {
+            title = crate::workspace_import::unique_import_title(&title, |name| {
+                same_title(&workspace, library_id, name).is_some()
+            });
+            unique_id(&safe_name(&title, "presentation"), taken.into_iter())
+        }
     };
 
-    let mut package = Package::open(source)?;
-    let (parts, width, height) = presentation(&mut package)?;
-    let deck = Deck::new(width, height);
     let container =
         super::propresenter_assets::media_directory(workspace_path, "PowerPoint Imports")?;
     let root = container.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&root).map_err(|error| error.to_string())?;
-    let mut media = Media::new(root.clone());
     let result = (|| {
-        let mut report = Report::default();
-        let slides = parts
-            .iter()
-            .enumerate()
-            .map(|(index, part)| {
-                convert_slide(
-                    &mut package,
-                    part,
-                    index + 1,
-                    &deck,
-                    &mut media,
-                    &mut report,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let (slides, report) = convert(source, &root)?;
         // Slide graphics live in theme layouts, as for every other imported presentation.
         let mut items =
             vec![json!({ "id": id, "title": title, "libraryId": library_id, "slides": slides })];
@@ -145,4 +132,27 @@ pub fn import(
         })?;
     }
     result
+}
+
+pub(super) fn convert(source: &Path, root: &Path) -> Result<(Vec<Value>, Report), String> {
+    let mut package = Package::open(source)?;
+    let (parts, width, height) = presentation(&mut package)?;
+    let deck = Deck::new(width, height);
+    let mut media = Media::new(root.to_owned());
+    let mut report = Report::default();
+    let slides = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            convert_slide(
+                &mut package,
+                part,
+                index + 1,
+                &deck,
+                &mut media,
+                &mut report,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((slides, report))
 }

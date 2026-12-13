@@ -16,7 +16,7 @@ use orbit_ui::{icon, ActiveTheme, Translator};
 use super::drag::{
     after_folder_as_root, is_noop_library_drop, is_noop_playlist_drop, tree_drop_mode, TreeKind,
 };
-use super::model::{parent_id, DropMode, Library, Playlist, ThemeAssignment};
+use super::model::{parent_id, DropMode, Library, Playlist};
 use super::selection::{
     adjacent_row, dismiss_on_click_outside, is_library_selected, is_playlist_selected,
     select_library, select_playlist, selected_library_ids, selected_playlist_ids,
@@ -28,7 +28,6 @@ use super::tree_actions::{
 };
 use crate::state::runtime::Runtime;
 use crate::state::slices::{CreateMenu, CreateMenuKind, TreeMenu};
-use crate::theme_picker::ThemePicker;
 
 /// The payload of a drag in either tree.
 #[derive(Clone)]
@@ -76,7 +75,6 @@ pub struct TreesView {
     playlist_scroll: ScrollHandle,
     rename: Option<Rename>,
     confirm_delete: Option<Vec<String>>,
-    theme_picker: Option<Entity<ThemePicker>>,
     indicator: Option<Indicator>,
     _subscriptions: Vec<Subscription>,
 }
@@ -167,7 +165,6 @@ impl TreesView {
             playlist_scroll: ScrollHandle::new(),
             rename: None,
             confirm_delete: None,
-            theme_picker: None,
             indicator: None,
             _subscriptions: subscriptions,
         }
@@ -262,6 +259,19 @@ impl TreesView {
             None => self.rename = None,
             Some((key, _)) if self.rename.as_ref().is_some_and(|rename| rename.key == key) => {}
             Some((key, title)) => {
+                let content = self.runtime.content.read(cx);
+                if let Some(id) = key.strip_prefix("library:") {
+                    if let Some(index) = content.libraries.iter().position(|l| l.id == id) {
+                        self.library_scroll.scroll_to_item(index);
+                    }
+                } else if let Some(id) = key.strip_prefix("playlist:") {
+                    if let Some(row) = playlist_rows(&content.playlists)
+                        .iter()
+                        .position(|(i, _)| content.playlists[*i].id == id)
+                    {
+                        self.playlist_scroll.scroll_to_item(row);
+                    }
+                }
                 let input = orbit_ui::controls::input_state(title, window, cx);
                 let owner = key.clone();
                 let subscription = cx.subscribe_in(
@@ -695,100 +705,10 @@ impl TreesView {
             .into_any_element()
     }
 
-    fn theme_action(
-        &self,
-        menu: &TreeMenu,
-        kind: TreeKind,
-        t: Translator,
-        cx: &mut Context<Self>,
-    ) -> MenuEntry {
-        let content = self.runtime.content.read(cx);
-        let assignments = menu
-            .ids
-            .iter()
-            .filter_map(|id| match kind {
-                TreeKind::Library => content.library(id).map(|library| &library.theme),
-                TreeKind::Playlist => content.playlist(id).map(|playlist| &playlist.theme),
-            })
-            .collect::<Vec<_>>();
-        let value = match assignments
-            .first()
-            .filter(|first| assignments.iter().all(|a| a == *first))
-        {
-            Some(ThemeAssignment::Theme(id)) => id.clone(),
-            Some(ThemeAssignment::NoTheme) => "none".into(),
-            Some(ThemeAssignment::Inherit) => "inherit".into(),
-            None => String::new(),
-        };
-        let options = if kind == TreeKind::Playlist {
-            vec![
-                (t.t("theme.assignment.inherit"), "inherit".into()),
-                (t.t("theme.assignment.none"), "none".into()),
-            ]
-        } else {
-            Vec::new()
-        };
-        let ids = menu.ids.clone();
-        let workspace = content.workspace_path.clone();
-        let runtime = self.runtime.clone();
-        // The selection is captured before the context menu closes.
-        let view = cx.weak_entity();
-        MenuItem::new(t.t("cue.menu.themes"))
-            .on_click(move |_, _, cx| {
-                let close = view.clone();
-                let (runtime, ids, workspace) = (runtime.clone(), ids.clone(), workspace.clone());
-                let picker = ThemePicker::dialog(
-                    runtime.clone(),
-                    &value,
-                    options.clone(),
-                    move |_, cx| {
-                        let _ = close.update(cx, |view, cx| {
-                            view.theme_picker = None;
-                            cx.notify();
-                        });
-                    },
-                    move |value, _, cx| {
-                        if runtime.content.read(cx).workspace_path != workspace {
-                            return;
-                        }
-                        let assignment = match value.as_str() {
-                            "inherit" => ThemeAssignment::Inherit,
-                            "none" => ThemeAssignment::NoTheme,
-                            _ => ThemeAssignment::Theme(value),
-                        };
-                        match kind {
-                            TreeKind::Library => tree_actions::assign_theme_to_libraries(
-                                &runtime,
-                                cx,
-                                ids.clone(),
-                                assignment,
-                            ),
-                            TreeKind::Playlist => tree_actions::assign_theme_to_playlists(
-                                &runtime,
-                                cx,
-                                ids.clone(),
-                                assignment,
-                            ),
-                        }
-                        .detach_task();
-                    },
-                    cx,
-                );
-                let _ = view.update(cx, |view, cx| {
-                    view.theme_picker = Some(picker);
-                    cx.notify();
-                });
-            })
-            .into()
-    }
-
     fn library_menu(&self, menu: &TreeMenu, t: Translator, cx: &mut Context<Self>) -> AnyElement {
         let multi = menu.ids.len() > 1;
         let (runtime, id) = (self.runtime.clone(), menu.id.clone());
-        let mut entries = vec![
-            self.theme_action(menu, TreeKind::Library, t, cx),
-            MenuEntry::Separator,
-        ];
+        let mut entries = Vec::new();
         let view = cx.weak_entity();
         let action = |label: String, action: &'static str| -> MenuEntry {
             let (runtime, id, view) = (runtime.clone(), id.clone(), view.clone());
@@ -826,13 +746,10 @@ impl TreesView {
         .into_any_element()
     }
 
-    fn playlist_menu(&self, menu: &TreeMenu, t: Translator, cx: &mut Context<Self>) -> AnyElement {
+    fn playlist_menu(&self, menu: &TreeMenu, t: Translator) -> AnyElement {
         let multi = menu.ids.len() > 1;
         let (runtime, id) = (self.runtime.clone(), menu.id.clone());
-        let mut entries = vec![
-            self.theme_action(menu, TreeKind::Playlist, t, cx),
-            MenuEntry::Separator,
-        ];
+        let mut entries = Vec::new();
         let action = |label: String, action: &'static str| -> MenuEntry {
             let (runtime, id) = (runtime.clone(), id.clone());
             MenuItem::new(label)
@@ -1047,7 +964,7 @@ impl Render for TreesView {
                 cx,
             ));
         let library_menu = library_menu.map(|menu| self.library_menu(&menu, t, cx));
-        let playlist_menu = playlist_menu.map(|menu| self.playlist_menu(&menu, t, cx));
+        let playlist_menu = playlist_menu.map(|menu| self.playlist_menu(&menu, t));
         let create_menu = create_menu.map(|menu| self.create_menu(&menu, t));
         let confirm = self
             .confirm_delete
@@ -1141,7 +1058,6 @@ impl Render for TreesView {
             .children(playlist_menu)
             .children(create_menu)
             .children(confirm)
-            .children(self.theme_picker.clone())
             .text_color(theme.colors.text)
     }
 }

@@ -320,7 +320,7 @@ pub fn application_version(bytes: &[u8]) -> Option<(String, bool)> {
 }
 
 /// Plain text of an RTF document with tabs reduced to spaces, for notes and labels.
-fn rtf_to_text(data: &[u8]) -> String {
+pub(super) fn rtf_to_text(data: &[u8]) -> String {
     rtf_text(data, false).into_iter().map(|(c, _)| c).collect()
 }
 

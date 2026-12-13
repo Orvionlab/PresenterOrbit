@@ -17,17 +17,18 @@ pub(super) fn run(state: &AppState, args: &[Value]) -> Result<Value, String> {
             &playlist,
         )?;
     }
-    let Some(source) = FileDialog::new()
+    let dialog = FileDialog::new()
         .set_title("Add Keynote to playlist")
-        .add_filter("Keynote", &["key"])
-        .pick_file()
-    else {
-        return Ok(json!({"canceled":true}));
-    };
+        .add_filter("Keynote", &["key"]);
+    let import =
+        match portable_bundle_commands::external_selection(&path, &library, args, 4, dialog)? {
+            portable_bundle_commands::ExternalSelection::Ready(import) => import,
+            portable_bundle_commands::ExternalSelection::Answer(response) => return Ok(response),
+        };
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, expected)?;
     let (workspace, item_id, entry_id) =
-        keynote_import::insert(&path, &library, &playlist, &source)?;
+        keynote_import::insert(&path, &library, &playlist, &import)?;
     Ok(
         json!({"canceled":false,"workspace":workspace,"revision":io.advance_revision(&path),
         "itemId":item_id,"playlistEntryId":entry_id}),

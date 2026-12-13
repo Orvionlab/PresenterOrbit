@@ -7,4 +7,4 @@ mod view;
 pub use actions::take_editor_slide;
 pub use controls::layer_rail;
 pub(crate) use view::{edit_slides, parse_hex_color};
-pub use view::{CueView, EditSlide, Forms, SlideMenuRequest};
+pub use view::{CueView, EditSlide, Forms, ImportPlaceholder, SlideMenuRequest};

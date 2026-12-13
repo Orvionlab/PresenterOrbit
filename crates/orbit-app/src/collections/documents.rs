@@ -466,8 +466,10 @@ impl DocumentsView {
             (Some(_), true) => {}
             (Some(title), false) => {
                 let input = orbit_ui::controls::input_state(title, window, cx);
-                let subscription =
-                    cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
+                let subscription = cx.subscribe_in(
+                    &input,
+                    window,
+                    |this, input, event, window, cx| match event {
                         InputEvent::Change => {
                             let value = input.read(cx).value().to_string();
                             this.runtime.ui.update(cx, |ui, _| {
@@ -476,9 +478,10 @@ impl DocumentsView {
                                 }
                             });
                         }
-                        InputEvent::PressEnter { .. } => this.submit_form(cx),
+                        InputEvent::PressEnter { .. } => this.submit_form(window, cx),
                         _ => {}
-                    });
+                    },
+                );
                 input.update(cx, |state, cx| {
                     state.set_placeholder(translator(cx).t("newPresentation.name"), window, cx);
                     state.focus(window, cx);
@@ -496,7 +499,7 @@ impl DocumentsView {
     }
 
     /// `createNewPresentation`.
-    fn submit_form(&mut self, cx: &mut Context<Self>) {
+    fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let t = translator(cx);
         let (draft, saving) = match self.runtime.ui.read(cx).new_presentation.as_ref() {
             Some(state) => (state.draft.clone(), state.saving),
@@ -522,18 +525,62 @@ impl DocumentsView {
             }
             cx.notify();
         });
-        let runtime = self.runtime.clone();
-        let ui = runtime.ui.clone();
-        actions::create_presentation(&runtime, cx, draft, move |created, cx| {
-            let failed = t.t("newPresentation.saveFailed");
-            ui.update(cx, |ui, cx| {
-                if created {
-                    ui.new_presentation = None;
-                } else if let Some(state) = ui.new_presentation.as_mut() {
-                    state.saving = false;
-                    state.error = failed;
+        let decision =
+            super::names::resolve(&self.runtime, &draft.library_id, &draft.title, window, cx);
+        cx.spawn(async move |this, cx| {
+            let decision = decision.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this
+                    .runtime
+                    .ui
+                    .read(cx)
+                    .new_presentation
+                    .as_ref()
+                    .is_some_and(|s| s.saving && s.draft == draft)
+                    || decision.is_none()
+                {
+                    this.runtime.ui.update(cx, |ui, cx| {
+                        if let Some(state) = ui.new_presentation.as_mut() {
+                            state.saving = false;
+                        }
+                        cx.notify();
+                    });
+                    return;
                 }
-                cx.notify();
+                if let Some(duplicate) = decision {
+                    let runtime = this.runtime.clone();
+                    let workspace = runtime.content.read(cx).workspace_path.clone();
+                    let content = runtime.content.clone();
+                    let ui = runtime.ui.clone();
+                    let form = ui.update(cx, |ui, cx| {
+                        cx.notify();
+                        ui.new_presentation.take()
+                    });
+                    this.form = None;
+                    this.theme_picker = None;
+                    actions::create_presentation(
+                        &runtime,
+                        cx,
+                        draft,
+                        duplicate,
+                        move |created, cx| {
+                            if created || content.read(cx).workspace_path != workspace {
+                                return;
+                            }
+                            ui.update(cx, |ui, cx| {
+                                if ui.new_presentation.is_none() {
+                                    ui.new_presentation = form.map(|mut state| {
+                                        state.saving = false;
+                                        state.error = t.t("newPresentation.saveFailed");
+                                        state
+                                    });
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    )
+                    .detach();
+                }
             });
         })
         .detach();
@@ -1831,20 +1878,15 @@ impl DocumentsView {
                     }),
             )
             .footer(
-                ActionButton::new(
-                    "new-presentation-create",
-                    if state.saving {
-                        t.t("newPresentation.saving")
-                    } else {
-                        t.t("newPresentation.create")
-                    },
-                )
-                .variant(ButtonVariant::Primary)
-                .compact()
-                .disabled(state.saving)
-                .on_click(move |_, _, cx| {
-                    submit_view.update(cx, |this, cx| this.submit_form(cx)).ok();
-                }),
+                ActionButton::new("new-presentation-create", t.t("newPresentation.create"))
+                    .variant(ButtonVariant::Primary)
+                    .compact()
+                    .disabled(state.saving)
+                    .on_click(move |_, window, cx| {
+                        submit_view
+                            .update(cx, |this, cx| this.submit_form(window, cx))
+                            .ok();
+                    }),
             )
             .into_any_element(),
         )

@@ -40,6 +40,12 @@ pub(crate) mod propresenter_archive;
 pub use propresenter_archive::archive_titles as pro_presenter_archive_titles;
 pub use propresenter_archive::import_archive as import_pro_presenter_archive;
 
+#[path = "propresenter_legacy.rs"]
+mod propresenter_legacy;
+
+#[path = "presentation_files.rs"]
+pub(crate) mod presentation_files;
+
 #[path = "pptx_import.rs"]
 mod pptx_import;
 pub use pptx_import::import as import_pptx;
@@ -2774,6 +2780,21 @@ pub struct PresentationPlaylistMutationResult {
     pub copied_entry_ids: Vec<String>,
 }
 
+fn collection_insert_position(
+    mutation: &Map<String, Value>,
+    items: &[Value],
+) -> Result<usize, String> {
+    if !mutation.contains_key("afterId") {
+        return Ok(items.len());
+    }
+    let after = required_mutation_string(mutation, "afterId", "Invalid collection anchor.")?;
+    items
+        .iter()
+        .position(|item| item["id"] == after)
+        .map(|index| index + 1)
+        .ok_or_else(|| "Collection anchor no longer exists.".to_string())
+}
+
 pub fn mutate_presentation_library(
     path: &Path,
     mutation: &Value,
@@ -2800,7 +2821,11 @@ pub fn mutate_presentation_library(
             )?;
             let title = unique_presentation_library_title(base_title, &libraries);
             let library_id = unique_presentation_library_id(&title, &libraries);
-            libraries.push(json!({ "id": library_id, "title": title, "itemIds": [] }));
+            let position = collection_insert_position(mutation, &libraries)?;
+            libraries.insert(
+                position,
+                json!({ "id": library_id, "title": title, "itemIds": [] }),
+            );
             let workspace =
                 save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
             return Ok(PresentationLibraryMutationResult {
@@ -2830,6 +2855,14 @@ pub fn mutate_presentation_library(
                 "title",
                 "Presentation library title is required.",
             )?;
+            if libraries.iter().any(|other| {
+                other["id"] != library_id
+                    && other["title"].as_str().is_some_and(|name| {
+                        name.trim().to_lowercase() == title.trim().to_lowercase()
+                    })
+            }) {
+                return Err("A library with this name already exists.".into());
+            }
             let library = libraries
                 .iter_mut()
                 .find(|library| library.get("id").and_then(Value::as_str) == Some(library_id))
@@ -3139,6 +3172,7 @@ pub fn mutate_presentation_library(
             }
             let mut existing_titles = library_items
                 .iter()
+                .filter(|item| target_item_ids.contains(&item["id"]))
                 .filter_map(|item| item.get("title").and_then(Value::as_str))
                 .map(str::trim)
                 .map(str::to_string)
@@ -3233,6 +3267,29 @@ pub fn mutate_presentation_library(
                 return Err(format!(
                     "Presentation library item '{missing}' was not found."
                 ));
+            }
+            let mut names = HashSet::new();
+            let target_ids = libraries[target_index]["itemIds"]
+                .as_array()
+                .ok_or("Missing library item IDs.")?;
+            for item in &library_items {
+                if (target_ids.contains(&item["id"])
+                    || item["id"]
+                        .as_str()
+                        .is_some_and(|id| item_ids.iter().any(|m| m == id)))
+                    && !names.insert(
+                        item["title"]
+                            .as_str()
+                            .ok_or("Missing presentation title.")?
+                            .trim()
+                            .to_lowercase(),
+                    )
+                {
+                    return Err(
+                        "A presentation with this name already exists in the destination library."
+                            .into(),
+                    );
+                }
             }
             let original = libraries.clone();
             let item_id_set = item_ids.iter().map(String::as_str).collect::<HashSet<_>>();
@@ -3399,7 +3456,26 @@ pub fn mutate_presentation_library(
             });
         }
         "createPresentation" => {
-            let creation = prepare_presentation_document(&workspace, mutation, None)?;
+            let mut draft = mutation.clone();
+            let duplicate = draft
+                .remove("duplicate")
+                .map(serde_json::from_value::<CreationChoice>)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            if let Some(choice) = &duplicate {
+                let library = required_mutation_string(&draft, "libraryId", "Missing library.")?;
+                let title =
+                    required_mutation_string(&draft, "title", "Missing presentation title.")?;
+                if crate::workspace_import::same_title(&workspace, library, title).as_deref()
+                    != Some(choice.item_id.as_str())
+                {
+                    return Err("The duplicate presentation changed. Check the name again.".into());
+                }
+            }
+            let choice = duplicate
+                .map(|d| crate::workspace_import::Duplicate::parse(&d.choice))
+                .transpose()?;
+            let creation = prepare_presentation_document(&workspace, &draft, choice)?;
             let workspace =
                 save_read_workspace(path, workspace, &Value::Object(creation.patch), &[])?;
             return Ok(PresentationLibraryMutationResult {
@@ -3602,6 +3678,13 @@ pub(crate) fn import_text_presentation(
     prepare_presentation_document(workspace, draft, Some(duplicate)).map(|creation| creation.patch)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreationChoice {
+    item_id: String,
+    choice: String,
+}
+
 struct PreparedPresentation {
     patch: Map<String, Value>,
     item_id: String,
@@ -3734,7 +3817,10 @@ fn prepare_presentation_document(
         .to_string();
 
     use crate::workspace_import::{same_title, Duplicate};
-    let existing = duplicate.and_then(|_| same_title(workspace, library_id, base_title));
+    let existing = same_title(workspace, library_id, base_title);
+    if existing.is_some() && duplicate.is_none() {
+        return Err("A presentation with this name already exists in this library.".into());
+    }
     let use_existing = duplicate == Some(Duplicate::UseExisting) && existing.is_some();
     let replace = duplicate == Some(Duplicate::Replace) && existing.is_some();
     let (mut title, mut item_id) = unique_created_presentation_identity(
@@ -4024,11 +4110,6 @@ fn unique_created_presentation_identity(
     target_item_ids: &[Value],
     importing: bool,
 ) -> (String, String) {
-    let titles = items
-        .iter()
-        .filter_map(|item| item.get("title").and_then(Value::as_str))
-        .map(str::trim)
-        .collect::<HashSet<_>>();
     let used_ids = items
         .iter()
         .filter_map(|item| item.get("id").and_then(Value::as_str))
@@ -4037,6 +4118,16 @@ fn unique_created_presentation_identity(
     let target_ids = target_item_ids
         .iter()
         .filter_map(Value::as_str)
+        .collect::<HashSet<_>>();
+    let titles = items
+        .iter()
+        .filter(|item| {
+            item["id"]
+                .as_str()
+                .is_some_and(|id| target_ids.contains(id))
+        })
+        .filter_map(|item| item["title"].as_str())
+        .map(|title| title.trim().to_lowercase())
         .collect::<HashSet<_>>();
     let storage_names = items
         .iter()
@@ -4055,7 +4146,7 @@ fn unique_created_presentation_identity(
     if importing {
         let title = crate::workspace_import::unique_import_title(base_title, |candidate| {
             let key = candidate.trim().to_lowercase();
-            titles.iter().any(|title| title.to_lowercase() == key)
+            titles.contains(&key)
                 || storage_names
                     .contains(&safe_name(candidate, "presentation").to_ascii_lowercase())
         });
@@ -4078,7 +4169,7 @@ fn unique_created_presentation_identity(
             format!("{base_title} {suffix}")
         };
         suffix += 1;
-        if titles.contains(title.as_str()) {
+        if titles.contains(&title.to_lowercase()) {
             continue;
         }
         let slug = playlist_slug(&title);
@@ -4378,6 +4469,24 @@ fn mutate_presentation_item(
                 "title",
                 "Presentation item title is required.",
             )?;
+            for owner in value_array(document, "libraries")? {
+                let ids = owner["itemIds"]
+                    .as_array()
+                    .ok_or("Missing library item IDs.")?;
+                if ids.iter().any(|id| id == item_id)
+                    && library.iter().any(|other| {
+                        other["id"] != item_id
+                            && ids.contains(&other["id"])
+                            && other["title"].as_str().is_some_and(|name| {
+                                name.trim().to_lowercase() == title.trim().to_lowercase()
+                            })
+                    })
+                {
+                    return Err(
+                        "A presentation with this name already exists in this library.".into(),
+                    );
+                }
+            }
             if next_item.get("title").and_then(Value::as_str) != Some(title) {
                 next_item
                     .as_object_mut()
@@ -6096,15 +6205,15 @@ fn unique_presentation_library_title(base_title: &str, libraries: &[Value]) -> S
     let titles = libraries
         .iter()
         .filter_map(|library| library.get("title").and_then(Value::as_str))
-        .map(str::trim)
+        .map(|v| v.trim().to_lowercase())
         .collect::<HashSet<_>>();
-    if !titles.contains(base_title) {
+    if !titles.contains(&base_title.to_lowercase()) {
         return base_title.to_string();
     }
     let mut index = 2;
     loop {
         let candidate = format!("{base_title} {index}");
-        if !titles.contains(candidate.as_str()) {
+        if !titles.contains(&candidate.to_lowercase()) {
             return candidate;
         }
         index += 1;
@@ -6215,7 +6324,14 @@ pub fn mutate_presentation_playlist(
             }
             let playlist = normalize_playlist_value(&Value::Object(playlist))
                 .ok_or_else(|| "Presentation playlist could not be normalized.".to_string())?;
-            playlists.push(playlist);
+            let position = collection_insert_position(mutation, &playlists)?;
+            let mut playlist = playlist;
+            if mutation.contains_key("afterId") {
+                if let Some(parent) = playlists[position - 1].get("parentId") {
+                    playlist["parentId"] = parent.clone();
+                }
+            }
+            playlists.insert(position, playlist);
             created_playlist_ids.push(playlist_id);
         }
         "rename" => {
@@ -8521,12 +8637,12 @@ fn copy_name<'a>(
     let base = if base.is_empty() { "Media" } else { base };
     let names = existing_names
         .flatten()
-        .map(str::trim)
+        .map(|v| v.trim().to_lowercase())
         .collect::<HashSet<_>>();
     let mut index = 1;
     loop {
         let candidate = format!("{base} {index}");
-        if !names.contains(candidate.as_str()) {
+        if !names.contains(&candidate.to_lowercase()) {
             return candidate;
         }
         index += 1;

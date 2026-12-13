@@ -734,7 +734,24 @@ pub fn import(
     ) {
         (Some(_), Duplicate::UseExisting) => return Ok(workspace),
         (Some(existing), Duplicate::Replace) => presentation["id"] = json!(existing),
-        _ => {}
+        (Some(_), Duplicate::KeepBoth) => {
+            let title = title(bundle).ok_or("Missing presentation title.")?;
+            presentation["title"] = json!(crate::workspace_import::unique_import_title(
+                title,
+                |name| same_title(&workspace, library_id, name).is_some()
+            ));
+            presentation["id"] = json!(uuid::Uuid::new_v4().to_string());
+        }
+        (None, _) => {
+            if workspace["library"]
+                .as_array()
+                .ok_or("Workspace library is invalid.")?
+                .iter()
+                .any(|entry| entry["id"] == presentation["id"])
+            {
+                presentation["id"] = json!(uuid::Uuid::new_v4().to_string());
+            }
+        }
     }
     let library_index = workspace["libraries"]
         .as_array()
@@ -749,7 +766,6 @@ pub fn import(
     }
     let mut reused_themes = HashSet::new();
     for (field, imported) in [
-        ("library", vec![presentation.clone()]),
         ("media", bundle.media.clone()),
         ("themes", bundle.themes.clone()),
     ] {
@@ -757,9 +773,6 @@ pub fn import(
             .as_array()
             .ok_or("Workspace collection is invalid.")?;
         for item in imported {
-            if field == "library" && presentation["id"] != bundle.presentation["id"] {
-                continue;
-            }
             if let Some(conflict) = existing.iter().find(|v| v["id"] == item["id"]) {
                 let mut conflict = conflict.clone();
                 if field == "themes" {

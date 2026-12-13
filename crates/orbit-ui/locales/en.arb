@@ -2406,6 +2406,14 @@
   "@common.close": {
     "description": "Closes the current dialog, popover, or inspector."
   },
+  "names.libraryExists": "A library with this name already exists.",
+  "@names.libraryExists": {"description": "Duplicate name dialog for libraries and presentations."},
+  "names.presentationExists": "This library already contains a presentation with this name.",
+  "@names.presentationExists": {"description": "Duplicate name dialog for libraries and presentations."},
+  "names.chooseAnother": "Choose a different name.",
+  "@names.chooseAnother": {"description": "Duplicate name dialog for libraries and presentations."},
+  "names.resolve": "What would you like to do with \"{title}\"? Replacing it removes the existing slides everywhere this presentation is used.",
+  "@names.resolve": {"description": "Duplicate name dialog for libraries and presentations.", "placeholders": {"title": {"type": "String"}}},
   "common.ok": "OK",
   "@common.ok": {
     "description": "Confirms a neutral action."
@@ -5299,10 +5307,6 @@
   "newPresentation.create": "Create",
   "@newPresentation.create": {
     "description": "User-facing create text in the new presentation dialog."
-  },
-  "newPresentation.saving": "Creating…",
-  "@newPresentation.saving": {
-    "description": "User-facing saving text in the new presentation dialog."
   },
   "newPresentation.noPlaylist": "None",
   "@newPresentation.noPlaylist": {
