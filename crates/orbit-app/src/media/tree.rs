@@ -436,11 +436,33 @@ impl MediaBin {
             }
             options
         } else {
-            vec![
+            let mut options = vec![
                 ("duplicate", "common.duplicate"),
                 ("rename", "common.rename"),
                 ("delete", "common.delete"),
-            ]
+            ];
+            let selected = self
+                .library_menu_id
+                .as_ref()
+                .unwrap_or_else(|| self.context_library());
+            if let Some(library) = self
+                .libraries
+                .iter()
+                .find(|library| library["id"] == *selected && library["type"] == "smart")
+            {
+                options.insert(
+                    0,
+                    (
+                        "link-smart",
+                        if library["sourcePath"].is_null() {
+                            "media.smart.link"
+                        } else {
+                            "media.smart.change"
+                        },
+                    ),
+                );
+            }
+            options
         };
         let entries = options
             .into_iter()
@@ -459,7 +481,9 @@ impl MediaBin {
                             if action == "rename" {
                                 this.begin_library_rename(library.clone(), window, cx);
                             } else if action == "smart-playlist" {
-                                this.smart_library(cx);
+                                this.smart_library(None, cx);
+                            } else if action == "link-smart" {
+                                this.smart_library(Some(library.clone()), cx);
                             } else if create {
                                 this.create_library(action, &t.t(key), window, cx);
                             } else if action == "delete" {

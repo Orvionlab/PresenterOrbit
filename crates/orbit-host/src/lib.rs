@@ -174,6 +174,11 @@ mod workspace_import_selection;
 mod workspace_registry;
 mod workspace_routing;
 pub use workspace_routing::{effective_workspace_audio_inputs, effective_workspace_screens};
+pub mod backup;
+#[cfg(not(target_os = "macos"))]
+mod document_open;
+mod workspace_package;
+pub use workspace_package::PackageProgress;
 mod workspace_sync;
 mod workspace_sync_commands;
 
@@ -353,6 +358,8 @@ fn bridge_invoke_inner(
         "getOutputOptions" => get_output_options(&app, &state),
         "loadWorkspace" => load_workspace(&app, &state, argument(&args, 0)?),
         "readWorkspaceSnapshot" => read_workspace_snapshot(app, &state, argument(&args, 0)?),
+        "backup" => backup::command(app, &args),
+        "workspacePackage" => workspace_sync_commands::package(app, state, &args, &mut |_| {}),
         "selectSyncRepository" => workspace_sync_commands::select_repository(),
         "previewWorkspaceSync" => workspace_sync_commands::run(&app, &state, &args, false),
         "applyWorkspaceSync" => workspace_sync_commands::run(&app, &state, &args, true),
@@ -8908,6 +8915,7 @@ pub fn start_host(app: &Host) -> Result<Value, String> {
 
 /// Starts the thread that drives output frames, NDI, automation, and messages.
 pub fn start_tickers(app: &Host) -> std::io::Result<()> {
+    backup::start(app)?;
     start_ticker_thread(app, false)
 }
 

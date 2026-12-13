@@ -1322,7 +1322,7 @@ impl MediaBin {
         })
         .detach();
     }
-    fn smart_library(&mut self, cx: &mut Context<Self>) {
+    fn smart_library(&mut self, relink: Option<String>, cx: &mut Context<Self>) {
         let host = self.runtime.host.clone();
         let workspace = self.workspace.clone();
         let audio = self.audio;
@@ -1338,6 +1338,19 @@ impl MediaBin {
                 }
                 match result {
                     Ok(result) if result["canceled"] != true && result["library"].is_object() => {
+                        if let Some(id) = &relink {
+                            let Some(mut library) = this
+                                .libraries
+                                .iter()
+                                .find(|row| row["id"] == *id && row["type"] == "smart")
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            library["sourcePath"] = result["library"]["sourcePath"].clone();
+                            this.mutate("saveMediaLibrary", vec![library], cx);
+                            return;
+                        }
                         let mut library = result["library"].clone();
                         library["mediaType"] = json!(if audio { "audio" } else { "graphics" });
                         library["parentId"] = json!("");
@@ -2233,10 +2246,12 @@ impl Render for MediaBin {
             .border_t_1()
             .border_color(theme.colors.border_soft)
             .bg(theme.colors.border_strong);
-        let smart_playlist = self
+        let smart = self
             .libraries
             .iter()
-            .any(|library| library["id"] == self.library && library["type"] == "smart");
+            .find(|library| library["id"] == self.library && library["type"] == "smart");
+        let smart_playlist = smart.is_some();
+        let unlinked = smart.is_some_and(|library| library["sourcePath"].is_null());
         let orbit_content = self.library == orbit_host::motion_background::LIBRARY_ID;
         footer = footer
             .when(video_inputs, |footer| {
@@ -2358,6 +2373,28 @@ impl Render for MediaBin {
             )
             .child(if video_inputs {
                 self.video_inputs.clone().into_any_element()
+            } else if unlinked {
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(theme.metrics.space_sm)
+                    .child(
+                        div()
+                            .text_color(theme.colors.text_muted)
+                            .child(t.t("media.smart.unlinked")),
+                    )
+                    .child(
+                        ActionButton::new("smart-link-folder", t.t("media.smart.link"))
+                            .icon("folder")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.smart_library(Some(this.library.clone()), cx)
+                            })),
+                    )
+                    .into_any_element()
             } else if self.rows.is_empty()
                 && self.library == orbit_host::motion_background::LIBRARY_ID
             {

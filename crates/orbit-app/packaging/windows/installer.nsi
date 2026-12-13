@@ -185,11 +185,37 @@ Section "WebView2"
   ${EndIf}
 SectionEnd
 
+!macro RegisterDocument EXT LABEL
+  ReadRegStr $0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $0 == ""
+    WriteRegStr SHCTX "Software\Classes\.${EXT}" "" "PresenterOrbit.${EXT}"
+  ${EndIf}
+  WriteRegStr SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "PresenterOrbit.${EXT}" ""
+  WriteRegStr SHCTX "Software\Classes\PresenterOrbit.${EXT}" "" "Presenter Orbit - ${LABEL}"
+  WriteRegStr SHCTX "Software\Classes\PresenterOrbit.${EXT}\DefaultIcon" "" '"$INSTDIR\${MAINBINARY}",0'
+  WriteRegStr SHCTX "Software\Classes\PresenterOrbit.${EXT}\shell\open\command" "" '"$INSTDIR\${MAINBINARY}" "%1"'
+!macroend
+
+!macro UnregisterDocument EXT
+  ReadRegStr $0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $0 == "PresenterOrbit.${EXT}"
+    DeleteRegValue SHCTX "Software\Classes\.${EXT}" ""
+  ${EndIf}
+  DeleteRegValue SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "PresenterOrbit.${EXT}"
+  DeleteRegKey /ifempty SHCTX "Software\Classes\.${EXT}\OpenWithProgids"
+  DeleteRegKey /ifempty SHCTX "Software\Classes\.${EXT}"
+  DeleteRegKey SHCTX "Software\Classes\PresenterOrbit.${EXT}"
+!macroend
+
 Section "Install"
   Call CloseRunningApplication
   !insertmacro RetireMcpBridge
   SetOutPath $INSTDIR
   !include "${FILES_INSTALL}"
+  !insertmacro RegisterDocument orbitpackage "Shared content"
+  !insertmacro RegisterDocument orbitworkspace "Workspace backup"
+  !insertmacro RegisterDocument orbitbundle "Presentation bundle"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
@@ -268,6 +294,10 @@ Section "Uninstall"
   Call un.CloseRunningApplication
   !insertmacro RetireMcpBridge
   !include "${FILES_UNINSTALL}"
+  !insertmacro UnregisterDocument orbitpackage
+  !insertmacro UnregisterDocument orbitworkspace
+  !insertmacro UnregisterDocument orbitbundle
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

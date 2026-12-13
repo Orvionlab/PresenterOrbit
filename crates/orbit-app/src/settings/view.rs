@@ -25,6 +25,7 @@ pub struct SettingsView {
     pub(super) remote: super::remote::Remote,
     pub(super) groups: super::groups::Groups,
     pub(super) shortcuts: super::shortcuts::Shortcuts,
+    pub(super) backup: super::backup::Backup,
     pub(super) sync: super::sync::SyncPanel,
     pub(super) services: super::services::Services,
     pub(super) video: super::video::Video,
@@ -79,6 +80,7 @@ impl SettingsView {
             remote: Default::default(),
             groups: Default::default(),
             shortcuts: Default::default(),
+            backup: Default::default(),
             sync: Default::default(),
             services: Default::default(),
             video: Default::default(),
@@ -151,6 +153,9 @@ impl SettingsView {
             self.hide_input_previews(cx);
             self.mask_capture_key(cx);
             self.panel = panel;
+            if panel == "backup" {
+                self.load_backup(cx);
+            }
             self.page = None;
             self.status = None;
             cx.notify();
@@ -290,6 +295,7 @@ impl SettingsView {
                     .child(triggers)
                     .into_any_element()
             }
+            "backup" => self.backup_panel(cx),
             "sync" => self.sync_panel(window, cx),
             "slideLabels" => self.slide_labels_panel(cx),
             "inputs" => self.inputs_panel(window, cx),

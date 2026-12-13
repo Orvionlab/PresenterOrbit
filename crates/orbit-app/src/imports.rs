@@ -27,6 +27,7 @@ pub struct Imports {
     status: String,
     /// The titles an import found in its destination library, while the operator decides what to do with them.
     duplicates: Vec<String>,
+    pub bundle: Option<std::path::PathBuf>,
     pending_method: Option<&'static str>,
     close: std::rc::Rc<dyn Fn(&mut gpui::App)>,
 }
@@ -175,6 +176,7 @@ impl Imports {
             busy: false,
             status: String::new(),
             duplicates: Vec::new(),
+            bundle: None,
             pending_method: None,
             close,
         }
@@ -272,10 +274,14 @@ impl Imports {
         self.status.clear();
         let runtime = self.runtime.clone();
         let draft = self.form.draft.clone();
+        let trailing = match (duplicate, &self.bundle) {
+            (Some(choice), _) => vec![json!(choice)],
+            (None, Some(file)) if method == "importPresentationBundle" => {
+                vec![Value::Null, json!(file)]
+            }
+            _ => Vec::new(),
+        };
         cx.spawn(async move |this, cx| {
-            let trailing = duplicate
-                .map(|choice| vec![json!(choice)])
-                .unwrap_or_default();
             let answer = call_after(&runtime, cx, method, args, write, trailing)
                 .await
                 .and_then(|v| {
@@ -322,6 +328,7 @@ impl Imports {
                                 } else if v["canceled"] == true {
                                     "portableBundle.canceled".into()
                                 } else if write {
+                                    this.bundle = None;
                                     "portableBundle.imported".into()
                                 } else {
                                     "portableBundle.exported".into()
@@ -359,6 +366,9 @@ impl Render for Imports {
             .gap(m.space_sm)
             .max_h(window.viewport_size().height - m.row_height * 6.)
             .overflow_y_scroll();
+        if let Some(path) = &self.bundle {
+            body = body.child(path.display().to_string());
+        }
         for spec in [
             Spec::new(
                 "itemId",
@@ -371,33 +381,38 @@ impl Render for Imports {
                 Kind::Choice(choices(&workspace["libraries"], "title")),
             ),
         ] {
+            if self.bundle.is_some() && spec.path != "libraryId" {
+                continue;
+            }
             body = body.child(self.form.field("imports", &spec, form, window, cx));
         }
-        body = body.child(self.form.field(
-            "imports",
-            &Spec::new(
-                "playlistId",
-                t.t("handout.playlist"),
-                Kind::Choice(choices(
-                    &json!(entries(&workspace["playlist"])
+        if self.bundle.is_none() {
+            body = body.child(self.form.field(
+                "imports",
+                &Spec::new(
+                    "playlistId",
+                    t.t("handout.playlist"),
+                    Kind::Choice(choices(
+                        &json!(entries(&workspace["playlist"])
                             .into_iter()
                             .filter(|p| p["type"] != "folder")
                             .collect::<Vec<_>>()),
-                    "title",
-                )),
-            ),
-            form,
-            window,
-            cx,
-        ));
-        for spec in files::text_fields(t) {
-            body = body.child(self.form.field("text-import", &spec, form, window, cx));
+                        "title",
+                    )),
+                ),
+                form,
+                window,
+                cx,
+            ));
+            for spec in files::text_fields(t) {
+                body = body.child(self.form.field("text-import", &spec, form, window, cx));
+            }
+            body = body.child(
+                ActionButton::new("text-import-create", t.t("appMenu.newPresentation"))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_text(window, cx))),
+            );
         }
-        body = body.child(
-            ActionButton::new("text-import-create", t.t("appMenu.newPresentation"))
-                .disabled(self.busy)
-                .on_click(cx.listener(|this, _, window, cx| this.create_text(window, cx))),
-        );
         let questions = self.duplicates.clone();
         let asking = !questions.is_empty();
         if asking {
@@ -455,7 +470,7 @@ impl Render for Imports {
             ),
             ("importPowerPointImages", "appMenu.importPowerPointImages"),
         ] {
-            if asking {
+            if asking || self.bundle.is_some() && method != "importPresentationBundle" {
                 break;
             }
             body = body.child(

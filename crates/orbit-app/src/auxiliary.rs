@@ -159,7 +159,7 @@ impl AuxiliaryWindows {
         });
         window
             .update(cx, |_, window, cx| {
-                if !first {
+                if !first && !cfg!(target_os = "linux") {
                     control.show(window)?;
                 }
                 window.activate_window();
@@ -173,6 +173,44 @@ impl AuxiliaryWindows {
         manager.shown.insert(kind);
         manager.open.insert(kind);
         Ok(())
+    }
+
+    pub fn open_document(cx: &mut App, path: &std::path::Path) -> Result<bool, String> {
+        let kind = Kind::Settings;
+        Self::ensure(cx, kind)?;
+        let manager = cx.global::<Self>();
+        let backup = path.extension().is_some_and(|ext| ext == "orbitworkspace");
+        let panel = if backup { "backup" } else { "sync" };
+        let settings = manager
+            .entries
+            .get(&kind)
+            .and_then(|entry| entry.view.read(cx).settings.clone())
+            .ok_or("Settings unavailable.")?;
+        let busy = if backup {
+            settings.read(cx).backup_busy()
+        } else {
+            settings.read(cx).sharing_busy()
+        };
+        if busy {
+            return Ok(false);
+        }
+        if !manager.registry.request(&crate::windows::Request {
+            kind,
+            panel: Some(panel.into()),
+        })? {
+            return Ok(false);
+        }
+        let file = path.to_str().ok_or("Invalid document path.")?.to_owned();
+        Self::show(cx, kind)?;
+        settings.update(cx, |view, cx| {
+            view.select(panel, cx);
+            if backup {
+                view.open_backup(file, cx)
+            } else {
+                view.workspace_package("import", Some(file), cx)
+            }
+        });
+        Ok(true)
     }
 
     pub fn hide(cx: &mut App, kind: Kind) -> Result<(), String> {

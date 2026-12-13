@@ -229,11 +229,33 @@ pub struct AppView {
 impl EventEmitter<HostEvent> for AppView {}
 
 impl AppView {
+    pub fn open_document(&mut self, path: &std::path::Path, cx: &mut Context<Self>) -> bool {
+        if self.runtime.content.read(cx).workspace_path.is_empty() {
+            return false;
+        }
+        if path.extension().is_some_and(|ext| ext == "orbitbundle") {
+            if self.imports.is_some() {
+                return false;
+            }
+            self.start_import(false, None, None, Some(path.to_owned()), cx);
+            return true;
+        }
+        match crate::auxiliary::AuxiliaryWindows::open_document(cx, path) {
+            Ok(ready) => ready,
+            Err(error) => {
+                self.window_error = Some(error);
+                cx.notify();
+                true
+            }
+        }
+    }
+
     fn start_import(
         &mut self,
         clipboard: bool,
         display: Option<gpui::DisplayId>,
         target: Option<(String, String)>,
+        document: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
         if self.focus_file_import(cx) {
@@ -254,6 +276,8 @@ impl AppView {
             );
             if clipboard {
                 imports.load_clipboard(cx);
+            } else if let Some(path) = document {
+                imports.bundle = Some(path);
             } else {
                 imports.pick_file(display, target, cx);
             }
@@ -573,6 +597,7 @@ impl AppView {
                     false,
                     event.display,
                     Some((event.playlist.clone(), event.entry.clone())),
+                    None,
                     cx,
                 );
             },
@@ -933,6 +958,7 @@ impl AppView {
                     view.start_import(
                         clipboard,
                         window.display(cx).map(|display| display.id()),
+                        None,
                         None,
                         cx,
                     );

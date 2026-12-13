@@ -128,6 +128,16 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
         io.require_revision(&path, revision)?;
     }
     let source = match duplicate {
+        None if args.len() > 3 => {
+            let [_, _, _, Value::Null, Value::String(file)] = args else {
+                return Err("Invalid presentation bundle request.".into());
+            };
+            let file = PathBuf::from(file);
+            if !file.is_absolute() || !has_extension(&file, &["orbitbundle"]) || !file.is_file() {
+                return Err("Invalid presentation bundle.".into());
+            }
+            file
+        }
         Some(_) => PENDING_DUPLICATE_IMPORT
             .lock()
             .map_err(|_| "Pending import lock is poisoned.")?

@@ -8,6 +8,7 @@ use crate::state::runtime::Runtime;
 
 mod appearance;
 mod audience_looks;
+mod backup;
 pub(crate) use audience_looks::complete as complete_audience_look;
 mod audio;
 mod audio_inputs;
@@ -64,10 +65,11 @@ pub struct SharedRuntime(pub Runtime);
 impl Global for SharedRuntime {}
 
 /// `settingsPanels` of `SettingsDialog.tsx`, in its order: the ids a window request may name.
-pub const PANELS: [(&str, &str, &str); 16] = [
+pub const PANELS: [(&str, &str, &str); 17] = [
     ("general", "settings", "settings.nav.general"),
     ("appearance", "settings", "settings.nav.appearance"),
     ("import", "folder", "settings.nav.import"),
+    ("backup", "folder", "settings.nav.backup"),
     ("sync", "folder", "settings.nav.sync"),
     ("groups", "arrows-exchange", "settings.nav.groups"),
     ("slideLabels", "clipboard-text", "settings.nav.slideLabels"),

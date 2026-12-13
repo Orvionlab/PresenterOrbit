@@ -26,5 +26,50 @@
   <true/>
   <key>NSAppleEventsUsageDescription</key>
   <string>Presenter Orbit controls Keynote and PowerPoint when you trigger external presentation cues.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Presenter Orbit - Shared content</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>com.presenterorbit.orbitpackage</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Presenter Orbit - Workspace backup</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>com.presenterorbit.orbitworkspace</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Presenter Orbit - Presentation bundle</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>com.presenterorbit.orbitbundle</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.presenterorbit.orbitpackage</string>
+      <key>UTTypeDescription</key><string>Presenter Orbit - Shared content</string>
+      <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>orbitpackage</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.presenterorbit.orbitworkspace</string>
+      <key>UTTypeDescription</key><string>Presenter Orbit - Workspace backup</string>
+      <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>orbitworkspace</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.presenterorbit.orbitbundle</string>
+      <key>UTTypeDescription</key><string>Presenter Orbit - Presentation bundle</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>orbitbundle</string></array></dict>
+    </dict>
+  </array>
 </dict>
 </plist>

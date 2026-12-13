@@ -14,6 +14,7 @@ mod cues;
 mod desktop;
 #[cfg(all(debug_assertions, feature = "dev-hot-reload"))]
 mod dev_hot_reload;
+mod documents;
 mod external;
 mod foreground;
 mod gap;
@@ -75,6 +76,7 @@ const MAIN_MINIMUM_SIZE: (f32, f32) = (1120., 720.);
 
 #[derive(Debug, Default, PartialEq)]
 struct Arguments {
+    document: Option<PathBuf>,
     workspace: Option<PathBuf>,
     tokens: bool,
     showcase: bool,
@@ -104,6 +106,12 @@ fn parse_arguments(mut arguments: impl Iterator<Item = String>) -> Result<Argume
             }
             "--tokens" => parsed.tokens = true,
             "--showcase" => parsed.showcase = true,
+            file if parsed.document.is_none()
+                && documents::supported(std::path::Path::new(file)) =>
+            {
+                parsed.document =
+                    Some(std::path::absolute(file).map_err(|error| error.to_string())?);
+            }
             other => return Err(format!("Unknown argument '{other}'.")),
         }
     }
@@ -314,84 +322,91 @@ fn main() {
     let shutdown_host = host.clone();
     let shutdown_outputs = host_services.outputs.clone();
 
-    gpui_platform::application()
-        .with_assets(Assets)
-        .run(move |cx: &mut App| {
-            foreground::stop_output_on_quit(cx, host.clone());
-            cx.set_global(Translator::new("en"));
-            init_theme(cx, AppearanceSettings::default(), cx.window_appearance());
-            let control: Rc<dyn native_window::WindowControl> = Rc::new(PlatformControl::new(cx));
-            AuxiliaryWindows::install(
-                cx,
-                host.clone(),
-                host_services.registry.clone(),
-                control.clone(),
-            );
-            let services = ShellServices {
-                control,
-                minimize_to_tray: host_services.minimize_to_tray.clone(),
-            };
-            let startup_host = host.clone();
-            let update_host = host.clone();
-            let link_sender = sender.clone();
-            let main = open_main_window(cx, host, arguments.workspace, services)
-                .expect("the main window opens");
-            let view = main.view.downgrade();
-            cx.spawn(async move |cx| {
-                let answer = cx
-                    .background_spawn(async move {
-                        let general = orbit_host::start_host(&startup_host)?;
-                        orbit_host::start_tickers(&startup_host)
-                            .map_err(|error| error.to_string())?;
-                        let depth = general["renderingBitDepth"]
-                            .as_str()
-                            .ok_or("The general settings have no rendering bit depth.")?;
-                        shell::start_output_link(&startup_host, link_sender, depth.to_string())?;
-                        Ok::<_, String>(updates::startup_check_enabled(&general))
-                    })
-                    .await;
-                match answer {
-                    Err(error) => {
-                        let _ = view.update(cx, |view, cx| view.fail_host_startup(error, cx));
-                    }
-                    Ok(true) => {
-                        let host = update_host;
-                        let status = cx
-                            .background_spawn(async move { host.updater().check(&host, true) })
-                            .await;
-                        match status {
-                            Ok(status) => {
-                                let _ = view.update(cx, |view, cx| view.offer_update(status, cx));
-                            }
-                            Err(error) => eprintln!("[app-updates] {error}"),
+    let application = gpui_platform::application().with_assets(Assets);
+    let Some(documents) = documents::listen(&application, &host, arguments.document)
+        .unwrap_or_else(|error| {
+            eprintln!("Cannot open document: {error}");
+            std::process::exit(1)
+        })
+    else {
+        return;
+    };
+    application.run(move |cx: &mut App| {
+        foreground::stop_output_on_quit(cx, host.clone());
+        cx.set_global(Translator::new("en"));
+        init_theme(cx, AppearanceSettings::default(), cx.window_appearance());
+        let control: Rc<dyn native_window::WindowControl> = Rc::new(PlatformControl::new(cx));
+        AuxiliaryWindows::install(
+            cx,
+            host.clone(),
+            host_services.registry.clone(),
+            control.clone(),
+        );
+        let services = ShellServices {
+            control,
+            minimize_to_tray: host_services.minimize_to_tray.clone(),
+        };
+        let startup_host = host.clone();
+        let update_host = host.clone();
+        let link_sender = sender.clone();
+        let main = open_main_window(cx, host, arguments.workspace, services)
+            .expect("the main window opens");
+        let view = main.view.downgrade();
+        cx.spawn(async move |cx| {
+            let answer = cx
+                .background_spawn(async move {
+                    let general = orbit_host::start_host(&startup_host)?;
+                    orbit_host::start_tickers(&startup_host).map_err(|error| error.to_string())?;
+                    let depth = general["renderingBitDepth"]
+                        .as_str()
+                        .ok_or("The general settings have no rendering bit depth.")?;
+                    shell::start_output_link(&startup_host, link_sender, depth.to_string())?;
+                    Ok::<_, String>(updates::startup_check_enabled(&general))
+                })
+                .await;
+            match answer {
+                Err(error) => {
+                    let _ = view.update(cx, |view, cx| view.fail_host_startup(error, cx));
+                }
+                Ok(true) => {
+                    let host = update_host;
+                    let status = cx
+                        .background_spawn(async move { host.updater().check(&host, true) })
+                        .await;
+                    match status {
+                        Ok(status) => {
+                            let _ = view.update(cx, |view, cx| view.offer_update(status, cx));
                         }
+                        Err(error) => eprintln!("[app-updates] {error}"),
                     }
-                    Ok(false) => {}
                 }
-            })
-            .detach();
-            if let Err(error) = AuxiliaryWindows::prepare(cx) {
-                eprintln!("[auxiliary-windows] {error}");
+                Ok(false) => {}
             }
-            if arguments.tokens {
-                open_window(cx, "Presenter Orbit tokens", 40.0, TokenView::new);
+        })
+        .detach();
+        if let Err(error) = AuxiliaryWindows::prepare(cx) {
+            eprintln!("[auxiliary-windows] {error}");
+        }
+        documents::dispatch(documents, main.view.downgrade(), main.window, cx);
+        if arguments.tokens {
+            open_window(cx, "Presenter Orbit tokens", 40.0, TokenView::new);
+        }
+        if arguments.showcase {
+            open_rooted_window(cx, "Presenter Orbit showcase", 80.0, ShowcaseView::new);
+        }
+        let main_id = main.window.window_id();
+        cx.on_window_closed(move |cx, closed| {
+            foreground::handle_window_closed(cx, main_id, closed)
+        })
+        .detach();
+        cx.activate(true);
+        cx.spawn(async move |cx| {
+            while let Some(message) = receiver.next().await {
+                cx.update(|cx| foreground::handle_message(cx, &main, message));
             }
-            if arguments.showcase {
-                open_rooted_window(cx, "Presenter Orbit showcase", 80.0, ShowcaseView::new);
-            }
-            let main_id = main.window.window_id();
-            cx.on_window_closed(move |cx, closed| {
-                foreground::handle_window_closed(cx, main_id, closed)
-            })
-            .detach();
-            cx.activate(true);
-            cx.spawn(async move |cx| {
-                while let Some(message) = receiver.next().await {
-                    cx.update(|cx| foreground::handle_message(cx, &main, message));
-                }
-            })
-            .detach();
-        });
+        })
+        .detach();
+    });
     foreground::stop_output(&shutdown_host);
     orbit_host::stop_host(&shutdown_host);
     shutdown_outputs.shutdown();

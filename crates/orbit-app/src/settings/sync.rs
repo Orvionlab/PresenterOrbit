@@ -5,8 +5,13 @@
 use std::collections::HashMap;
 
 use super::ui::{Field, OutputField};
+use futures::StreamExt;
 use gpui::{div, prelude::*, AnyElement, Context, Global, SharedString, Window};
-use orbit_ui::controls::{ActionButton, CheckboxField, Select, SelectOption};
+use orbit_host::PackageProgress;
+use orbit_ui::controls::{
+    ActionButton, CheckboxField, ProgressBar, SegmentedControl, SegmentedOption, Select,
+    SelectOption,
+};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
@@ -15,11 +20,20 @@ use super::view::SettingsView;
 use crate::collections::model::Snapshot;
 use crate::state::runtime::Runtime;
 
-pub const SCOPES: [&str; 4] = ["libraries", "playlists", "media", "themes"];
+pub const SCOPES: [&str; 7] = [
+    "libraries",
+    "playlists",
+    "media",
+    "themes",
+    "controls",
+    "layouts",
+    "presets",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Select,
+    Package,
     Preview,
     Apply,
 }
@@ -27,6 +41,7 @@ pub enum Operation {
 impl Operation {
     fn key(self) -> &'static str {
         match self {
+            Self::Package => "package",
             Self::Select => "select",
             Self::Preview => "preview",
             Self::Apply => "apply",
@@ -43,10 +58,14 @@ struct Binding {
 
 #[derive(Debug)]
 pub struct SyncPanel {
+    folder_mode: bool,
+    package: Option<String>,
     pub direction: String,
     pub scopes: Vec<&'static str>,
     pub replace: bool,
     pub preview: Option<Value>,
+    export_report: Option<Value>,
+    progress: Option<PackageProgress>,
     pub busy: Option<Operation>,
     pub error: String,
     pub status: Option<&'static str>,
@@ -58,10 +77,14 @@ pub struct SyncPanel {
 impl Default for SyncPanel {
     fn default() -> Self {
         Self {
+            folder_mode: false,
+            package: None,
             direction: "upload".into(),
-            scopes: SCOPES.to_vec(),
+            scopes: SCOPES[..4].to_vec(),
             replace: false,
             preview: None,
+            export_report: None,
+            progress: None,
             busy: None,
             error: String::new(),
             status: None,
@@ -76,6 +99,7 @@ impl SyncPanel {
     pub fn invalidate(&mut self) {
         self.generation += 1;
         self.binding = None;
+        self.export_report = None;
         self.preview = None;
         self.error.clear();
         self.status = None;
@@ -140,7 +164,10 @@ impl SyncPanel {
 
     pub fn can_apply(&self, repository: &str, workspace: &str) -> bool {
         self.current_preview(repository, workspace)
-            .is_some_and(|preview| preview["token"].as_str().is_some_and(|t| !t.is_empty()))
+            .is_some_and(|preview| {
+                preview["token"].as_str().is_some_and(|t| !t.is_empty())
+                    && preview["blockers"].as_array().is_some_and(Vec::is_empty)
+            })
             && self.busy.is_none()
             && !self.in_flight
     }
@@ -171,6 +198,7 @@ impl SyncPanel {
         self.busy = Some(Operation::Preview);
         self.error.clear();
         self.status = None;
+        self.export_report = None;
         self.preview = None;
         Some((request, self.generation))
     }
@@ -226,6 +254,7 @@ impl SyncPanel {
         match error {
             Some(error) => self.error = error,
             None if applied => {
+                self.export_report = None;
                 self.preview = None;
                 self.binding = None;
                 self.status = Some("applied");
@@ -247,6 +276,18 @@ fn scope_keys(scope: &str) -> &'static [&'static str] {
         "playlists" => &["playlist"],
         "media" => &["media", "mediaLibraries"],
         "themes" => &["themes"],
+        "controls" => &[
+            "props",
+            "propFolders",
+            "macros",
+            "macroCollections",
+            "messages",
+            "countdownTimers",
+            "clearGroups",
+        ],
+        "layouts" => &["stageLayouts", "masks", "audienceLooks"],
+        "presets" => &["mediaEffectPresets", "transitionPresets"],
+
         _ => &[],
     }
 }
@@ -305,6 +346,9 @@ pub fn accept(runtime: &Runtime, event: &Value, cx: &mut gpui::App) -> Result<()
 
 impl SettingsView {
     fn sync_repository(&self, cx: &gpui::App) -> String {
+        if let Some(path) = &self.sync.package {
+            return path.clone();
+        }
         self.settings(cx)["generalSettings"]["syncRepositoryPath"]
             .as_str()
             .unwrap_or("")
@@ -313,6 +357,86 @@ impl SettingsView {
 
     fn sync_workspace(&self, cx: &gpui::App) -> String {
         self.runtime.content.read(cx).workspace_path.clone()
+    }
+
+    pub(crate) fn sharing_busy(&self) -> bool {
+        self.sync.in_flight
+    }
+    pub(crate) fn workspace_package(
+        &mut self,
+        action: &'static str,
+        document: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sync.begin_select() {
+            return;
+        }
+        self.sync.busy = Some(Operation::Package);
+        self.sync.export_report = None;
+        let workspace = self.sync_workspace(cx);
+        let selection = if action == "export" {
+            self.sync.scopes.clone()
+        } else {
+            Vec::new()
+        };
+        cx.notify();
+        let mut args = vec![json!(workspace), json!(action), json!(selection)];
+        if let Some(path) = document {
+            args.push(json!(path));
+        }
+        let host = self.runtime.host.clone();
+        let (sender, mut events) = futures::channel::mpsc::unbounded();
+        cx.spawn(async move |this, cx| {
+            let job = cx.background_spawn(async move {
+                host.workspace_package_with_progress(&args, move |event| {
+                    let _ = sender.unbounded_send(event);
+                })
+            });
+            while let Some(event) = events.next().await {
+                let _ = this.update(cx, |view, cx| {
+                    if view.sync_workspace(cx) == workspace {
+                        view.sync.progress = Some(event);
+                        cx.notify();
+                    }
+                });
+            }
+            let result = job.await;
+            let _ = this.update(cx, |view, cx| {
+                view.sync.progress = None;
+                view.sync.finish_select();
+                if view.sync_workspace(cx) == workspace {
+                    match result {
+                        Ok(value) if value["canceled"] == true => {}
+                        Ok(value) if action == "import" => {
+                            view.sync.invalidate();
+                            view.sync.folder_mode = false;
+                            view.sync.package = value["path"].as_str().map(str::to_owned);
+                            view.sync.direction = "download".into();
+                            view.sync.replace = false;
+                            view.sync.scopes = SCOPES
+                                .into_iter()
+                                .filter(|key| {
+                                    value["scopes"]
+                                        .as_array()
+                                        .is_some_and(|items| items.iter().any(|item| item == key))
+                                })
+                                .collect();
+                            if view.sync.package.is_some() {
+                                view.create_sync_preview(cx);
+                            }
+                        }
+                        Ok(value) => {
+                            view.sync.invalidate();
+                            view.sync.export_report = value.get("report").cloned();
+                            view.sync.status = Some(action);
+                        }
+                        Err(error) => view.sync.error = error,
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn choose_sync_repository(&mut self, cx: &mut Context<Self>) {
@@ -340,6 +464,8 @@ impl SettingsView {
     }
 
     pub(super) fn set_sync_repository(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.sync.package = None;
+        self.sync.invalidate();
         if self.sync_repository(cx) == path {
             return;
         }
@@ -384,14 +510,19 @@ impl SettingsView {
             request.clone(),
             request["direction"] == "download",
         );
-        let answer = self.runtime.lanes.workspace(&workspace, move |_| {
-            host.invoke("applyWorkspaceSync", vec![json!(path), sent, json!(token)])
-        });
+        let apply =
+            move || host.invoke("applyWorkspaceSync", vec![json!(path), sent, json!(token)]);
+        let lanes = runtime.lanes.clone();
         cx.spawn(async move |view, cx| {
-            let result = answer
-                .await
-                .map_err(|_| "The workspace queue stopped.".to_string())
-                .and_then(|result| result);
+            let result = if download {
+                lanes
+                    .workspace(&workspace, move |_| apply())
+                    .await
+                    .map_err(|_| "The workspace queue stopped.".to_string())
+                    .and_then(|result| result)
+            } else {
+                cx.background_spawn(async move { apply() }).await
+            };
             view.update(cx, |view, cx| {
                 let t = *cx.global::<Translator>();
                 let error = match &result {
@@ -404,7 +535,7 @@ impl SettingsView {
                                 &json!({
                                     "workspacePath": workspace,
                                     "revision": revision,
-                                    "scopes": request["scopes"],
+                                    "scopes": applied["scopes"],
                                     "workspace": applied["workspace"],
                                 }),
                                 cx,
@@ -428,7 +559,7 @@ impl SettingsView {
         let theme = *cx.theme();
         let (repository, workspace) = (self.sync_repository(cx), self.sync_workspace(cx));
         let busy = self.sync.busy;
-        let applying = busy == Some(Operation::Apply);
+        let applying = matches!(busy, Some(Operation::Apply | Operation::Package));
         let weak = cx.weak_entity();
         let (direction_weak, replace_weak) = (weak.clone(), weak.clone());
         let mut scopes = stack(cx).child(
@@ -459,12 +590,20 @@ impl SettingsView {
         let preview = self
             .sync
             .current_preview(&repository, &workspace)
+            .or(self.sync.export_report.as_ref())
             .cloned()
             .map(|preview| {
                 let count = |key: &str| preview[key].to_string();
                 let mut block = stack(cx)
                     .id("sync-preview")
-                    .child(subheading(t.t("settings.sync.previewTitle"), cx))
+                    .child(subheading(
+                        t.t(if self.sync.export_report.is_some() {
+                            "settings.sync.exportTitle"
+                        } else {
+                            "settings.sync.previewTitle"
+                        }),
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -486,6 +625,105 @@ impl SettingsView {
                                 count("unchanged")
                             )),
                     );
+                for scope in preview["linkedScopes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    block = block.child(div().child(format!(
+                        "{}  {}",
+                        t.t("settings.sync.includedFrom"),
+                        t.t(&format!("settings.sync.scope.{scope}"))
+                    )));
+                }
+                if preview["linkedMediaIncluded"] == true {
+                    block = block.child(div().child(t.t("settings.sync.linkedMedia")));
+                }
+                if preview["missingMedia"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0)
+                {
+                    block = block.child(div().text_color(theme.colors.warning).child(format!(
+                        "{} {}",
+                        t.t("settings.sync.missingMedia"),
+                        count("missingMedia")
+                    )));
+                }
+                if preview["unresolvedMediaCount"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0)
+                {
+                    block = block.child(div().text_color(theme.colors.warning).child(format!(
+                        "{} {}",
+                        t.t("settings.sync.unresolvedMediaCount"),
+                        count("unresolvedMediaCount")
+                    )));
+                }
+                if let Some(files) = preview["missingFiles"]
+                    .as_array()
+                    .filter(|files| !files.is_empty())
+                {
+                    let names = files
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    block = block.child(div().child(format!(
+                        "{} — {}",
+                        t.t("settings.sync.missingFiles"),
+                        names
+                    )));
+                }
+                for title in preview["unresolvedTitles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    block = block.child(div().text_color(theme.colors.warning).child(format!(
+                        "{} {}",
+                        t.t("settings.sync.unresolvedIn"),
+                        title
+                    )));
+                }
+                if let Some(links) = preview["missingLinks"]
+                    .as_object()
+                    .filter(|links| !links.is_empty())
+                {
+                    block = block.child(
+                        div()
+                            .text_color(theme.colors.warning)
+                            .child(t.t("settings.sync.linkWarning")),
+                    );
+                    for (kind, owners) in links {
+                        let titles = owners
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let label = t.t(&format!("settings.sync.link.{kind}"));
+                        block = block.child(div().child(if titles.is_empty() {
+                            label.to_string()
+                        } else {
+                            format!("{label} — {titles}")
+                        }));
+                    }
+                }
+                for error in preview["blockers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    block = block.child(
+                        div()
+                            .text_color(theme.colors.warning)
+                            .child(format!("{} {error}", t.t("settings.sync.blocked"))),
+                    );
+                }
                 if preview["conflicts"].as_u64().unwrap_or(0) > 0 {
                     block = block.child(subheading(t.t("settings.sync.conflictDetails"), cx));
                     for entry in preview["entries"]
@@ -510,85 +748,175 @@ impl SettingsView {
             self.sync.can_preview(&repository, &workspace),
             self.sync.can_apply(&repository, &workspace),
         );
+        let folder_mode = self.sync.folder_mode;
+        let has_file = self.sync.package.is_some();
+        let method = SegmentedControl::new(
+            "share-method",
+            t.t("settings.nav.sync"),
+            vec![
+                SegmentedOption::text(false, t.t("settings.sync.fileMode")),
+                SegmentedOption::text(true, t.t("settings.sync.folderMode")),
+            ],
+            folder_mode,
+        )
+        .on_change(move |folder, _, cx| {
+            weak.update(cx, |v, cx| {
+                if v.sync.busy.is_none() && v.sync.folder_mode != folder {
+                    v.sync.folder_mode = folder;
+                    v.sync.package = None;
+                    v.sync.direction = "upload".into();
+                    v.sync.replace = false;
+                    v.sync.invalidate();
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
         stack(cx)
             .id("settings-sync")
             .child(title(t.t("settings.sync.title"), cx))
-            .child(muted(t.t("settings.sync.description"), cx))
-            .child(OutputField::new(
-                t.t("settings.sync.repository"),
-                if repository.is_empty() {
-                    t.t("settings.sync.noRepository")
+            .child(div().self_start().child(method))
+            .child(muted(
+                t.t(if folder_mode {
+                    "settings.sync.folderHelp"
                 } else {
-                    path_for_display(&repository)
-                },
+                    "settings.sync.description"
+                }),
+                cx,
             ))
-            .child(
-                action_row(cx)
+            .when(!folder_mode, |panel| {
+                panel.child(
+                    action_row(cx).children(["export", "import"].into_iter().map(|action| {
+                        ActionButton::new(action, t.t(&format!("settings.sync.package.{action}")))
+                            .disabled(
+                                busy.is_some()
+                                    || workspace.is_empty()
+                                    || (action == "export" && self.sync.scopes.is_empty()),
+                            )
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.workspace_package(action, None, cx)
+                            }))
+                    })),
+                )
+            })
+            .when(folder_mode || has_file, |panel| {
+                panel.child(OutputField::new(
+                    t.t("settings.sync.repository"),
+                    if repository.is_empty() {
+                        t.t("settings.sync.noRepository")
+                    } else {
+                        path_for_display(&repository)
+                    },
+                ))
+            })
+            .when(folder_mode, |panel| {
+                panel
                     .child(
-                        ActionButton::new("sync-choose", t.t("settings.sync.chooseRepository"))
-                            .icon("folder")
-                            .disabled(busy.is_some())
-                            .on_click(
-                                cx.listener(|view, _, _, cx| view.choose_sync_repository(cx)),
+                        action_row(cx)
+                            .child(
+                                ActionButton::new(
+                                    "sync-choose",
+                                    t.t("settings.sync.chooseRepository"),
+                                )
+                                .icon("folder")
+                                .disabled(busy.is_some())
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.choose_sync_repository(cx)),
+                                ),
+                            )
+                            .children(busy.map(|busy| {
+                                muted(t.t(&format!("settings.sync.busy.{}", busy.key())), cx)
+                            })),
+                    )
+                    .child(Field::new(
+                        t.t("settings.sync.direction"),
+                        Select::new(
+                            "sync-direction",
+                            vec![
+                                SelectOption::new(
+                                    "upload".to_string(),
+                                    t.t("settings.sync.upload"),
+                                ),
+                                SelectOption::new(
+                                    "download".to_string(),
+                                    t.t("settings.sync.download"),
+                                ),
+                            ],
+                            self.sync.direction.clone(),
+                        )
+                        .disabled(applying || self.sync.package.is_some())
+                        .on_change(move |value, _, cx| {
+                            direction_weak
+                                .update(cx, |view, cx| {
+                                    view.sync.set_direction(&value);
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                    ))
+            })
+            .when(!folder_mode, |panel| {
+                panel.children(busy.map(|busy| {
+                    let (label, percent) = match self.sync.progress {
+                        Some(PackageProgress::Reading) => (t.t("settings.sync.reading"), None),
+                        Some(PackageProgress::Checking(count)) => {
+                            (format!("{} {count}", t.t("settings.sync.checking")), None)
+                        }
+                        Some(PackageProgress::Writing(percent)) => (
+                            format!("{} {percent}%", t.t("settings.sync.writing")),
+                            Some(percent),
+                        ),
+                        Some(PackageProgress::Finishing) => (t.t("settings.sync.finishing"), None),
+                        None => (t.t(&format!("settings.sync.busy.{}", busy.key())), None),
+                    };
+                    stack(cx)
+                        .child(muted(label.clone(), cx))
+                        .children(percent.map(|p| {
+                            ProgressBar::new("share-write-progress", label, f32::from(p) / 100.0)
+                        }))
+                }))
+            })
+            .child(scopes)
+            .when(folder_mode || has_file, |panel| {
+                panel
+                    .child(
+                        CheckboxField::new(
+                            "sync-replace",
+                            t.t("settings.sync.replaceConflicts"),
+                            self.sync.replace,
+                        )
+                        .disabled(applying)
+                        .on_change(move |checked, _, cx| {
+                            replace_weak
+                                .update(cx, |view, cx| {
+                                    view.sync.set_replace(checked);
+                                    cx.notify();
+                                })
+                                .ok();
+                        }),
+                    )
+                    .child(muted(t.t("settings.sync.scopeHelp"), cx))
+                    .child(
+                        action_row(cx)
+                            .child(
+                                ActionButton::new(
+                                    "sync-preview-button",
+                                    t.t("settings.sync.preview"),
+                                )
+                                .disabled(!can_preview)
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.create_sync_preview(cx)),
+                                ),
+                            )
+                            .child(
+                                ActionButton::new("sync-apply", t.t("settings.sync.apply"))
+                                    .disabled(!can_apply)
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.apply_sync_preview(cx)),
+                                    ),
                             ),
                     )
-                    .children(
-                        busy.map(|busy| {
-                            muted(t.t(&format!("settings.sync.busy.{}", busy.key())), cx)
-                        }),
-                    ),
-            )
-            .child(Field::new(
-                t.t("settings.sync.direction"),
-                Select::new(
-                    "sync-direction",
-                    vec![
-                        SelectOption::new("upload".to_string(), t.t("settings.sync.upload")),
-                        SelectOption::new("download".to_string(), t.t("settings.sync.download")),
-                    ],
-                    self.sync.direction.clone(),
-                )
-                .disabled(applying)
-                .on_change(move |value, _, cx| {
-                    direction_weak
-                        .update(cx, |view, cx| {
-                            view.sync.set_direction(&value);
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-            ))
-            .child(scopes)
-            .child(
-                CheckboxField::new(
-                    "sync-replace",
-                    t.t("settings.sync.replaceConflicts"),
-                    self.sync.replace,
-                )
-                .disabled(applying)
-                .on_change(move |checked, _, cx| {
-                    replace_weak
-                        .update(cx, |view, cx| {
-                            view.sync.set_replace(checked);
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-            )
-            .child(muted(t.t("settings.sync.scopeHelp"), cx))
-            .child(
-                action_row(cx)
-                    .child(
-                        ActionButton::new("sync-preview-button", t.t("settings.sync.preview"))
-                            .disabled(!can_preview)
-                            .on_click(cx.listener(|view, _, _, cx| view.create_sync_preview(cx))),
-                    )
-                    .child(
-                        ActionButton::new("sync-apply", t.t("settings.sync.apply"))
-                            .disabled(!can_apply)
-                            .on_click(cx.listener(|view, _, _, cx| view.apply_sync_preview(cx))),
-                    ),
-            )
+            })
             .children(
                 workspace
                     .is_empty()

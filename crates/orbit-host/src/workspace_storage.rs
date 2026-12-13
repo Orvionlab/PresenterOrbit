@@ -98,13 +98,28 @@ pub(super) fn create(path: &Path, document: &Value) -> Result<(), String> {
     transaction
         .pragma_update(None, "user_version", super::WORKSPACE_VERSION as i64)
         .map_err(error)?;
-    write(&transaction, document, |_| None)?;
+    write(&transaction, document, |_| None, &Value::Null)?;
     commit(transaction)
 }
 
 pub(super) fn read(path: &Path) -> Result<Value, String> {
     let mut connection = open(path, false)?;
     let transaction = connection.transaction().map_err(error)?;
+    let document = read_document(&transaction)?;
+    commit(transaction)?;
+    Ok(document)
+}
+
+pub(super) fn export_snapshot(path: &Path) -> Result<(Value, HashMap<String, String>), String> {
+    let mut connection = open(path, false)?;
+    let transaction = connection.transaction().map_err(error)?;
+    let document = read_document(&transaction)?;
+    let ids = read_record_ids(&transaction)?;
+    commit(transaction)?;
+    Ok((document, ids))
+}
+
+fn read_document(transaction: &Connection) -> Result<Value, String> {
     let metadata: String = transaction
         .query_row(
             "SELECT payload FROM workspace_metadata WHERE id = 1",
@@ -146,7 +161,6 @@ pub(super) fn read(path: &Path) -> Result<Value, String> {
             document.insert(field.into(), Value::Array(values));
         }
     }
-    commit(transaction)?;
     Ok(Value::Object(document))
 }
 
@@ -189,7 +203,9 @@ pub(super) fn write<'a>(
     transaction: &Transaction<'_>,
     document: &Value,
     record_snapshots: impl Fn(&str) -> Option<(&'a Value, &'a Value)>,
+    identities: &Value,
 ) -> Result<(), String> {
+    index_records(transaction, document, &record_snapshots, identities)?;
     let document = document.as_object().ok_or("Workspace must be an object.")?;
     let media_index = document
         .get("mediaIndex")
@@ -325,4 +341,163 @@ pub(super) fn duplicate(source: &Path, target: &Path, id: &str) -> Result<(), St
         .execute("DELETE FROM routing_commit", [])
         .map_err(error)?;
     commit(transaction)
+}
+
+// Keep the strict v1 document readable while indexing independently editable records.
+// Both the index and its change log commit in the same transaction as the document.
+fn index_records<'a>(
+    tx: &Transaction<'_>,
+    document: &Value,
+    snapshots: &impl Fn(&str) -> Option<(&'a Value, &'a Value)>,
+    identities: &Value,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS workspace_records (
+            collection TEXT NOT NULL, local_id TEXT NOT NULL, uuid TEXT UNIQUE NOT NULL,
+            revision INTEGER NOT NULL, position INTEGER NOT NULL,
+            content_hash TEXT NOT NULL, payload TEXT CHECK(json_valid(payload) OR payload IS NULL),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(collection, local_id)
+        );
+        CREATE TABLE IF NOT EXISTS change_log (
+            sequence INTEGER PRIMARY KEY, uuid TEXT NOT NULL, revision INTEGER NOT NULL,
+            operation TEXT NOT NULL, changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(uuid, revision)
+        );
+        CREATE TRIGGER IF NOT EXISTS record_added AFTER INSERT ON workspace_records BEGIN
+            INSERT INTO change_log(uuid,revision,operation) VALUES(NEW.uuid,NEW.revision,'create');
+        END;
+        CREATE TRIGGER IF NOT EXISTS record_changed AFTER UPDATE ON workspace_records BEGIN
+            INSERT INTO change_log(uuid,revision,operation) VALUES(NEW.uuid,NEW.revision,
+                CASE WHEN NEW.payload IS NULL THEN 'delete' ELSE 'update' END);
+        END;
+    ",
+    )
+    .map_err(error)?;
+    let initialized: bool = tx
+        .query_row("SELECT EXISTS(SELECT 1 FROM change_log)", [], |r| r.get(0))
+        .map_err(error)?;
+    let mut existing = tx
+        .prepare(
+            "SELECT local_id FROM workspace_records WHERE collection=? AND payload IS NOT NULL",
+        )
+        .map_err(error)?;
+    let mut save = tx.prepare("INSERT INTO workspace_records(collection,local_id,uuid,revision,position,content_hash,payload)
+        VALUES(?1,?2,?3,1,?4,?5,?6)
+        ON CONFLICT(collection,local_id) DO UPDATE SET revision=revision+1, position=excluded.position,
+            payload=excluded.payload,content_hash=excluded.content_hash,updated_at=CURRENT_TIMESTAMP
+        WHERE payload IS NULL OR position!=excluded.position OR content_hash!=excluded.content_hash").map_err(error)?;
+    let mut remove = tx.prepare("UPDATE workspace_records SET payload=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE collection=? AND local_id=?").map_err(error)?;
+    for field in [
+        "libraries",
+        "library",
+        "playlist",
+        "themes",
+        "stageLayouts",
+        "media",
+        "mediaLibraries",
+        "props",
+        "propFolders",
+        "macros",
+        "macroCollections",
+        "messages",
+        "countdownTimers",
+        "masks",
+        "audienceLooks",
+        "mediaEffectPresets",
+        "transitionPresets",
+        "clearGroups",
+    ] {
+        if initialized && field != "mediaLibraries" && snapshots(field).is_some_and(|(a, b)| a == b)
+        {
+            continue;
+        }
+        let values = match field {
+            "media" => &document["mediaIndex"]["media"],
+            "mediaLibraries" => &document["mediaIndex"]["libraries"],
+            _ => &document[field],
+        }
+        .as_array()
+        .ok_or_else(|| format!("Workspace {field} must be an array."))?;
+        let mut old = existing
+            .query_map([field], |r| r.get::<_, String>(0))
+            .map_err(error)?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(error)?;
+        let mut seen = HashSet::new();
+        for (position, value) in values.iter().enumerate() {
+            let id = if field == "propFolders" {
+                value
+            } else {
+                &value["id"]
+            }
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| format!("Missing {field} identity."))?;
+            if !seen.insert(id) {
+                return Err(format!("Duplicate {field} identity '{id}'."));
+            }
+            old.remove(id);
+            let payload = value.to_string();
+            let hash = format!("{:x}", Sha256::digest(payload.as_bytes()));
+            save.execute(params![
+                field,
+                id,
+                match identities.get(record_key(field, id)) {
+                    Some(value) =>
+                        uuid::Uuid::parse_str(value.as_str().ok_or("Invalid record UUID.")?)
+                            .map_err(|e| e.to_string())?,
+                    None if !initialized => initial_uuid(document, field, id)?,
+                    None => uuid::Uuid::new_v4(),
+                }
+                .to_string(),
+                position as i64,
+                hash,
+                payload
+            ])
+            .map_err(error)?;
+        }
+        for id in old {
+            remove.execute(params![field, id]).map_err(error)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn record_key(field: &str, id: &str) -> String {
+    format!("{field}:{id}")
+}
+
+pub(crate) fn initial_uuid(document: &Value, field: &str, id: &str) -> Result<uuid::Uuid, String> {
+    let namespace = uuid::Uuid::parse_str(document["id"].as_str().ok_or("Missing workspace ID.")?)
+        .map_err(|e| e.to_string())?;
+    Ok(uuid::Uuid::new_v5(
+        &namespace,
+        record_key(field, id).as_bytes(),
+    ))
+}
+
+pub(crate) fn record_ids(path: &Path) -> Result<HashMap<String, String>, String> {
+    read_record_ids(&open(path, false)?)
+}
+
+fn read_record_ids(db: &Connection) -> Result<HashMap<String, String>, String> {
+    if !db.table_exists(None, "workspace_records").map_err(error)? {
+        return Ok(HashMap::new());
+    }
+    let mut statement = db
+        .prepare("SELECT collection,local_id,uuid FROM workspace_records WHERE payload IS NOT NULL")
+        .map_err(error)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                record_key(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?),
+                r.get(2)?,
+            ))
+        })
+        .map_err(error)?;
+    rows.collect::<Result<_, _>>().map_err(error)
 }

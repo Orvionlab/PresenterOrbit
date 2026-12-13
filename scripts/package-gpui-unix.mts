@@ -109,7 +109,25 @@ export async function packageLinux(context: Context) {
     writeUpdateRelease,
   } = context;
   const name = "presenter-orbit";
-  const desktop = `[Desktop Entry]\nType=Application\nName=${productName}\nComment=Presentation control and live output\nExec=${name}\nIcon=${name}\nCategories=AudioVideo;Video;\nTerminal=false\n`;
+  const documents = [
+    ["orbitpackage", "Shared content"],
+    ["orbitworkspace", "Workspace backup"],
+    ["orbitbundle", "Presentation bundle"],
+  ] as const;
+  const mime = (ext: string) => `application/x-${ext}`;
+  const installTypes = async (directory: string) => {
+    const packages = join(directory, "usr", "share", "mime", "packages");
+    await mkdir(packages, { recursive: true });
+    await writeFile(
+      join(packages, `${name}.xml`),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+${documents.map(([ext, title]) => `  <mime-type type="${mime(ext)}"><comment>Presenter Orbit - ${title}</comment><glob pattern="*.${ext}"/></mime-type>`).join("\n")}
+</mime-info>
+`,
+    );
+  };
+  const desktop = `[Desktop Entry]\nType=Application\nName=${productName}\nComment=Presentation control and live output\nExec=${name} %f\nMimeType=${documents.map(([ext]) => mime(ext)).join(";")};\nIcon=${name}\nCategories=AudioVideo;Video;\nTerminal=false\n`;
   const target = architecture === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
   const ffmpeg = await preparePackageFfmpeg(projectRoot, "linux", architecture, target);
   const stageLinux = async (directory: string) => {
@@ -128,6 +146,7 @@ export async function packageLinux(context: Context) {
   const bin = join(appDir, "usr", "bin");
   await stageLinux(bin);
   await cp(join(packaging, "icons", "128x128.png"), join(appDir, `${name}.png`));
+  await installTypes(appDir);
   await writeFile(join(appDir, `${name}.desktop`), desktop);
   await writeFile(
     join(appDir, "AppRun"),
@@ -157,6 +176,7 @@ exec "$bin/${name}" "$@"
   await mkdir(join(root, "usr", "bin"), { recursive: true });
   await symlink(`../lib/${name}/${name}`, join(root, "usr", "bin", name));
   await mkdir(join(root, "usr", "share", "applications"), { recursive: true });
+  await installTypes(root);
   await writeFile(join(root, "usr", "share", "applications", `${name}.desktop`), desktop);
   await mkdir(join(root, "usr", "share", "icons", "hicolor", "128x128", "apps"), { recursive: true });
   await cp(

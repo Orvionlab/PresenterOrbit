@@ -57,6 +57,15 @@ const SETTINGS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "backup",
+        &[
+            "backup.now",
+            "backup.restore",
+            "backup.frequency",
+            "backup.keep",
+        ],
+    ),
+    (
         "sync",
         &[
             "settings.sync.repository",

@@ -309,6 +309,88 @@ revision recovery therefore cannot change the active workspace as a side
 effect. `getSettings` activates the configured workspace only while none is
 active, because every window and revision recovery calls it.
 
+## Workspace records and exchange
+
+The version 1 document remains the source for loading a workspace. The first
+save indexes the supported collections in `workspace_records` in the same
+SQLite transaction. Each record has a UUID, collection, local ID, position,
+revision, timestamps, JSON payload and SHA-256 digest. The initial UUID derives
+from the workspace UUID, collection and local ID so an export before the first
+save and the first save agree. Later additions get random UUIDs or retain the
+UUID supplied by an incoming package. Updates preserve the destination UUID.
+Deletion clears the indexed payload and appends a deletion to `change_log`.
+The log records operations, not historical copies. Revisions are local.
+
+Folder sync version 2 carries record UUIDs and SHA-256 asset references.
+The compact snapshot streams through buffered JSON readers and writers. Its
+512 MiB limit applies to workspace data alone. Separate media files do not
+count toward it. The small sync manifest retains its own 32 MiB read limit.
+When moving from version 1, use a new empty repository and upload from the
+source workspace. The workspace version has not changed. Matching still uses collection
+and local ID. An operator reviews conflicts before replacing destination data.
+Deletions do not propagate. The seven scopes exclude physical routing, settings,
+live output, active timer runs and device credentials.
+
+File export reads the workspace and its record IDs in one SQLite transaction.
+The transaction ends before asset scanning, compression and file copying.
+The host releases the workspace lock before export and reports progress to
+the settings view. Export caches hashes by canonical path and writes media
+directly into the temporary ZIP. It checks each file against the original
+fingerprint as it writes. Only a complete archive is published. Later edits
+are left in the live workspace. Folder previews and uploads also release the
+workspace lock. Applying a download still uses the workspace write queue.
+
+The desktop controller receives document paths through macOS open URLs or
+a positional path on Windows and Linux. A profile lock and temporary requests
+under `OpenDocuments` forward shell opens to the running controller on Windows
+and Linux. An `.orbitworkspace` prompts to restore a new copy, an
+`.orbitbundle` asks for the destination library, and an `.orbitpackage`
+opens the sharing preview. Opening a document alone never applies it.
+A manual package export can replace the file confirmed in the save dialog
+after the new archive has been synced. Backup creation always requires a new file.
+
+In Settings → Share content, folder transfers and package exports follow referenced
+records recursively, including indirect actions and playlist membership. Only
+referenced records from unselected categories are included. Cycles are visited
+once. Missing links remain intact and appear by category and affected title in
+the preview and package export report. Workspace validation errors prevent apply. An `.orbitpackage` contains a checked folder sync snapshot. ZIP Deflate compresses
+the snapshot only. Media entries stay stored, and the snapshot size limit applies
+after decompression. Readers also accept stored snapshots.
+Opening it selects download and previews the included scopes. Applying it
+revalidates the package and preview token. Choose a repository folder to return
+to folder sync. Folder sync and package export automatically include referenced media when the
+whole media library is unchecked. ProPresenter actions resolve the original URL
+against the imported source ID and use the Orbit ID in the shared copy. A direct
+file URL without a library item becomes a managed media record on download.
+Media references using a workspace record UUID resolve to the local media ID
+before selection. Unresolved IDs stay in the shared content. The preview counts
+each unresolved ID once, separately from unavailable files, and lists affected item titles when available.
+Smart playlists travel as definitions with relative file names and
+media IDs. The shared folder path is a hint. Downloads prefer an existing local
+binding, then try the same readable local directory. Network paths and symlinks
+require manual linking from the media bin. Scanned files stay local.
+Missing media records remain available for relinking and never replace playable media.
+Layer references prefer a working paired path or URL. Unavailable layer assets
+use a portable missing-file marker, counted in the preview and mapped to
+a workspace-local path under Media/Missing on download. Files at matching relative paths keep their cue identities.
+
+Settings → Backup stores a local plan and file history in `backups.json` in
+the app data directory. One schedule covers all registered workspaces or a
+selection. Each run produces a separate file per workspace. Full backups
+(`.orbitworkspace`) use ZIP Deflate for the SQLite snapshot and store managed
+Media files unchanged. Restore accepts both stored and deflated databases.
+External files and machine settings remain separate. Partial backups use the
+same dependency checks and `.orbitpackage` format as Share content.
+
+The UI host checks for due backups on startup and every five minutes while
+running. It uses local calendar dates and makes one catch-up copy when overdue.
+The configured retention applies separately per workspace, backup folder and
+full or partial format. Only recorded copies with matching checksums are pruned
+after a successful replacement. Restore validates the selection in staging,
+assigns fresh workspace IDs and registers copies under unique names. It keeps
+the current workspace active. The native file picker also accepts multiple
+backup files from a different computer.
+
 ## Workspace write flow
 
 ```text

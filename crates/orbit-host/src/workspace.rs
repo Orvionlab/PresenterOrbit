@@ -74,6 +74,7 @@ mod timeline_soundtrack_import;
 
 #[path = "workspace_storage.rs"]
 mod storage;
+pub(crate) use storage::{initial_uuid, record_ids, record_key};
 
 pub(crate) const WORKSPACE_FILE_NAME: &str = "workspace.sqlite3";
 pub(crate) const WORKSPACE_TRANSACTION_DIRECTORY: &str = ".presenter-orbit-write";
@@ -260,6 +261,11 @@ fn default_graphics_playlist() -> Value {
 
 pub fn read_workspace(path: &Path) -> Result<Value, String> {
     read_workspace_from(path, path)
+}
+
+pub(crate) fn export_snapshot(path: &Path) -> Result<(Value, HashMap<String, String>), String> {
+    let (document, ids) = storage::export_snapshot(path)?;
+    Ok((resolve_workspace(path, document)?, ids))
 }
 
 fn read_workspace_from(database: &Path, path: &Path) -> Result<Value, String> {
@@ -775,7 +781,14 @@ pub(crate) fn save_read_workspace(
     patch: &Value,
     additional_assets: &[SyncWorkspaceAsset],
 ) -> Result<Value, String> {
-    save_read_workspace_with_routing(path, workspace, patch, additional_assets, None)
+    save_read_workspace_with_routing(
+        path,
+        workspace,
+        patch,
+        additional_assets,
+        None,
+        &Value::Null,
+    )
 }
 
 pub(crate) fn save_workspace_with_routing(
@@ -784,19 +797,20 @@ pub(crate) fn save_workspace_with_routing(
     patch: &Value,
     token: &str,
 ) -> Result<Value, String> {
-    save_read_workspace_with_routing(path, workspace, patch, &[], Some(token))
+    save_read_workspace_with_routing(path, workspace, patch, &[], Some(token), &Value::Null)
 }
 
 pub(crate) fn has_routing_commit(path: &Path, token: &str) -> Result<bool, String> {
     storage::has_routing_commit(path, token)
 }
 
-fn save_read_workspace_with_routing(
+pub(crate) fn save_read_workspace_with_routing(
     path: &Path,
     mut workspace: Value,
     patch: &Value,
     additional_assets: &[SyncWorkspaceAsset],
     routing_token: Option<&str>,
+    identities: &Value,
 ) -> Result<Value, String> {
     let previous = workspace.clone();
     let patch = patch
@@ -903,6 +917,7 @@ fn save_read_workspace_with_routing(
         additional_assets,
         &previous,
         routing_token,
+        identities,
     )
 }
 
@@ -8335,6 +8350,7 @@ fn duplicate_media_library(
             .unwrap_or_else(|| json!([])),
     );
     let copied_media = if is_smart {
+        library_copy.remove("smartFiles");
         // Smart-library rows are a scanner result, not authored workspace data.
         // Keeping them out of this mutation means the persisted media index only
         // contains source-path settings; read_media derives the rows again for
@@ -8804,7 +8820,8 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
     content_themes::refresh(&previous, &mut workspace)?;
-    write_workspace_files_with_assets(path, &workspace, &[], &previous, None).map(|_| ())
+    write_workspace_files_with_assets(path, &workspace, &[], &previous, None, &Value::Null)
+        .map(|_| ())
 }
 
 pub fn delete_theme(path: &Path, theme_id: &str, slide_id: Option<&str>) -> Result<Value, String> {
@@ -8854,7 +8871,36 @@ pub fn save_named_collection(
         .iter_mut()
         .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
     {
-        *existing = value.clone();
+        if key == "mediaLibraries"
+            && existing["type"] == "smart"
+            && value["type"] == "smart"
+            && existing["sourcePath"] != value["sourcePath"]
+        {
+            let path = value["sourcePath"]
+                .as_str()
+                .ok_or("Choose a smart playlist folder.")?;
+            if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+                return Err("Smart playlist folder is unavailable.".into());
+            }
+            remember_smart_files(
+                existing,
+                previous["media"]
+                    .as_array()
+                    .ok_or("Missing workspace media.")?,
+            )?;
+            existing["sourcePath"] = json!(path);
+            existing
+                .as_object_mut()
+                .ok_or("Invalid smart playlist.")?
+                .remove("knownSources");
+            document
+                .get_mut("media")
+                .and_then(Value::as_array_mut)
+                .ok_or("Missing workspace media.")?
+                .retain(|item| item["libraryId"] != id);
+        } else {
+            *existing = value.clone();
+        }
     } else {
         entries.push(value.clone());
     }
@@ -8867,6 +8913,7 @@ fn write_workspace_files_with_assets(
     additional_assets: &[SyncWorkspaceAsset],
     previous: &Value,
     routing_token: Option<&str>,
+    identities: &Value,
 ) -> Result<Value, String> {
     crate::native_compositor::validate_object_links(workspace)?;
     crate::native_compositor::validate_stage_preview_fields(workspace)?;
@@ -8909,14 +8956,19 @@ fn write_workspace_files_with_assets(
         crate::workspace_routing::strip(&mut persisted)?;
         store_managed_references(folder, &mut persisted)?;
         persisted["mediaIndex"] = media_index;
-        storage::write(&transaction, &persisted, |field| {
-            if field == "media" {
-                existing.get(field).zip(persisted["mediaIndex"].get(field))
-            } else {
-                // Compare runtime records before managed paths are converted to storage references.
-                previous.get(field).zip(workspace.get(field))
-            }
-        })?;
+        storage::write(
+            &transaction,
+            &persisted,
+            |field| {
+                if field == "media" {
+                    existing.get(field).zip(persisted["mediaIndex"].get(field))
+                } else {
+                    // Compare runtime records before managed paths are converted to storage references.
+                    previous.get(field).zip(workspace.get(field))
+                }
+            },
+            identities,
+        )?;
         if let Some(token) = routing_token {
             storage::write_routing_commit(&transaction, token)?;
         }
@@ -9077,6 +9129,24 @@ fn validate_workspace_charts(path: &Path, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn sync_validation_errors(document: &Map<String, Value>, download: bool) -> Vec<String> {
+    let mut checks = vec![
+        validate_library_membership(document),
+        validate_clear_groups(document.get("clearGroups")),
+        validate_media_effect_presets(document.get("mediaEffectPresets")),
+        validate_transition_presets(document.get("transitionPresets")),
+    ];
+    if download {
+        checks.extend([
+            validate_audio_marker_dependencies(document),
+            validate_slide_transitions(document),
+            validate_layer_transitions(document),
+            crate::audience_looks::validate_transitions(document.get("audienceLooks")),
+        ]);
+    }
+    checks.into_iter().filter_map(Result::err).collect()
+}
+
 fn validate_library_membership(document: &Map<String, Value>) -> Result<(), String> {
     let items = document
         .get("library")
@@ -9166,8 +9236,14 @@ fn write_media(
         .map(str::to_string)
         .collect::<HashSet<_>>();
     let mut media_entries = Vec::new();
-    let mut existing_names = Vec::new();
+
     let mut persisted_asset_files = HashMap::new();
+    let managed_files: HashSet<_> = existing["media"]
+        .as_array()
+        .ok_or("Missing media records.")?
+        .iter()
+        .filter_map(|record| record["file"].as_str())
+        .collect();
     for media in value_array(workspace, "media")? {
         validate_media_runtime_settings(&media)?;
         let source_path = media
@@ -9223,9 +9299,6 @@ fn write_media(
                 entry.insert("externalPath".into(), json!(source));
                 media_entries.push(Value::Object(entry));
             } else if let Some(asset_file) = asset_file {
-                if let Some(name) = asset_file.file_name().and_then(|name| name.to_str()) {
-                    existing_names.push(name.to_string());
-                }
                 let mut entry = media
                     .as_object()
                     .cloned()
@@ -9255,49 +9328,43 @@ fn write_media(
         }
         // Unmanaged media stay at their original location; managed media are copied into Assets.
         let external = external && !workspace_asset;
-        let extension = source
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
-        let base = media
-            .get("title")
-            .and_then(Value::as_str)
-            .or_else(|| media.get("id").and_then(Value::as_str))
-            .unwrap_or("Media");
-        let asset_base = safe_name(base, "Media");
-        let mut file_name = unique_asset_name(&asset_base, extension, &existing_names);
-        if !external {
-            loop {
-                let live_destination = source_root.join("Assets").join(&file_name);
-                if !live_destination.is_file()
-                    || source == live_destination
-                    || files_have_equal_contents(&source, &live_destination)?
-                {
-                    break;
-                }
-                existing_names.push(file_name);
-                file_name = unique_asset_name(&asset_base, extension, &existing_names);
-            }
-        }
-        let persisted_destination = source_root.join("Assets").join(&file_name);
+        let mut file_name = String::new();
         if external {
             store_media_background_settings(&mut settings, &media, Some(&source), None)?;
         } else {
-            if source == persisted_destination {
-                workspace_target_path(
-                    source_folder,
-                    &Path::new("Media").join("Assets").join(&file_name),
-                )?;
+            let known = media["assetFile"].as_str().filter(|file| {
+                managed_files.contains(file)
+                    && source == source_root.join(file)
+                    && file
+                        .strip_prefix("Assets/")
+                        .and_then(|name| name.split_once('-'))
+                        .is_some_and(|(len, rest)| {
+                            len.parse::<u64>().is_ok()
+                                && rest.split_once('.').is_some_and(|(hash, _)| {
+                                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                                })
+                        })
+            });
+            if let Some(file) = known {
+                validate_existing_workspace_path(&source_root, &source)?;
+                file_name = file.trim_start_matches("Assets/").to_owned();
             } else {
-                fs::copy(&source, assets.join(&file_name)).map_err(|error| error.to_string())?;
+                let (marker, _) = crate::workspace_sync::asset_fingerprint(&source)?;
+                file_name = crate::workspace_sync::marker_file_name(&marker)?.to_owned();
+                let persisted_destination = workspace_target_path(
+                    source_folder,
+                    &Path::new("Media/Assets").join(&file_name),
+                )?;
+                let staged = assets.join(&file_name);
+                if persisted_destination.exists() {
+                    if source != persisted_destination {
+                        crate::workspace_sync::verify_asset(&persisted_destination, &marker)?;
+                    }
+                } else if !staged.exists() {
+                    fs::copy(&source, &staged).map_err(|error| error.to_string())?;
+                    crate::workspace_sync::verify_asset(&staged, &marker)?;
+                }
             }
-            store_media_background_settings(
-                &mut settings,
-                &media,
-                source_path.as_deref(),
-                Some(&persisted_destination),
-            )?;
-            existing_names.push(file_name.clone());
         }
         let mut entry = media
             .as_object()
@@ -9469,22 +9536,6 @@ fn store_media_background_settings(
         settings.insert(path.to_string_lossy().to_string(), value);
     }
     Ok(())
-}
-
-fn unique_asset_name(base: &str, extension: &str, existing: &[String]) -> String {
-    let extension = extension.trim_start_matches('.');
-    let suffix = if extension.is_empty() {
-        String::new()
-    } else {
-        format!(".{extension}")
-    };
-    let mut name = format!("{base}{suffix}");
-    let mut index = 2;
-    while existing.iter().any(|value| value == &name) {
-        name = format!("{base}-{index}{suffix}");
-        index += 1;
-    }
-    name
 }
 
 fn value_array(document: &Map<String, Value>, key: &str) -> Result<Vec<Value>, String> {
@@ -9819,7 +9870,9 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         item.insert("sourcePath".to_string(), json!(path));
         item.insert("sourceUrl".to_string(), json!(file_url(&path)?));
         item.insert("missing".into(), json!(!path.is_file()));
-        apply_media_background_settings(&mut item, &path, media_index);
+        if external_path.is_some() {
+            apply_media_background_settings(&mut item, &path, media_index);
+        }
         apply_media_thumbnail_url(&mut item, folder)?;
         validate_media_runtime_settings(&Value::Object(item.clone()))?;
         media.push(Value::Object(item));
@@ -9835,6 +9888,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         if !is_smart {
             continue;
         }
+        let portable_ids = smart_file_ids(library)?;
         if let Some(source_path) = source_path {
             let library_id = library
                 .get("id")
@@ -9858,6 +9912,15 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 let Some(base_id) = item.get("id").and_then(Value::as_str) else {
                     continue;
                 };
+                let relative = smart_relative(
+                    Path::new(source_path),
+                    Path::new(
+                        item.get("sourcePath")
+                            .and_then(Value::as_str)
+                            .ok_or("Missing scanned media path.")?,
+                    ),
+                )?;
+                let base_id = portable_ids.get(&relative).map_or(base_id, String::as_str);
                 let mut media_id = base_id.to_string();
                 if media_ids.contains(&media_id) {
                     let library_suffix = safe_name(library_id, "library");
@@ -9910,6 +9973,10 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 let item = entry
                     .as_object_mut()
                     .ok_or("Smart media entry must be an object.")?;
+                if let Some(id) = portable_ids.get(&smart_relative(Path::new(source_path), &path)?)
+                {
+                    item.insert("id".into(), json!(id));
+                }
                 if !media_ids.insert(item["id"].as_str().unwrap_or_default().to_string()) {
                     continue;
                 }
@@ -9947,6 +10014,18 @@ fn apply_media_thumbnail_url(item: &mut Map<String, Value>, folder: &Path) -> Re
 }
 
 fn validate_audio_marker_dependencies(document: &Map<String, Value>) -> Result<(), String> {
+    let mut smart_targets = HashSet::new();
+    for library in document
+        .get("mediaLibraries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|v| v["type"] == "smart" && v.get("smartFiles").is_some())
+    {
+        smart_targets.extend(
+            smart_file_ids(library.as_object().ok_or("Invalid smart playlist.")?)?.into_values(),
+        );
+    }
     for media in document
         .get("media")
         .and_then(Value::as_array)
@@ -10005,6 +10084,9 @@ fn validate_audio_marker_dependencies(document: &Map<String, Value>) -> Result<(
                         .as_str()
                         .filter(|target| !target.is_empty())
                         .ok_or("Audio marker action target is required.")?;
+                    if collection == "media" && smart_targets.contains(target) {
+                        continue;
+                    }
                     if !document
                         .get(collection)
                         .and_then(Value::as_array)
@@ -10402,6 +10484,60 @@ fn scan_media_files(folder: &Path, library_id: &str) -> Result<Vec<Value>, Strin
             )
     });
     Ok(files)
+}
+
+// Portable identities are lookup keys only. Never open a path supplied by another computer.
+pub(crate) fn smart_file_ids(
+    library: &Map<String, Value>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let Some(files) = library.get("smartFiles") else {
+        return Ok(Default::default());
+    };
+    let entries: Vec<(String, String)> =
+        serde_json::from_value(files.clone()).map_err(|e| e.to_string())?;
+    let mut ids = HashSet::new();
+    let mut result = std::collections::BTreeMap::new();
+    for (name, id) in entries {
+        validated_workspace_relative_path(&name)?;
+        if id.trim().is_empty() || !ids.insert(id.clone()) || result.insert(name, id).is_some() {
+            return Err("Invalid smart playlist file identities.".into());
+        }
+    }
+    Ok(result)
+}
+
+fn smart_relative(root: &Path, path: &Path) -> Result<String, String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "Smart playlist item is outside its folder.")?;
+    Ok(relative
+        .to_str()
+        .ok_or("Invalid smart playlist file name.")?
+        .replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
+pub(crate) fn remember_smart_files(library: &mut Value, media: &[Value]) -> Result<(), String> {
+    let mut files = smart_file_ids(library.as_object().ok_or("Invalid smart playlist.")?)?;
+    if let Some(root) = library["sourcePath"].as_str() {
+        for item in media
+            .iter()
+            .filter(|item| item["libraryId"] == library["id"])
+        {
+            let path = item["sourcePath"]
+                .as_str()
+                .ok_or("Missing smart playlist file path.")?;
+            let relative = smart_relative(Path::new(root), Path::new(path))?;
+            files.insert(
+                relative,
+                item["id"]
+                    .as_str()
+                    .ok_or("Missing smart playlist file ID.")?
+                    .to_owned(),
+            );
+        }
+    }
+    library["smartFiles"] = json!(files.into_iter().collect::<Vec<_>>());
+    Ok(())
 }
 
 /// A smart-folder media entry; its id derives from the library and the file path.

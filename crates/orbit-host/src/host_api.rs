@@ -28,6 +28,14 @@ fn finish_operator_cue(
 }
 
 impl Host {
+    pub fn workspace_package_with_progress(
+        &self,
+        args: &[Value],
+        mut progress: impl FnMut(PackageProgress),
+    ) -> Result<Value, String> {
+        workspace_sync_commands::package(self, self.state::<AppState>(), args, &mut progress)
+    }
+
     pub fn import_presentation_files_with_progress(
         &self,
         args: &[Value],
