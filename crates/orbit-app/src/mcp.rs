@@ -1,6 +1,6 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
 use orbit_host::mcp_actions::actions;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::{
     io::{self, BufRead, Read, Write},
     time::Duration,
@@ -33,8 +33,8 @@ const READ_TOOLS: [(&str, &str, &str); 4] = [
     ),
 ];
 
-pub fn run() -> Result<(), String> {
-    let orbit = Orbit::from_environment()?;
+pub fn run(directory: PathBuf) -> Result<(), String> {
+    let orbit = Orbit::from_environment(directory)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut message = Vec::new();
@@ -387,25 +387,16 @@ fn tools() -> Vec<Value> {
 
 struct Orbit {
     agent: ureq::Agent,
-    endpoint: String,
-    authorization: String,
+    directory: PathBuf,
+    password: String,
 }
 
 impl Orbit {
-    fn from_environment() -> Result<Self, String> {
+    fn from_environment(directory: PathBuf) -> Result<Self, String> {
         let password = std::env::var("PRESENTER_ORBIT_MCP_PASSWORD")
             .ok()
             .filter(|value| !value.is_empty())
             .ok_or("Set PRESENTER_ORBIT_MCP_PASSWORD to the Presenter Orbit MCP password.")?;
-        let port = match std::env::var("PRESENTER_ORBIT_MCP_PORT") {
-            Ok(value) => value
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port >= 1024)
-                .ok_or("PRESENTER_ORBIT_MCP_PORT must be a port from 1024 through 65535.")?,
-            Err(std::env::VarError::NotPresent) => 49_324,
-            Err(error) => return Err(error.to_string()),
-        };
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -415,33 +406,31 @@ impl Orbit {
             .new_agent();
         Ok(Self {
             agent,
-            endpoint: format!("http://127.0.0.1:{port}/api/v1/mcp"),
-            authorization: format!(
-                "Basic {}",
-                STANDARD.encode(format!("presenter-orbit:{password}"))
-            ),
+            directory,
+            password,
         })
     }
 
     fn request(&self, path: &str, body: Option<&Value>) -> Result<Value, String> {
-        let url = format!("{}/{path}", self.endpoint);
+        let (port, session) = orbit_host::mcp_endpoint::discover(&self.directory)?;
+        let authorization = orbit_host::mcp_endpoint::authorization(session, &self.password);
+        let url = format!("http://127.0.0.1:{port}/api/v1/mcp/{path}");
         let response = match body {
             Some(body) => self
                 .agent
                 .post(&url)
-                .header("Authorization", &self.authorization)
+                .header("Authorization", &authorization)
                 .header("Content-Type", "application/json")
                 .send(body.to_string()),
             None => self
                 .agent
                 .get(&url)
-                .header("Authorization", &self.authorization)
+                .header("Authorization", &authorization)
                 .call(),
         };
-        let mut response = response.map_err(|error| format!(
-                    "Could not reach Presenter Orbit at {}. Check the Local MCP setting and port: {error}",
-                    self.endpoint
-                ))?;
+        let mut response = response.map_err(|error| {
+            format!("Could not reach Presenter Orbit. Check Local MCP: {error}")
+        })?;
         let code = response.status().as_u16();
         let bytes = response
             .body_mut()

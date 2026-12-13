@@ -237,7 +237,10 @@ fn sample_content_root(executable: &std::path::Path) -> Result<PathBuf, String> 
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
-        if let Err(error) = mcp::run() {
+        if let Err(error) = parse_arguments(std::env::args().skip(2))
+            .and_then(|args| args.data_dir.map_or_else(carry_over::data_directory, Ok))
+            .and_then(mcp::run)
+        {
             eprintln!("{error}");
             std::process::exit(1);
         }

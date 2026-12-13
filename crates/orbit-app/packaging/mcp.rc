@@ -1,0 +1,2 @@
+#define ORBIT_MCP
+#include "app.rc"

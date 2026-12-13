@@ -4,6 +4,8 @@ import { basename, join } from "node:path";
 import { verifyMacAdHocBundle, verifyOsSignature } from "./os-code-signing.mts";
 import { preparePackageFfmpeg, verifyBundledFfmpeg } from "./package-ffmpeg.mts";
 
+const bridgeName = "Presenter Orbit - MCP bridge";
+
 type Context = {
   projectRoot: string;
   packaging: string;
@@ -15,6 +17,7 @@ type Context = {
   staging: string;
   productName: string;
   binary: string;
+  bridge: string;
   stageApplication: (
     root: string,
     layout: { resources: string; ffmpegDirectory?: string; ffmpegSources?: string },
@@ -49,6 +52,8 @@ export async function packageMacos(context: Context) {
   await mkdir(macos, { recursive: true });
   await stageApplication(app, { resources, ffmpegDirectory: macos, ffmpegSources: join(resources, "ffmpeg-source") });
   await cp(binary, join(macos, productName));
+  await cp(context.bridge, join(macos, bridgeName));
+  await chmod(join(macos, bridgeName), 0o755);
   await chmod(join(macos, productName), 0o755);
   await cp(join(packaging, "icons", "icon.icns"), join(resources, "icon.icns"));
   const plist = (await readFile(join(packaging, "macos", "Info.plist"), "utf8"))
@@ -114,6 +119,8 @@ export async function packageLinux(context: Context) {
     await cp(ffmpeg.source, sources, { recursive: true });
     await verifyBundledFfmpeg(join(directory, "ffmpeg"), "linux", architecture, sources);
     await cp(binary, join(directory, name));
+    await cp(context.bridge, join(directory, bridgeName));
+    await chmod(join(directory, bridgeName), 0o755);
     await chmod(join(directory, name), 0o755);
   };
   // AppImage: the executable and its data share usr/bin, where the application looks for them.
@@ -122,9 +129,18 @@ export async function packageLinux(context: Context) {
   await stageLinux(bin);
   await cp(join(packaging, "icons", "128x128.png"), join(appDir, `${name}.png`));
   await writeFile(join(appDir, `${name}.desktop`), desktop);
-  await writeFile(join(appDir, "AppRun"), `#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/${name}" "$@"\n`, {
-    mode: 0o755,
-  });
+  await writeFile(
+    join(appDir, "AppRun"),
+    `#!/bin/sh
+bin="$(dirname "$(readlink -f "$0")")/usr/bin"
+if [ "$1" = "--mcp" ]; then
+  shift
+  exec "$bin/${bridgeName}" "$@"
+fi
+exec "$bin/${name}" "$@"
+`,
+    { mode: 0o755 },
+  );
   const appimagetool = process.env.PRESENTER_ORBIT_APPIMAGETOOL ?? "appimagetool";
   const runtime = process.env.PRESENTER_ORBIT_APPIMAGE_RUNTIME;
   const appImage = join(outputRoot, `${productName}_${version}_${architecture}.AppImage`);

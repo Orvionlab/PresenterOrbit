@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::{
-    base64_basic, command_result, current_status, execute_command, port_setting,
-    remote_pro7::password_matches, string_setting, Host, HttpRequest, SharedState,
+    command_result, current_status, execute_command, remote_pro7::password_matches, string_setting,
+    Host, HttpRequest, SharedState,
 };
 use crate::mcp_actions::{actions, Access, COLLECTIONS};
 
@@ -15,7 +15,6 @@ mod edit;
 pub(super) struct Settings {
     pub enabled: bool,
     pub password: String,
-    pub port: u16,
     pub read_status: bool,
     pub read_catalog: bool,
     pub create_presentations: bool,
@@ -30,7 +29,6 @@ impl Settings {
         Self {
             enabled: value["mcpEnabled"] == true,
             password: string_setting(value.as_object(), "mcpPassword"),
-            port: port_setting(value.as_object(), "mcpPort", 49_324),
             read_status: value.get("mcpReadStatus").is_none_or(|flag| flag == true),
             read_catalog: value.get("mcpReadCatalog").is_none_or(|flag| flag == true),
             create_presentations: value["mcpCreatePresentations"] == true,
@@ -46,6 +44,8 @@ pub(super) fn handle(
     app: &Host,
     shared: &Arc<Mutex<SharedState>>,
     request: &HttpRequest,
+    address: std::net::SocketAddr,
+    session: Uuid,
 ) -> (u16, Value) {
     let error = |code, message| (code, json!({"error":message}));
     let Ok(settings) = shared.lock().map(|state| state.settings.mcp.clone()) else {
@@ -57,14 +57,14 @@ pub(super) fn handle(
             "Enable Local MCP and set its password in Presenter Orbit.",
         );
     }
-    if request.has_origin || request.host != format!("127.0.0.1:{}", settings.port) {
+    if request.has_origin || request.host != address.to_string() {
         return error(
             403,
             "Local MCP requires a direct connection on this computer.",
         );
     }
-    let password = base64_basic(&format!("presenter-orbit:{}", settings.password));
-    if !password_matches(&request.authorization, &format!("Basic {password}")) {
+    let password = crate::mcp_endpoint::authorization(session, &settings.password);
+    if !password_matches(&request.authorization, &password) {
         return error(401, "Presenter Orbit rejected the MCP password.");
     }
     if request.method == "POST" && request.path == "/api/v1/mcp/action" {

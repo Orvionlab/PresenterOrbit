@@ -3,26 +3,13 @@ use orbit_ui::controls::{ActionButton, ButtonVariant};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::json;
 
-use super::{remote::valid_port, rows, ui, SettingsView};
+use super::{rows, ui, SettingsView};
 
 impl SettingsView {
     pub(super) fn mcp_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let settings = self.settings(cx);
         let remote = &settings["remoteSettings"];
-        let port = self.number_control(
-            "mcp-port",
-            &remote["mcpPort"].to_string(),
-            (1024., 65535.),
-            1.,
-            window,
-            cx,
-            |view, text, cx| {
-                if let Some(port) = valid_port(&text) {
-                    view.patch_remote(json!({ "mcpPort": port }), cx);
-                }
-            },
-        );
         let password = self.password_control(
             "mcp-password",
             t.t("settings.remote.password"),
@@ -60,12 +47,6 @@ impl SettingsView {
                         "mcp-password-field",
                         t.t("settings.remote.password"),
                         password,
-                        cx,
-                    ),
-                    rows::setting_field_row(
-                        "mcp-port-field",
-                        t.t("settings.remote.port"),
-                        port,
                         cx,
                     ),
                 ],
@@ -112,32 +93,58 @@ impl SettingsView {
                 ],
                 cx,
             ))
-            .child(mcp_setup(&t, &remote["mcpPort"].to_string(), cx))
+            .child(mcp_setup(&t, self.runtime.host.path().app_data_dir(), cx))
             .into_any_element()
     }
 }
 
-fn mcp_setup(t: &Translator, port: &str, cx: &gpui::App) -> gpui::Div {
+fn mcp_setup(
+    t: &Translator,
+    directory: Result<std::path::PathBuf, String>,
+    cx: &gpui::App,
+) -> gpui::Div {
     let executable = if cfg!(debug_assertions) {
         std::env::var_os("PRESENTER_ORBIT_DEV_MCP_EXECUTABLE").map(std::path::PathBuf::from)
     } else {
         None
     }
-    .or_else(|| std::env::current_exe().ok());
-    let path = executable
-        .as_ref()
-        .and_then(|path| path.to_str())
-        .unwrap_or("path/to/orbit-app");
+    .or_else(|| {
+        let name = if cfg!(windows) {
+            "orbit-mcp.exe"
+        } else if cfg!(debug_assertions) {
+            "orbit-mcp"
+        } else {
+            "Presenter Orbit - MCP bridge"
+        };
+        std::env::current_exe()
+            .ok()
+            .map(|path| path.with_file_name(name))
+    });
+    let app_image = cfg!(target_os = "linux")
+        .then(|| std::env::var_os("APPIMAGE").map(std::path::PathBuf::from))
+        .flatten();
+    let flag = if app_image.is_some() { " --mcp" } else { "" };
+    let executable = app_image.or(executable);
+    let (Some(path), Some(directory)) = (
+        executable.as_deref().and_then(std::path::Path::to_str),
+        directory.as_deref().ok().and_then(std::path::Path::to_str),
+    ) else {
+        return ui::stack(cx).child(ui::muted(t.t("settings.remote.mcp.pathError"), cx));
+    };
     let prompt = t
         .t("settings.remote.mcp.passwordPrompt")
         .replace('\'', "''");
     let password =
         format!("(\"PRESENTER_ORBIT_MCP_PASSWORD=\" + (Read-Host -MaskInput '{prompt}'))");
-    let port = format!("'PRESENTER_ORBIT_MCP_PORT={port}'");
-    let launch = format!("-- '{}' --mcp", path.replace('\'', "''"));
-    let codex = format!("codex mcp add presenter_orbit --env {password} --env {port} {launch}");
+    let launch = format!(
+        "-- '{}'{} --data-dir '{}'",
+        path.replace('\'', "''"),
+        flag,
+        directory.replace('\'', "''")
+    );
+    let codex = format!("codex mcp add presenter_orbit --env {password} {launch}");
     let claude = format!(
-        "claude mcp add --transport stdio --scope user presenter_orbit --env {password} {port} {launch}"
+        "claude mcp add --transport stdio --scope user presenter_orbit --env {password} {launch}"
     );
     let copy = |id, value: String| {
         ActionButton::new(id, t.t("settings.remote.mcp.copyCommand"))

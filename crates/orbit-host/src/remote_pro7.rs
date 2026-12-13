@@ -83,12 +83,12 @@ pub(super) struct AppBackend {
     pub app: Host,
     pub shared: Arc<Mutex<SharedState>>,
     pub hub: Arc<EventHub>,
-    pub mcp_only: bool,
+    pub mcp_session: Option<uuid::Uuid>,
 }
 
 impl Backend for AppBackend {
     fn serve_http(&self, stream: TcpStream) {
-        super::handle_connection(stream, &self.app, &self.shared, &self.hub, self.mcp_only);
+        super::handle_connection(stream, &self.app, &self.shared, &self.hub, self.mcp_session);
     }
     fn asset_image(&self, kind: &str, source_id: &str) -> Result<Vec<u8>, String> {
         let state = self.app.state::<crate::AppState>();
@@ -391,6 +391,7 @@ pub(super) struct Pro7Server {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     discovery: Option<modern_discovery::Discovery>,
+    mcp_endpoint: Option<crate::mcp_endpoint::Registration>,
 }
 
 impl Pro7Server {
@@ -399,6 +400,7 @@ impl Pro7Server {
             stop: Arc::new(AtomicBool::new(false)),
             thread: None,
             discovery: None,
+            mcp_endpoint: None,
         }
     }
 
@@ -437,11 +439,14 @@ impl Pro7Server {
     pub(super) fn start_local_mcp(
         &mut self,
         backend: Arc<dyn Backend>,
-        port: u16,
+        app: &crate::Host,
+        session: uuid::Uuid,
     ) -> Result<(), String> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|error| {
-            format!("Local MCP listener could not start on port {port}: {error}")
-        })?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|error| format!("Local MCP listener could not start: {error}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let registration =
+            crate::mcp_endpoint::Registration::publish(&app.path().app_data_dir()?, port, session)?;
         self.serve(
             listener,
             backend,
@@ -449,7 +454,9 @@ impl Pro7Server {
                 remote: String::new(),
                 stage: String::new(),
             },
-        )
+        )?;
+        self.mcp_endpoint = Some(registration);
+        Ok(())
     }
 
     fn serve(
@@ -479,6 +486,7 @@ impl Pro7Server {
     }
 
     pub(super) fn stop(&mut self) {
+        self.mcp_endpoint = None;
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();

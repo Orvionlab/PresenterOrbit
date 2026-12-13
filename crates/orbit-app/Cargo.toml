@@ -1,11 +1,17 @@
 [package]
 name = "orbit-app"
+default-run = "orbit-app"
 version.workspace = true
 description = "Presenter Orbit desktop application on GPUI"
 authors = ["Orvion Lab"]
 license = "GPL-3.0-only"
 edition = "2021"
 publish = false
+
+[[bin]]
+name = "orbit-mcp"
+path = "src/mcp_main.rs"
+test = false
 
 [lints]
 workspace = true

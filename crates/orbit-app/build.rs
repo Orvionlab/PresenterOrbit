@@ -2,6 +2,7 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=packaging/app.rc");
+    println!("cargo:rerun-if-changed=packaging/mcp.rc");
     println!("cargo:rerun-if-changed=packaging/icons/icon.ico");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -16,13 +17,18 @@ fn main() {
             ),
         )
         .expect("The Windows application version header must be written");
-        embed_resource::compile_for(
-            "packaging/app.rc",
-            ["orbit-app"],
-            embed_resource::ParamsIncludeDirs([std::path::Path::new("packaging"), &out_dir]),
-        )
-        .manifest_required()
-        .expect("The Windows application resources must be embedded");
+        for (resource, binary) in [
+            ("packaging/app.rc", "orbit-app"),
+            ("packaging/mcp.rc", "orbit-mcp"),
+        ] {
+            embed_resource::compile_for(
+                resource,
+                [binary],
+                embed_resource::ParamsIncludeDirs([std::path::Path::new("packaging"), &out_dir]),
+            )
+            .manifest_required()
+            .expect("The Windows application resources must be embedded");
+        }
     }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     for file in [

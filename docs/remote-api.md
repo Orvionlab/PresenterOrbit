@@ -14,15 +14,17 @@ offers direct keypad controls and live key feedback without Companion.
 ## Local MCP
 
 In Presenter Orbit, open **Settings → Local MCP**, enable the service, and set
-its password. The MCP port defaults to 49324 and works independently of Network
-and ProPresenter Remote. Keep Presenter Orbit running while using MCP.
+its password. Keep Orbit running while using MCP. Local MCP works independently
+of Network and ProPresenter Remote.
 
-In your local MCP client, use the full path to the Presenter Orbit executable
-as the command and give it the single argument `--mcp`. Set
-`PRESENTER_ORBIT_MCP_PASSWORD` to the MCP password in the server process
-environment. Set `PRESENTER_ORBIT_MCP_PORT` if Orbit uses a port other than
-49324. The client communicates with the process over stdio. The process reads
-Orbit's password-protected MCP endpoints on `127.0.0.1`.
+Copy the install command for your client. It starts the stdio bridge with
+`--data-dir` pointing to the current profile and sets
+`PRESENTER_ORBIT_MCP_PASSWORD` in the bridge environment. Orbit binds an
+OS-assigned port on `127.0.0.1`. The bridge reads the profile's `mcp.endpoint`
+before each request, so restarting Orbit needs no client reconfiguration.
+The file contains a port and a session ID, never the password. A lock keeps
+a second instance from taking over the same profile and rejects stale records
+after a crash. Use separate data directories for simultaneous instances.
 
 The Local MCP permission switches apply to all clients using the password.
 Read permissions are enabled by default. **Create presentations**, **Create and
@@ -34,11 +36,10 @@ presentation edits described below.
 ### Codex
 
 Under **Settings → Local MCP**, copy the Codex install command and run it once
-in PowerShell 7. The command includes the current Orbit executable path and
-MCP port. For example:
+in PowerShell 7. The command includes the bridge path and profile directory. For example:
 
 ```powershell
-codex mcp add presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit MCP password')) --env 'PRESENTER_ORBIT_MCP_PORT=49324' -- 'C:\Path\To\orbit-app.exe' --mcp
+codex mcp add presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit MCP password')) -- 'C:\Path\To\orbit-mcp.exe' --data-dir 'C:\Path\To\OrbitPresenter'
 ```
 
 PowerShell masks the password as you enter it. Codex stores the value in its
@@ -50,7 +51,9 @@ configuration.
 A development build also works. On Windows, start it with `npm run dev` and
 copy the setup command from Local MCP settings. The command uses the dedicated
 bridge at `target/dev-run/orbit-mcp.exe`, so an open MCP session does not lock
-Cargo's build artifact. On macOS and Linux, use `target/debug/orbit-app`.
+Cargo's build artifact. On macOS and Linux, `npm run dev` places the bridge
+at `target/debug/Presenter Orbit - MCP bridge`. Linux tools that display only
+the short process name show `Orbit MCP`.
 Enable Local MCP in the running build, and turn on **Create presentations** if
 you want Codex to save a presentation.
 
@@ -60,7 +63,7 @@ Under **Settings → Local MCP**, copy the Claude Code install command and run
 it once in PowerShell 7. For example:
 
 ```powershell
-claude mcp add --transport stdio --scope user presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit MCP password')) 'PRESENTER_ORBIT_MCP_PORT=49324' -- 'C:\Path\To\orbit-app.exe' --mcp
+claude mcp add --transport stdio --scope user presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit MCP password')) -- 'C:\Path\To\orbit-mcp.exe' --data-dir 'C:\Path\To\OrbitPresenter'
 ```
 
 Claude Code saves the password in your user configuration and makes the

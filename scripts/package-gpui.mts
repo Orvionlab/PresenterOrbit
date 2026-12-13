@@ -108,6 +108,7 @@ await rm(outputRoot, { recursive: true, force: true });
 await mkdir(outputRoot, { recursive: true });
 if (!skipBuild) await cargoBuild();
 const binary = join(releaseDirectory, exeName);
+const bridge = join(releaseDirectory, platform === "windows" ? "orbit-mcp.exe" : "orbit-mcp");
 if (!(await stat(binary).catch(() => undefined))?.isFile())
   throw new Error(`The release executable is missing: ${binary}`);
 await run(process.execPath, [
@@ -128,6 +129,7 @@ const unixContext = {
   staging,
   productName,
   binary,
+  bridge,
   stageApplication,
   record,
   run,
@@ -191,7 +193,11 @@ async function packageWindows() {
   const app = join(staging, "app");
   await stageApplication(app, { resources: app, ffmpegDirectory: app, ffmpegSources: join(app, "ffmpeg-source") });
   await cp(binary, join(app, `${productName}.exe`));
-  if (osSigning) await signWindowsPortable(join(app, `${productName}.exe`), process.env);
+  await cp(bridge, join(app, "orbit-mcp.exe"));
+  if (osSigning) {
+    await signWindowsPortable(join(app, `${productName}.exe`), process.env);
+    await signWindowsPortable(join(app, "orbit-mcp.exe"), process.env);
+  }
 
   const portableName = `${productName}_${version}_${architecture}-portable`;
   const portable = join(staging, portableName);

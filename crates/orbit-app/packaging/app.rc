@@ -14,7 +14,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
+#ifdef ORBIT_MCP
+            VALUE "FileDescription", "Presenter Orbit - MCP bridge"
+#else
             VALUE "FileDescription", "Presenter Orbit"
+#endif
             VALUE "FileVersion", ORBIT_FILE_VERSION
             VALUE "ProductName", "Presenter Orbit"
             VALUE "ProductVersion", ORBIT_PRODUCT_VERSION

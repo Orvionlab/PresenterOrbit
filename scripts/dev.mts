@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -25,20 +25,22 @@ function removeCopy(path: string) {
   return true;
 }
 
-function buildForWindows() {
+function buildDevelopmentApp() {
+  const windows = process.platform === "win32";
   const output = spawnSync(
     "cargo",
     [
       "build",
       "-p",
       "orbit-app",
-      "--target-dir",
-      join(root, "target", "dev-build"),
+      ...(windows ? ["--target-dir", join(root, "target", "dev-build")] : []),
       "--message-format=json-render-diagnostics",
     ],
     {
       cwd: root,
-      env: { ...process.env, CARGO_BUILD_BUILD_DIR: process.env.CARGO_BUILD_BUILD_DIR ?? join(root, "target") },
+      env: windows
+        ? { ...process.env, CARGO_BUILD_BUILD_DIR: process.env.CARGO_BUILD_BUILD_DIR ?? join(root, "target") }
+        : process.env,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       stdio: ["inherit", "pipe", "inherit"],
@@ -87,19 +89,22 @@ function launch(command: string, args: string[], env: NodeJS.ProcessEnv, cleanUp
   });
 }
 
+const build = buildDevelopmentApp();
 if (process.platform === "win32") {
-  const build = buildForWindows();
   const runtime = join(root, "target", "dev-run");
   mkdirSync(runtime, { recursive: true });
   const run = mkdtempSync(join(runtime, "run-"));
   const executable = join(run, "orbit-app.exe");
   const mcp = join(runtime, "orbit-mcp.exe");
   copyFileSync(build, executable);
-  updateMcpCopy(build, mcp, join(run, "orbit-mcp-next.exe"));
+  updateMcpCopy(join(dirname(build), "orbit-mcp.exe"), mcp, join(run, "orbit-mcp-next.exe"));
   launch(executable, args, { ...process.env, PRESENTER_ORBIT_DEV_MCP_EXECUTABLE: mcp }, () => {
     // The output process can deliberately outlive a controller that was interrupted.
     if (removeCopy(executable)) rmdirSync(run);
   });
 } else {
-  launch("cargo", ["run", "-p", "orbit-app", "--", ...args], process.env);
+  const directory = dirname(build);
+  const mcp = join(directory, "Presenter Orbit - MCP bridge");
+  updateMcpCopy(join(directory, "orbit-mcp"), mcp, join(directory, `orbit-mcp-next-${process.pid}`));
+  launch(build, args, { ...process.env, PRESENTER_ORBIT_DEV_MCP_EXECUTABLE: mcp });
 }

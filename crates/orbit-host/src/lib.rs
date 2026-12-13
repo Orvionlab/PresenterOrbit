@@ -127,6 +127,7 @@ mod output_scene;
 pub use output_scene::resolve_stage_layout;
 
 pub mod mcp_actions;
+pub mod mcp_endpoint;
 mod portable_bundle;
 mod portable_bundle_commands;
 mod powerpoint_import;

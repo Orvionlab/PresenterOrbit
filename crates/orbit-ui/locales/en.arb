@@ -986,7 +986,11 @@
     "description": "Label for the local Model Context Protocol settings and switch."
   },
   "settings.remote.mcp.enabled": "Enable local MCP",
-  "settings.remote.mcp.startError": "Local MCP is offline. Choose another port or turn off Local MCP. {error}",
+  "settings.remote.mcp.pathError": "The MCP command requires a valid application and profile path.",
+  "@settings.remote.mcp.pathError": {
+    "description": "Shown when the MCP setup command cannot be generated."
+  },
+  "settings.remote.mcp.startError": "Local MCP is offline. {error}",
   "@settings.remote.mcp.startError": {
     "description": "Warning in Local MCP settings when its listener fails to start.",
     "placeholders": { "error": { "type": "String" } }

@@ -683,12 +683,12 @@ impl RemoteServer {
             .lock()
             .map_err(|_| "Remote server state is unavailable.")?
             .settings = next.clone();
-        let backend = |mcp_only| {
+        let backend = |mcp_session| {
             Arc::new(remote_pro7::AppBackend {
                 app: app.clone(),
                 shared: Arc::clone(&self.shared),
                 hub: Arc::clone(&self.hub),
-                mcp_only,
+                mcp_session,
             }) as Arc<dyn remote_pro7::Backend>
         };
         let restart_network = previous.pro7 != next.pro7
@@ -696,7 +696,6 @@ impl RemoteServer {
             || previous.tcp_port != next.tcp_port
             || (next.enabled && !self.pro7.is_running());
         let restart_mcp = previous.mcp.enabled != next.mcp.enabled
-            || previous.mcp.port != next.mcp.port
             || (next.mcp.enabled && !self.mcp.is_running());
         if restart_mcp {
             self.mcp.stop();
@@ -711,7 +710,7 @@ impl RemoteServer {
                 // Prepare thumbnail resources before the client starts requesting slides.
                 drop(crate::native_render::NativeRenderRuntime::new_static_preview());
             }
-            let network = backend(false);
+            let network = backend(None);
             self.pro7
                 .start(Arc::clone(&network), &next.pro7)
                 .and_then(|()| {
@@ -728,7 +727,10 @@ impl RemoteServer {
         };
         if restart_mcp {
             self.local_mcp_error = if next.mcp.enabled {
-                self.mcp.start_local_mcp(backend(true), next.mcp.port).err()
+                let session = uuid::Uuid::new_v4();
+                self.mcp
+                    .start_local_mcp(backend(Some(session)), app, session)
+                    .err()
             } else {
                 None
             };
@@ -857,7 +859,7 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
             );
         }
     }
-    for field in ["port", "tcpPort", "mcpPort"] {
+    for field in ["port", "tcpPort"] {
         if object.contains_key(field) && port_setting(Some(object), field, 0) == 0 {
             return Err(format!("{field} must be a port between 1024 and 65535."));
         }
@@ -886,13 +888,6 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
     if settings.enabled && settings.tcp_enabled && settings.port == settings.tcp_port {
         return Err("The network and TCP/IP ports must be different.".into());
     }
-    if settings.enabled
-        && settings.mcp.enabled
-        && (settings.mcp.port == settings.port
-            || (settings.tcp_enabled && settings.mcp.port == settings.tcp_port))
-    {
-        return Err("The MCP port must differ from the enabled network ports.".into());
-    }
     Ok(())
 }
 
@@ -903,7 +898,6 @@ pub fn normalize_settings_value(value: &Value) -> Value {
         "port": settings.port,
         "password": settings.password,
         "mcpEnabled": settings.mcp.enabled,
-        "mcpPort": settings.mcp.port,
         "mcpPassword": settings.mcp.password,
         "mcpReadStatus": settings.mcp.read_status,
         "mcpReadCatalog": settings.mcp.read_catalog,
@@ -1136,7 +1130,7 @@ fn handle_connection(
     app: &Host,
     shared: &Arc<Mutex<SharedState>>,
     hub: &Arc<EventHub>,
-    mcp_only: bool,
+    mcp_session: Option<uuid::Uuid>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
@@ -1159,8 +1153,11 @@ fn handle_connection(
             return;
         }
     };
-    if mcp_only {
-        let (code, result) = remote_mcp::handle(app, shared, &request);
+    if let Some(session) = mcp_session {
+        let Ok(address) = stream.local_addr() else {
+            return;
+        };
+        let (code, result) = remote_mcp::handle(app, shared, &request, address, session);
         write_json_response(&mut stream, code, &result);
         return;
     }

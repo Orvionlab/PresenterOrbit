@@ -124,6 +124,17 @@ Function un.SkipIfPassive
   ${EndIf}
 FunctionEnd
 
+; A stdio client may keep its bridge open while Orbit updates. Move that image
+; aside so the next connection starts the new binary without closing the client.
+!macro RetireMcpBridge
+  ${If} ${FileExists} "$INSTDIR\orbit-mcp.exe"
+    GetTempFileName $R1 "$INSTDIR"
+    Delete "$R1"
+    Rename "$INSTDIR\orbit-mcp.exe" "$R1"
+    Delete /REBOOTOK "$R1"
+  ${EndIf}
+!macroend
+
 ; Closes a running instance. The output process runs from the same executable, so it is checked by name.
 Function CloseRunningApplication
   StrCpy $1 0
@@ -176,6 +187,7 @@ SectionEnd
 
 Section "Install"
   Call CloseRunningApplication
+  !insertmacro RetireMcpBridge
   SetOutPath $INSTDIR
   !include "${FILES_INSTALL}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -254,6 +266,7 @@ FunctionEnd
 
 Section "Uninstall"
   Call un.CloseRunningApplication
+  !insertmacro RetireMcpBridge
   !include "${FILES_UNINSTALL}"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
