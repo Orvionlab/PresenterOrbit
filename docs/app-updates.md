@@ -33,6 +33,8 @@ Push a `v` tag matching the workspace version to run the Presenter Orbit release
 
 The **Prepare release FFmpeg cache** workflow runs on public main-branch changes to the media recipe, tools, or package.json. Run it manually on main before tagging if the cache is cold (GitHub normally evicts entries after seven days without access). Wait for it to finish for the fastest release. Tags can restore main caches but cannot share caches with other tags. A miss builds from pinned sources. Every package verifies its media tools and corresponding sources, including cache hits.
 
+**Prepare macOS Intel release cache** runs on public main when Rust dependencies, the toolchain, build configuration or package.json change. For a release after a quiet week, run it manually on main and wait for it to finish before tagging. It skips compilation on an exact cache hit and skips preparation if less than 3 GB of the free 10 GB cache allowance remains. The release always builds the application from the tagged source and can compile without a cache.
+
 Release workflow artifacts are retained for three days. This does not affect published GitHub downloads or the update feed. Within that window:
 
 - For transient failures use **Re-run failed jobs** or `gh run rerun RUN_ID --failed`. GitHub also runs dependent jobs, including publication.
