@@ -164,9 +164,7 @@ pub fn select_operator_slide(
         selection_id,
         revision,
     )?;
-    let interval = item["slides"]
-        .as_array()
-        .and_then(|slides| crate::cues::flow::read(slides));
+    let interval = orbit_host::authoring::slide_show_duration(item);
     player["player"]["intervalSeconds"] = json!(interval);
     player["player"]["loop"] = json!(interval.is_some());
     Ok(player)

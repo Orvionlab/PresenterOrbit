@@ -4316,6 +4316,7 @@ fn validate_presentation_item_mutation_keys(
         "setSlideNotes" => &["type", "slideId", "notes"][..],
         "setTimeline" => &["type", "timeline"][..],
         "setOperatorNotes" => &["type", "operatorNotes"][..],
+        "setSlideTimer" => &["type", "expected", "completion"][..],
         "setDestination" => &["type", "destination"][..],
         "setTransition" => &["type", "slideId", "slideIds", "transition"][..],
         "setSlideContents" => &["type", "changes"][..],
@@ -4599,6 +4600,7 @@ fn mutate_presentation_item(
                     .insert("title".to_string(), json!(title));
             }
         }
+        "setSlideTimer" => crate::authoring::apply_slide_timer(&mut next_item, operation)?,
         "setDestination" => {
             set_presentation_destination(&mut next_item, &operation["destination"])?;
         }

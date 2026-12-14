@@ -92,9 +92,13 @@ impl Countdown {
 
 /// Whether the slide on air has a slide timer; `scene` is the output snapshot, which carries the live slide.
 fn counts_down(scene: &Value) -> bool {
-    scene["liveSlide"]["completionAction"]
-        .as_str()
-        .is_some_and(|action| action.ends_with("AFTER_TIME"))
+    let action = &scene["liveSlide"]["completionAction"];
+    (action != "ON_MEDIA_END"
+        && scene["liveSlide"].is_object()
+        && orbit_host::authoring::slide_show_duration(&scene["liveItem"]).is_some())
+        || action
+            .as_str()
+            .is_some_and(|action| action.ends_with("AFTER_TIME"))
 }
 
 pub struct EditMarkers(pub String);

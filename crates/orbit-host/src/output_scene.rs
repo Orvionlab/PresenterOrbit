@@ -2634,7 +2634,12 @@ fn build_linked_text_context(
     );
     // A timer that waits for media has no end the scene can state, so it adds no countdown.
     if let (Some(slide), Some(started)) = (current_slide, input._timeline_started_at_ms) {
-        let completion = crate::native_automation::build_relative_completion(slide, &input.media);
+        let completion = crate::native_automation::build_relative_completion(
+            slide,
+            &input.media,
+            input.live_item.as_ref(),
+            next_slide.is_none(),
+        );
         if let Some(delay) = completion["delaySeconds"].as_f64().filter(|_| {
             completion["mediaEnd"] != true && completion.get("foregroundVideoPaths").is_none()
         }) {

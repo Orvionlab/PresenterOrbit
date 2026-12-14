@@ -1,7 +1,6 @@
 //! Slide action lists and completion (`SlideActionsBridge.tsx`, `SlideCompletionBridge.tsx`,
 //! `slide-actions-controller.ts`, `slide-completion-controller.ts`): the actions that run when a slide goes live,
-//! and what happens when it finishes. Both are saved as a `setSlideDocument` of the presentation, which keeps
-//! every other field of the slides, and the dialog opens on the slide selected in the cue editor.
+//! and what happens when it finishes. Timer edits update only the selected slides' completion fields.
 
 use gpui::{div, prelude::*, Context, Focusable, SharedString, Window};
 use orbit_ui::controls::{
@@ -16,26 +15,10 @@ use super::form::{get, Form, Kind, Spec};
 use super::runner::Facts;
 use crate::state::runtime::{Kind as Collection, Runtime};
 
-const COMPLETION_FIELDS: [&str; 6] = [
-    "completionAction",
-    "completionTimeSeconds",
-    "completionTargetCueId",
-    "completionTargetType",
-    "completionTargetInstanceId",
-    "completionActionId",
-];
-const MODES: [&str; 3] = ["OFF", "AFTER_TIME", "ON_MEDIA_END"];
+pub use orbit_host::authoring::read_completion;
+use orbit_host::authoring::set_completion;
 
-/// `readSlideCompletion`: the completion fields a slide carries.
-pub fn read_completion(slide: &Value) -> Value {
-    let mut fields = Map::new();
-    for key in COMPLETION_FIELDS {
-        if !slide[key].is_null() {
-            fields.insert(key.to_string(), slide[key].clone());
-        }
-    }
-    Value::Object(fields)
-}
+const MODES: [&str; 3] = ["OFF", "AFTER_TIME", "ON_MEDIA_END"];
 
 /// `completionMode`: a slide ProPresenter wrote without a Slide Timer reads as off.
 pub fn completion_mode(slide: &Value) -> String {
@@ -258,17 +241,6 @@ fn with_changes(
     next
 }
 
-fn set_completion(slide: &mut Value, completion: &Value) {
-    if let Some(object) = slide.as_object_mut() {
-        for key in COMPLETION_FIELDS {
-            object.remove(key);
-        }
-        for (key, value) in completion.as_object().into_iter().flatten() {
-            object.insert(key.clone(), value.clone());
-        }
-    }
-}
-
 pub enum Start {
     Menu(Option<&'static str>),
     Palette(super::action_palette::Choice),
@@ -293,7 +265,7 @@ pub struct SlideAuthoring {
     form: Form,
     /// The saved actions and completion the dialog opened from, for the stale check.
     opened: (Value, Value),
-    selected_completions: Vec<(String, Value)>,
+    selected_completions: Map<String, Value>,
     status: String,
     completion_only: bool,
     duration: Option<gpui::Entity<InputState>>,
@@ -601,24 +573,17 @@ impl SlideAuthoring {
                 let Some(completion) = completion else {
                     return Ok(None);
                 };
-                let mut next = item["slides"].clone();
-                for slide in next.as_array_mut().into_iter().flatten() {
-                    if mode == "OFF" && timer_seconds(slide).is_none() {
-                        continue;
-                    }
-                    if self
-                        .selected_completions
-                        .iter()
-                        .any(|(id, _)| slide["id"] == *id)
-                    {
-                        set_completion(slide, &completion);
-                    }
-                }
-                if next == item["slides"] {
+                if self
+                    .selected_completions
+                    .values()
+                    .all(|before| *before == completion)
+                {
                     return Ok(None);
                 }
-                return Ok(Some(json!({"type":"mutateItem","itemId":self.item_id,
-                    "operation":{"type":"setSlideDocument","slides":next,"expectedSlides":item["slides"]}})));
+                let operation = json!({"type":"setSlideTimer","expected":self.selected_completions,"completion":completion});
+                return Ok(Some(
+                    json!({"type":"mutateItem","itemId":self.item_id,"operation":operation}),
+                ));
             }
             let next = with_changes(&item, &self.slide_id, &actions, completion.as_ref());
             if next == item {
@@ -630,17 +595,41 @@ impl SlideAuthoring {
         })();
         match result {
             Ok(None) => (self.on_close.clone())(cx),
+            Ok(Some(mutation)) if self.completion_only => {
+                let operation = &mutation["operation"];
+                if let Some(draft) = &self.draft_slides {
+                    let mut next = item.clone();
+                    if orbit_host::authoring::preview_context_slide_edit(
+                        &Value::Null,
+                        &mut next,
+                        operation,
+                    )
+                    .is_err()
+                    {
+                        self.status = "automation.slideActions.stale".into();
+                        cx.notify();
+                        return;
+                    }
+                    if next != item {
+                        if let Some(slides) = next["slides"].as_array() {
+                            (draft.apply)(slides.clone(), cx);
+                        }
+                    }
+                } else {
+                    crate::cues::actions::preview_context_edit(
+                        &self.runtime,
+                        &self.item_id,
+                        operation.clone(),
+                        cx,
+                    )
+                    .detach();
+                }
+                (self.on_close.clone())(cx);
+            }
             Ok(Some(mutation)) => {
                 let id = self.item_id.clone();
                 let before = mutation["operation"]["expectedSlides"].clone();
                 let slides = mutation["operation"]["slides"].clone();
-                if let Some(draft) = &self.draft_slides {
-                    if let Some(slides) = slides.as_array() {
-                        (draft.apply)(slides.clone(), cx);
-                    }
-                    (self.on_close.clone())(cx);
-                    return;
-                }
                 self.runtime
                     .save_preview(cx, Collection::Library, mutation, move |content| {
                         crate::collections::arrangements::edit_item(content, &id, |item| {

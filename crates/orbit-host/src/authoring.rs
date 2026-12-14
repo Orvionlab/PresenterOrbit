@@ -2,7 +2,104 @@
 use serde_json::{json, Map, Value};
 
 pub use crate::output_arrangement::{effective_slide_group_id, slide_group_id, NO_GROUP};
+pub use crate::presentation_settings::slide_show_duration;
 pub use crate::workspace::{reordered_slides, split_presentation_text};
+
+const COMPLETION_FIELDS: [&str; 6] = [
+    "completionAction",
+    "completionTimeSeconds",
+    "completionTargetCueId",
+    "completionTargetType",
+    "completionTargetInstanceId",
+    "completionActionId",
+];
+
+/// The fields compared when a timer edit is saved or replayed.
+pub fn read_completion(slide: &Value) -> Value {
+    let mut fields = Map::new();
+    for key in COMPLETION_FIELDS {
+        if !slide[key].is_null() {
+            fields.insert(key.to_string(), slide[key].clone());
+        }
+    }
+    Value::Object(fields)
+}
+
+pub fn set_completion(slide: &mut Value, completion: &Value) {
+    if let Some(object) = slide.as_object_mut() {
+        for key in COMPLETION_FIELDS {
+            object.remove(key);
+        }
+        for (key, value) in completion.as_object().into_iter().flatten() {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+pub(crate) fn apply_slide_timer(
+    item: &mut Value,
+    operation: &Map<String, Value>,
+) -> Result<(), String> {
+    let expected = operation
+        .get("expected")
+        .and_then(Value::as_object)
+        .filter(|ids| !ids.is_empty())
+        .ok_or("Slide timer selection is required.")?;
+    let timer = operation
+        .get("completion")
+        .filter(|timer| timer.is_object())
+        .ok_or("Slide timer settings are required.")?;
+    let removing = timer.as_object().is_some_and(Map::is_empty);
+    if !removing {
+        if timer["completionAction"] != "AFTER_TIME"
+            || !matches!(
+                timer["completionTargetType"].as_str(),
+                Some("FIRST" | "NEXT" | "CUE" | "RANDOM")
+            )
+            || read_completion(timer) != *timer
+            || timer.get("completionActionId").is_some()
+        {
+            return Err("Invalid slide timer settings.".into());
+        }
+        crate::native_automation::validate_slide_completion(timer)?;
+        let cue = timer.get("completionTargetCueId");
+        let instance = timer.get("completionTargetInstanceId");
+        if timer["completionTargetType"] == "CUE" {
+            if cue.is_some() == instance.is_some() {
+                return Err("A slide timer needs one cue or instance target.".into());
+            }
+        } else if cue.is_some() || instance.is_some() {
+            return Err("Unexpected slide timer target.".into());
+        }
+    }
+    let slides = item["slides"]
+        .as_array_mut()
+        .ok_or("Presentation slides are required.")?;
+    let mut indices = Vec::new();
+    for (index, slide) in slides.iter().enumerate() {
+        let Some(before) = slide["id"].as_str().and_then(|id| expected.get(id)) else {
+            continue;
+        };
+        if read_completion(slide) != *before {
+            return Err("Slide timer changed during editing.".into());
+        }
+        indices.push(index);
+    }
+    if indices.len() != expected.len() {
+        return Err("Slide timer selection changed during editing.".into());
+    }
+    for index in indices {
+        let slide = &mut slides[index];
+        if !removing
+            || slide["completionAction"]
+                .as_str()
+                .is_some_and(|action| action.ends_with("AFTER_TIME"))
+        {
+            set_completion(slide, timer);
+        }
+    }
+    Ok(())
+}
 
 /// The arrangement `id` names in `item`, or "" (master order) when it no longer exists, as React's
 /// `resolvePresentationArrangement` does. Imported data often keeps stale arrangement ids.
@@ -60,6 +157,7 @@ pub fn preview_context_slide_edit(
         .as_object()
         .ok_or("Slide edit must be an operation object.")?;
     match operation.get("type").and_then(Value::as_str) {
+        Some("setSlideTimer") => apply_slide_timer(item, operation),
         Some("setSlidesTheme") => crate::workspace::apply_presentation_slide_theme(
             workspace
                 .as_object()

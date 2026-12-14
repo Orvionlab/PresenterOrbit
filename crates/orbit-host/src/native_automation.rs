@@ -1190,7 +1190,8 @@ fn build_presentation_context(
         document.get("slideTransition"),
     )?;
     let builds = build_relative_builds(build_slide, slide_transition.as_ref())?;
-    let completion = build_relative_completion(live_slide, media);
+    let last = current_index.is_some_and(|index| index + 1 == resolved.len());
+    let completion = build_relative_completion(live_slide, media, Some(item), last);
     let live_key = format!(
         "{item_id}:{live_slide_id}:{}",
         live_instance_id.unwrap_or_default()
@@ -1358,30 +1359,41 @@ fn relative_build_delay_seconds(build: &Value) -> Result<f64, String> {
     }
 }
 
-pub(crate) fn build_relative_completion(slide: &Value, media: &[Value]) -> Value {
+pub(crate) fn build_relative_completion(
+    slide: &Value,
+    media: &[Value],
+    item: Option<&Value>,
+    last: bool,
+) -> Value {
     let media_end = slide.get("completionAction").and_then(Value::as_str) == Some("ON_MEDIA_END");
     let enabled = slide
         .get("completionAction")
         .and_then(Value::as_str)
         .is_some_and(|action| action.ends_with("AFTER_TIME"));
+    let slideshow = !enabled && !media_end;
     let delay_seconds = if media_end {
         Some(0.0)
+    } else if enabled {
+        numeric_value(slide.get("completionTimeSeconds")).filter(|seconds| *seconds > 0.0)
     } else {
-        numeric_value(slide.get("completionTimeSeconds"))
-            .filter(|seconds| enabled && *seconds > 0.0)
+        item.and_then(crate::presentation_settings::slide_show_duration)
     };
     let Some(delay_seconds) = delay_seconds else {
         return Value::Null;
     };
     let mut completion = json!({ "delaySeconds": delay_seconds, "mediaEnd": media_end });
-    if let Some(cue_id) = optional_non_empty_string(slide.get("completionTargetCueId")) {
-        completion["cueId"] = json!(cue_id);
-    }
-    if let Some(target_type) = optional_non_empty_string(slide.get("completionTargetType")) {
-        completion["targetType"] = json!(target_type);
-    }
-    if let Some(instance) = optional_non_empty_string(slide.get("completionTargetInstanceId")) {
-        completion["instanceId"] = json!(instance);
+    if slideshow {
+        completion["targetType"] = json!(if last { "FIRST" } else { "NEXT" });
+    } else {
+        if let Some(cue_id) = optional_non_empty_string(slide.get("completionTargetCueId")) {
+            completion["cueId"] = json!(cue_id);
+        }
+        if let Some(target_type) = optional_non_empty_string(slide.get("completionTargetType")) {
+            completion["targetType"] = json!(target_type);
+        }
+        if let Some(instance) = optional_non_empty_string(slide.get("completionTargetInstanceId")) {
+            completion["instanceId"] = json!(instance);
+        }
     }
     if !media_end {
         let paths = foreground_video_paths(slide, media);

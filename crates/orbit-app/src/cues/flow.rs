@@ -1,5 +1,4 @@
-//! The slide header's auto advance and destination: both live on the presentation, auto advance as the slides' own
-//! completion fields (the runtime that advances live slides already reads them) and the destination as an item field.
+//! Presentation-wide auto advance and output destination.
 
 use super::actions;
 use crate::keys::{format_shortcut_label, KeyMappings};
@@ -12,14 +11,6 @@ use orbit_ui::controls::{
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 use std::{cell::Cell, rc::Rc};
-
-const COMPLETION_FIELDS: [&str; 5] = [
-    "completionAction",
-    "completionTimeSeconds",
-    "completionTargetType",
-    "completionTargetCueId",
-    "completionTargetInstanceId",
-];
 
 type TriggerBounds = Rc<Cell<Bounds<Pixels>>>;
 
@@ -73,53 +64,6 @@ pub fn open_looks(runtime: &Runtime, cx: &mut App) {
         }
     })
     .detach();
-}
-
-fn timed(slide: &Value) -> bool {
-    slide["completionAction"]
-        .as_str()
-        .is_some_and(|action| action.ends_with("AFTER_TIME"))
-}
-
-fn eligible(slide: &Value) -> bool {
-    slide["disabled"] != true && slide["completionAction"] != "ON_MEDIA_END"
-}
-
-/// The first eligible slide's auto-advance delay.
-pub fn read(slides: &[Value]) -> Option<f64> {
-    let first = slides.iter().find(|slide| eligible(slide))?;
-    if timed(first) {
-        first["completionTimeSeconds"].as_f64()
-    } else {
-        None
-    }
-}
-
-/// Sets or removes auto advance. The last timed slide returns to the first.
-pub fn choose(slides: &[Value], advance: Option<f64>) -> Vec<Value> {
-    let last = slides.iter().rposition(eligible);
-    slides
-        .iter()
-        .enumerate()
-        .map(|(index, slide)| {
-            if !eligible(slide) {
-                return slide.clone();
-            }
-            let mut slide = slide.clone();
-            if let Some(fields) = slide.as_object_mut() {
-                for key in COMPLETION_FIELDS {
-                    fields.remove(key);
-                }
-                if let Some(seconds) = advance {
-                    fields.insert("completionAction".into(), json!("AFTER_TIME"));
-                    fields.insert("completionTimeSeconds".into(), json!(seconds));
-                    let target = if Some(index) == last { "FIRST" } else { "NEXT" };
-                    fields.insert("completionTargetType".into(), json!(target));
-                }
-            }
-            slide
-        })
-        .collect()
 }
 
 /// The delays the header menu offers besides none and a custom value.
@@ -297,27 +241,25 @@ impl AutoAdvance {
     fn current(&self, cx: &Context<Self>) -> Option<f64> {
         let content = self.runtime.content.read(cx);
         let item = content.items.get(&self.item_id)?;
-        read(item.value["slides"].as_array()?)
+        orbit_host::authoring::slide_show_duration(&item.value)
     }
 
     fn choose(&mut self, seconds: Option<f64>, cx: &mut Context<Self>) {
         self.menu = None;
         self.custom = false;
-        let content = self.runtime.content.read(cx);
-        if let Some(item) = content.items.get(&self.item_id) {
-            if let Some(slides) = item.value["slides"].as_array() {
-                let slides = choose(slides, seconds);
-                let operation =
-                    json!({"type":"setSlideDocument","title":item.value["title"],"slides":slides});
-                actions::mutate_optimistic(
-                    &self.runtime,
-                    &self.item_id.clone(),
-                    operation,
-                    move |item| item["slides"] = Value::Array(slides),
-                    cx,
-                );
-            }
-        }
+        let id = self.item_id.clone();
+        let field = "slideShowDurationSeconds";
+        let value = json!(seconds);
+        self.runtime.save_preview(cx, MutationKind::Library,
+            json!({"type":"mutateItem","itemId":id,"operation":{"type":"setPresentationSetting","field":field,"value":value}}),
+            move |content| crate::collections::arrangements::edit_item(content, &id, |item| {
+                if let Some(seconds) = seconds {
+                    item[field] = json!(seconds);
+                } else if let Some(fields) = item.as_object_mut() {
+                    fields.remove(field);
+                }
+            }),
+        ).detach();
         cx.notify();
     }
 

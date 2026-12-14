@@ -279,7 +279,7 @@ pub(super) fn encode_cue_settings(slide: &Value, cue: &mut Vec<u8>) {
             "COMPLETION_ACTION_TYPE_FIRST" => Some(0),
             "COMPLETION_ACTION_TYPE_LAST" => Some(1),
             "COMPLETION_ACTION_TYPE_AFTER_ACTION" => Some(2),
-            "COMPLETION_ACTION_TYPE_AFTER_TIME" => Some(3),
+            "AFTER_TIME" | "COMPLETION_ACTION_TYPE_AFTER_TIME" => Some(3),
             _ => None,
         })
     {

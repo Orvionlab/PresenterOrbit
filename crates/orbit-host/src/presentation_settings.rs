@@ -1,7 +1,28 @@
 use serde_json::{json, Value};
 
+pub fn slide_show_duration(item: &Value) -> Option<f64> {
+    item["slideShowDurationSeconds"]
+        .as_f64()
+        .filter(|seconds| *seconds > 0.)
+}
+
 pub(crate) fn patch(item: &mut Value, field: &str, value: &Value) -> Result<(), String> {
     match field {
+        "slideShowDurationSeconds" => {
+            let fields = item
+                .as_object_mut()
+                .ok_or("Presentation must be an object.")?;
+            if value.is_null() {
+                fields.remove(field);
+            } else if value
+                .as_f64()
+                .is_some_and(|seconds| seconds.is_finite() && seconds > 0.)
+            {
+                fields.insert(field.into(), value.clone());
+            } else {
+                return Err("Slideshow duration must be positive and finite or null.".into());
+            }
+        }
         "title" | "author" | "publisher" | "artistCredits" | "album" => {
             let text = value.as_str().ok_or("Song metadata must be text.")?;
             if item["ccli"].is_null() {
