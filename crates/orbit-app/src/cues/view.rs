@@ -989,6 +989,11 @@ impl CueView {
             self.selection_item = item.item.id.clone();
             self.selection_entry = item.entry.clone();
         }
+        // A plain take keeps an implicit selection for editing. The first
+        // Ctrl-click on that cue should make it visible, not toggle it off.
+        if toggle && !shift && !self.show_selection && self.anchor == Some(index) {
+            self.selected.clear();
+        }
         self.selected = model::selected_indices(
             &item.cues,
             &self.selected,
@@ -998,7 +1003,7 @@ impl CueView {
             toggle,
         );
         self.show_selection = shift || toggle;
-        if !shift {
+        if !shift || self.anchor.is_none() {
             self.anchor = Some(index);
         }
         if !shift && !toggle {
@@ -1103,18 +1108,21 @@ impl CueView {
                 });
                 self.selection_item = self.documents[document].item.id.clone();
                 self.selection_entry = self.documents[document].entry.clone();
+                let anchor = self.anchor.unwrap_or(current);
                 self.selected = model::selected_indices(
                     &self.documents[document].cues,
                     &self.selected,
-                    self.anchor,
+                    Some(anchor),
                     next,
                     event.keystroke.modifiers.shift,
                     toggle,
                 );
                 self.show_selection = event.keystroke.modifiers.shift || toggle;
-                if !event.keystroke.modifiers.shift {
-                    self.anchor = Some(next);
-                }
+                self.anchor = Some(if event.keystroke.modifiers.shift {
+                    anchor
+                } else {
+                    next
+                });
                 if let Some(row) = self
                     .rows
                     .iter()
@@ -1791,6 +1799,13 @@ impl CueView {
                         this.focus.focus(window, cx);
                         this.suppress_click = false;
                         this.press = None;
+                        let modifiers = event.modifiers;
+                        let toggle = modifiers.control || modifiers.platform;
+                        if modifiers.shift || toggle {
+                            this.click(document, index, modifiers.shift, toggle, cx);
+                            this.suppress_click = true;
+                            return;
+                        }
                         if event.click_count > 1 {
                             return;
                         }
@@ -1956,29 +1971,6 @@ impl CueView {
                 },
             )
             .when(disabled, |el| el.opacity(0.55))
-            .when(live, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_2()
-                        .border_color(theme.colors.live),
-                )
-            })
-            .when(announcement_live, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .when(live, |frame| {
-                            let inset = gpui::px(2.);
-                            frame.top(inset).right(inset).bottom(inset).left(inset)
-                        })
-                        .debug_selector(move || format!("cue-announcement-live-{index}"))
-                        .border_2()
-                        .border_color(theme.colors.live_announcement),
-                )
-            })
             .when(
                 media_target.is_some_and(|target| target.placement == MediaPlacement::Background),
                 |el| {
@@ -2017,16 +2009,55 @@ impl CueView {
             metrics.panel_padding
         };
         let thickness = theme.metrics.space_2xs;
+        // Rows touch in table mode. Grid frames can use the gap outside the tile.
+        let frame = |width: Pixels, offset: Pixels| {
+            let inset = if table { offset } else { -offset - width };
+            div()
+                .absolute()
+                .top(inset)
+                .bottom(inset)
+                .left(inset)
+                .right(inset)
+                .border(width)
+        };
+        let show_selection = selected && self.show_selection;
+        let live_width = if table || announcement_live || show_selection {
+            thickness
+        } else {
+            metrics.space_xs
+        };
+        let announcement_offset = if live { live_width } else { Pixels::ZERO };
+        let selection_offset = announcement_offset
+            + if announcement_live {
+                thickness
+            } else {
+                Pixels::ZERO
+            };
         div()
             .relative()
             .flex()
             .flex_1()
             .min_w_0()
             .child(tile)
-            .when(selected && self.show_selection && !live, |el| {
+            .when(live, |el| {
+                el.child(frame(live_width, Pixels::ZERO).border_color(theme.colors.live))
+            })
+            .when(announcement_live, |el| {
                 el.child(
-                    selection_frame(cx)
-                        .when(table, |el| el.inset_0().border_2())
+                    frame(thickness, announcement_offset)
+                        .debug_selector(move || format!("cue-announcement-live-{index}"))
+                        .border_color(theme.colors.live_announcement),
+                )
+            })
+            .when(show_selection, |el| {
+                let width = if table {
+                    thickness
+                } else {
+                    metrics.space_snug - selection_offset
+                };
+                el.child(
+                    frame(width, selection_offset)
+                        .border_color(theme.colors.selected)
                         .debug_selector(move || format!("cue-selection-{index}")),
                 )
             })
