@@ -16,6 +16,7 @@ pub struct Dialog {
     title: SharedString,
     close_label: SharedString,
     width: Option<Pixels>,
+    movable: bool,
     standalone: bool,
     compact_header: bool,
     flush: bool,
@@ -41,6 +42,7 @@ impl Dialog {
             title: title.into(),
             close_label: close_label.into(),
             width: None,
+            movable: false,
             standalone: false,
             compact_header: false,
             flush: false,
@@ -62,6 +64,11 @@ impl Dialog {
 
     pub fn dim_backdrop(mut self, dim: bool) -> Self {
         self.dim_backdrop = dim;
+        self
+    }
+
+    pub fn movable(mut self) -> Self {
+        self.movable = true;
         self
     }
 
@@ -115,11 +122,57 @@ impl ParentElement for Dialog {
     }
 }
 
+#[derive(Default)]
+struct DialogPosition {
+    offset: gpui::Point<Pixels>,
+    drag: Option<gpui::Point<Pixels>>,
+}
+
+fn track_drag(position: gpui::Entity<DialogPosition>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            if position.read(cx).drag.is_none() {
+                return;
+            }
+            let moving = position.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase.capture() {
+                    moving.update(cx, |state, _| {
+                        if let Some(start) = state.drag {
+                            let delta = event.position - start;
+                            let viewport = window.viewport_size();
+                            let x = (viewport.width - bounds.size.width).max(px(0.)) / 2.;
+                            let y = (viewport.height - bounds.size.height).max(px(0.)) / 2.;
+                            state.offset = gpui::point(delta.x.clamp(-x, x), delta.y.clamp(-y, y));
+                            window.refresh();
+                        }
+                    });
+                }
+            });
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase.capture() && event.button == MouseButton::Left {
+                    position.update(cx, |state, _| state.drag = None);
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
         let close = self.on_close.clone();
         let standalone = self.standalone;
+        let position = self.movable.then(|| {
+            window.use_keyed_state(child_id(&self.id, "position"), cx, |_, _| {
+                DialogPosition::default()
+            })
+        });
+        let offset = position.as_ref().map(|pos| pos.read(cx).offset);
         let close_button =
             IconButton::new(child_id(&self.id, "close"), "circle-x", self.close_label);
         let close_button = if self.compact_header {
@@ -146,6 +199,17 @@ impl RenderOnce for Dialog {
                 .border_color(theme.colors.border)
                 .bg(theme.colors.panel_bg_strong)
                 .text_color(theme.colors.text_strong)
+                .when_some(position.clone(), |header, pos| {
+                    header.cursor(gpui::CursorStyle::OpenHand).on_mouse_down(
+                        MouseButton::Left,
+                        move |event, window, cx| {
+                            pos.update(cx, |state, _| {
+                                state.drag = Some(event.position - state.offset)
+                            });
+                            window.refresh();
+                        },
+                    )
+                })
                 .when(standalone && !cfg!(windows), |this| {
                     this.on_mouse_down(MouseButton::Left, |event, window, _| {
                         if event.click_count == 2 && window.is_resizable() {
@@ -217,6 +281,7 @@ impl RenderOnce for Dialog {
             .min_h_0()
             .bg(theme.colors.surface_bg)
             .text_color(theme.colors.text)
+            .children(position.map(track_drag))
             .child(header)
             .child(body)
             .children(footer);
@@ -255,6 +320,9 @@ impl RenderOnce for Dialog {
                 DialogPopup::new()
                     .flex()
                     .flex_col()
+                    .when_some(offset, |popup, offset| {
+                        popup.relative().left(offset.x).top(offset.y)
+                    })
                     .when_some(self.width, |this, width| this.w(width))
                     .overflow_hidden()
                     .border_1()

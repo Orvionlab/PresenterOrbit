@@ -4159,6 +4159,34 @@
   "@cue.menu.shortcut": {
     "description": "Slide menu command to edit its shortcut."
   },
+  "cue.menu.removeCompletion": "Remove Go to Next Timer",
+  "@cue.menu.removeCompletion": {
+    "description": "Slide menu command to clear the timer."
+  },
+  "completion.timerTitle": "Slide Timer",
+  "@completion.timerTitle": {
+    "description": "Title of the slide timer dialog."
+  },
+  "completion.timerHelp": "Set how long this slide stays on screen, in seconds.",
+  "@completion.timerHelp": {
+    "description": "Duration instructions for the slide timer."
+  },
+  "completion.videoHelp": "If the slide has a foreground video, its last frame stays on screen for this duration.",
+  "@completion.videoHelp": {
+    "description": "Explains when the timer starts for foreground video."
+  },
+  "completion.duration": "Duration",
+  "@completion.duration": {
+    "description": "Slide timer duration in seconds."
+  },
+  "completion.loop": "Loop to Beginning",
+  "@completion.loop": {
+    "description": "Return to the first slide when the timer expires."
+  },
+  "completion.unit": "s",
+  "@completion.unit": {
+    "description": "Seconds suffix in the slide timer."
+  },
   "cue.menu.completion": "Go to Next Timer…",
   "@cue.menu.completion": {
     "description": "Slide menu command to edit automatic slide completion."

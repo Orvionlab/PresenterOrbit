@@ -125,3 +125,5 @@ Use `Field::label_width()` with a metrics value to align a group of inline inspe
 Selected canvas objects have equal-width Shape and Text inspector tabs, plus Build in editors that support object builds. Position and size use paired compact fields; effect checkboxes reveal their settings. Keep source-specific media and linked-text controls in the owning fill or text section.
 Pair the `AngleDial` with a degree input for pointer and keyboard rotation.
 Use `SelectOption::preview_icon` for graphical choices such as line patterns; retain descriptive accessible labels. `NumberInput::suffix` displays units without putting them into the editable numeric value. Feathering uses one amount slider and retains the imported style in the document.
+
+Use `Dialog::movable()` for dialogs that operators can reposition by dragging the header. Pair it with `dim_backdrop(false)` when the underlying slides should stay visible.

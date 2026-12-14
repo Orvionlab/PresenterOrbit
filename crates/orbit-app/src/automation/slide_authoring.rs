@@ -3,8 +3,11 @@
 //! and what happens when it finishes. Both are saved as a `setSlideDocument` of the presentation, which keeps
 //! every other field of the slides, and the dialog opens on the slide selected in the cue editor.
 
-use gpui::{div, prelude::*, Context, SharedString, Window};
-use orbit_ui::controls::{ActionButton, ButtonVariant, Dialog};
+use gpui::{div, prelude::*, Context, Focusable, SharedString, Window};
+use orbit_ui::controls::{
+    input_state, ActionButton, ButtonVariant, CheckboxField, Dialog, InputEvent, InputState,
+    NumberInput,
+};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Map, Value};
 
@@ -53,6 +56,22 @@ pub fn completion_mode(slide: &Value) -> String {
         "OFF".into()
     } else {
         action.into()
+    }
+}
+
+pub(crate) fn timer_seconds(slide: &Value) -> Option<f64> {
+    if !slide["completionAction"].as_str()?.ends_with("AFTER_TIME") {
+        return None;
+    }
+    let seconds = slide["completionTimeSeconds"].as_f64()?;
+    (seconds > 0.).then_some(seconds)
+}
+
+pub(crate) fn duration_text(seconds: f64) -> String {
+    if seconds.fract() == 0. {
+        format!("{seconds:.1}")
+    } else {
+        seconds.to_string()
     }
 }
 
@@ -277,6 +296,7 @@ pub struct SlideAuthoring {
     selected_completions: Vec<(String, Value)>,
     status: String,
     completion_only: bool,
+    duration: Option<gpui::Entity<InputState>>,
     palette_choice: Option<super::action_palette::Choice>,
     on_close: std::rc::Rc<dyn Fn(&mut gpui::App)>,
 }
@@ -324,6 +344,12 @@ impl SlideAuthoring {
             Start::Menu(section) => (section, None),
             Start::Palette(choice) => (None, Some(choice)),
         };
+        if section == Some("remove-completion") {
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |this, cx| this.remove_timer(cx));
+            });
+        }
         let addition = palette_choice
             .map(super::action_palette::Choice::draft)
             .or_else(|| {
@@ -345,7 +371,8 @@ impl SlideAuthoring {
         }
         Self {
             draft_slides,
-            completion_only: section == Some("completion"),
+            completion_only: matches!(section, Some("completion" | "remove-completion")),
+            duration: None,
             palette_choice,
             selected_completions: selected
                 .into_iter()
@@ -370,6 +397,119 @@ impl SlideAuthoring {
             status: String::new(),
             on_close: std::rc::Rc::new(on_close),
         }
+    }
+
+    fn remove_timer(&mut self, cx: &mut Context<Self>) {
+        self.form.set("mode", json!("OFF"));
+        self.save(cx);
+    }
+
+    fn save_timer(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = &self.duration else { return };
+        let seconds = input.read(cx).value().trim().replace(',', ".");
+        self.form.set("mode", json!("AFTER_TIME"));
+        self.form.set("seconds", json!(seconds));
+        self.save(cx);
+    }
+
+    fn timer_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        let t = Runtime::translator(cx);
+        let m = cx.theme().metrics;
+        let seconds = timer_seconds(&self.opened.1).map(duration_text);
+        let editing = self
+            .selected_completions
+            .iter()
+            .any(|(_, slide)| timer_seconds(slide).is_some());
+        let input = self.duration.get_or_insert_with(|| {
+            let input = input_state(seconds.unwrap_or_else(|| "5.0".into()), window, cx);
+            cx.subscribe(&input, |this, _, event, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_timer(cx);
+                }
+            })
+            .detach();
+            input.update(cx, |input, cx| input.select_all(window, cx));
+            input
+        });
+        let close = self.on_close.clone();
+        let cancel = close.clone();
+        let looping = self.form.draft["target"] == "type:FIRST";
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(m.space_sm)
+            .child(t.t("completion.duration"))
+            .child(
+                div().w(m.control_height * 3.).child(
+                    NumberInput::new("timer-duration", input)
+                        .label(t.t("completion.duration"))
+                        .suffix(t.t("completion.unit"))
+                        .step(0.1)
+                        .range(0.1, f64::MAX)
+                        .stepper(),
+                ),
+            )
+            .child(
+                CheckboxField::new("timer-loop", t.t("completion.loop"), looping).on_change(
+                    cx.processor(|this, checked, _, cx| {
+                        this.form
+                            .set("target", json!(if checked { "type:FIRST" } else { "" }));
+                        cx.notify();
+                    }),
+                ),
+            );
+        let mut dialog = Dialog::new(
+            "slide-timer",
+            t.t("completion.timerTitle"),
+            t.t("common.close"),
+            move |_, _, cx| close(cx),
+        )
+        .compact_header()
+        .movable()
+        .dim_backdrop(false)
+        .close_on_enter(false)
+        .initial_focus(input.read(cx).focus_handle(cx))
+        .width(m.font_md * 36.)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(m.space_sm)
+                .text_size(m.font_md)
+                .child(div().child(t.t("completion.timerHelp")))
+                .child(div().child(t.t("completion.videoHelp")))
+                .child(controls)
+                .when(!self.status.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .id("timer-error")
+                            .role(gpui::Role::Alert)
+                            .text_color(cx.theme().colors.danger)
+                            .child(t.t(&self.status)),
+                    )
+                }),
+        );
+        if editing {
+            dialog = dialog.footer(
+                ActionButton::new("timer-remove", t.t("common.remove"))
+                    .variant(ButtonVariant::Danger)
+                    .on_click(cx.listener(|this, _, _, cx| this.remove_timer(cx))),
+            );
+        }
+        dialog
+            .footer(
+                ActionButton::new(
+                    "timer-save",
+                    t.t(if editing { "common.done" } else { "common.ok" }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.save_timer(cx))),
+            )
+            .footer(
+                ActionButton::new("timer-cancel", t.t("common.cancel"))
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(move |_, _, cx| cancel(cx)),
+            )
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -463,6 +603,9 @@ impl SlideAuthoring {
                 };
                 let mut next = item["slides"].clone();
                 for slide in next.as_array_mut().into_iter().flatten() {
+                    if mode == "OFF" && timer_seconds(slide).is_none() {
+                        continue;
+                    }
                     if self
                         .selected_completions
                         .iter()
@@ -517,6 +660,9 @@ impl SlideAuthoring {
 
 impl Render for SlideAuthoring {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.completion_only {
+            return self.timer_dialog(window, cx);
+        }
         let t: Translator = Runtime::translator(cx);
         let gap = cx.theme().metrics.space_xs;
         let content = self.runtime.content.read(cx);
@@ -564,7 +710,7 @@ impl Render for SlideAuthoring {
                     body = body.child(self.form.field("slide-actions", spec, form_of, window, cx));
                 }
             }
-        } else if !self.completion_only {
+        } else {
             body = body
                 .child(div().child(t.t("automation.slideActions.execution")))
                 .child(action_list::render(

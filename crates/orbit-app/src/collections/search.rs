@@ -908,16 +908,19 @@ impl SearchView {
                     .child(preview.clone()),
             );
         }
-        row.when_some(
-            item.value["slides"][index]["shortcut"].as_str(),
-            |row, key| {
-                row.child(
-                    crate::cues::shortcut_badge(key, cx)
-                        .absolute()
-                        .top(m.space_sm)
-                        .left(m.space_sm),
-                )
-            },
+        let slide = &item.value["slides"][index];
+        row.child(
+            div()
+                .absolute()
+                .top(m.space_sm)
+                .left(m.space_sm)
+                .flex()
+                .items_center()
+                .gap(m.space_2xs)
+                .when_some(slide["shortcut"].as_str(), |row, key| {
+                    row.child(crate::cues::shortcut_badge(key, cx))
+                })
+                .children(crate::cues::timer_badge(slide, cx)),
         )
         .border_1()
         .border_color(color)

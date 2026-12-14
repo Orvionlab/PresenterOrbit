@@ -836,6 +836,7 @@ impl Render for ShowcaseView {
                     })
                 },
             )
+            .movable()
             .width(px(420.))
             .footer(
                 ActionButton::new("dialog-cancel", "Cancel")

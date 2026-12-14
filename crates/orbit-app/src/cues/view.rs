@@ -1,3 +1,4 @@
+use crate::automation::slide_authoring::timer_seconds;
 mod arrangement_bar;
 pub(crate) use arrangement_bar::{ArrangementBar, ArrangementSurface};
 mod arrangement_manager;
@@ -1232,10 +1233,14 @@ impl CueView {
             }),
             "shortcut" => self.open_slide_shortcut(&item, id, window, cx),
             "transitions" => self.open_slide_transition(item.id.clone(), id, ids, window, cx),
-            "completion" => cx.emit(SlideMenuRequest::Actions {
+            "completion" | "remove-completion" => cx.emit(SlideMenuRequest::Actions {
                 item: item.id.clone(),
                 slide: id,
-                section: Some("completion"),
+                section: Some(if action == "completion" {
+                    "completion"
+                } else {
+                    "remove-completion"
+                }),
                 selected: ids,
             }),
             "copy-style" => self.copy_slide_style(&item, &id),
@@ -1582,6 +1587,7 @@ impl CueView {
             })
             .unwrap_or_default()
             .to_string();
+        let timer = timer_badge(&cue, cx);
         let media_layers = if !text_view || options.show_media_and_colors {
             slide_menu::connected_visual_layers(&self.runtime.content.read(cx).workspace, &cue)
         } else {
@@ -1653,7 +1659,11 @@ impl CueView {
                 .overflow_hidden()
                 .p(theme.metrics.space_sm)
                 .when(
-                    text_view && (!shortcut.is_empty() || media_layers[0] || media_layers[2]),
+                    text_view
+                        && (!shortcut.is_empty()
+                            || timer.is_some()
+                            || media_layers[0]
+                            || media_layers[2]),
                     |el| el.pt(theme.metrics.row_height),
                 )
                 .child(preview_text::text(
@@ -1901,7 +1911,7 @@ impl CueView {
                 )
             })
             .when(
-                !shortcut.is_empty() || media_layers[0] || media_layers[2],
+                !shortcut.is_empty() || timer.is_some() || media_layers[0] || media_layers[2],
                 |el| {
                     el.child(
                         div()
@@ -1924,6 +1934,7 @@ impl CueView {
                             .when(!shortcut.is_empty(), |row| {
                                 row.child(shortcut_badge(&shortcut, cx))
                             })
+                            .children(timer)
                             .when(media_layers[0], |row| {
                                 row.child(badge(
                                     "cue-media-background",
@@ -3940,17 +3951,21 @@ impl CueView {
                                             .child(picture),
                                     )
                                 })
-                                .when_some(shortcut, |preview, key| {
-                                    preview.child(
-                                        shortcut_badge(key, cx)
-                                            .debug_selector(move || {
-                                                format!("reflow-shortcut-{index}")
-                                            })
-                                            .absolute()
-                                            .top(theme.metrics.space_xs)
-                                            .left(theme.metrics.space_xs),
-                                    )
-                                }),
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(theme.metrics.space_xs)
+                                        .left(theme.metrics.space_xs)
+                                        .flex()
+                                        .items_center()
+                                        .gap(theme.metrics.space_2xs)
+                                        .when_some(shortcut, |row, key| {
+                                            row.child(shortcut_badge(key, cx).debug_selector(
+                                                move || format!("reflow-shortcut-{index}"),
+                                            ))
+                                        })
+                                        .children(timer_badge(slide, cx)),
+                                ),
                         )
                         .child(
                             div()
@@ -4240,7 +4255,7 @@ impl CueView {
         if selected_cues.clone().any(|cue| cue["disabled"] == true) {
             entries.push(action("cue.menu.enable", "enable"));
         }
-        if selected_cues.any(|cue| cue["disabled"] != true) {
+        if selected_cues.clone().any(|cue| cue["disabled"] != true) {
             entries.push(action("cue.menu.disable", "disable"));
         }
         entries.push(MenuEntry::Separator);
@@ -4273,6 +4288,9 @@ impl CueView {
         entries.push(action("cue.menu.transitions", "transitions"));
         entries.push(action("cue.menu.shortcut", "shortcut"));
         entries.push(action("cue.menu.completion", "completion"));
+        if selected_cues.any(|slide| timer_seconds(slide).is_some()) {
+            entries.push(action("cue.menu.removeCompletion", "remove-completion"));
+        }
         if !reflow || selected.len() == 1 {
             entries.push(MenuEntry::Separator);
             entries.extend(self.slide_action_entries(item, cue, cx));
@@ -4824,6 +4842,32 @@ impl Render for CueView {
     }
 }
 
+pub(crate) fn timer_badge(slide: &Value, cx: &App) -> Option<gpui::Div> {
+    let seconds = crate::automation::slide_authoring::duration_text(timer_seconds(slide)?);
+    let theme = cx.theme();
+    let m = theme.metrics;
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(m.space_2xs)
+            .h(m.font_lg + m.space_2xs)
+            .px(m.space_xs)
+            .text_color(theme.colors.text_strong)
+            .text_size(m.font_sm)
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(seconds)
+            .when(slide["completionTargetType"] == "FIRST", |badge| {
+                badge.child(
+                    orbit_ui::icon("arrow-first")
+                        .size(m.font_lg)
+                        .text_color(theme.colors.text_strong),
+                )
+            }),
+    )
+}
+
 pub(crate) fn shortcut_badge(shortcut: &str, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     let size = theme.metrics.font_lg + theme.metrics.space_2xs;
@@ -4930,6 +4974,7 @@ pub(crate) fn cue_footer(
 ) -> gpui::Div {
     let theme = *cx.theme();
     let completion = match cue["completionTargetType"].as_str() {
+        Some("NEXT" | "FIRST") if timer_seconds(cue).is_some() => None,
         Some("NEXT") => Some(("arrow-right", "completion.next")),
         Some("FIRST") => Some(("arrow-first", "completion.first")),
         Some("RANDOM") => Some(("arrows-shuffle", "completion.random")),

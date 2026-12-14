@@ -437,12 +437,16 @@ impl SearchView {
             "cue.menu.shortcut" => SlideTool::Shortcut(cx.new(|cx| {
                 crate::cues::SlideShortcut::draft(runtime, slide, draft, close, window, cx)
             })),
-            "cue.menu.completion" => SlideTool::Timer(cx.new(|cx| {
+            "cue.menu.completion" | "cue.menu.removeCompletion" => SlideTool::Timer(cx.new(|cx| {
                 SlideAuthoring::new(
                     runtime,
                     SlideSource::Draft(draft),
                     slide,
-                    Start::Menu(Some("completion")),
+                    Start::Menu(Some(if key == "cue.menu.removeCompletion" {
+                        "remove-completion"
+                    } else {
+                        "completion"
+                    })),
                     ids,
                     close,
                     cx,
@@ -592,10 +596,18 @@ if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(page
                 })
                 .into()
         };
-        let entries = vec![
+        let mut entries = vec![
             tool("cue.menu.transitions"),
             tool("cue.menu.shortcut"),
             tool("cue.menu.completion"),
+        ];
+        if r.selection
+            .iter()
+            .any(|&i| slide_authoring::timer_seconds(&r.pages[i]).is_some())
+        {
+            entries.push(tool("cue.menu.removeCompletion"));
+        }
+        entries.extend([
             MenuEntry::Separator,
             MenuEntry::Submenu {
                 label: t.t("cue.menu.group").into(),
@@ -650,7 +662,7 @@ if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(page
                     r.single(i.min(r.pages.len() - 1));
                 }),
             ),
-        ];
+        ]);
         let owner = cx.weak_entity();
         Some(
             ContextMenu::new("import-slide-menu", position, entries, move |_, _, cx| {
