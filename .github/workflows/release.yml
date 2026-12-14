@@ -55,11 +55,13 @@ jobs:
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - name: Build Windows FFmpeg and its corresponding sources
+      - name: Prepare Windows media build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes g++-mingw-w64-x86-64-posix cmake nasm pkg-config meson ninja-build
-          node scripts/package-ffmpeg.mts --platform windows --x64
+          sudo apt-get install --yes cmake nasm pkg-config meson ninja-build
+          bash scripts/setup-llvm-mingw.sh
+      - name: Build Windows FFmpeg and its corresponding sources
+        run: node scripts/package-ffmpeg.mts --platform windows --x64
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows-media
