@@ -39,6 +39,7 @@ if [[ "$platform" == windows ]]; then
     cross_prefix=${PRESENTER_ORBIT_FFMPEG_MINGW_PREFIX:-x86_64-w64-mingw32-}
     export CC="${cross_prefix}gcc" CXX="${cross_prefix}g++"
     cpu=x86_64
+    ldflags+=(-static-libgcc -static-libstdc++)
   else
     cross_prefix=${PRESENTER_ORBIT_FFMPEG_MINGW_PREFIX:-aarch64-w64-mingw32-}
     export CC="${cross_prefix}clang" CXX="${cross_prefix}clang++"
