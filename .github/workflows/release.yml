@@ -134,7 +134,13 @@ jobs:
           shared-key: ${{ matrix.platform }}-${{ matrix.arch }}-release
       - name: Prepare macOS packaging
         if: runner.os == 'macOS'
-        run: brew install cmake pkgconf nasm meson ninja
+        run: |
+          for tool in cmake pkgconf nasm ninja; do
+            if ! command -v "$tool" >/dev/null; then brew install "$tool"; fi
+          done
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/python" -m pip install --only-binary=:all: meson==1.12.1
+          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
       - name: Prepare Linux packaging
         if: runner.os == 'Linux'
         run: |
