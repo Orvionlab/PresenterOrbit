@@ -777,6 +777,19 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
                     settings["replacedLegacyWorkspace"] = json!(legacy);
                     (create_managed_workspace(app)?, "New Workspace".to_string())
                 }
+                // A first-start profile can inherit a retired workspace location before
+                // any SQLite workspace has been registered. Never replace a registered one.
+                None if registry.is_empty()
+                    && requested.file_name().and_then(|name| name.to_str())
+                        != Some(workspace::WORKSPACE_FILE_NAME)
+                    && !requested.is_dir() =>
+                {
+                    settings["replacedLegacyWorkspace"] = json!(requested);
+                    (
+                        create_managed_workspace(app)?,
+                        DEFAULT_WORKSPACE_NAME.to_string(),
+                    )
+                }
                 None => {
                     let path = existing_workspace_path(requested)?;
                     let name = workspace_folder_name(&path);
