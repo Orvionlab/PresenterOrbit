@@ -1,0 +1,50 @@
+name: Prepare release FFmpeg cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/ffmpeg-cache.yml
+      - .github/actions/ffmpeg/action.yml
+      - scripts/package-ffmpeg.mts
+      - scripts/build-package-ffmpeg.sh
+      - scripts/setup-llvm-mingw.sh
+      - docs/licenses/LLVM-RUNTIME-LICENSE.txt
+      - package.json
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ffmpeg-cache-main
+  cancel-in-progress: false
+
+jobs:
+  media:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: windows, arch: x64 }
+          - { runner: ubuntu-24.04, platform: linux, arch: x64 }
+          - { runner: macos-15, platform: macos, arch: arm64 }
+          - { runner: macos-15-intel, platform: macos, arch: x64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26.5.1
+          package-manager-cache: false
+      - uses: ./.github/actions/ffmpeg
+        with:
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
+
+# Uses Node directly. Repository toolchain: npm@12.0.2.

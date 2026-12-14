@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: presenter-orbit-release
@@ -18,10 +19,15 @@ concurrency:
 
 jobs:
   check:
-    if: startsWith(github.ref, 'refs/tags/v') && !inputs.package_run_id
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.package_run_id
     runs-on: ubuntu-24.04
     environment: release
     outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      windows: ${{ steps.plan.outputs.windows }}
+      targets: ${{ steps.plan.outputs.targets }}
       propresenter_schema_version: ${{ steps.propresenter.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,9 +37,17 @@ jobs:
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - name: Validate tag and signing configuration
-        run: node scripts/publish-gpui-release.mts --check
+      - name: Identify missing packages
+        id: plan
+        run: node scripts/plan-release.mts
         env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+      - name: Validate tag and signing configuration
+        if: steps.plan.outputs.windows == 'true' || steps.plan.outputs.targets != '[]'
+        run: GITHUB_REF="refs/tags/$TAG" node scripts/publish-gpui-release.mts --check
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -44,28 +58,28 @@ jobs:
         run: node scripts/prepare-propresenter-proto.mts --check-latest
 
   windows-media:
+    if: needs.check.outputs.windows == 'true'
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - name: Prepare Windows media build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes cmake nasm pkg-config meson ninja-build
-          bash scripts/setup-llvm-mingw.sh
-      - name: Build Windows FFmpeg and its corresponding sources
-        run: node scripts/package-ffmpeg.mts --platform windows --x64
+      - uses: ./.github/actions/ffmpeg
+        with:
+          platform: windows
+          arch: x64
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows-media
           path: artifacts/package-ffmpeg/windows-x64/
+          retention-days: 3
           if-no-files-found: error
 
   package-windows:
@@ -76,14 +90,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-        with:
-          shared-key: windows-x64-release
       - name: Prepare Windows packaging
         run: |
           choco install nsis --yes --no-progress
@@ -103,6 +115,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-package-windows-x64
+          retention-days: 3
           if-no-files-found: error
           path: |
             dist/gpui/*.exe
@@ -110,6 +123,7 @@ jobs:
             dist/gpui/updates/**
 
   package:
+    if: needs.check.outputs.targets != '[]'
     needs: check
     environment: release
     runs-on: ${{ matrix.runner }}
@@ -117,13 +131,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: macos-15, platform: macos, arch: arm64 }
-          - { runner: macos-15-intel, platform: macos, arch: x64 }
-          - { runner: ubuntu-24.04, platform: linux, arch: x64 }
+        include: ${{ fromJSON(needs.check.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -131,35 +143,20 @@ jobs:
           package-manager-cache: false
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          shared-key: ${{ matrix.platform }}-${{ matrix.arch }}-release
-      - name: Prepare macOS packaging
-        if: runner.os == 'macOS'
-        run: |
-          for tool in cmake pkgconf nasm ninja; do
-            if ! command -v "$tool" >/dev/null; then brew install "$tool"; fi
-          done
-          python3 -m venv "$RUNNER_TEMP/meson"
-          "$RUNNER_TEMP/meson/bin/python" -m pip install --only-binary=:all: meson==1.12.1
-          echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
-      - name: Prepare NASM 2 for libaom on Intel macOS
-        if: runner.os == 'macOS' && matrix.arch == 'x64'
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL -o nasm.zip https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
-          echo '0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm.zip' | shasum -a 256 -c -
-          unzip -q nasm.zip
-          ./nasm-2.16.03/nasm -v
-          echo "$RUNNER_TEMP/nasm-2.16.03" >> "$GITHUB_PATH"
-      - name: Build Intel media before compiling the application
-        if: runner.os == 'macOS' && matrix.arch == 'x64'
-        run: node scripts/package-ffmpeg.mts --platform macos --x64
+          # Tag-scoped Rust caches cannot be restored by the next release.
+          shared-key: ${{ runner.os }}-gpui
+          save-if: false
+      - uses: ./.github/actions/ffmpeg
+        with:
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
       - name: Prepare Linux packaging
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --yes build-essential libfontconfig-dev libgtk-3-dev libssl-dev libvulkan1 \
             libwayland-dev libwebkit2gtk-4.1-dev libasound2-dev libx11-xcb-dev libxdo-dev libxkbcommon-x11-dev \
-            librsvg2-dev libfuse2t64 fakeroot cmake nasm pkg-config meson ninja-build
+            librsvg2-dev libfuse2t64 fakeroot pkg-config
           tool="$RUNNER_TEMP/appimagetool"
           curl --fail --silent --show-error --location --output "$tool" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -183,6 +180,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-package-${{ matrix.platform }}-${{ matrix.arch }}
+          retention-days: 3
           if-no-files-found: error
           path: |
             dist/gpui/*.zip
@@ -192,8 +190,11 @@ jobs:
             dist/gpui/updates/**
 
   publish:
-    needs: [package-windows, package]
-    if: ${{ !cancelled() && (inputs.package_run_id || (needs.package-windows.result == 'success' && needs.package.result == 'success')) }}
+    needs: [check, package-windows, package]
+    if: >-
+      !cancelled() && needs.check.result == 'success' &&
+      (needs.check.outputs.windows == 'false' || needs.package-windows.result == 'success') &&
+      (needs.check.outputs.targets == '[]' || needs.package.result == 'success')
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -207,31 +208,23 @@ jobs:
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - name: Verify the original package run
-        if: inputs.package_run_id
+      - name: Collect signed packages from the tagged run and this attempt
         env:
           GH_TOKEN: ${{ github.token }}
-          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+          ORIGINAL_RUN: ${{ inputs.package_run_id }}
+          REUSE: ${{ needs.check.outputs.reuse }}
+          TAG: ${{ needs.check.outputs.tag }}
+          RELEASE_SHA: ${{ needs.check.outputs.sha }}
         run: |
-          [[ "$PACKAGE_RUN_ID" =~ ^[0-9]+$ ]]
-          tag="v$(node -p 'require("./package.json").version')"
-          [[ "$GITHUB_REF" == "refs/heads/$tag-publish" ]]
-          git fetch --depth=1 origin "refs/tags/$tag"
-          sha=$(git rev-parse 'FETCH_HEAD^{commit}')
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN_ID" |
-            jq -e --arg sha "$sha" --arg tag "$tag" '
-              .path == ".github/workflows/release.yml"
-              and .event == "push" and .head_branch == $tag and .head_sha == $sha
-              and .status == "completed"'
-          echo "ORBIT_RELEASE_REF=refs/tags/$tag" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: release-package-*
-          path: ${{ runner.temp }}/release-packages
-          github-token: ${{ inputs.package_run_id && github.token || '' }}
-          run-id: ${{ inputs.package_run_id || github.run_id }}
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" == "$RELEASE_SHA" ]]
+          for target in windows-x64 macos-arm64 macos-x64 linux-x64; do
+            run="$GITHUB_RUN_ID"
+            if [[ " $REUSE " == *" $target "* ]]; then run="$ORIGINAL_RUN"; fi
+            gh run download "$run" -n "release-package-$target" -D "$RUNNER_TEMP/release-packages/release-package-$target"
+          done
+          echo "ORBIT_RELEASE_REF=refs/tags/$TAG" >> "$GITHUB_ENV"
       - name: Publish GitHub assets and the R2 update feed
-        run: GITHUB_REF="${ORBIT_RELEASE_REF:-$GITHUB_REF}" node scripts/publish-gpui-release.mts "$RUNNER_TEMP/release-packages"
+        run: GITHUB_REF="$ORBIT_RELEASE_REF" node scripts/publish-gpui-release.mts "$RUNNER_TEMP/release-packages"
         env:
           GH_TOKEN: ${{ github.token }}
           PRESENTER_ORBIT_UPDATE_BASE_URL: ${{ vars.PRESENTER_ORBIT_UPDATE_BASE_URL }}

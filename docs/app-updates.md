@@ -31,7 +31,12 @@ Build public releases from the exact tagged source. Link that source on the down
 
 Push a `v` tag matching the workspace version to run the Presenter Orbit release workflow. It builds Windows x64, macOS Apple Silicon and Intel, and Linux x64. It publishes the installers and portable downloads to GitHub Releases, marks pre-release versions as pre-releases, and publishes signed update artifacts and per-platform manifests to R2. A failed publication can be retried by re-running the failed jobs so it reuses the same packages.
 
-If publication needs a script fix, keep the original version tag and dispatch the release workflow from a branch named `<tag>-publish` at the fix. Set `package_run_id` to the completed run triggered by the original tag. The workflow verifies the run against the tag and publishes its signed packages without rebuilding them.
+The **Prepare release FFmpeg cache** workflow runs on public main-branch changes to the media recipe, tools, or package.json. Run it manually on main before tagging if the cache is cold (GitHub normally evicts entries after seven days without access). Wait for it to finish for the fastest release. Tags can restore main caches but cannot share caches with other tags. A miss builds from pinned sources. Every package verifies its media tools and corresponding sources, including cache hits.
+
+Release workflow artifacts are retained for three days. This does not affect published GitHub downloads or the update feed. Within that window:
+
+- For transient failures use **Re-run failed jobs** or `gh run rerun RUN_ID --failed`. GitHub also runs dependent jobs, including publication.
+- For workflow or publication fixes, keep the original version tag and dispatch the corrected workflow from a branch named `<tag>-publish` with `package_run_id` set to the completed original tag push run. The workflow verifies the tag and run, checks out the original commit for missing packages, and reuses the other signed packages. If all packages exist, only publication is needed. Changes to the tagged application or its build scripts require a new tagged build.
 
 Configure the GitHub environment named `release` with a deployment tag rule for `v*` and a deployment branch rule for `v*-publish` to allow publication retries from a fix branch.
 
