@@ -1209,7 +1209,12 @@ impl Render for PropsPanel {
                 .when(grid, |row| row.flex_col().w_full().min_w_0())
                 .when(!grid, |row| row.flex_row().items_center().w_full().flex_wrap())
                 .gap(gap)
-                .when(selected, |row| row.bg(theme.colors.selected))
+                .when(selected && !grid, |row| row.bg(theme.colors.selected))
+                .when(selected && grid, |row| {
+                    let edge = theme.metrics.space_2xs;
+                    row.child(div().absolute().top(-edge).left(-edge).right(-edge).bottom_0()
+                        .bg(theme.colors.selected))
+                })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.selection.select(&order, &select_id, event.modifiers());
