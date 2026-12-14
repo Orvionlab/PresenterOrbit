@@ -78,6 +78,8 @@ session, and use `/mcp` to check the connection.
 | `list_libraries` | Library and presentation titles and IDs, plus available arrangements |
 | `list_playlists` | Playlist titles and IDs, folder relationships, and ordered entries |
 | `list_themes` | Themes and layout IDs |
+| `search_lyrics` | Online song matches with title, artist, source and temporary result ID |
+| `get_lyrics` | Song text and credits for one search result |
 | `create_presentation` | The ID and title of a saved presentation |
 | `create_playlist` | The saved playlist ID, title, and ordered entries |
 | `delete_playlist` | The deleted playlist ID |
@@ -176,7 +178,26 @@ Use `list_libraries` for presentation and arrangement IDs. Use
 Deleting a playlist removes its entries and preserves its source presentations.
 
 
-The read tools take no arguments. To create a presentation, use the
+### Creating presentations from songs
+
+With **Read workspace catalog** enabled, call `search_lyrics` with
+`{"query":"Amazing Grace John Newton"}`. Orbit sends the query to the sources
+enabled in song search (Genius, Ultimate Guitar, Letras and LRCLIB). Each
+source returns up to five matches. Check `errors` for individual failures.
+Choose a result by title, artist and source. If needed, review the text with
+`get_lyrics` using `{"lyricResultId":"<result ID>"}`. Orbit keeps the latest
+80 results in memory and checks that the source is still enabled on selection.
+
+With **Create presentations** enabled too, pass the chosen `lyricResultId`
+to `create_presentation` in place of `slides` and `arrangement`. Orbit uses
+the song search editor's four-line default, groups verses and choruses,
+preserves repeated sections in playback order and saves title and artist
+credits. The library, layout, dimensions, title and optional playlist work
+the same as for custom slides.
+
+### Creating presentations from custom slides
+
+To create a presentation, use the
 `workspaceId` from the library or theme catalog, choose `libraryId` and
 `themeLayoutId`, and supply a title, width, height, and a `slides` array with
 one `text` value per slide. Dimensions are whole pixels from 1 to 16384.

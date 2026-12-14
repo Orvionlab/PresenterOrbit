@@ -10,6 +10,8 @@ use crate::mcp_actions::{actions, Access, COLLECTIONS};
 
 #[path = "remote_mcp_edit.rs"]
 mod edit;
+#[path = "remote_mcp_lyrics.rs"]
+mod songs;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settings {
@@ -70,6 +72,28 @@ pub(super) fn handle(
     if request.method == "POST" && request.path == "/api/v1/mcp/action" {
         return handle_action(app, shared, &settings, &request.body);
     }
+    if request.method == "POST"
+        && matches!(
+            request.path.as_str(),
+            "/api/v1/mcp/lyrics/search" | "/api/v1/mcp/lyrics/get"
+        )
+    {
+        if !settings.read_catalog {
+            return error(
+                403,
+                "Reading the workspace catalog is disabled in Local MCP settings.",
+            );
+        }
+        let result = if request.path.ends_with("/search") {
+            songs::search(app, shared, &request.body)
+        } else {
+            songs::get(app, shared, &request.body)
+        };
+        return match result {
+            Ok(value) => (200, value),
+            Err(message) => error(400, &message),
+        };
+    }
     if request.path == "/api/v1/mcp/presentations" && request.method == "POST" {
         if !settings.create_presentations {
             return error(
@@ -77,7 +101,7 @@ pub(super) fn handle(
                 "Creating presentations is disabled in Local MCP settings.",
             );
         }
-        return match create_presentation(app, &request.body) {
+        return match create_presentation(app, shared, settings.read_catalog, &request.body) {
             Ok(result) => (201, result),
             Err(message) => error(400, &message),
         };
@@ -214,7 +238,8 @@ struct Presentation {
     theme_layout_id: String,
     width: u32,
     height: u32,
-    slides: Vec<Slide>,
+    slides: Option<Vec<Slide>>,
+    lyric_result_id: Option<String>,
     playlist_id: Option<String>,
     operator_notes: Option<String>,
     arrangement: Option<Value>,
@@ -235,7 +260,12 @@ enum Layer {
     Announcements,
 }
 
-fn create_presentation(app: &Host, body: &[u8]) -> Result<Value, String> {
+fn create_presentation(
+    app: &Host,
+    shared: &Arc<Mutex<SharedState>>,
+    read_catalog: bool,
+    body: &[u8],
+) -> Result<Value, String> {
     let input: Presentation =
         serde_json::from_slice(body).map_err(|error| format!("Invalid presentation: {error}"))?;
     let (path, revision) = workspace_target(app, &input.workspace_id)?;
@@ -244,9 +274,25 @@ fn create_presentation(app: &Host, body: &[u8]) -> Result<Value, String> {
         "presentationThemeId":input.theme_layout_id,
         "size":{"width":input.width,"height":input.height},
         "content":"", "splitMode":"line", "splitMarker":"", "splitUnits":1,
-        "slideContents":input.slides.iter().map(|slide| &slide.text).collect::<Vec<_>>(),
-        "slideNotes":input.slides.iter().map(|slide| &slide.notes).collect::<Vec<_>>(),
     });
+    match (input.slides, input.lyric_result_id) {
+        (Some(slides), None) => {
+            mutation["slideContents"] =
+                json!(slides.iter().map(|slide| &slide.text).collect::<Vec<_>>());
+            mutation["slideNotes"] =
+                json!(slides.iter().map(|slide| &slide.notes).collect::<Vec<_>>());
+        }
+        (None, Some(id)) => {
+            if !read_catalog {
+                return Err("Online lyrics require Read workspace catalog.".into());
+            }
+            if input.arrangement.is_some() {
+                return Err("A lyric result generates its own arrangement.".into());
+            }
+            songs::prepare(app, shared, &id, &mut mutation)?;
+        }
+        _ => return Err("Supply exactly one of slides or lyricResultId.".into()),
+    }
     if let Some(playlist_id) = &input.playlist_id {
         mutation["playlistId"] = json!(playlist_id);
     }

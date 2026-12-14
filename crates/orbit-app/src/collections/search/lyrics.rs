@@ -5,154 +5,13 @@ use orbit_ui::controls::{
     growing_textarea_state, CheckboxField, Field, IconButton, Popover, Textarea, TextareaState,
 };
 
-fn source_setting(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Genius => "lyricsSearchGenius",
-        Provider::Guitar => "lyricsSearchUltimateGuitar",
-        Provider::Letras => "lyricsSearchLetras",
-        Provider::Lrclib => "lyricsSearchLrclib",
-    }
-}
+use orbit_host::lyrics::split;
+pub(super) use orbit_host::lyrics::{arrangement, Slide};
 
 fn enabled_sources(runtime: &Runtime, cx: &App) -> Vec<Provider> {
     let output = runtime.output.read(cx);
     let settings = output.settings_drafts.shown(&output.settings);
-    let general = &settings["generalSettings"];
-    Provider::ALL
-        .into_iter()
-        .filter(|&p| {
-            general
-                .get(source_setting(p))
-                .is_none_or(|value| value == true)
-        })
-        .collect()
-}
-
-pub(super) type Slide = (String, Option<String>);
-
-fn heading(line: &str) -> Option<String> {
-    let label = line
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .or_else(|| line.strip_suffix(':'))?;
-    let label = label
-        .split(':')
-        .next()?
-        .trim()
-        .to_lowercase()
-        .replace([' ', '-'], "");
-    let base = label.trim_end_matches(|c: char| c.is_ascii_digit());
-    let suffix = &label[base.len()..];
-    let group = match base {
-        "verse" | "vers" | "couplet" => "verse",
-        "chorus" | "refrein" => "chorus",
-        "prechorus" | "prerefrein" => "prechorus",
-        "bridge" | "brug" => "bridge",
-        "intro" => "intro",
-        "outro" | "ending" | "slot" => "ending",
-        "tag" => "tag",
-        _ => return None,
-    };
-    Some(if suffix.is_empty() {
-        group.to_owned()
-    } else {
-        format!("{group}-{suffix}")
-    })
-}
-
-// A blank line splits a slide. After a heading, the group continues until the next heading.
-fn split(text: &str, limit: usize, auto: bool) -> Vec<Slide> {
-    let mut paragraphs = Vec::new();
-    let mut lines = Vec::new();
-    let mut header = None;
-    for line in text.lines().map(str::trim).chain([""]) {
-        let next = heading(line);
-        if !line.is_empty() && next.is_none() {
-            lines.push(line);
-            continue;
-        }
-        if !lines.is_empty() {
-            paragraphs.push((header.take(), std::mem::take(&mut lines)));
-        }
-        if next.is_some() {
-            header = next;
-        }
-    }
-    let mut counts = std::collections::HashMap::new();
-    for (_, lines) in &paragraphs {
-        *counts.entry(lines).or_insert(0usize) += 1;
-    }
-    let mut verse = 0;
-    let mut explicit = false;
-    let mut slides = Vec::new();
-    for (label, lines) in &paragraphs {
-        explicit |= label.is_some();
-        let mut group = if !auto {
-            None
-        } else if let Some(id) = label {
-            Some(id.clone())
-        } else if explicit {
-            None
-        } else if counts[lines] > 1 {
-            Some("chorus".to_owned())
-        } else {
-            Some("verse".to_owned())
-        };
-        if let Some(id) = &mut group {
-            if id == "verse" {
-                verse += 1;
-                *id = format!("verse-{verse}");
-            } else if let Some(n) = id
-                .strip_prefix("verse-")
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                verse = verse.max(n.min(paragraphs.len()));
-            }
-        }
-        for chunk in lines.chunks(limit) {
-            slides.push((chunk.join("\n"), group.take()));
-        }
-    }
-    slides
-}
-
-// The creation API numbers sections from one, in order of first appearance.
-// Compare entire sections so two choruses sharing just their first slide stay distinct.
-pub(super) fn arrangement(slides: &[Slide]) -> (Vec<Slide>, Vec<usize>) {
-    use std::collections::{HashMap, HashSet};
-    let mut master = Vec::new();
-    let mut order = Vec::new();
-    let mut sections = HashMap::new();
-    let mut used = HashSet::new();
-    let reserved: HashSet<_> = slides.iter().filter_map(|(_, id)| id.as_deref()).collect();
-    for section in slides.chunk_by(|_, next| next.1.is_none()) {
-        if let Some(&number) = sections.get(section) {
-            order.push(number);
-            continue;
-        }
-        let number = sections.len() + 1;
-        sections.insert(section, number);
-        order.push(number);
-        let start = master.len();
-        master.extend_from_slice(section);
-        if let Some(id) = &section[0].1 {
-            if used.insert(id.clone()) {
-                continue;
-            }
-            // Orbit groups all slides with one ID together, even across intervening groups.
-            let family = id.split_once('-').map_or(id.as_str(), |(base, _)| base);
-            let mut suffix = 1;
-            loop {
-                let candidate = format!("{family}-{suffix}");
-                if !reserved.contains(candidate.as_str()) && used.insert(candidate.clone()) {
-                    master[start].1 = Some(candidate);
-                    break;
-                }
-                suffix += 1;
-            }
-        }
-    }
-    (master, order)
+    Provider::enabled(&settings)
 }
 
 pub(super) struct Editor {
@@ -320,7 +179,7 @@ impl Editor {
                         .child(provider.name())
                         .child(
                             CheckboxField::new(
-                                source_setting(provider),
+                                provider.source_setting(),
                                 provider.name(),
                                 sources.contains(&provider),
                             )
@@ -804,7 +663,7 @@ impl SearchView {
         };
         editor.reset_query();
         editor.save_failed = false;
-        let payload = json!({"generalSettings":{(source_setting(provider)):enabled}});
+        let payload = json!({"generalSettings":{(provider.source_setting()):enabled}});
         let task = crate::settings::persist::save(&self.runtime, cx, payload);
         cx.notify();
         cx.spawn(async move |weak, cx| {

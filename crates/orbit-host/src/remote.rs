@@ -83,6 +83,7 @@ impl Default for RemoteSettings {
 }
 
 struct SharedState {
+    lyric_results: VecDeque<(uuid::Uuid, crate::lyrics::Track)>,
     settings: RemoteSettings,
     status: Value,
     commands: VecDeque<Value>,
@@ -652,6 +653,7 @@ impl RemoteServer {
         Self {
             shared: Arc::new(Mutex::new(SharedState {
                 settings: RemoteSettings::default(),
+                lyric_results: VecDeque::new(),
                 status: json!({}),
                 commands: VecDeque::new(),
             })),
