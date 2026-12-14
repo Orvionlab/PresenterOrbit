@@ -73,6 +73,7 @@ mod keynote_import_commands;
 mod library_search;
 mod linked_services;
 mod local_text;
+pub mod lyrics;
 mod macro_collections;
 mod macro_image;
 mod media_cleanup;

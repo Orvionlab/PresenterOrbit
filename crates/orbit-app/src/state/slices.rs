@@ -236,6 +236,11 @@ pub struct CreateMenu {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct NewPresentation {
+    pub lyrics: Vec<(String, Option<String>)>,
+    pub lyric_arrangements: Vec<Value>,
+    pub lyric_labels: Vec<Value>,
+    pub lyric_options: Vec<Value>,
+    pub lyric_metadata: Value,
     pub title: String,
     pub library_id: String,
     pub playlist_id: String,

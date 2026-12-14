@@ -6,10 +6,10 @@ use orbit_ui::{
 
 use super::{arrangements, CueView, FormKind};
 
-pub(super) struct Manager {
-    item: String,
-    selected: String,
-    drop: Option<(String, bool)>,
+pub(crate) struct Manager {
+    pub(crate) item: String,
+    pub(crate) selected: String,
+    pub(crate) drop: Option<(String, bool)>,
 }
 
 #[derive(Clone)]
@@ -141,10 +141,63 @@ impl CueView {
             manager.selected = source.into();
         }
     }
+}
+impl ManagerSurface for CueView {
+    fn manager(&self) -> &Option<Manager> {
+        &self.arrangement_manager
+    }
+    fn manager_mut(&mut self) -> &mut Option<Manager> {
+        &mut self.arrangement_manager
+    }
+    fn manager_item(&self, cx: &gpui::App) -> Option<super::Item> {
+        self.runtime
+            .content
+            .read(cx)
+            .items
+            .get(&self.arrangement_manager.as_ref()?.item)
+            .cloned()
+    }
+    fn manager_name(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_manager_form(
+            id.map_or(FormKind::NewArrangement, FormKind::RenameArrangement),
+            window,
+            cx,
+        )
+    }
+    fn manager_remove(&mut self, cx: &mut Context<Self>) {
+        self.remove_managed_arrangement(cx)
+    }
+    fn manager_drop(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
+        self.drop_managed_arrangement(source, target, cx)
+    }
+    fn manager_duplicate(&mut self, cx: &mut Context<Self>) {
+        let Some(manager) = &mut self.arrangement_manager else {
+            return;
+        };
+        if let Some((id, task)) =
+            arrangements::duplicate_arrangement(&self.runtime, cx, &manager.item, &manager.selected)
+        {
+            task.detach();
+            manager.selected = id;
+            cx.notify();
+        }
+    }
+}
 
-    pub(super) fn arrangement_manager_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let manager = self.arrangement_manager.as_ref()?;
-        let item = self.runtime.content.read(cx).items.get(&manager.item)?;
+pub(crate) trait ManagerSurface: Sized + 'static {
+    fn dim_manager_backdrop(&self) -> bool {
+        true
+    }
+    fn manager(&self) -> &Option<Manager>;
+    fn manager_mut(&mut self) -> &mut Option<Manager>;
+    fn manager_item(&self, cx: &gpui::App) -> Option<super::Item>;
+    fn manager_name(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>);
+    fn manager_remove(&mut self, cx: &mut Context<Self>);
+    fn manager_drop(&mut self, source: &str, target: &str, cx: &mut Context<Self>);
+    fn manager_duplicate(&mut self, cx: &mut Context<Self>);
+    fn arrangement_manager_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let manager = self.manager().as_ref()?;
+        let item = self.manager_item(cx)?;
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let enabled = item
@@ -157,25 +210,21 @@ impl CueView {
             .gap(theme.metrics.space_xs)
             .child(
                 IconButton::new("arrangement-manager-add", "plus", t.t("arrangements.add"))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_manager_form(FormKind::NewArrangement, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.manager_name(None, window, cx)),
+                    ),
             )
             .child(
                 IconButton::new("arrangement-manager-remove", "minus", t.t("common.delete"))
                     .disabled(!enabled)
-                    .on_click(cx.listener(|view, _, _, cx| view.remove_managed_arrangement(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.manager_remove(cx))),
             )
             .child(
                 IconButton::new("arrangement-manager-rename", "pencil", t.t("common.rename"))
                     .disabled(!enabled)
                     .on_click(cx.listener(|view, _, window, cx| {
-                        if let Some(manager) = &view.arrangement_manager {
-                            view.open_manager_form(
-                                FormKind::RenameArrangement(manager.selected.clone()),
-                                window,
-                                cx,
-                            );
+                        if let Some(manager) = view.manager() {
+                            view.manager_name(Some(manager.selected.clone()), window, cx);
                         }
                     })),
             )
@@ -186,19 +235,7 @@ impl CueView {
                     .variant(ButtonVariant::Secondary)
                     .disabled(!enabled)
                     .on_click(cx.listener(|view, _, _, cx| {
-                        let Some(manager) = &mut view.arrangement_manager else {
-                            return;
-                        };
-                        if let Some((id, task)) = arrangements::duplicate_arrangement(
-                            &view.runtime,
-                            cx,
-                            &manager.item,
-                            &manager.selected,
-                        ) {
-                            task.detach();
-                            manager.selected = id;
-                            cx.notify();
-                        }
+                        view.manager_duplicate(cx);
                     })),
             );
         let rows = item.arrangements.iter().map(|arrangement| {
@@ -237,12 +274,12 @@ impl CueView {
             .on_click({
                 let id = id.clone();
                 cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                    if let Some(manager) = &mut view.arrangement_manager {
+                    if let Some(manager) = view.manager_mut() {
                         manager.selected = id.clone();
                         cx.notify();
                     }
                     if event.click_count() >= 2 {
-                        view.open_manager_form(FormKind::RenameArrangement(id.clone()), window, cx);
+                        view.manager_name(Some(id.clone()), window, cx);
                     }
                 })
             })
@@ -263,7 +300,7 @@ impl CueView {
                         let mark = (event.drag(cx).id != id).then(|| {
                             (id.clone(), event.event.position.y > event.bounds.center().y)
                         });
-                        if let Some(manager) = &mut view.arrangement_manager {
+                        if let Some(manager) = view.manager_mut() {
                             if manager.drop != mark {
                                 manager.drop = mark;
                                 cx.notify();
@@ -274,7 +311,7 @@ impl CueView {
             })
             .on_drop::<ArrangementDrag>(cx.listener(
                 move |view, drag: &ArrangementDrag, _, cx| {
-                    view.drop_managed_arrangement(&drag.id, &id, cx);
+                    view.manager_drop(&drag.id, &id, cx);
                 },
             ))
         });
@@ -286,12 +323,13 @@ impl CueView {
                 t.t("common.close"),
                 move |_, _, cx| {
                     weak.update(cx, |view, cx| {
-                        view.arrangement_manager = None;
+                        *view.manager_mut() = None;
                         cx.notify();
                     })
                     .ok();
                 },
             )
+            .dim_backdrop(self.dim_manager_backdrop())
             .width(theme.metrics.control_height * 15.)
             .child(toolbar)
             .child(

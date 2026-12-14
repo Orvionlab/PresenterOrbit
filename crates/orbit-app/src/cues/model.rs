@@ -62,24 +62,7 @@ impl DocumentSeed {
     }
 }
 
-/// The arrangement `id` names in `item`, or "" (master order) when it no longer exists, as React's
-/// `resolvePresentationArrangement` does. Imported data often keeps stale arrangement ids.
-pub fn existing_arrangement_id<'a>(item: &Value, id: &'a str) -> &'a str {
-    let exists = item["arrangements"].as_array().is_some_and(|arrangements| {
-        arrangements
-            .iter()
-            .any(|arrangement| arrangement["id"].as_str() == Some(id))
-    });
-    if exists {
-        id
-    } else {
-        ""
-    }
-}
-
-pub fn selected_arrangement_id(item: &Value) -> &str {
-    existing_arrangement_id(item, item["selectedArrangementId"].as_str().unwrap_or(""))
-}
+pub use orbit_host::authoring::{existing_arrangement_id, selected_arrangement_id};
 
 pub fn selected_playlist_entry<'a>(content: &'a Content, ui: &Ui) -> Option<(usize, &'a Entry)> {
     let index = ui.selected_documents.first()?.index?;
@@ -175,6 +158,27 @@ pub fn is_presentation_live(live: &Value, document: &Document, cue: &Value) -> b
         && live["liveCueInstanceId"].as_str().unwrap_or("")
             == cue["arrangementInstanceId"].as_str().unwrap_or("")
         && live["livePlaylistId"].as_str().unwrap_or("") == document.playlist
+}
+
+pub(crate) fn group_style<'a>(
+    group: &'a str,
+    setting: &'a Value,
+    cx: &gpui::App,
+) -> (&'a str, gpui::Rgba) {
+    use orbit_ui::ActiveTheme;
+    if group.is_empty() || group == orbit_host::authoring::NO_GROUP {
+        ("", orbit_ui::theme::CUE_UNGROUPED)
+    } else {
+        let name = setting["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(group);
+        let color = setting["color"]
+            .as_str()
+            .and_then(super::parse_hex_color)
+            .unwrap_or(cx.theme().colors.cue_default);
+        (name, color)
+    }
 }
 
 pub fn effective_group(cues: &[Value], index: usize) -> String {

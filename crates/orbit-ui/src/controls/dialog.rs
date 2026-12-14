@@ -19,6 +19,7 @@ pub struct Dialog {
     standalone: bool,
     compact_header: bool,
     flush: bool,
+    dim_backdrop: bool,
     close_on_backdrop: bool,
     close_on_enter: bool,
     initial_focus: Option<FocusHandle>,
@@ -43,6 +44,7 @@ impl Dialog {
             standalone: false,
             compact_header: false,
             flush: false,
+            dim_backdrop: true,
             close_on_backdrop: true,
             close_on_enter: true,
             initial_focus: None,
@@ -55,6 +57,11 @@ impl Dialog {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    pub fn dim_backdrop(mut self, dim: bool) -> Self {
+        self.dim_backdrop = dim;
         self
     }
 
@@ -242,7 +249,7 @@ impl RenderOnce for Dialog {
                 DialogBackdrop::new()
                     .absolute()
                     .size_full()
-                    .bg(theme.colors.overlay_bg),
+                    .when(self.dim_backdrop, |el| el.bg(theme.colors.overlay_bg)),
             )
             .popup(
                 DialogPopup::new()

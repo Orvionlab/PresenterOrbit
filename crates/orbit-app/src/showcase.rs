@@ -509,6 +509,7 @@ impl ShowcaseView {
                 Field::new(
                     "Select",
                     Select::new("select", options.clone(), self.choice)
+                        .checked_options()
                         .label("Select")
                         .on_change(move |value, _, cx| {
                             select_view.update(cx, |this, cx| {

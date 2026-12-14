@@ -1,10 +1,14 @@
+mod arrangement_bar;
+pub(crate) use arrangement_bar::{ArrangementBar, ArrangementSurface};
 mod arrangement_manager;
+pub(crate) use arrangement_manager::{Manager, ManagerSurface};
 mod preview_text;
 mod slide_menu;
 mod view_options;
 pub(super) use slide_menu::connected_media;
 pub(crate) use slide_menu::edit_slides;
 pub use slide_menu::SlideMenuRequest;
+pub(crate) use slide_menu::{group_choices, SlideShortcut};
 
 use super::{
     actions,
@@ -55,7 +59,6 @@ use std::{
 const REFLOW_AUTOSAVE: Duration = Duration::from_millis(700);
 const REFLOW_HISTORY: usize = 100;
 const REFLOW_MAX_ROWS: usize = 12;
-type ChipBounds = Rc<RefCell<Vec<(usize, gpui::Bounds<Pixels>)>>>;
 /// Painted tile bounds by (document, cue index, master slide index).
 type TileBounds = Rc<RefCell<HashMap<(usize, usize, usize), gpui::Bounds<Pixels>>>>;
 
@@ -168,32 +171,6 @@ impl Render for Forms {
             .unwrap_or_else(|| div().into_any_element())
     }
 }
-/// A group chip being dragged: from the Groups row (`from` is `None`) or out of the arrangement bar.
-#[derive(Clone)]
-struct SectionDrag {
-    id: String,
-    name: SharedString,
-    color: gpui::Rgba,
-    from: Option<usize>,
-}
-struct SectionDragPreview(SharedString, gpui::Rgba);
-impl Render for SectionDragPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .px(theme.metrics.space_sm)
-            .py(theme.metrics.space_2xs)
-            .rounded(theme.metrics.radius_sm)
-            .bg(self.1)
-            .text_color(theme.colors.accent_text)
-            .text_size(theme.metrics.font_sm)
-            .child(self.0.clone())
-    }
-}
-enum ArrangementMenu {
-    Select(Point<Pixels>),
-    Chip(Point<Pixels>, usize),
-}
 struct Menu {
     position: Point<Pixels>,
     document: usize,
@@ -266,12 +243,8 @@ pub struct CueView {
     press: Option<Press>,
     tiles: TileBounds,
     media_drop: Option<MediaDrop>,
-    arr_menu: Option<ArrangementMenu>,
+    arrangements_bar: ArrangementBar,
     arrangement_manager: Option<arrangement_manager::Manager>,
-    arr_chips: ChipBounds,
-    arr_bar: Rc<RefCell<Option<gpui::Bounds<Pixels>>>>,
-    arr_picker: Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
-    arr_gap: Option<usize>,
     /// Slide reorders sent to the host and not answered yet; their snapshots must not overwrite the optimistic order.
     pending_reorders: HashMap<String, usize>,
     suppress_click: bool,
@@ -478,12 +451,8 @@ impl CueView {
             press: None,
             tiles: Rc::new(RefCell::new(HashMap::new())),
             media_drop: None,
-            arr_menu: None,
+            arrangements_bar: ArrangementBar::default(),
             arrangement_manager: None,
-            arr_chips: Rc::new(RefCell::new(Vec::new())),
-            arr_bar: Rc::new(RefCell::new(None)),
-            arr_picker: Rc::default(),
-            arr_gap: None,
             pending_reorders: HashMap::new(),
             suppress_click: false,
             scroll,
@@ -1548,21 +1517,12 @@ impl CueView {
             .as_ref()
             .map(|snapshot| snapshot["groupSettings"][&group].clone())
             .unwrap_or(Value::Null);
+        let (name, color) = model::group_style(&group, &setting, cx);
         let label = if neutral_group {
             t.t("cue.menu.group")
         } else {
-            setting["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&group)
-                .to_string()
+            name.to_owned()
         };
-        let color = setting["color"]
-            .as_str()
-            .and_then(|color| color.strip_prefix('#'))
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .map(gpui::rgb)
-            .unwrap_or(theme.colors.cue_default);
         let text_view = self.mode == Mode::Easy;
         let options = &self.view_options.shown;
         let thumbnail_color = options.use_thumbnail_color.then(|| {
@@ -1627,96 +1587,15 @@ impl CueView {
         } else {
             [false; 3]
         };
-        let completion = match cue["completionTargetType"].as_str() {
-            Some("NEXT") => Some(("arrow-right", "completion.next")),
-            Some("FIRST") => Some(("arrow-first", "completion.first")),
-            Some("RANDOM") => Some(("arrows-shuffle", "completion.random")),
-            _ => None,
-        };
-        let badge = |name, label: &str, content: AnyElement| {
-            let id = format!("{name}-{index}");
-            let label = t.t(label);
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id.clone())
-                .flex_none()
-                .aria_label(label.clone())
-                .tooltip(orbit_ui::controls::tooltip_text(label))
-                .child(content)
-        };
+        let badge = cue_badge(index, t);
         let label = if first_in_group { label } else { String::new() };
-        // `.cue-card-label`: the slide's own label, in its own color.
-        let label_chip = cue["label"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .map(|name| {
-                let color = cue["labelColor"].as_str().and_then(parse_hex_color);
-                (name.to_string(), color)
-            });
         let mut footer = Some(
-            div()
-                .debug_selector(move || format!("cue-footer-{index}"))
-                .flex_none()
-                .h(if table {
-                    theme.metrics.font_xl
-                } else {
-                    theme.metrics.row_height
-                })
-                .flex()
-                .items_center()
-                .when(table, |el| el.ml(theme.metrics.space_md))
-                .gap(theme.metrics.space_snug)
-                .px(theme.metrics.space_snug)
-                .bg(color)
-                .text_size(theme.metrics.font_sm)
-                .when(!table, |el| el.child((index + 1).to_string()))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .when(!label.is_empty(), |name| {
-                            let selector = format!("cue-group-{index}-{group}");
-                            name.debug_selector(move || selector.clone())
-                        })
-                        .child(label),
-                )
-                .when_some(label_chip, |el, (name, color)| {
-                    el.child(
-                        div()
-                            .debug_selector(move || format!("cue-label-{index}"))
-                            .flex_none()
-                            .max_w(gpui::relative(0.5))
-                            .px(theme.metrics.space_xs)
-                            .truncate()
-                            .rounded(theme.metrics.radius_sm)
-                            .when_some(color, |el, color| el.bg(color))
-                            .text_color(theme.colors.text_strong)
-                            .text_size(theme.metrics.font_xs)
-                            .child(name),
-                    )
-                })
-                .when(!cue["transition"].is_null(), |el| {
-                    el.child(badge(
-                        "cue-transition",
-                        "media.transitions",
-                        orbit_ui::icon("square-half")
-                            .text_color(theme.colors.accent)
-                            .into_any_element(),
-                    ))
-                })
+            cue_footer(&cue, index, &group, label, color, table, cx)
                 .when(media_layers[1], |el| {
                     el.child(badge(
                         "cue-media-foreground",
                         "media.behavior.foreground",
                         orbit_ui::icons::media_layer_icon(true, &theme).into_any_element(),
-                    ))
-                })
-                .when_some(completion, |el, (icon, label)| {
-                    el.child(badge(
-                        "cue-completion",
-                        label,
-                        orbit_ui::icon(icon).into_any_element(),
                     ))
                 })
                 .into_any_element(),
@@ -2066,16 +1945,6 @@ impl CueView {
                 },
             )
             .when(disabled, |el| el.opacity(0.55))
-            .when(selected && self.show_selection && !live, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .debug_selector(move || format!("cue-selection-{index}"))
-                        .border_2()
-                        .border_color(theme.colors.selected),
-                )
-            })
             .when(live, |el| {
                 el.child(
                     div()
@@ -2143,6 +2012,13 @@ impl CueView {
             .flex_1()
             .min_w_0()
             .child(tile)
+            .when(selected && self.show_selection && !live, |el| {
+                el.child(
+                    selection_frame(cx)
+                        .when(table, |el| el.inset_0().border_2())
+                        .debug_selector(move || format!("cue-selection-{index}")),
+                )
+            })
             .when(before || after, |el| {
                 el.child(
                     div()
@@ -3899,21 +3775,14 @@ impl CueView {
             .snapshot
             .as_ref()
             .map_or(&Value::Null, |snapshot| &snapshot["groupSettings"][&group]);
+        let (group_name, color) = model::group_style(&group, setting, cx);
         let name = if slides[index]["groupId"] == orbit_host::authoring::NO_GROUP {
             cx.global::<Translator>().t("cue.menu.group")
         } else if index == 0 || orbit_host::authoring::slide_group_id(&slides[index]).is_some() {
-            setting["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&group)
-                .to_string()
+            group_name.to_owned()
         } else {
             String::new()
         };
-        let color = setting["color"]
-            .as_str()
-            .and_then(parse_hex_color)
-            .unwrap_or(cx.theme().colors.cue_default);
         (name, color)
     }
 
@@ -4050,7 +3919,6 @@ impl CueView {
                         .aria_selected(selected)
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
                         .rounded(theme.metrics.radius_xs)
                         .border_1()
                         .border_color(theme.colors.border_soft)
@@ -4100,22 +3968,22 @@ impl CueView {
                         )
                         .when(highlighted || selected, |tile| {
                             tile.child(
-                                div()
-                                    .debug_selector(move || {
-                                        if highlighted {
-                                            format!("reflow-focus-{index}")
-                                        } else {
-                                            format!("reflow-selected-{index}")
-                                        }
-                                    })
-                                    .absolute()
-                                    .inset_0()
-                                    .border_2()
-                                    .border_color(if selected {
-                                        theme.colors.selected
+                                if selected {
+                                    selection_frame(cx)
+                                } else {
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .border_2()
+                                        .border_color(theme.colors.focus_ring)
+                                }
+                                .debug_selector(move || {
+                                    if highlighted {
+                                        format!("reflow-focus-{index}")
                                     } else {
-                                        theme.colors.focus_ring
-                                    }),
+                                        format!("reflow-selected-{index}")
+                                    }
+                                }),
                             )
                         })
                         .on_click(
@@ -4421,25 +4289,7 @@ impl CueView {
                 actions::set_slide_labels(&runtime, cx, &item, slides.clone(), name_color.clone());
             }
         };
-        let mut label_entries: Vec<MenuEntry> = vec![MenuItem::new(t.t("cue.menu.noLabel"))
-            .on_click(assign(None))
-            .into()];
-        if !labels.is_empty() {
-            label_entries.push(MenuEntry::Separator);
-        }
-        for label in labels {
-            label_entries.push(
-                MenuItem::new(label.name.clone())
-                    .checked(cue["label"].as_str() == Some(label.name.as_str()))
-                    .on_click(assign(Some((label.name, label.color))))
-                    .into(),
-            );
-        }
-        entries.push(MenuEntry::Submenu {
-            label: t.t("cue.menu.label").into(),
-            disabled: false,
-            entries: label_entries,
-        });
+        entries.push(label_menu(labels, cue, t, assign));
         entries.extend([
             MenuEntry::Separator,
             action("cue.menu.copyTextStyle", "copy-style"),
@@ -4482,7 +4332,7 @@ impl CueView {
     }
 
     fn select_arrangement(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.arr_menu = None;
+        self.arrangements_bar.dismiss();
         cx.notify();
         let Some(document) = self.arrangement_document(cx) else {
             return;
@@ -4516,94 +4366,6 @@ impl CueView {
         }
     }
 
-    /// The arrangement picker and the context menu of an order chip.
-    fn arrangement_menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.arr_menu.as_ref()?;
-        let document = self.arrangement_document(cx)?;
-        let t = *cx.global::<Translator>();
-        let id = document.arrangement.clone();
-        let item = document.item.clone();
-        let (position, entries): (Point<Pixels>, Vec<MenuEntry>) = match *menu {
-            ArrangementMenu::Chip(position, index) => {
-                let weak = cx.weak_entity();
-                let entry =
-                    MenuItem::new(t.t("arrangements.removeSection")).on_click(move |_, _, cx| {
-                        weak.update(cx, |view, cx| {
-                            view.arr_menu = None;
-                            view.edit_arrangement(&id, SectionEdit::Remove(index), cx);
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-                (position, vec![entry.into()])
-            }
-            ArrangementMenu::Select(position) => {
-                let choice = |label: String, target: String| -> MenuEntry {
-                    let weak = cx.weak_entity();
-                    MenuItem::new(label)
-                        .checked(target == id)
-                        .on_click(move |_, _, cx| {
-                            weak.update(cx, |view, cx| view.select_arrangement(&target, cx))
-                                .ok();
-                        })
-                        .into()
-                };
-                let mut entries = vec![choice(t.t("arrangements.master"), String::new())];
-                entries.extend(
-                    item.arrangements.iter().map(|arrangement| {
-                        choice(arrangement.name.clone(), arrangement.id.clone())
-                    }),
-                );
-                entries.push(MenuEntry::Separator);
-                let weak = cx.weak_entity();
-                entries.push(
-                    MenuItem::new(t.t("arrangements.add"))
-                        .on_click(move |_, window, cx| {
-                            weak.update(cx, |view, cx| {
-                                if let Some(document) = view.arrangement_document(cx) {
-                                    view.open_item_form(
-                                        FormKind::NewArrangement,
-                                        &document.item,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                            .ok();
-                        })
-                        .into(),
-                );
-                let weak = cx.weak_entity();
-                entries.push(
-                    MenuItem::new(t.t("arrangements.edit"))
-                        .on_click(move |_, _, cx| {
-                            weak.update(cx, |view, cx| view.open_arrangement_manager(cx))
-                                .ok();
-                        })
-                        .into(),
-                );
-                (position, entries)
-            }
-        };
-        let weak = cx.weak_entity();
-        Some(
-            ContextMenu::new(
-                "cue-arrangement-menu",
-                position,
-                entries,
-                move |_, _, cx| {
-                    weak.update(cx, |view, cx| {
-                        view.arr_menu = None;
-                        cx.notify();
-                    })
-                    .ok();
-                },
-            )
-            .into_any_element(),
-        )
-    }
-
-    /// ProPresenter's arrangement area: the groups to drag from, the arrangement picker, and the order bar.
     fn arrangement_panel(&self, document: &Document, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.runtime
             .ui
@@ -4611,342 +4373,9 @@ impl CueView {
             .arrangement_editor
             .as_ref()
             .filter(|editor| editor.item_id == document.item.id)?;
-        let t = *cx.global::<Translator>();
-        let theme = *cx.theme();
         let current =
             model::DocumentSeed::current_arrangement(document, self.runtime.content.read(cx))?;
-        let item = current.item;
-        let id = current.arrangement;
-        let arrangement = item
-            .arrangements
-            .iter()
-            .find(|arrangement| arrangement.id == id);
-        let sections = arrangements::presentation_sections(&item);
-        let settings = self
-            .runtime
-            .output
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot["groupSettings"].clone())
-            .unwrap_or(Value::Null);
-        let group = |section: &arrangements::Section| -> (SharedString, gpui::Rgba) {
-            let setting = &settings[&section.name];
-            let name = setting["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&section.name);
-            let color = setting["color"]
-                .as_str()
-                .and_then(parse_hex_color)
-                .unwrap_or(theme.colors.cue_default);
-            (SharedString::from(name.to_string()), color)
-        };
-        let chip = |id: SharedString, name: SharedString, color: gpui::Rgba| {
-            div()
-                .id(id)
-                .relative()
-                .flex_none()
-                .min_h(theme.metrics.row_height)
-                .px(theme.metrics.space_sm)
-                .py(theme.metrics.space_2xs)
-                .flex()
-                .items_center()
-                .rounded(theme.metrics.radius_sm)
-                .bg(color)
-                .text_color(theme.colors.accent_text)
-                .text_size(theme.metrics.font_sm)
-                .line_height(theme.metrics.font_sm + theme.metrics.space_sm)
-                .cursor_pointer()
-                .child(name)
-        };
-        let label_width = theme.metrics.control_height * 4.;
-        let editable = arrangement.is_some();
-
-        let mut groups = div()
-            .id("cue-arrangement-groups")
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(theme.metrics.space_xs)
-            .flex_1()
-            .min_w_0()
-            .when(editable, |el| {
-                el.on_drop::<SectionDrag>(cx.listener(|view, drag: &SectionDrag, _, cx| {
-                    // Dragging a chip out of the bar onto the groups removes it.
-                    if let (Some(from), Some(document)) = (drag.from, view.arrangement_document(cx))
-                    {
-                        let id = document.arrangement.clone();
-                        view.edit_arrangement(&id, SectionEdit::Remove(from), cx);
-                    }
-                }))
-            });
-        for section in &sections {
-            let (name, color) = group(section);
-            let drag = SectionDrag {
-                id: section.id.clone(),
-                name: name.clone(),
-                color,
-                from: None,
-            };
-            let (section_id, arrangement_id) = (section.id.clone(), id.clone());
-            groups = groups.child(
-                chip(
-                    SharedString::from(format!("cue-drag-section-{}", section.id)),
-                    name,
-                    color,
-                )
-                .on_drag(drag, |drag, _, _, cx| {
-                    cx.new(|_| SectionDragPreview(drag.name.clone(), drag.color))
-                })
-                .when(editable, |el| {
-                    el.on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit_arrangement(
-                            &arrangement_id,
-                            SectionEdit::Add(section_id.clone()),
-                            cx,
-                        )
-                    }))
-                }),
-            );
-        }
-
-        let picker = {
-            let weak = cx.weak_entity();
-            let name = arrangement
-                .map(|arrangement| arrangement.name.clone())
-                .unwrap_or_else(|| t.t("arrangements.master"));
-            let bounds = self.arr_picker.clone();
-            let placed = bounds.clone();
-            div().flex_none().w(label_width).child(
-                div()
-                    .relative()
-                    .child(
-                        ActionButton::new("cue-arrangement", name)
-                            .variant(ButtonVariant::Ghost)
-                            .compact()
-                            .icon("chevron-down")
-                            .on_click(move |_, _, cx| {
-                                let position = bounds.get().bottom_left();
-                                weak.update(cx, |view, cx| {
-                                    view.arr_menu = Some(ArrangementMenu::Select(position));
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
-                    )
-                    .child(
-                        gpui::canvas(move |area, _, _| placed.set(area), |_, _, _, _| {})
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
-                    ),
-            )
-        };
-
-        let marker = self
-            .arr_gap
-            .filter(|_| cx.has_active_drag())
-            .and_then(|gap| {
-                let bar = (*self.arr_bar.borrow())?;
-                let chips = self.arr_chips.borrow();
-                let half = theme.metrics.space_xs / 2.;
-                let (x, y, height) = match (chips.get(gap), chips.last()) {
-                    (Some((_, bounds)), _) => {
-                        (bounds.left() - half, bounds.top(), bounds.size.height)
-                    }
-                    (None, Some((_, bounds))) => {
-                        (bounds.right() + half, bounds.top(), bounds.size.height)
-                    }
-                    (None, None) => (
-                        bar.left() + theme.metrics.space_xs,
-                        bar.top() + theme.metrics.space_xs,
-                        theme.metrics.row_height,
-                    ),
-                };
-                Some((x - bar.left(), y - bar.top(), height))
-            });
-        let chips = self.arr_chips.clone();
-        let bar_bounds = self.arr_bar.clone();
-        chips.borrow_mut().clear();
-        let mut bar = div()
-            .id("cue-arrangement-bar")
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h(theme.metrics.control_height)
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(theme.metrics.space_xs)
-            .p(theme.metrics.space_xs)
-            .bg(theme.colors.field_bg)
-            .border_1()
-            .border_color(theme.colors.border)
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| *bar_bounds.borrow_mut() = Some(bounds),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
-        match arrangement {
-            None => {
-                bar = bar.child(
-                    div()
-                        .text_color(theme.colors.text_muted)
-                        .text_size(theme.metrics.font_sm)
-                        .child(t.t("arrangements.masterHint")),
-                );
-            }
-            Some(arrangement) => {
-                for (index, section) in arrangement.section_ids.iter().enumerate() {
-                    let (name, color) = sections
-                        .iter()
-                        .find(|candidate| candidate.id == *section)
-                        .map(group)
-                        .unwrap_or_else(|| {
-                            (
-                                SharedString::from(t.t("arrangements.missingSection")),
-                                theme.colors.panel_bg_soft,
-                            )
-                        });
-                    let drag = SectionDrag {
-                        id: section.clone(),
-                        name: name.clone(),
-                        color,
-                        from: Some(index),
-                    };
-                    let chips = chips.clone();
-                    bar = bar.child(
-                        chip(
-                            SharedString::from(format!("cue-order-{index}")),
-                            name,
-                            color,
-                        )
-                        .gap(theme.metrics.space_xs)
-                        .child(
-                            IconButton::new(
-                                format!("cue-arrangement-remove-{index}"),
-                                "x",
-                                t.t("arrangements.removeSection"),
-                            )
-                            .inline()
-                            .on_click({
-                                let id = id.clone();
-                                cx.listener(move |view, _, _, cx| {
-                                    cx.stop_propagation();
-                                    view.edit_arrangement(&id, SectionEdit::Remove(index), cx);
-                                })
-                            }),
-                        )
-                        .on_drag(drag, |drag, _, _, cx| {
-                            cx.new(|_| SectionDragPreview(drag.name.clone(), drag.color))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                                view.arr_menu = Some(ArrangementMenu::Chip(event.position, index));
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            gpui::canvas(
-                                move |bounds, _, _| chips.borrow_mut().push((index, bounds)),
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        ),
-                    );
-                }
-                if let Some((x, y, height)) = marker {
-                    bar = bar.child(
-                        div()
-                            .absolute()
-                            .left(x - px(1.))
-                            .top(y)
-                            .w(px(2.))
-                            .h(height)
-                            .bg(theme.colors.selected),
-                    );
-                }
-                bar = bar.when(editable, |el| {
-                    el.on_drag_move::<SectionDrag>(cx.listener(
-                        |view, event: &gpui::DragMoveEvent<SectionDrag>, _, cx| {
-                            let from = event.drag(cx).from;
-                            let gap = event
-                                .bounds
-                                .contains(&event.event.position)
-                                .then(|| {
-                                    let chips = view.arr_chips.borrow();
-                                    if chips.is_empty() {
-                                        Some(0)
-                                    } else {
-                                        crate::gap::gap_at(
-                                            event.event.position,
-                                            chips.iter().copied(),
-                                            false,
-                                        )
-                                    }
-                                })
-                                .flatten()
-                                .filter(|gap| arrangements::drop_edit(from, "", *gap).is_some());
-                            if gap != view.arr_gap {
-                                view.arr_gap = gap;
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .on_drop::<SectionDrag>(cx.listener(
-                        |view, drag: &SectionDrag, _, cx| {
-                            let gap = view.arr_gap.take();
-                            cx.notify();
-                            let (Some(gap), Some(document)) = (gap, view.arrangement_document(cx))
-                            else {
-                                return;
-                            };
-                            if let Some(edit) = arrangements::drop_edit(drag.from, &drag.id, gap) {
-                                let id = document.arrangement.clone();
-                                view.edit_arrangement(&id, edit, cx);
-                            }
-                        },
-                    ))
-                });
-            }
-        }
-
-        let label = |text: String| {
-            div()
-                .flex_none()
-                .w(label_width)
-                .px(theme.metrics.space_sm)
-                .text_color(theme.colors.text_muted)
-                .text_size(theme.metrics.font_sm)
-                .child(text)
-        };
-        Some(
-            div()
-                .id("cue-arrangement-panel")
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(theme.metrics.space_xs)
-                .p(theme.metrics.space_xs)
-                .border_b_1()
-                .border_color(theme.colors.border)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(label(t.t("arrangements.groups")))
-                        .child(groups),
-                )
-                .child(div().flex().items_start().child(picker).child(bar))
-                .into_any_element(),
-        )
+        self.arrangement_bar(current, cx)
     }
 }
 impl Focusable for CueView {
@@ -5395,7 +4824,7 @@ impl Render for CueView {
     }
 }
 
-fn shortcut_badge(shortcut: &str, cx: &App) -> gpui::Div {
+pub(crate) fn shortcut_badge(shortcut: &str, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     let size = theme.metrics.font_lg + theme.metrics.space_2xs;
     div()
@@ -5434,6 +4863,147 @@ fn join_content(first: &str, second: &str) -> String {
 // React's size slider runs from 2 to 8, opposite to the column count.
 fn table_height(columns: usize) -> Pixels {
     px(72. + ((8 - columns) as f32 * (128. / 6.)).round())
+}
+
+pub(crate) fn label_menu<F: Fn((), &mut Window, &mut App) + 'static>(
+    labels: Vec<crate::settings::SlideLabel>,
+    cue: &Value,
+    t: Translator,
+    assign: impl Fn(Option<(String, String)>) -> F,
+) -> MenuEntry {
+    let mut label_entries: Vec<MenuEntry> = vec![MenuItem::new(t.t("cue.menu.noLabel"))
+        .on_click(assign(None))
+        .into()];
+    if !labels.is_empty() {
+        label_entries.push(MenuEntry::Separator);
+    }
+    for label in labels {
+        label_entries.push(
+            MenuItem::new(label.name.clone())
+                .checked(cue["label"].as_str() == Some(label.name.as_str()))
+                .on_click(assign(Some((label.name, label.color))))
+                .into(),
+        );
+    }
+    MenuEntry::Submenu {
+        label: t.t("cue.menu.label").into(),
+        disabled: false,
+        entries: label_entries,
+    }
+}
+pub(crate) fn selection_frame(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    let width = theme.metrics.space_xs;
+    div()
+        .absolute()
+        .left(-width)
+        .right(-width)
+        .top(-width)
+        .bottom(-width)
+        .border(width)
+        .border_color(theme.colors.selected)
+}
+fn cue_badge(
+    index: usize,
+    t: Translator,
+) -> impl Fn(&str, &str, AnyElement) -> gpui::Stateful<gpui::Div> {
+    move |name: &str, label: &str, content: AnyElement| {
+        let id = format!("{name}-{index}");
+        let label = t.t(label);
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .flex_none()
+            .aria_label(label.clone())
+            .tooltip(orbit_ui::controls::tooltip_text(label))
+            .child(content)
+    }
+}
+pub(crate) fn cue_footer(
+    cue: &Value,
+    index: usize,
+    group: &str,
+    label: String,
+    color: gpui::Rgba,
+    table: bool,
+    cx: &App,
+) -> gpui::Div {
+    let theme = *cx.theme();
+    let completion = match cue["completionTargetType"].as_str() {
+        Some("NEXT") => Some(("arrow-right", "completion.next")),
+        Some("FIRST") => Some(("arrow-first", "completion.first")),
+        Some("RANDOM") => Some(("arrows-shuffle", "completion.random")),
+        _ => None,
+    };
+
+    let t = *cx.global::<Translator>();
+    let badge = cue_badge(index, t);
+    // `.cue-card-label`: the slide's own label, in its own color.
+    let label_chip = cue["label"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let color = cue["labelColor"].as_str().and_then(parse_hex_color);
+            (name.to_string(), color)
+        });
+    div()
+        .debug_selector(move || format!("cue-footer-{index}"))
+        .flex_none()
+        .h(if table {
+            theme.metrics.font_xl
+        } else {
+            theme.metrics.row_height
+        })
+        .flex()
+        .items_center()
+        .when(table, |el| el.ml(theme.metrics.space_md))
+        .gap(theme.metrics.space_snug)
+        .px(theme.metrics.space_snug)
+        .bg(color)
+        .text_size(theme.metrics.font_sm)
+        .when(!table, |el| el.child((index + 1).to_string()))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .when(!label.is_empty(), |name| {
+                    let selector = format!("cue-group-{index}-{group}");
+                    name.debug_selector(move || selector.clone())
+                })
+                .child(label),
+        )
+        .when_some(label_chip, |el, (name, color)| {
+            el.child(
+                div()
+                    .debug_selector(move || format!("cue-label-{index}"))
+                    .flex_none()
+                    .max_w(gpui::relative(0.5))
+                    .px(theme.metrics.space_xs)
+                    .truncate()
+                    .rounded(theme.metrics.radius_sm)
+                    .when_some(color, |el, color| el.bg(color))
+                    .text_color(theme.colors.text_strong)
+                    .text_size(theme.metrics.font_xs)
+                    .child(name),
+            )
+        })
+        .when(!cue["transition"].is_null(), |el| {
+            el.child(badge(
+                "cue-transition",
+                "media.transitions",
+                orbit_ui::icon("square-half")
+                    .text_color(theme.colors.accent)
+                    .into_any_element(),
+            ))
+        })
+        .when_some(completion, |el, (icon, label)| {
+            el.child(badge(
+                "cue-completion",
+                label,
+                orbit_ui::icon(icon).into_any_element(),
+            ))
+        })
 }
 
 /// A `#rrggbb` or `#rrggbbaa` color of user data; anything else is not drawn.

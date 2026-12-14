@@ -6,5 +6,8 @@ mod view;
 
 pub use actions::take_editor_slide;
 pub use controls::layer_rail;
-pub(crate) use view::{edit_slides, parse_hex_color};
+pub(crate) use view::{
+    cue_footer, edit_slides, group_choices, label_menu, parse_hex_color, selection_frame,
+    shortcut_badge, ArrangementBar, ArrangementSurface, Manager, ManagerSurface, SlideShortcut,
+};
 pub use view::{CueView, EditSlide, Forms, ImportPlaceholder, SlideMenuRequest};

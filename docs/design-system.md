@@ -46,7 +46,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Live / on air | `colors.live` | 2px inset outline on live slides, props, media thumbnails, and audio rows. The program preview carries a 2px tally frame. |
 | Output group on air | `colors.output_live` | Green icon and label when at least one screen in the group is enabled |
 | Live announcement | `colors.live_announcement` | Green frame around the active announcement cue |
-| Selected | `colors.selected` | background fill for rows, 2px inset frame for thumbnails |
+| Selected | `colors.selected` | background fill for rows, inset frame for thumbnails |
 | Drop target / insertion | `colors.accent` | 2px line, no glow |
 | Warning | `colors.warning` | real warnings only |
 | Clear / destructive / layer active | `colors.danger` | solid fill |
@@ -70,7 +70,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Need | Use |
 | --- | --- |
 | Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft; `.compact()` for toolbars), `IconButton` for icon-only (`.inline()` inside a chip, `.toolbar()` for a larger editing button, `.dropdown()` for a menu trigger), `ToolButton`, `BarButton`, `BrandButton` for the bars |
-| Form field | `Field` with `TextInput`, `Textarea`, `Select` (`.icon_options()` for graphical samples with accessible names), `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
+| Form field | `Field` with `TextInput`, `Textarea`, `Select` (`.icon_options()` for graphical samples with accessible names, `.checked_options()` for a check beside the current choice), `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
 | Name filter | `FilterInput` with `filter_state`, with a funnel icon and localized placeholder; keep its bar outside scrolling item lists |
 | Boolean | `CheckboxField` in forms (`.bare()` for compact grid cells with accessible names), `ToggleSwitch` for immediate on/off (its translated label sits beside the switch and both activate the same handler) |
 | Exclusive choice | `SegmentedControl` |

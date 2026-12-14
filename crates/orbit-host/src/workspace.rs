@@ -3727,6 +3727,10 @@ fn prepare_presentation_document(
         "placeholderId",
         "presentationThemeId",
         "size",
+        "slideGroups",
+        "slideLabels",
+        "slideOptions",
+        "importArrangements",
         "slideContents",
         "slideNotes",
         "arrangement",
@@ -3872,6 +3876,45 @@ fn prepare_presentation_document(
         .enumerate()
         .map(|(index, content)| json!({ "id": format!("slide-{}", index + 1), "content": content }))
         .collect();
+    if let Some(value) = mutation.get("slideGroups") {
+        let groups = value
+            .as_array()
+            .filter(|groups| groups.len() == slides.len() && mutation.contains_key("slideContents"))
+            .ok_or("Slide groups must match the supplied slide contents.")?;
+        for (slide, group) in slides.iter_mut().zip(groups) {
+            if group.is_null() {
+                continue;
+            }
+            let id = group
+                .as_str()
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 80
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+                .ok_or("Invalid song group id.")?;
+            slide["groupId"] = json!(id);
+        }
+    }
+    if let Some(value) = mutation.get("slideLabels") {
+        let labels = value
+            .as_array()
+            .filter(|labels| labels.len() == slides.len() && mutation.contains_key("slideContents"))
+            .ok_or("Slide labels must match the supplied slide contents.")?;
+        for (slide, label) in slides.iter_mut().zip(labels) {
+            if let Some((name, color)) = parse_slide_label(Some(label))? {
+                slide["label"] = json!(name);
+                slide["labelColor"] = json!(color);
+            }
+        }
+    }
+    if let Some(value) = mutation.get("slideOptions") {
+        let options = value
+            .as_array()
+            .filter(|v| mutation.contains_key("slideContents") && v.len() == slides.len())
+            .ok_or("Slide options must match the supplied slide contents.")?;
+        apply_import_options(&mut slides, options)?;
+    }
     if let Some(value) = mutation.get("slideNotes") {
         let notes = value
             .as_array()
@@ -3904,7 +3947,54 @@ fn prepare_presentation_document(
     if let Some(destination) = mutation.get("destination") {
         set_presentation_destination(&mut item, destination)?;
     }
-    let created_arrangement_id = if let Some(arrangement) = mutation.get("arrangement") {
+    let created_arrangement_id = if let Some(import) = mutation.get("importArrangements") {
+        if mutation.contains_key("arrangement") || !mutation.contains_key("slideContents") {
+            return Err("Imported arrangements require edited slides and cannot accompany a single arrangement.".into());
+        }
+        let entries = import
+            .as_array()
+            .ok_or("Imported arrangements must be an array.")?;
+        let sections = presentation_section_ids(&item);
+        let mut selected = None;
+        let mut arrangements = Vec::new();
+        for entry in entries {
+            let fields = entry
+                .as_object()
+                .ok_or("An imported arrangement must be an object.")?;
+            validate_mutation_keys(
+                fields,
+                &["name", "sectionIds", "selected"],
+                "imported arrangement",
+            )?;
+            let name =
+                required_mutation_string(fields, "name", "An arrangement name is required.")?;
+            let order = fields
+                .get("sectionIds")
+                .and_then(Value::as_array)
+                .ok_or("Arrangement sections must be an array.")?;
+            if !order.iter().all(|id| {
+                id.as_str()
+                    .is_some_and(|id| sections.iter().any(|known| known == id))
+            }) {
+                return Err("An imported arrangement refers to an unknown section.".into());
+            }
+            let id = Uuid::new_v4().to_string();
+            if fields
+                .get("selected")
+                .and_then(Value::as_bool)
+                .ok_or("Arrangement selection must be a boolean.")?
+            {
+                if selected.is_some() {
+                    return Err("Only one arrangement can be selected.".into());
+                }
+                selected = Some(id.clone());
+                item["selectedArrangementId"] = json!(id);
+            }
+            arrangements.push(json!({"id":id,"name":name,"sectionIds":order}));
+        }
+        item["arrangements"] = Value::Array(arrangements);
+        selected
+    } else if let Some(arrangement) = mutation.get("arrangement") {
         let arrangement = arrangement
             .as_object()
             .filter(|object| object.len() == 2)
@@ -4656,25 +4746,7 @@ fn mutate_presentation_item(
             apply_presentation_slide_group(&mut next_item, operation)?;
         }
         "setSlidesLabel" => {
-            let label = match operation.get("label") {
-                Some(Value::Null) => None,
-                Some(Value::Object(label)) => {
-                    validate_mutation_keys(label, &["name", "color"], "slide label")?;
-                    let name =
-                        required_mutation_string(label, "name", "Slide label name is required.")?;
-                    let color =
-                        required_mutation_string(label, "color", "Slide label color is required.")?;
-                    if color != "transparent"
-                        && (!matches!(color.len(), 7 | 9)
-                            || !color.starts_with('#')
-                            || !color[1..].bytes().all(|byte| byte.is_ascii_hexdigit()))
-                    {
-                        return Err("Slide label color must be a hex color or transparent.".into());
-                    }
-                    Some((name, color))
-                }
-                _ => return Err("Slide label must be an object or null.".into()),
-            };
+            let label = parse_slide_label(operation.get("label"))?;
             let mut slides = presentation_item_slides(&next_item)?;
             for index in slide_mutation_indices(&slides, operation)? {
                 let slide = slides[index]
@@ -5289,6 +5361,65 @@ pub(crate) fn apply_slide_shortcut(
         slide.insert("shortcut".into(), json!(key));
     }
     set_presentation_item_slides(item, slides)
+}
+
+fn apply_import_options(slides: &mut [Value], options: &[Value]) -> Result<(), String> {
+    let mut keys = std::collections::HashSet::new();
+    let ids = slides
+        .iter()
+        .map(|slide| slide["id"].clone())
+        .collect::<Vec<_>>();
+    for (slide, option) in slides.iter_mut().zip(options) {
+        validate_mutation_keys(
+            option.as_object().ok_or("Slide options must be objects.")?,
+            &["transition", "shortcut", "completion"],
+            "slide option",
+        )?;
+        if !option["transition"].is_null() {
+            crate::native_transitions::validate(&option["transition"])?;
+            set_presentation_transition(slide, &option["transition"])?;
+        }
+        if !option["shortcut"].is_null() {
+            let key = crate::presentation_settings::shortcut(&option["shortcut"])?;
+            if key.is_empty() || !keys.insert(key.clone()) {
+                return Err("Slide shortcuts must be unique letters.".into());
+            }
+            slide["shortcut"] = json!(key);
+        }
+        let fields = option["completion"]
+            .as_object()
+            .ok_or("Slide completion must be an object.")?;
+        if fields.is_empty() {
+            continue;
+        }
+        validate_mutation_keys(
+            fields,
+            &[
+                "completionAction",
+                "completionTimeSeconds",
+                "completionTargetType",
+                "completionTargetCueId",
+            ],
+            "slide completion",
+        )?;
+        if !matches!(
+            fields.get("completionAction").and_then(Value::as_str),
+            Some("AFTER_TIME" | "ON_MEDIA_END")
+        ) || !fields.contains_key("completionTargetType")
+        {
+            return Err("Invalid slide completion.".into());
+        }
+        match fields.get("completionTargetCueId") {
+            Some(id) if fields["completionTargetType"] == "CUE" && ids.contains(id) => {}
+            None if fields["completionTargetType"] != "CUE" => {}
+            _ => return Err("Invalid slide completion target.".into()),
+        }
+        for (k, v) in fields {
+            slide[k] = v.clone();
+        }
+        crate::native_automation::validate_slide_completion(slide)?;
+    }
+    Ok(())
 }
 
 fn set_presentation_transition(target: &mut Value, transition: &Value) -> Result<(), String> {
@@ -6192,6 +6323,26 @@ fn unique_arrangement_name(base_name: &str, arrangements: &[Value]) -> String {
     }
 }
 
+fn parse_slide_label(value: Option<&Value>) -> Result<Option<(&str, &str)>, String> {
+    Ok(match value {
+        Some(Value::Null) => None,
+        Some(Value::Object(label)) => {
+            validate_mutation_keys(label, &["name", "color"], "slide label")?;
+            let name = required_mutation_string(label, "name", "Slide label name is required.")?;
+            let color = required_mutation_string(label, "color", "Slide label color is required.")?;
+            if color != "transparent"
+                && (!matches!(color.len(), 7 | 9)
+                    || !color.starts_with('#')
+                    || !color[1..].bytes().all(|byte| byte.is_ascii_hexdigit()))
+            {
+                return Err("Slide label color must be a hex color or transparent.".into());
+            }
+            Some((name, color))
+        }
+        _ => return Err("Slide label must be an object or null.".into()),
+    })
+}
+
 fn presentation_section_ids(item: &Value) -> Vec<String> {
     let slides = item
         .get("slides")
@@ -6952,14 +7103,19 @@ pub fn mutate_presentation_playlist(
                 .get("skipExisting")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "Presentation playlist add skipExisting is required.".to_string())?;
+            let use_selected = match mutation.get("useSelectedArrangement") {
+                Some(Value::Bool(value)) => *value,
+                None => false,
+                Some(_) => return Err("useSelectedArrangement must be a boolean.".into()),
+            };
             let library_items = value_array(document, "library")?;
             let library_item_ids = library_items
                 .iter()
-                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect::<HashSet<_>>();
+                .filter_map(|item| item["id"].as_str().map(|id| (id, item)))
+                .collect::<std::collections::HashMap<_, _>>();
             if let Some(missing) = item_ids
                 .iter()
-                .find(|item_id| !library_item_ids.contains(item_id.as_str()))
+                .find(|item_id| !library_item_ids.contains_key(item_id.as_str()))
             {
                 return Err(format!(
                     "Presentation library item '{missing}' was not found."
@@ -6982,11 +7138,19 @@ pub fn mutate_presentation_playlist(
                     continue;
                 }
                 let entry_id = unique_presentation_entry_id(item_id.as_str(), &entries);
-                entries.push(json!({
+                let mut entry = json!({
                     "id": &entry_id,
                     "type": "presentation",
                     "itemId": &item_id,
-                }));
+                });
+                if use_selected {
+                    let item = library_item_ids[item_id.as_str()];
+                    let id = crate::authoring::selected_arrangement_id(item);
+                    if !id.is_empty() {
+                        entry["arrangementId"] = json!(id);
+                    }
+                }
+                entries.push(entry);
                 added_entry_ids.push(entry_id);
             }
             set_playlist_entries(playlist, entries)?;

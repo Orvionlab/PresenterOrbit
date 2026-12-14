@@ -30,10 +30,59 @@ const GROUP_FAMILIES: &[&str] = &[
     "blank",
 ];
 
+pub(crate) fn group_choices<F: Fn((), &mut Window, &mut App) + 'static>(
+    groups: Option<&serde_json::Map<String, Value>>,
+    assigned: Option<&str>,
+    cx: &App,
+    assign: impl Fn(Option<String>) -> F,
+) -> Vec<MenuEntry> {
+    let theme = cx.theme();
+    let mut groups = groups.into_iter().flatten().collect::<Vec<_>>();
+    groups.sort_by_key(|(id, setting)| {
+        let family = id.split('-').next().unwrap_or(id);
+        (
+            GROUP_FAMILIES
+                .iter()
+                .position(|key| *key == family)
+                .unwrap_or(GROUP_FAMILIES.len()),
+            setting["name"].as_str().unwrap_or(id),
+        )
+    });
+
+    groups
+        .into_iter()
+        .map(|(id, group)| {
+            let label = group["name"].as_str().unwrap_or(id).to_owned();
+            let color = group["color"]
+                .as_str()
+                .and_then(parse_hex_color)
+                .unwrap_or(theme.colors.cue_default);
+            MenuItem::new(label.clone())
+                .checked(assigned == Some(id))
+                .content(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.metrics.space_snug)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(theme.metrics.space_md)
+                                .border_1()
+                                .border_color(theme.colors.border)
+                                .bg(color),
+                        )
+                        .child(label),
+                )
+                .on_click(assign(Some(id.clone())))
+                .into()
+        })
+        .collect()
+}
 impl CueView {
     pub(super) fn group_menu(&self, item: &Item, cue: &Value, cx: &Context<Self>) -> MenuEntry {
         let t = *cx.global::<Translator>();
-        let theme = cx.theme();
+
         let slide = cue["id"].as_str().unwrap_or_default();
         let groups = self
             .runtime
@@ -42,24 +91,13 @@ impl CueView {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot["groupSettings"].as_object());
-        let mut groups = groups.into_iter().flatten().collect::<Vec<_>>();
-        groups.sort_by_key(|(id, setting)| {
-            let family = id.split('-').next().unwrap_or(id);
-            (
-                GROUP_FAMILIES
-                    .iter()
-                    .position(|key| *key == family)
-                    .unwrap_or(GROUP_FAMILIES.len()),
-                setting["name"].as_str().unwrap_or(id),
-            )
-        });
         let assigned = item.value["slides"].as_array().and_then(|slides| {
             let index = slides.iter().position(|value| value["id"] == slide)?;
             orbit_host::authoring::effective_slide_group_id(slides, index)
         });
         let edit_group = assigned
             .clone()
-            .filter(|id| groups.iter().any(|(group, _)| *group == id));
+            .filter(|id| groups.is_some_and(|g| g.contains_key(id)));
         let owner = cx.weak_entity();
         let open_settings = move |group, cx: &mut App| {
             let _ = owner.update(cx, |_, cx| cx.emit(SlideMenuRequest::GroupSettings(group)));
@@ -82,32 +120,7 @@ impl CueView {
                 .into(),
             MenuEntry::Separator,
         ];
-        entries.extend(groups.into_iter().map(|(id, group)| {
-            let label = group["name"].as_str().unwrap_or(id).to_owned();
-            let color = group["color"]
-                .as_str()
-                .and_then(parse_hex_color)
-                .unwrap_or(theme.colors.cue_default);
-            MenuItem::new(label.clone())
-                .checked(assigned.as_deref() == Some(id))
-                .content(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme.metrics.space_snug)
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(theme.metrics.space_md)
-                                .border_1()
-                                .border_color(theme.colors.border)
-                                .bg(color),
-                        )
-                        .child(label),
-                )
-                .on_click(assign(Some(id.clone())))
-                .into()
-        }));
+        entries.extend(group_choices(groups, assigned.as_deref(), cx, assign));
         let (runtime, item, new_group_slide) =
             (self.runtime.clone(), item.id.clone(), slide.to_owned());
         let new_group_settings = open_settings.clone();
@@ -379,17 +392,58 @@ struct ShortcutConflict {
     letter: String,
 }
 
-struct SlideShortcut {
+type CloseShortcut = Rc<dyn Fn(&mut App)>;
+
+pub(crate) struct SlideShortcut {
+    draft: Option<crate::automation::slide_authoring::DraftSlides>,
+    close: Option<CloseShortcut>,
     runtime: Runtime,
     workspace: String,
     item: String,
     slide: String,
     input: Entity<InputState>,
     conflict: Option<ShortcutConflict>,
-    _theme: [Subscription; 2],
+    _theme: Option<[Subscription; 2]>,
 }
 
 impl SlideShortcut {
+    pub(crate) fn draft(
+        runtime: Runtime,
+        slide: String,
+        draft: crate::automation::slide_authoring::DraftSlides,
+        close: impl Fn(&mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workspace = runtime.content.read(cx).workspace_path.clone();
+        let value = draft.item["slides"]
+            .as_array()
+            .and_then(|slides| slides.iter().find(|s| s["id"] == slide))
+            .and_then(|s| s["shortcut"].as_str())
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let input = input_state(value, window, cx);
+        input.update(cx, |field, cx| field.set_readonly(true, cx));
+        Self {
+            runtime,
+            workspace,
+            item: String::new(),
+            slide,
+            input,
+            conflict: None,
+            draft: Some(draft),
+            close: Some(Rc::new(close)),
+            _theme: None,
+        }
+    }
+
+    fn dismiss(&self, window: &mut Window, cx: &mut App) {
+        if let Some(close) = &self.close {
+            close(cx);
+        } else {
+            window.remove_window();
+        }
+    }
     fn set_input(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         self.conflict = None;
         self.input
@@ -400,7 +454,7 @@ impl SlideShortcut {
     fn save(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let content = self.runtime.content.read(cx);
         if content.workspace_path != self.workspace {
-            window.remove_window();
+            self.dismiss(window, cx);
             return;
         }
         let value = self.input.read(cx).value();
@@ -416,10 +470,12 @@ impl SlideShortcut {
             if self.conflict.is_some() && value.is_empty() {
                 return;
             }
-            let original = content
-                .items
-                .get(&self.item)
-                .and_then(|item| item.value["slides"].as_array())
+            let original = self
+                .draft
+                .as_ref()
+                .map(|d| &d.item)
+                .or_else(|| content.items.get(&self.item).map(|i| i.value.as_ref()))
+                .and_then(|item| item["slides"].as_array())
                 .into_iter()
                 .flatten()
                 .find(|slide| {
@@ -443,6 +499,19 @@ impl SlideShortcut {
                 cx.notify();
                 return;
             }
+        }
+        if let Some(draft) = &self.draft {
+            let mut item = draft.item.clone();
+            if let Err(error) = orbit_host::authoring::preview_slide_shortcut(&mut item, &operation)
+            {
+                actions::error(&self.runtime, cx, error);
+                return;
+            }
+            if let Some(pages) = item["slides"].as_array() {
+                (draft.apply)(pages.clone(), cx);
+            }
+            self.dismiss(window, cx);
+            return;
         }
         let item = self.item.clone();
         let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
@@ -494,14 +563,28 @@ impl Render for SlideShortcut {
                 cx.stop_propagation();
             }))
             .child(TextInput::new("cue-field-0", &self.input).label(t.t("cue.shortcutLetters")));
+        let close = self.close.clone();
         let mut dialog = Dialog::new(
             "cue-form",
             t.t("gpui.editor.slideShortcut"),
             t.t("common.close"),
-            |_, window, _| window.remove_window(),
+            move |_, window, cx| {
+                if let Some(close) = &close {
+                    close(cx);
+                } else {
+                    window.remove_window();
+                }
+            },
         )
-        .standalone()
         .child(Field::new(t.t("cue.shortcutLetters"), control));
+        if self.draft.is_some() {
+            dialog = dialog
+                .dim_backdrop(false)
+                .initial_focus(self.input.read(cx).focus_handle(cx))
+                .close_on_enter(false);
+        } else {
+            dialog = dialog.standalone();
+        }
         let conflict = self.conflict.is_some();
         if conflict {
             dialog = dialog.child(
@@ -515,20 +598,20 @@ impl Render for SlideShortcut {
         }
         div()
             .id("slide-shortcut-window")
-            .size_full()
+            .when(self.draft.is_none(), |el| el.size_full())
             .debug_selector(|| "slide-shortcut-window".into())
-            .on_key_down(|event, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    window.remove_window();
+                    this.dismiss(window, cx);
                 }
-            })
+            }))
             .child(
                 dialog
                     .footer(
                         ActionButton::new("cue-shortcut-cancel", t.t("common.cancel"))
                             .variant(ButtonVariant::Ghost)
-                            .on_click(|_, window, _| window.remove_window()),
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .footer(
                         ActionButton::new(
@@ -615,7 +698,9 @@ impl CueView {
                     slide,
                     input,
                     conflict: None,
-                    _theme: orbit_ui::follow_theme(window, cx),
+                    draft: None,
+                    close: None,
+                    _theme: Some(orbit_ui::follow_theme(window, cx)),
                 }
             });
             cx.new(|cx| orbit_ui::controls::Root::new(view, window, cx))

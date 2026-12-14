@@ -29,6 +29,12 @@ mod capture_process;
 #[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
 mod capture_protocol;
 pub mod framing;
+#[cfg(all(not(test), any(windows, target_os = "macos", target_os = "linux")))]
+mod letras;
+#[cfg(all(not(test), any(windows, target_os = "macos", target_os = "linux")))]
+pub(crate) fn read_letras(url: &str) -> Result<(), String> {
+    letras::run(url)
+}
 
 #[cfg(all(not(test), target_os = "macos"))]
 pub(crate) use capture_process::{initialize_app, pump_app};

@@ -313,7 +313,7 @@ impl AppView {
         self.slide_authoring = Some(cx.new(|cx| {
             crate::automation::slide_authoring::SlideAuthoring::new(
                 runtime,
-                item,
+                crate::automation::slide_authoring::SlideSource::Library(item),
                 slide,
                 start,
                 selected,
@@ -3197,6 +3197,19 @@ impl Render for AppView {
                     });
                 })
                 .on_key_down(move |event, window, cx| {
+                    if runtime.search.read(cx).open {
+                        if event.keystroke.key == "escape" {
+                            runtime.search.update(cx, |search, cx| {
+                                search.open = false;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        } else if !orbit_ui::controls::text_entry_focused(window) {
+                            // GPUI needs unhandled keystrokes to reach the platform text input.
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
                     if event.keystroke.key == "escape" && key_view.read(cx).action_palette.is_some()
                     {
                         key_view.update(cx, Self::close_palette);

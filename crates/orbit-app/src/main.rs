@@ -244,6 +244,19 @@ fn sample_content_root(executable: &std::path::Path) -> Result<PathBuf, String> 
 }
 
 fn main() {
+    #[cfg(all(not(test), any(windows, target_os = "macos", target_os = "linux")))]
+    if std::env::args().nth(1).as_deref() == Some("--letras-song") {
+        let mut args = std::env::args().skip(2);
+        let result = match (args.next(), args.next()) {
+            (Some(url), None) => native_outputs::read_letras(&url),
+            _ => Err("Expected one Letras song URL.".into()),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         if let Err(error) = parse_arguments(std::env::args().skip(2))
             .and_then(|args| args.data_dir.map_or_else(carry_over::data_directory, Ok))

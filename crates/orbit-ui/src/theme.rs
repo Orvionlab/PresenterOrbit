@@ -17,6 +17,14 @@ pub const PROGRAM_PREVIEW_BG: Rgba = Rgba {
 /// A light caret with a dark outline stays visible over arbitrary slide pixels.
 pub const CANVAS_CARET_COLORS: [gpui::Hsla; 2] = [gpui::black(), gpui::white()];
 
+/// Neutral cue strip when a slide does not belong to a group.
+pub const CUE_UNGROUPED: Rgba = Rgba {
+    r: 0.36,
+    g: 0.36,
+    b: 0.36,
+    a: 1.,
+};
+
 /// Neutral gray behind transparent media, paired with black checker squares.
 pub const MEDIA_TRANSPARENCY_BG: Rgba = Rgba {
     r: 0.22,

@@ -2126,11 +2126,113 @@
   "@theme.shapeCommand.arrow": {
     "description": "User-facing arrow text in the theme interface."
   },
+  "search.defaultArrangement": "Default",
+  "@search.defaultArrangement": {
+    "description": "Name saved for an automatically generated song arrangement in the current language."
+  },
+  "search.autoArrange": "Create default arrangement",
+  "@search.autoArrange": {
+    "description": "Toggle to store repeated song sections once and reuse them in playback order."
+  },
+  "search.enter": "[Enter]",
+  "search.review": "Review slides",
+  "@search.review": {"description":"Quick slide import review: Review slides"},
+  "search.emptyOrder": "Add a section to the arrangement.",
+  "@search.emptyOrder": {"description":"Quick slide import review: Add a section to the arrangement."},
+  "search.metadata": "Metadata",
+  "@search.metadata": {"description":"Quick slide import review: Metadata"},
+  "search.reorderHint": "Drag slides to reorder them. Select a slide to change its group or label.",
+  "@search.reorderHint": {"description":"Quick slide import review: Drag slides to reorder them. Select a slide to change its group or label."},
+  "search.pageNumber": "Slide {number}",
+  "@search.pageNumber": {"description":"Quick slide import review: Slide {number}","placeholders":{"number":{"type":"String"}}},
+  "search.continueGroup": "Continue previous group",
+  "@search.continueGroup": {"description":"Quick slide import review: Continue previous group"},
+  "search.groupFailed": "Could not assign the slide group.",
+  "@search.groupFailed": {"description":"Quick slide import review: Could not assign the slide group."},
+  "search.rebuild": "Rebuild slides",
+  "@search.rebuild": { "description": "Confirm rebuilding an edited import from changed source text." },
+  "search.resetReview": "The text or slide breaks changed. Rebuilding replaces your slide, group, label and arrangement edits. Your metadata is kept.",
+  "@search.resetReview": {"description":"Quick slide import review: Changing the slide layout resets manual slide and arrangement edits."},
+  "@search.enter": { "description": "Enter key hint in search." },
+  "search.sources": "Search sources",
+  "@search.sources": {
+    "description": "Button to choose online lyrics providers."
+  },
+  "search.enableSource": "Enable a search source using the settings button.",
+  "@search.enableSource": {
+    "description": "Empty state when every online lyrics provider is disabled."
+  },
+  "search.sourcesSaveFailed": "Could not save search sources.",
+  "@search.sourcesSaveFailed": {
+    "description": "Error saving the choice of online lyrics providers."
+  },
+  "search.online": "Online lyrics",
+  "@search.online": {
+    "description": "Search dialog label or status for online."
+  },
+  "search.quick": "Quick slides",
+  "@search.quick": {
+    "description": "Search dialog label or status for quick."
+  },
+  "search.text": "Text",
+  "@search.text": {
+    "description": "Search dialog label or status for text."
+  },
+  "search.slides": "Slides",
+  "@search.slides": {
+    "description": "Search dialog label or status for slides."
+  },
+  "search.track": "Song or artist",
+  "@search.track": {
+    "description": "Search dialog label or status for track."
+  },
+  "search.song": "Song",
+  "@search.song": {
+    "description": "Search dialog label or status for song."
+  },
+  "search.artist": "Artist",
+  "@search.artist": {
+    "description": "Search dialog label or status for artist."
+  },
+  "search.source": "Source",
+  "@search.source": {
+    "description": "Search dialog label or status for source."
+  },
+  "search.groups": "Auto-group",
+  "@search.groups": {
+    "description": "Search dialog label or status for groups."
+  },
+  "search.ungrouped": "No groups",
+  "@search.ungrouped": {
+    "description": "Search dialog label or status for ungrouped."
+  },
+  "search.lines": "Max. lines per slide",
+  "@search.lines": {
+    "description": "Search dialog label or status for lines."
+  },
+  "search.lyrics": "Lyrics",
+  "search.lyricsHelp": "Put [Verse 1], [Chorus] or [Bridge] on a separate line above the lyrics. A blank line starts a new slide.",
+  "@search.lyricsHelp": { "description": "Help for grouping lyrics by section headings." },
+  "@search.lyrics": {
+    "description": "Search dialog label or status for lyrics."
+  },
+  "search.busy": "Loading…",
+  "@search.busy": {
+    "description": "Search dialog label or status for busy."
+  },
+  "search.readFailed": "Could not load lyrics from {source}.",
+  "@search.readFailed": {
+    "description": "Failure to retrieve the selected lyrics from a provider."
+  },
+  "search.failed": "Search failed on {sources}.",
+  "@search.failed": {
+    "description": "Search dialog label or status for failed."
+  },
   "search.library": "Library search",
   "@search.library": {
     "description": "User-facing library text in the search interface."
   },
-  "search.placeholder.library": "Search Library",
+  "search.placeholder.library": "Search by title or text",
   "@search.placeholder.library": {
     "description": "User-facing library text in the search interface."
   },

@@ -20,10 +20,10 @@ use std::{
 
 #[cfg(target_os = "linux")]
 #[path = "capture_linux.rs"]
-mod platform;
+pub(super) mod platform;
 #[cfg(target_os = "macos")]
 #[path = "capture_macos.rs"]
-mod platform;
+pub(super) mod platform;
 
 /// The output process runs AppKit on its main thread without GPUI.
 #[cfg(target_os = "macos")]

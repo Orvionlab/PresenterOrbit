@@ -134,7 +134,7 @@ impl orbit_host::web_capture::WebCapture for Capture {
     }
 }
 
-struct Parent(HWND);
+pub(super) struct Parent(HWND);
 impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         let hwnd = NonZeroIsize::new(self.0 .0 as isize).ok_or(HandleError::Unavailable)?;
@@ -157,8 +157,8 @@ struct Page {
     _parent: Parent,
 }
 
-fn page(context: &mut WebContext, session: &Session) -> Result<Page, String> {
-    let parent = Parent(
+pub(super) fn browser_parent(width: u32, height: u32) -> Result<Parent, String> {
+    Ok(Parent(
         unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -167,8 +167,8 @@ fn page(context: &mut WebContext, session: &Session) -> Result<Page, String> {
                 WS_POPUP,
                 0,
                 0,
-                session.size.0 as i32,
-                session.size.1 as i32,
+                width as i32,
+                height as i32,
                 None,
                 None,
                 None,
@@ -176,7 +176,10 @@ fn page(context: &mut WebContext, session: &Session) -> Result<Page, String> {
             )
         }
         .map_err(|error| error.to_string())?,
-    );
+    ))
+}
+fn page(context: &mut WebContext, session: &Session) -> Result<Page, String> {
+    let parent = browser_parent(session.size.0, session.size.1)?;
     let ready = std::rc::Rc::new(std::cell::Cell::new(false));
     let page_ready = ready.clone();
     let builder = WebViewBuilder::new_with_web_context(context)

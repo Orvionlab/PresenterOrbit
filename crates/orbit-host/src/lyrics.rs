@@ -1,0 +1,389 @@
+//! Public song search. Results keep their source so a selection can only fetch that site's pages.
+use html5ever::tokenizer::{BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer};
+use serde_json::Value;
+use std::cell::RefCell;
+use url::Url;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provider {
+    Genius,
+    Guitar,
+    Letras,
+    Lrclib,
+}
+
+impl Provider {
+    pub const ALL: [Self; 4] = [Self::Genius, Self::Guitar, Self::Letras, Self::Lrclib];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Genius => "Genius",
+            Self::Guitar => "Ultimate Guitar",
+            Self::Letras => "Letras",
+            Self::Lrclib => "LRCLIB",
+        }
+    }
+
+    fn accepts(self, url: &Url) -> bool {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && match self {
+                Self::Genius => {
+                    url.host_str() == Some("genius.com") && url.path().ends_with("-lyrics")
+                }
+                Self::Guitar => {
+                    url.host_str() == Some("tabs.ultimate-guitar.com")
+                        && url.path().starts_with("/tab/")
+                }
+                Self::Letras => letras_url(url.as_str()).is_ok(),
+                Self::Lrclib => false,
+            }
+    }
+
+    pub fn search(self, query: &str) -> Result<Vec<Track>, String> {
+        let query = query.trim();
+        if query.is_empty() || query.len() > 512 || query.chars().any(char::is_control) {
+            return Err("Invalid lyric search query.".into());
+        }
+        let (endpoint, param) = match self {
+            Self::Genius => ("https://genius.com/api/search/multi?per_page=5", "q"),
+            Self::Guitar => (
+                "https://www.ultimate-guitar.com/search.php?type=300",
+                "title",
+            ),
+            Self::Letras => ("https://solr.sscdn.co/letras/m1/", "q"),
+            Self::Lrclib => ("https://lrclib.net/api/search", "q"),
+        };
+        let mut url = Url::parse(endpoint).map_err(|e| e.to_string())?;
+        url.query_pairs_mut().append_pair(param, query);
+        self.results(&fetch(&url)?)
+    }
+
+    fn results(self, body: &str) -> Result<Vec<Track>, String> {
+        let data = match self {
+            Self::Guitar => store(body)?,
+            Self::Letras => json(
+                body.trim()
+                    .trim_end_matches(';')
+                    .strip_prefix("LetrasSug(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .ok_or("Invalid Letras response.")?,
+            )?,
+            _ => json(body)?,
+        };
+        let rows = match self {
+            Self::Genius => {
+                let sections = data["response"]["sections"]
+                    .as_array()
+                    .ok_or("Missing Genius sections.")?;
+                let Some(songs) = sections.iter().find(|s| s["type"] == "song") else {
+                    return Ok(vec![]);
+                };
+                &songs["hits"]
+            }
+            Self::Guitar => &data["store"]["page"]["data"]["results"],
+            Self::Letras => &data["response"]["docs"],
+            Self::Lrclib => &data,
+        }
+        .as_array()
+        .ok_or("Missing song results.")?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            let (title, artist, link) = match self {
+                Self::Genius => {
+                    let song = &row["result"];
+                    (
+                        &song["title"],
+                        &song["primary_artist"]["name"],
+                        song["url"].as_str().map(str::to_owned),
+                    )
+                }
+                Self::Guitar => {
+                    if row["type"] != "Chords" || !row["marketing_type"].is_null() {
+                        continue;
+                    }
+                    (
+                        &row["song_name"],
+                        &row["artist_name"],
+                        row["tab_url"].as_str().map(str::to_owned),
+                    )
+                }
+                Self::Letras => {
+                    if !row["id"].as_str().is_some_and(|id| id.starts_with("mus")) {
+                        continue;
+                    }
+                    let (Some(dns), Some(path)) = (row["dns"].as_str(), row["url"].as_str()) else {
+                        continue;
+                    };
+                    (
+                        &row["txt"],
+                        &row["art"],
+                        Some(format!("https://www.letras.mus.br/{dns}/{path}")),
+                    )
+                }
+                Self::Lrclib => (&row["trackName"], &row["artistName"], None),
+            };
+            let (Some(name), Some(artist)) = (title.as_str(), artist.as_str()) else {
+                continue;
+            };
+            if name.trim().is_empty() {
+                continue;
+            }
+            let content = if self == Self::Lrclib {
+                let Some(text) = row["plainLyrics"].as_str().filter(|s| !s.trim().is_empty())
+                else {
+                    continue;
+                };
+                Content::Text(text.to_owned())
+            } else {
+                let Some(url) = link
+                    .and_then(|s| Url::parse(&s).ok())
+                    .filter(|u| self.accepts(u))
+                else {
+                    continue;
+                };
+                Content::Page(url)
+            };
+            tracks.push(Track {
+                provider: self,
+                track_name: name.to_owned(),
+                artist_name: artist.to_owned(),
+                content,
+            });
+            if self != Self::Lrclib && tracks.len() == 5 {
+                break;
+            }
+        }
+        Ok(tracks)
+    }
+}
+
+#[derive(Clone)]
+enum Content {
+    Text(String),
+    Page(Url),
+}
+#[derive(Clone)]
+pub struct Track {
+    pub provider: Provider,
+    pub track_name: String,
+    pub artist_name: String,
+    content: Content,
+}
+
+impl Track {
+    pub fn lyrics(&self) -> Result<String, String> {
+        let body = match &self.content {
+            Content::Text(text) => return Ok(text.clone()),
+            Content::Page(url) if self.provider == Provider::Letras => letras_page(url)?,
+            Content::Page(url) => fetch(url)?,
+        };
+        let text = if self.provider == Provider::Guitar {
+            let data = store(&body)?;
+            let raw = data["store"]["page"]["data"]["tab_view"]["wiki_tab"]["content"]
+                .as_str()
+                .ok_or("Missing chord sheet.")?;
+            guitar_text(raw)
+        } else {
+            parse(&body, self.provider).text
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("No lyrics found on page.".into());
+        }
+        Ok(text.to_owned())
+    }
+}
+
+fn guitar_text(raw: &str) -> String {
+    raw.lines()
+        .filter_map(|line| {
+            let mut line = line.replace("[tab]", "").replace("[/tab]", "");
+            let chords = line.contains("[ch]");
+            while let Some(start) = line.find("[ch]") {
+                let end = line[start..].find("[/ch]")?;
+                line.replace_range(start..start + end + 5, "");
+            }
+            let line = line.trim();
+            if chords && !line.chars().any(char::is_alphabetic) {
+                None
+            } else {
+                Some(line.to_owned())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn letras_url(input: &str) -> Result<Url, String> {
+    let url = Url::parse(input).map_err(|e| e.to_string())?;
+    let path = url.path().trim_end_matches('/');
+    let mut parts = path.split('/').skip(1);
+    let valid = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("www.letras.mus.br")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !parts.next().is_some_and(valid)
+        || !parts.next().is_some_and(valid)
+        || parts.next().is_some()
+    {
+        return Err("Invalid Letras song URL.".into());
+    }
+    Ok(url)
+}
+
+pub fn with_letras_profile(
+    load: impl FnOnce(&std::path::Path) -> Result<String, String>,
+) -> Result<String, String> {
+    let profile = tempfile::Builder::new()
+        .prefix("orbit-letras-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let result = load(profile.path());
+    // WebView2 can hold profile files for a short time after its controller closes.
+    #[cfg(windows)]
+    for _ in 0..40 {
+        match std::fs::remove_dir_all(profile.path()) {
+            Ok(()) => return result,
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 145)) => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Err(_) => break,
+        }
+    }
+    if let Err(error) = profile.close() {
+        eprintln!("Could not remove temporary Letras profile: {error}");
+    }
+    result
+}
+
+// Letras serves the song document to a browser. Keep its event loop outside GPUI.
+fn letras_page(url: &Url) -> Result<String, String> {
+    let mut command =
+        std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command
+        .arg("--letras-song")
+        .arg(url.as_str())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Could not read the Letras song page.".into());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+}
+
+fn fetch(url: &Url) -> Result<String, String> {
+    let mut response = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(12)))
+        .max_redirects(0)
+        .user_agent(concat!("Presenter Orbit/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .new_agent()
+        .get(url.as_str())
+        .call()
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(response.status().to_string());
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(5_000_000)
+        .read_to_string()
+        .map_err(|e| e.to_string())
+}
+fn json(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+fn store(html: &str) -> Result<Value, String> {
+    json(&parse(html, Provider::Guitar).text)
+}
+
+#[derive(Default)]
+struct Page {
+    depth: usize,
+    lyrics: Option<usize>,
+    skip: Option<usize>,
+    text: String,
+}
+struct Extract(Provider, RefCell<Page>);
+impl TokenSink for Extract {
+    type Handle = ();
+    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+        use html5ever::tokenizer::states::RawKind;
+        let mut page = self.1.borrow_mut();
+        let visible = page.lyrics.is_some() && page.skip.is_none();
+        match token {
+            Token::TagToken(tag) => {
+                let start = tag.kind == StartTag;
+                let attr = |name: &str| {
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local.as_ref() == name)
+                        .map(|a| a.value.as_ref())
+                };
+                let class = |name: &str| {
+                    attr("class").is_some_and(|s| s.split_ascii_whitespace().any(|c| c == name))
+                };
+                match tag.name.as_ref() {
+                    "script" if start => return TokenSinkResult::RawData(RawKind::ScriptData),
+                    "style" if start => return TokenSinkResult::RawData(RawKind::Rawtext),
+                    "div" if start => {
+                        page.depth += 1;
+                        if self.0 == Provider::Guitar && class("js-store") {
+                            if let Some(data) = attr("data-content") {
+                                page.text = data.to_owned();
+                            }
+                        } else if (self.0 == Provider::Genius
+                            && attr("data-lyrics-container") == Some("true"))
+                            || (self.0 == Provider::Letras && class("lyric-original"))
+                        {
+                            page.lyrics = Some(page.depth);
+                        } else if visible && attr("data-exclude-from-selection") == Some("true") {
+                            page.skip = Some(page.depth);
+                        }
+                    }
+                    "div" => {
+                        if page.skip == Some(page.depth) {
+                            page.skip = None;
+                        }
+                        if page.lyrics == Some(page.depth) {
+                            page.lyrics = None;
+                            page.text.push('\n');
+                        }
+                        page.depth = page.depth.saturating_sub(1);
+                    }
+                    "br" if visible && start => page.text.push('\n'),
+                    "p" if visible && !start => page.text.push_str("\n\n"),
+                    _ => {}
+                }
+            }
+            Token::CharacterTokens(text) if visible => page.text.push_str(&text),
+            _ => {}
+        }
+        TokenSinkResult::Continue
+    }
+}
+fn parse(html: &str, provider: Provider) -> Page {
+    let queue = BufferQueue::default();
+    queue.push_back(html.into());
+    let tokenizer = Tokenizer::new(Extract(provider, RefCell::default()), Default::default());
+    let _ = tokenizer.feed(&queue);
+    tokenizer.end();
+    tokenizer.sink.1.into_inner()
+}

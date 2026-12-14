@@ -80,6 +80,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     disabled: bool,
     compact: bool,
     icon_options: bool,
+    checks: bool,
     max_visible_rows: Option<u16>,
     on_change: Option<Handler<T>>,
 }
@@ -99,6 +100,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             disabled: false,
             compact: false,
             icon_options: false,
+            checks: false,
             max_visible_rows: None,
             on_change: None,
         }
@@ -120,6 +122,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     }
 
     /// The inspector and toolbar size.
+    pub fn checked_options(mut self) -> Self {
+        self.checks = true;
+        self
+    }
+
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
@@ -268,7 +275,19 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     .px(theme.metrics.space_sm)
                     .text_size(theme.metrics.font_sm)
                     .text_color(label_color)
-                    .when(chosen, |this| this.bg(theme.colors.selected))
+                    .when(chosen && !self.checks, |this| {
+                        this.bg(theme.colors.selected)
+                    })
+                    .when(self.checks, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .w(theme.metrics.space_md)
+                                .when(chosen, |slot| {
+                                    slot.child(icon("check").size(theme.metrics.space_md))
+                                }),
+                        )
+                    })
                     .when(index == highlighted && !option.disabled, |this| {
                         this.bg(theme.colors.accent_hover)
                             .text_color(theme.colors.accent_text)

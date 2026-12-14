@@ -54,7 +54,7 @@ pub fn presentation_sections(item: &Item) -> Vec<Section> {
     sections
 }
 
-fn unique_arrangement_name(item: &Item, base: &str) -> String {
+pub(crate) fn unique_arrangement_name(item: &Item, base: &str) -> String {
     let names: Vec<String> = item
         .arrangements
         .iter()

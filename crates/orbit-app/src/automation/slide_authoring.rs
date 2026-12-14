@@ -255,7 +255,19 @@ pub enum Start {
     Palette(super::action_palette::Choice),
 }
 
+type ApplySlides = std::rc::Rc<dyn Fn(Vec<Value>, &mut gpui::App)>;
+pub(crate) struct DraftSlides {
+    pub item: Value,
+    pub apply: ApplySlides,
+}
+
+pub(crate) enum SlideSource {
+    Library(String),
+    Draft(DraftSlides),
+}
+
 pub struct SlideAuthoring {
+    draft_slides: Option<DraftSlides>,
     runtime: Runtime,
     item_id: String,
     slide_id: String,
@@ -274,22 +286,28 @@ fn form_of(dialog: &mut SlideAuthoring) -> &mut Form {
 }
 
 impl SlideAuthoring {
-    pub fn new(
+    pub(crate) fn new(
         runtime: Runtime,
-        item_id: String,
+        source: SlideSource,
         slide_id: String,
         start: Start,
         selected: Vec<String>,
         on_close: impl Fn(&mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let item = runtime
-            .content
-            .read(cx)
-            .items
-            .get(&item_id)
-            .map(|item| (*item.value).clone())
-            .unwrap_or(Value::Null);
+        let (item_id, item, draft_slides) = match source {
+            SlideSource::Library(id) => {
+                let item = runtime
+                    .content
+                    .read(cx)
+                    .items
+                    .get(&id)
+                    .map(|i| (*i.value).clone())
+                    .unwrap_or(Value::Null);
+                (id, item, None)
+            }
+            SlideSource::Draft(draft) => (String::new(), draft.item.clone(), Some(draft)),
+        };
         let slide = item["slides"]
             .as_array()
             .and_then(|slides| slides.iter().find(|slide| slide["id"] == slide_id.as_str()))
@@ -326,6 +344,7 @@ impl SlideAuthoring {
             form.set("actions", json!(actions));
         }
         Self {
+            draft_slides,
             completion_only: section == Some("completion"),
             palette_choice,
             selected_completions: selected
@@ -356,10 +375,16 @@ impl SlideAuthoring {
     fn save(&mut self, cx: &mut Context<Self>) {
         let content = self.runtime.content.read(cx);
         let path = content.workspace_path.clone();
-        let item = content
-            .items
-            .get(&self.item_id)
-            .map(|item| (*item.value).clone());
+        let item = self
+            .draft_slides
+            .as_ref()
+            .map(|d| d.item.clone())
+            .or_else(|| {
+                content
+                    .items
+                    .get(&self.item_id)
+                    .map(|item| (*item.value).clone())
+            });
         let slide = item.as_ref().and_then(|item| {
             item["slides"]
                 .as_array()?
@@ -466,6 +491,13 @@ impl SlideAuthoring {
                 let id = self.item_id.clone();
                 let before = mutation["operation"]["expectedSlides"].clone();
                 let slides = mutation["operation"]["slides"].clone();
+                if let Some(draft) = &self.draft_slides {
+                    if let Some(slides) = slides.as_array() {
+                        (draft.apply)(slides.clone(), cx);
+                    }
+                    (self.on_close.clone())(cx);
+                    return;
+                }
                 self.runtime
                     .save_preview(cx, Collection::Library, mutation, move |content| {
                         crate::collections::arrangements::edit_item(content, &id, |item| {
@@ -488,10 +520,16 @@ impl Render for SlideAuthoring {
         let t: Translator = Runtime::translator(cx);
         let gap = cx.theme().metrics.space_xs;
         let content = self.runtime.content.read(cx);
-        let item = content
-            .items
-            .get(&self.item_id)
-            .map(|item| (*item.value).clone())
+        let item = self
+            .draft_slides
+            .as_ref()
+            .map(|d| d.item.clone())
+            .or_else(|| {
+                content
+                    .items
+                    .get(&self.item_id)
+                    .map(|item| (*item.value).clone())
+            })
             .unwrap_or(Value::Null);
         let workspace = content.workspace.clone();
         let mode = get(&self.form.draft, "mode")
@@ -627,6 +665,7 @@ impl Render for SlideAuthoring {
             t.t("common.close"),
             move |_, _, cx| close(cx),
         )
+        .dim_backdrop(self.draft_slides.is_none())
         .width(gpui::px(560.))
         .child(body)
     }

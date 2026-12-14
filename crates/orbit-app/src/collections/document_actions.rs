@@ -237,7 +237,13 @@ pub fn duplicate_documents(
             close_document_menu(runtime, cx);
             return None;
         }
-        return Some(add_entries(runtime, cx, playlist_id, item_ids, false));
+        return Some(add_entries(
+            runtime,
+            cx,
+            playlist_id,
+            item_ids,
+            AddMode::Copy,
+        ));
     }
     let (library_id, first_source) = {
         let (content, ui) = (runtime.content.read(cx), runtime.ui.read(cx));
@@ -331,18 +337,25 @@ pub fn set_entries_hidden(
     spawn_persist(runtime, cx, request, |_, _, _| {}).detach();
 }
 
-/// `addDocumentItemsToPlaylist` (skip existing) and the duplicate path (no skipping): `addEntry`.
+pub enum AddMode {
+    Library,
+    Search,
+    Copy,
+}
+
 pub fn add_entries(
     runtime: &Runtime,
     cx: &mut App,
     playlist_id: &str,
     item_ids: Vec<String>,
-    skip_existing: bool,
+    mode: AddMode,
 ) -> Task<()> {
+    let skip_existing = matches!(mode, AddMode::Library);
+    let use_selected = !matches!(mode, AddMode::Copy);
     let id = playlist_id.to_string();
     let request = Persist::new(
         Kind::Playlist,
-        json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": skip_existing }),
+        json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": skip_existing,"useSelectedArrangement":use_selected }),
         move |content: &mut Content, ui: &mut Ui| {
             if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
                 let existing: HashSet<String> = playlist.item_ids().into_iter().collect();
@@ -357,15 +370,28 @@ pub fn add_entries(
                         entry_id = format!("{base}-{suffix}");
                         suffix += 1;
                     }
+                    let mut raw =
+                        json!({ "id": entry_id, "type": "presentation", "itemId": item_id });
+                    let arrangement_id = content
+                        .items
+                        .get(item_id)
+                        .filter(|_| use_selected)
+                        .map_or("", |item| {
+                            orbit_host::authoring::selected_arrangement_id(&item.value)
+                        })
+                        .to_owned();
+                    if !arrangement_id.is_empty() {
+                        raw["arrangementId"] = json!(arrangement_id);
+                    }
                     playlist.entries.push(Entry {
                         id: entry_id.clone(),
                         kind: EntryKind::Presentation,
                         item_id: item_id.clone(),
                         title: String::new(),
                         linked_item_id: String::new(),
-                        arrangement_id: String::new(),
+                        arrangement_id,
                         color: String::new(),
-                        raw: json!({ "id": entry_id, "type": "presentation", "itemId": item_id }),
+                        raw,
                     });
                 }
             }
@@ -395,7 +421,7 @@ pub fn add_documents_to_playlist(
         return None;
     }
     let ids = documents.into_iter().map(|(id, _)| id).collect();
-    Some(add_entries(runtime, cx, playlist_id, ids, true))
+    Some(add_entries(runtime, cx, playlist_id, ids, AddMode::Library))
 }
 
 /// `addDocumentItemsToLibrary`: copies of the menu's documents appended to another library.
@@ -813,7 +839,7 @@ pub fn paste_documents(runtime: &Runtime, cx: &mut App, fallback_item: &str) -> 
             close_document_menu(runtime, cx);
             return None;
         }
-        return Some(add_entries(runtime, cx, &playlist_id, ids, false));
+        return Some(add_entries(runtime, cx, &playlist_id, ids, AddMode::Copy));
     }
     if runtime.content.read(cx).library(&library_id).is_none() {
         close_document_menu(runtime, cx);
@@ -1493,6 +1519,17 @@ pub fn create_presentation(
         "playlistId": (!draft.playlist_id.is_empty()).then_some(&draft.playlist_id),
     });
     let mut mutation = mutation;
+    if !draft.lyrics.is_empty() {
+        let (texts, groups): (Vec<_>, Vec<_>) = draft.lyrics.iter().cloned().unzip();
+        mutation["slideContents"] = json!(texts);
+        mutation["slideGroups"] = json!(groups);
+        mutation["slideLabels"] = json!(draft.lyric_labels);
+        mutation["slideOptions"] = json!(draft.lyric_options);
+        mutation["ccli"] = draft.lyric_metadata.clone();
+        if !draft.lyric_arrangements.is_empty() {
+            mutation["importArrangements"] = json!(draft.lyric_arrangements);
+        }
+    }
     if !duplicate.is_null() {
         mutation["duplicate"] = duplicate;
     }

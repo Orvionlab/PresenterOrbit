@@ -260,6 +260,11 @@ fn open_presentation_form(
             .unwrap_or_default();
         ui.new_presentation = Some(NewPresentationState {
             draft: NewPresentation {
+                lyrics: Vec::new(),
+                lyric_arrangements: Vec::new(),
+                lyric_labels: Vec::new(),
+                lyric_options: Vec::new(),
+                lyric_metadata: Value::Null,
                 title,
                 library_id: library,
                 playlist_id,

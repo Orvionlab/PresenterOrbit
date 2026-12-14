@@ -45,7 +45,7 @@ pub fn pump() {
     }
     app.updateWindows();
 }
-struct Parent(Retained<NSWindow>);
+pub(crate) struct Parent(Retained<NSWindow>);
 impl HasWindowHandle for Parent {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         let view = self.0.contentView().ok_or(HandleError::Unavailable)?;
@@ -61,6 +61,26 @@ impl Drop for Parent {
         self.0.close();
     }
 }
+pub(crate) fn browser_parent(width: u32, height: u32) -> Result<Parent, String> {
+    let mtm =
+        MainThreadMarker::new().ok_or("The capture helper must run on the AppKit main thread.")?;
+    let parent = Parent(unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            NSRect::new(
+                NSPoint::new(0., 0.),
+                NSSize::new(width as f64, height as f64),
+            ),
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    });
+    unsafe {
+        parent.0.setReleasedWhenClosed(false);
+    }
+    Ok(parent)
+}
 pub struct Page {
     webview: wry::WebView,
     _parent: Parent,
@@ -68,23 +88,7 @@ pub struct Page {
 }
 impl Page {
     pub fn new(context: &mut wry::WebContext, wanted: &Wanted) -> Result<Self, String> {
-        let mtm = MainThreadMarker::new()
-            .ok_or("The capture helper must run on the AppKit main thread.")?;
-        let parent = Parent(unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                NSRect::new(
-                    NSPoint::new(0., 0.),
-                    NSSize::new(wanted.width as f64, wanted.height as f64),
-                ),
-                NSWindowStyleMask::Borderless,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        });
-        unsafe {
-            parent.0.setReleasedWhenClosed(false);
-        }
+        let parent = browser_parent(wanted.width, wanted.height)?;
         let scale = parent.0.backingScaleFactor();
         parent.0.setContentSize(NSSize::new(
             wanted.width as f64 / scale,
