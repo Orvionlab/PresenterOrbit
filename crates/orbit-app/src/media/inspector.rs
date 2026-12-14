@@ -670,6 +670,10 @@ impl MediaBin {
                     .aspect_ratio(16. / 9.)
                     .overflow_hidden()
                     .bg(theme.colors.preview_matte_bg)
+                    .when(
+                        details.is_some_and(|details| details.transparent),
+                        |frame| frame.child(assets::transparency_background(&self.selected, cx)),
+                    )
                     .children(image.map(|image| {
                         gpui::img(image)
                             .debug_selector(|| "media-inspector-thumbnail".into())

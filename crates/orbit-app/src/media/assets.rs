@@ -17,7 +17,8 @@ pub(super) fn details_key(workspace: &str, item: &Value) -> Value {
         item["thumbnailFile"],
         item["thumbnailTimeSeconds"],
         item["thumbnailMissing"],
-        item["css"]
+        item["css"],
+        (item["type"] == "image").then(|| orbit_host::image_appearance(item))
     ])
 }
 
@@ -82,17 +83,18 @@ impl MediaBin {
                             })
                     } else if item["type"] == "image" || item["type"] == "video" {
                         host.render_media_thumbnail(&workspace, &item)
-                            .and_then(|image| {
+                            .and_then(|frame| {
                                 let size = orbit_ui::FrameSize {
-                                    width: image.width(),
-                                    height: image.height(),
+                                    width: frame.width as u32,
+                                    height: frame.height as u32,
                                 };
-                                let transparent = image.pixels().any(|pixel| pixel[3] < 255);
-                                let mut bytes = image.into_raw();
-                                for pixel in bytes.as_chunks_mut::<4>().0 {
-                                    pixel.swap(0, 2);
-                                }
-                                orbit_ui::bgra_image(size, bytes)
+                                let transparent = frame
+                                    .pixels
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
+                                    .any(|pixel| pixel[3] < 255);
+                                orbit_ui::bgra_image(size, frame.pixels)
                                     .map(|image| Some((image, transparent)))
                             })
                     } else {

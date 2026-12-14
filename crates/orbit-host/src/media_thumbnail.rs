@@ -63,7 +63,7 @@ fn effect_preview_image(
 pub(crate) fn thumbnail_image(
     workspace_path: &Path,
     item: &Value,
-) -> Result<image::RgbaImage, String> {
+) -> Result<crate::native_compositor::NativeFrame, String> {
     if !matches!(item["type"].as_str(), Some("image" | "video")) {
         return Err("Thumbnails require an image or video asset.".into());
     }
@@ -87,9 +87,20 @@ pub(crate) fn thumbnail_image(
         source_image(workspace_path, item)?
     };
     // The integer thumbnail upsampler can truncate fully opaque alpha to 254.
-    Ok(image
-        .resize(480, 480, image::imageops::FilterType::Triangle)
-        .to_rgba8())
+    let image = image.resize(480, 480, image::imageops::FilterType::Triangle);
+    if item["type"] == "image" {
+        return crate::native_compositor::image_thumbnail(image, item);
+    }
+    let mut pixels = image.to_rgba8().into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(crate::native_compositor::NativeFrame {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        pixels,
+        dynamic_media: false,
+    })
 }
 
 fn source_image(workspace_path: &Path, item: &Value) -> Result<image::DynamicImage, String> {

@@ -4579,6 +4579,37 @@ fn paint_scaled_rgb(
     }
 }
 
+pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<NativeFrame, String> {
+    let effects = asset
+        .get("mediaEffects")
+        .map_or(Ok(Vec::new()), crate::native_media_effects::resolve_chain)?;
+    let (width, height) = (480, 270);
+    let mut pixels = vec![0; width * height * 4];
+    let transform = crate::output_scene::media_transform(asset);
+    paint_image_background(
+        &mut pixels,
+        width,
+        height,
+        &Arc::new(image),
+        crate::output_scene::asset_scale(asset).unwrap_or("fit"),
+        transform.as_ref().and_then(Value::as_object),
+        image::imageops::FilterType::Triangle,
+        None,
+        &effects,
+        asset["mediaDesaturate"] == true,
+        asset["mediaBrightness"].as_f64().unwrap_or(0.0),
+        asset["mediaContrast"].as_f64().unwrap_or(1.0),
+        asset["mediaHue"].as_f64().unwrap_or(0.0),
+        asset["mediaSaturation"].as_f64().unwrap_or(1.0),
+    );
+    Ok(NativeFrame {
+        width,
+        height,
+        pixels,
+        dynamic_media: false,
+    })
+}
+
 fn paint_image_background(
     pixels: &mut [u8],
     width: usize,

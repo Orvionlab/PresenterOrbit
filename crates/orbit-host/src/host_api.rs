@@ -108,7 +108,7 @@ impl Host {
         &self,
         workspace: &str,
         item: &Value,
-    ) -> Result<image::RgbaImage, String> {
+    ) -> Result<native_compositor::NativeFrame, String> {
         let path = active_workspace(
             self.state::<AppState>(),
             Value::String(workspace.to_string()),
