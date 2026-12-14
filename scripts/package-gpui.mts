@@ -313,7 +313,7 @@ async function writeUpdateRelease(artifact: string, packageName: string) {
   const signature = (await readFile(`${artifact}.sig`, "utf8")).trim();
   if (!signature) throw new Error("The updater signature is empty.");
   const folder = `${platform}-${architecture}`;
-  const versionFolder = join(outputRoot, "updates", folder, version);
+  const versionFolder = join(outputRoot, "updates", folder, version, "rebuild-91f84c30");
   await mkdir(versionFolder, { recursive: true });
   await cp(artifact, join(versionFolder, fileName));
   await cp(`${artifact}.sig`, join(versionFolder, `${fileName}.sig`));
@@ -326,7 +326,7 @@ async function writeUpdateRelease(artifact: string, packageName: string) {
     platforms: {
       [`${os}-${arch}`]: {
         signature,
-        url: `${updateBaseUrl}/${folder}/${encodeURIComponent(version)}/${encodeURIComponent(fileName)}`,
+        url: `${updateBaseUrl}/${folder}/${encodeURIComponent(version)}/rebuild-91f84c30/${encodeURIComponent(fileName)}`,
       },
     },
   };

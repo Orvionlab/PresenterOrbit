@@ -32,13 +32,17 @@ if (base.protocol !== "https:" || base.username || base.password || base.search 
 const baseUrl = base.href.replace(/\/$/u, "");
 const prefix = base.pathname.slice(1).replace(/\/$/u, "");
 const objectPrefix = prefix ? `${decodeURIComponent(prefix)}/` : "";
-const migratingLegacyFeed = baseUrl === "https://presenter-update.orvionlab.com" && version === "0.0.1-alpha.1";
-// Only the known private manifests can bypass the public feed's version ordering during the cutover.
-const legacyManifests = {
-  "windows-x64": "8c5393d02d96d4fa62d40ac2e4a5ec2e760d0453de2633c1a5452f93f2299e64",
-  "macos-arm64": "6d0987913dd5e80bff6efc7af71dc5a46727a2aec8b1808680dbba35f1b06856",
-  "macos-x64": "205a1502423808aa8be9ab77f7bc326926572b7958bface4bfa7223e68a1fc12",
-  "linux-x64": "de11e760ee1a14c2758be2c537231264eff8fa2d2e8a14a2b6c4f13548757d04",
+if (
+  version !== "0.0.1-alpha.8" ||
+  baseUrl !== "https://presenter-update.orvionlab.com" ||
+  process.env.GITHUB_REPOSITORY !== "Orvionlab/PresenterOrbit"
+)
+  throw new Error("This rebuild is only for the existing public alpha.8 release.");
+const originalManifests = {
+  "windows-x64": "e2a47e13854742d641d67c143c64be46624584690e3a3efa9e252173131aaaa4",
+  "linux-x64": "2df2e621fecd0ccd71333d55669993ae87f055986cb68b1246669f0bbf9e1912",
+  "macos-arm64": "393b3d78a8c82961f23e41e8b4691a2cf7392aa1f454c74b346bbabd4b9e5fb6",
+  "macos-x64": "a7fcb4f730c5ab0434b53b5f1f3d9163ad3e0371684812f76a198a2c9b4810fa",
 };
 
 const publicText = Buffer.from(required("PRESENTER_ORBIT_UPDATE_PUBLIC_KEY"), "base64").toString("utf8");
@@ -122,30 +126,6 @@ async function getManifest(url: string) {
   return { ...manifest, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
-function compareVersions(left: string, right: string) {
-  const a = versionPattern.exec(left);
-  const b = versionPattern.exec(right);
-  if (!a || !b) throw new Error("Invalid version in an update manifest.");
-  for (let i = 1; i <= 3; i++) {
-    const difference = Number(a[i]) - Number(b[i]);
-    if (difference) return difference;
-  }
-  if (!a[4] || !b[4]) return Number(!a[4]) - Number(!b[4]);
-  const aParts = a[4].split(".");
-  const bParts = b[4].split(".");
-  for (let i = 0; i < Math.min(aParts.length, bParts.length); i++) {
-    const x = aParts[i]!;
-    const y = bParts[i]!;
-    if (x === y) continue;
-    const xNumber = /^\d+$/u.test(x);
-    const yNumber = /^\d+$/u.test(y);
-    if (xNumber && yNumber) return Number(x) - Number(y);
-    if (xNumber !== yNumber) return xNumber ? -1 : 1;
-    return x < y ? -1 : 1;
-  }
-  return aParts.length - bParts.length;
-}
-
 const assets = [];
 const feeds = [];
 for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
@@ -160,7 +140,7 @@ for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
   const entry = feed.platforms?.[platform];
   if (feed.version !== version || !entry) throw new Error(`Invalid release manifest for ${target}.`);
   const fileName = decodeURIComponent(basename(new URL(entry.url).pathname));
-  const versionPath = `${target}/${version}`;
+  const versionPath = `${target}/${version}/rebuild-91f84c30`;
   const artifact = join(output, "updates", versionPath, fileName);
   if (
     fileName !== basename(fileName) ||
@@ -180,12 +160,13 @@ for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
   const manifestUrl = `${baseUrl}/${target}/latest.json`;
   const previous = await getManifest(manifestUrl);
   if (Boolean(previous) !== Boolean(previousObject)) throw new Error(`R2 and public feed disagree for ${target}.`);
-  if (previous && !(migratingLegacyFeed && previous.sha256 === legacyManifests[target])) {
-    const order = compareVersions(version, previous.version);
-    if (order < 0 || (order === 0 && previous.platforms[platform]?.signature !== entry.signature)) {
-      throw new Error(`Refusing to replace the newer or different update already served for ${target}.`);
-    }
-  }
+  if (
+    !previous ||
+    previous.version !== version ||
+    (previous.sha256 !== originalManifests[target] &&
+      (previous.platforms[platform]?.signature !== entry.signature || previous.platforms[platform]?.url !== entry.url))
+  )
+    throw new Error(`The public feed has changed for ${target}.`);
   feeds.push({
     target,
     manifest,
@@ -202,7 +183,7 @@ for (const target of Object.keys(targets) as (keyof typeof targets)[]) {
 
   for (const name of downloads) {
     const path = join(output, name);
-    const normalized = join(output, name.replaceAll(" ", "-"));
+    const normalized = join(output, name.replaceAll(" ", "-").replace(version, `${version}-r2`));
     if (normalized !== path) await rename(path, normalized);
     assets.push(normalized);
   }
@@ -243,24 +224,8 @@ for (const feed of feeds) {
 }
 
 const viewRelease = ["release", "view", tag, "--repo", repo, "--json", "isDraft,assets"];
-let releaseJson = command("gh", viewRelease, /release not found/iu);
-if (!releaseJson) {
-  command("gh", [
-    "release",
-    "create",
-    tag,
-    "--repo",
-    repo,
-    "--verify-tag",
-    "--draft",
-    "--generate-notes",
-    "--title",
-    `Presenter Orbit ${tag}`,
-    ...(version.includes("-") ? ["--prerelease"] : []),
-  ]);
-  releaseJson = command("gh", viewRelease);
-}
-const release = JSON.parse(releaseJson!);
+const release = JSON.parse(command("gh", viewRelease)!);
+if (release.isDraft) throw new Error("Expected an existing published release.");
 const existingAssets = release.assets as { name: string; digest: string }[];
 for (const path of assets) {
   const existing = existingAssets.find((asset) => asset.name === basename(path));
@@ -268,10 +233,7 @@ for (const path of assets) {
     const digest = `sha256:${createHash("sha256")
       .update(await readFile(path))
       .digest("hex")}`;
-    if (existing.digest !== digest) {
-      if (!migratingLegacyFeed) throw new Error(`GitHub has a different release asset named ${basename(path)}.`);
-      command("gh", ["release", "upload", tag, path, "--repo", repo, "--clobber"]);
-    }
+    if (existing.digest !== digest) throw new Error(`GitHub has a different release asset named ${basename(path)}.`);
   } else {
     command("gh", ["release", "upload", tag, path, "--repo", repo]);
   }
@@ -279,20 +241,19 @@ for (const path of assets) {
 const { body, assets: uploadedAssets } = JSON.parse(
   command("gh", ["release", "view", tag, "--repo", repo, "--json", "body,assets"])!,
 );
-const notes = withReleaseDownloads(body, uploadedAssets, repo, tag);
+const rebuilt = uploadedAssets.filter((asset: { name: string }) =>
+  assets.some((path) => basename(path) === asset.name),
+);
+if (rebuilt.length !== 6) throw new Error("Expected six rebuilt downloads.");
+for (const asset of rebuilt) {
+  const response = await fetch(asset.url, { method: "HEAD", signal: AbortSignal.timeout(30000) });
+  if (!response.ok || Number(response.headers.get("content-length")) !== asset.size)
+    throw new Error(`Release download is unavailable: ${asset.url} (HTTP ${response.status}).`);
+}
+const source =
+  "Updated alpha.8 fixes first-start workspace loading and media inspector transforms. [Source](https://github.com/Orvionlab/PresenterOrbit/tree/91f84c30)";
+const notes = withReleaseDownloads(body.includes(source) ? body : body + "\n\n" + source, rebuilt, repo, tag);
 if (notes !== body) command("gh", ["release", "edit", tag, "--repo", repo, "--notes", notes]);
-if (migratingLegacyFeed) {
-  // Keep the alpha version in the tag while allowing GitHub to show this download in the repository sidebar.
-  command("gh", ["release", "edit", tag, "--repo", repo, "--draft=false", "--prerelease=false", "--latest"]);
-} else if (release.isDraft) {
-  command("gh", ["release", "edit", tag, "--repo", repo, "--draft=false"]);
-}
-
-for (const asset of uploadedAssets) {
-  const url = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`;
-  const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(30000) });
-  if (!response.ok) throw new Error(`Release download is unavailable: ${url} (HTTP ${response.status}).`);
-}
 
 for (const feed of feeds) {
   const precondition = feed.previousObject
@@ -316,39 +277,4 @@ for (const feed of feeds) {
   }
 }
 
-function removeLegacyObject(objectKey: string) {
-  if (!aws("head-object", "--key", objectKey)) return;
-  aws("delete-object", "--key", objectKey);
-  if (aws("head-object", "--key", objectKey)) throw new Error(`Legacy object still exists: ${objectKey}.`);
-  console.log(`Removed legacy update object: ${objectKey}.`);
-}
-
-if (migratingLegacyFeed) {
-  for (const feed of feeds) {
-    const manifestKey = `gpui/${feed.target}/latest.json`;
-    const manifestUrl = `${baseUrl}/${manifestKey}`;
-    const previous = await getManifest(manifestUrl);
-    if (previous && previous.version !== "0.0.1-alpha.1") {
-      throw new Error(`Unexpected existing GPUI migration manifest for ${feed.target}.`);
-    }
-    removeLegacyObject(manifestKey);
-    if (await getManifest(manifestUrl)) throw new Error(`Former GPUI feed is still available: ${manifestUrl}.`);
-  }
-
-  // These exact filenames belong to the retired feeds. New public artifacts use names without spaces.
-  for (const oldVersion of ["0.0.1-alpha.1", "0.0.1-alpha.2", "0.0.1-alpha.3"]) {
-    const wasPublic = oldVersion === "0.0.1-alpha.1";
-    const oldFiles = {
-      "windows-x64": `Presenter Orbit_${oldVersion}_x64-setup.exe`,
-      "macos-arm64": "Presenter Orbit.app.tar.gz",
-      "macos-x64": "Presenter Orbit.app.tar.gz",
-      "linux-x64": `Presenter Orbit_${oldVersion}_${wasPublic ? "x64" : "amd64"}.AppImage`,
-    };
-    for (const [target, name] of Object.entries(oldFiles)) {
-      for (const suffix of ["", ".sig"]) {
-        removeLegacyObject(`${wasPublic ? "gpui/" : ""}${target}/${oldVersion}/${name}${suffix}`);
-      }
-    }
-  }
-}
 console.log(`Published ${tag} and verified all four public update manifests.`);

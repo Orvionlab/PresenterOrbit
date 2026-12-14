@@ -1,13 +1,7 @@
 name: Presenter Orbit release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      package_run_id:
-        description: Reuse the packages from this tagged release run
-        type: string
 
 permissions:
   contents: read
@@ -19,7 +13,7 @@ concurrency:
 
 jobs:
   check:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.package_run_id
+    if: github.ref == 'refs/heads/v0.0.1-alpha.8-rebuild-publish'
     runs-on: ubuntu-24.04
     environment: release
     outputs:
@@ -39,10 +33,9 @@ jobs:
           package-manager-cache: false
       - name: Identify missing packages
         id: plan
-        run: node scripts/plan-release.mts
+        run: GITHUB_REF=refs/tags/v0.0.1-alpha.8 node scripts/plan-release.mts
         env:
           GH_TOKEN: ${{ github.token }}
-          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
       - name: Validate tag and signing configuration
         if: steps.plan.outputs.windows == 'true' || steps.plan.outputs.targets != '[]'
         run: GITHUB_REF="refs/tags/$TAG" node scripts/publish-gpui-release.mts --check
@@ -211,15 +204,12 @@ jobs:
       - name: Collect signed packages from the tagged run and this attempt
         env:
           GH_TOKEN: ${{ github.token }}
-          ORIGINAL_RUN: ${{ inputs.package_run_id }}
-          REUSE: ${{ needs.check.outputs.reuse }}
           TAG: ${{ needs.check.outputs.tag }}
-          RELEASE_SHA: ${{ needs.check.outputs.sha }}
+          RELEASE_SHA: b1190a2e632ea5cc786be7dda99892dca1f6667c
         run: |
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" == "$RELEASE_SHA" ]]
           for target in windows-x64 macos-arm64 macos-x64 linux-x64; do
             run="$GITHUB_RUN_ID"
-            if [[ " $REUSE " == *" $target "* ]]; then run="$ORIGINAL_RUN"; fi
             gh run download "$run" -n "release-package-$target" -D "$RUNNER_TEMP/release-packages/release-package-$target"
           done
           echo "ORBIT_RELEASE_REF=refs/tags/$TAG" >> "$GITHUB_ENV"
