@@ -1485,6 +1485,7 @@ fn build_screen_scene_base(
         if object.keys().any(|key| {
             ![
                 "selectionId",
+                "imageAppearance",
                 "transport",
                 "behavior",
                 "scale",
@@ -1495,6 +1496,12 @@ fn build_screen_scene_base(
         }) || !object.get("selectionId").is_some_and(Value::is_number)
         {
             return Err("Media transport override requires an exact numeric selection id.".into());
+        }
+        if let Some(appearance) = object.get("imageAppearance") {
+            if appearance["type"] != "image" || image_appearance(appearance) != *appearance {
+                return Err("Invalid image appearance override.".into());
+            }
+            validate_media_color_effects(appearance)?;
         }
         if let Some(transport) = object
             .get("transport")
@@ -1898,6 +1905,27 @@ pub(crate) fn media_transform(asset: &Value) -> Option<Value> {
     (!transform.is_empty()).then_some(Value::Object(transform))
 }
 
+/// Capture even an untransformed image so its first edit cannot change the live selection.
+pub fn image_appearance(asset: &Value) -> Value {
+    let mut appearance = media_transform(asset).unwrap_or_else(|| json!({}));
+    for key in [
+        "type",
+        "mediaScale",
+        "backgroundScale",
+        "mediaEffects",
+        "mediaDesaturate",
+        "mediaBrightness",
+        "mediaContrast",
+        "mediaHue",
+        "mediaSaturation",
+    ] {
+        if let Some(value) = asset.get(key) {
+            appearance[key] = value.clone();
+        }
+    }
+    appearance
+}
+
 struct BackgroundOutput {
     transform: Option<Value>,
     visible: bool,
@@ -2132,8 +2160,12 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         {
             behavior = value.to_string();
         }
-        transform = media_transform(media);
-        desaturate = media.get("mediaDesaturate").and_then(Value::as_bool);
+        let appearance = transport_override
+            .and_then(|value| value.get("imageAppearance"))
+            .filter(|_| media_type == "image")
+            .unwrap_or(media);
+        transform = media_transform(appearance);
+        desaturate = appearance.get("mediaDesaturate").and_then(Value::as_bool);
         // A media action's own chain replaces the asset's while its selection is current.
         effects = input
             .background_effects_override
@@ -2147,18 +2179,18 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
                             .and_then(Value::as_f64)
             })
             .and_then(|value| value.get("chain"))
-            .or_else(|| media.get("mediaEffects"))
+            .or_else(|| appearance.get("mediaEffects"))
             .filter(|chain| chain.as_array().is_some_and(|chain| !chain.is_empty()))
             .cloned();
-        brightness = media.get("mediaBrightness").and_then(Value::as_f64);
-        contrast = media.get("mediaContrast").and_then(Value::as_f64);
-        hue = media.get("mediaHue").and_then(Value::as_f64);
-        saturation = media.get("mediaSaturation").and_then(Value::as_f64);
+        brightness = appearance.get("mediaBrightness").and_then(Value::as_f64);
+        contrast = appearance.get("mediaContrast").and_then(Value::as_f64);
+        hue = appearance.get("mediaHue").and_then(Value::as_f64);
+        saturation = appearance.get("mediaSaturation").and_then(Value::as_f64);
         media_path = string_field(media, "sourcePath").unwrap_or_default();
         media_url = string_field(media, "sourceUrl").unwrap_or_default();
         scale = transport_override
             .and_then(|overrides| string_field(overrides, "scale"))
-            .or_else(|| asset_scale(media).map(str::to_owned))
+            .or_else(|| asset_scale(appearance).map(str::to_owned))
             .unwrap_or(scale);
         playback = transport_override
             .and_then(|overrides| string_field(overrides, "playback"))

@@ -1457,7 +1457,12 @@ impl MediaBin {
                     ] {
                         live[key] = item.get(key).cloned().unwrap_or_else(|| json!(default));
                     }
-                    if item["type"] == "video" {
+                    if item["type"] == "image" {
+                        live["backgroundTransportOverride"] = json!({
+                            "selectionId": selection,
+                            "imageAppearance": orbit_host::image_appearance(&item),
+                        });
+                    } else if item["type"] == "video" {
                         live["backgroundTransportOverride"] = json!({
                             "selectionId": selection,
                             "transport": item["mediaTransport"],

@@ -125,7 +125,7 @@ pub use output_playback::{
     MediaLoop,
 };
 mod output_scene;
-pub use output_scene::resolve_stage_layout;
+pub use output_scene::{image_appearance, resolve_stage_layout};
 
 pub mod mcp_actions;
 pub mod mcp_endpoint;
