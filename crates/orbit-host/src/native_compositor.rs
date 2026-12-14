@@ -188,8 +188,9 @@ pub(crate) fn preview_asset(workspace: &Value, slide: &Value) -> Option<Value> {
     };
     let mut fields = json!({
         "backgroundMediaType":asset["type"],
+        "backgroundMediaTransform":crate::output_scene::media_transform(asset),
         "backgroundBehavior":behavior.or(asset["backgroundBehavior"].as_str()).unwrap_or("foreground"),
-        "backgroundScale":scale.or(asset["backgroundScale"].as_str()).unwrap_or("fit"),
+        "backgroundScale":scale.or_else(|| crate::output_scene::asset_scale(asset)).unwrap_or("fit"),
         "backgroundMediaPath":asset["sourcePath"].as_str().filter(|p|!p.is_empty()).or_else(||asset["sourceUrl"].as_str())?,
         "backgroundMediaUrl":asset["sourceUrl"],
         "backgroundMediaHardwareDecoding":asset["mediaHardwareDecoding"],
@@ -639,6 +640,7 @@ struct CachedLayerPixels {
 }
 
 struct CachedBackgroundImage {
+    transform: Option<serde_json::Map<String, Value>>,
     effects: Vec<crate::native_media_effects::ResolvedEffect>,
     desaturate: bool,
     brightness: f64,
@@ -3794,6 +3796,7 @@ fn push_background_media_layer(
             "backgroundMediaUrl",
             "backgroundPlaybackState",
             "backgroundScale",
+            "backgroundMediaTransform",
             "backgroundDesaturate",
             "backgroundEffects",
             "backgroundBrightness",
@@ -4347,6 +4350,7 @@ const BACKGROUND_VIDEO_FIELDS: &[&str] = &[
     "backgroundPlaybackState",
     "backgroundMediaHardwareDecoding",
     "backgroundScale",
+    "backgroundMediaTransform",
     "backgroundEffects",
     "backgroundDesaturate",
     "backgroundBrightness",
@@ -4429,6 +4433,7 @@ fn paint_background_media(
         output.height,
         &image,
         scale,
+        content["backgroundMediaTransform"].as_object(),
         // This work happens synchronously on the output render path. Triangle
         // keeps a 1080p still responsive when it has to be scaled for a larger
         // physical output; Lanczos can visibly stall the transition.
@@ -4474,7 +4479,8 @@ fn background_media_image(
         };
         return (image.ok().flatten(), false);
     }
-    let unadjusted_fit = content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
+    let unadjusted_fit = content["backgroundMediaTransform"].is_null()
+        && content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
         && content
             .get("backgroundEffects")
             .is_none_or(|effects| effects.as_array().is_some_and(Vec::is_empty))
@@ -4579,6 +4585,7 @@ fn paint_image_background(
     height: usize,
     image: &Arc<DynamicImage>,
     scale: &str,
+    transform: Option<&serde_json::Map<String, Value>>,
     filter: image::imageops::FilterType,
     cache: Option<&mut VecDeque<CachedBackgroundImage>>,
     effects: &[crate::native_media_effects::ResolvedEffect],
@@ -4591,6 +4598,7 @@ fn paint_image_background(
     // FFmpeg supplies opaque RGB. Write directly into the output plane when no
     // resampling or effects are needed, avoiding a full RGBA allocation and scan.
     if cache.is_none()
+        && transform.is_none()
         && image.width() as usize == width
         && image.height() as usize == height
         && !scale.eq_ignore_ascii_case("blur")
@@ -4612,6 +4620,7 @@ fn paint_image_background(
             Arc::ptr_eq(&cached.source_image, image)
                 && cached.width == width
                 && cached.height == height
+                && cached.transform.as_ref() == transform
                 && cached.scale == normalized_scale
                 && cached.effects == effects
                 && cached.desaturate == desaturate
@@ -4627,6 +4636,7 @@ fn paint_image_background(
             return;
         }
         let cached = CachedBackgroundImage {
+            transform: transform.cloned(),
             effects: effects.to_vec(),
             desaturate,
             brightness,
@@ -4642,6 +4652,7 @@ fn paint_image_background(
                 height,
                 image.as_ref(),
                 scale,
+                transform,
                 filter,
                 effects,
                 desaturate,
@@ -4675,6 +4686,7 @@ fn paint_image_background(
         height,
         image.as_ref(),
         scale,
+        transform,
         filter,
         effects,
         desaturate,
@@ -4794,6 +4806,7 @@ fn render_background_layers(
     height: usize,
     image: &DynamicImage,
     scale: &str,
+    transform: Option<&serde_json::Map<String, Value>>,
     filter: image::imageops::FilterType,
     effects: &[crate::native_media_effects::ResolvedEffect],
     desaturate: bool,
@@ -4813,6 +4826,39 @@ fn render_background_layers(
         ))
     });
     let image = affected.as_ref().unwrap_or(image);
+    if let Some(transform) = transform {
+        let mut pixels = vec![0; width * height * 4];
+        paint_image_in_rect(
+            &mut pixels,
+            width,
+            height,
+            image,
+            0,
+            0,
+            width,
+            height,
+            scale,
+            transform
+                .get("mediaAlignment")
+                .and_then(Value::as_str)
+                .unwrap_or("Middle Center"),
+            1.,
+            transform,
+            None,
+            1.,
+            1.,
+            ShapeFeather::NONE,
+            filter,
+        );
+        return vec![RenderedBackgroundLayer {
+            pixels,
+            width,
+            height,
+            opaque: false,
+            left: 0,
+            top: 0,
+        }];
+    }
     let width_u32 = width as u32;
     let height_u32 = height as u32;
     if scale.eq_ignore_ascii_case("blur") {

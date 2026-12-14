@@ -228,6 +228,18 @@ impl MediaBin {
             let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
                 return;
             };
+            if key == "backgroundScale" {
+                if let Some(scale) = value.as_str() {
+                    item["mediaScale"] = json!(orbit_host::video_input_media_scale(scale));
+                }
+            } else if key == "mediaScale" {
+                if let Some((scale, _)) = model::MEDIA_SCALES
+                    .iter()
+                    .find(|(scale, _)| value == orbit_host::video_input_media_scale(scale))
+                {
+                    item["backgroundScale"] = json!(scale);
+                }
+            }
             item[key] = value;
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }

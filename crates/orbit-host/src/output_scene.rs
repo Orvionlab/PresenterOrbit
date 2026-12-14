@@ -167,6 +167,8 @@ pub struct OutputScene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_effects: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_media_transform: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_media_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_media_url: Option<String>,
@@ -1764,6 +1766,7 @@ fn build_screen_scene_base(
         background_hue: background.hue,
         background_saturation: background.saturation,
         background_effects: background.effects,
+        background_media_transform: background.transform,
         background_media_path: Some(background.media_path),
         background_media_url: Some(background.media_url),
         background_selection_id: Some(background.selection_id),
@@ -1860,7 +1863,43 @@ fn strip_background_colors(scene: &mut OutputScene) {
     }
 }
 
+pub(crate) fn asset_scale(asset: &Value) -> Option<&str> {
+    ["fit", "fill", "stretch", "blur"]
+        .into_iter()
+        .find(|scale| asset["mediaScale"] == crate::video_input::media_scale(scale))
+        .or_else(|| {
+            asset["backgroundScale"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+        })
+}
+
+pub(crate) fn media_transform(asset: &Value) -> Option<Value> {
+    let fields = [
+        "mediaAlignment",
+        "mediaFlipX",
+        "mediaFlipY",
+        "mediaRotation",
+        "mediaCrop",
+        "mediaCropTop",
+        "mediaCropRight",
+        "mediaCropBottom",
+        "mediaCropLeft",
+    ];
+    let transform: Map<String, Value> = fields
+        .into_iter()
+        .filter_map(|field| {
+            asset
+                .get(field)
+                .filter(|v| !v.is_null())
+                .map(|value| (field.to_owned(), value.clone()))
+        })
+        .collect();
+    (!transform.is_empty()).then_some(Value::Object(transform))
+}
+
 struct BackgroundOutput {
+    transform: Option<Value>,
     visible: bool,
     audio_routing: Option<Value>,
     effects: Option<Value>,
@@ -1971,6 +2010,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     if !media_visible {
         return BackgroundOutput {
             visible: false,
+            transform: None,
             audio_routing: None,
             effects: None,
             desaturate: None,
@@ -2019,6 +2059,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         })
         .cloned();
 
+    let mut transform = None;
     let mut css = "#000".to_string();
     let mut transport = None;
     let mut effects = None;
@@ -2091,6 +2132,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         {
             behavior = value.to_string();
         }
+        transform = media_transform(media);
         desaturate = media.get("mediaDesaturate").and_then(Value::as_bool);
         // A media action's own chain replaces the asset's while its selection is current.
         effects = input
@@ -2116,7 +2158,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         media_url = string_field(media, "sourceUrl").unwrap_or_default();
         scale = transport_override
             .and_then(|overrides| string_field(overrides, "scale"))
-            .or_else(|| string_field(media, "backgroundScale").filter(|value| !value.is_empty()))
+            .or_else(|| asset_scale(media).map(str::to_owned))
             .unwrap_or(scale);
         playback = transport_override
             .and_then(|overrides| string_field(overrides, "playback"))
@@ -2153,6 +2195,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     }
     BackgroundOutput {
         visible: true,
+        transform,
         audio_routing,
         effects,
         desaturate,

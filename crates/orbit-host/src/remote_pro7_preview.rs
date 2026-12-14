@@ -112,11 +112,12 @@ fn slide_background(document: &Value, slide: &Value) -> Value {
     };
     json!({
         "backgroundMediaType": media["type"],
+        "backgroundMediaTransform": crate::output_scene::media_transform(media),
         // Like live output, slide media sits in front of the slide's own background unless marked as background.
         "backgroundBehavior": if media["backgroundBehavior"] == "background" { "background" } else { "foreground" },
         "backgroundMediaPath": media.get("sourcePath").cloned().unwrap_or(json!("")),
         "backgroundMediaUrl": media["sourceUrl"],
-        "backgroundScale": media["backgroundScale"].as_str().filter(|scale| !scale.is_empty()).unwrap_or("fit"),
+        "backgroundScale": crate::output_scene::asset_scale(media).unwrap_or("fit"),
         "backgroundDesaturate": media.get("mediaDesaturate").and_then(Value::as_bool).unwrap_or(false),
         "backgroundBrightness": media.get("mediaBrightness").cloned().unwrap_or(Value::Null),
         "backgroundContrast": media.get("mediaContrast").cloned().unwrap_or(Value::Null)
