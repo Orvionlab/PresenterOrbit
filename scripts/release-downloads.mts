@@ -1,9 +1,9 @@
-/** @param {string} body @param {{ name: string, url: string }[]} assets */
-export function withReleaseDownloads(body, assets) {
+/** @param {string} body @param {{ name: string }[]} assets @param {string} repo @param {string} tag */
+export function withReleaseDownloads(body, assets, repo, tag) {
   const link = (label, suffix) => {
     const asset = assets.find(({ name }) => name.endsWith(suffix));
     if (!asset) throw new Error(`Missing release download ending in ${suffix}.`);
-    return `[${label}](${asset.url})`;
+    return `[${label}](https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)})`;
   };
   const table = [
     "<!-- orbit-downloads:start -->",

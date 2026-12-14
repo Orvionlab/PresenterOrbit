@@ -279,13 +279,19 @@ for (const path of assets) {
 const { body, assets: uploadedAssets } = JSON.parse(
   command("gh", ["release", "view", tag, "--repo", repo, "--json", "body,assets"])!,
 );
-const notes = withReleaseDownloads(body, uploadedAssets);
+const notes = withReleaseDownloads(body, uploadedAssets, repo, tag);
 if (notes !== body) command("gh", ["release", "edit", tag, "--repo", repo, "--notes", notes]);
 if (migratingLegacyFeed) {
   // Keep the alpha version in the tag while allowing GitHub to show this download in the repository sidebar.
   command("gh", ["release", "edit", tag, "--repo", repo, "--draft=false", "--prerelease=false", "--latest"]);
 } else if (release.isDraft) {
   command("gh", ["release", "edit", tag, "--repo", repo, "--draft=false"]);
+}
+
+for (const asset of uploadedAssets) {
+  const url = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`;
+  const response = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(30000) });
+  if (!response.ok) throw new Error(`Release download is unavailable: ${url} (HTTP ${response.status}).`);
 }
 
 for (const feed of feeds) {
