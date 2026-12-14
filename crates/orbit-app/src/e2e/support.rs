@@ -19,6 +19,9 @@ impl Folder {
     pub fn new() -> Self {
         let path = std::env::temp_dir().join(format!("orbit-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
+        // macOS places temporary files under /var, a symlink to /private/var.
+        #[cfg(target_os = "macos")]
+        let path = path.canonicalize().unwrap();
         Self(path)
     }
 }

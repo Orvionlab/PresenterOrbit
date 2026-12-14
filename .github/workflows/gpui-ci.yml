@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: gpui-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     name: GPUI Windows x64
