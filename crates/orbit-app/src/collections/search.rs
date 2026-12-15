@@ -518,6 +518,7 @@ impl SearchView {
             if let Some(editor) = self.lyrics.as_mut().filter(|_| self.input.is_some()) {
                 editor.cancel_loading();
             }
+            self.arr_ui.quick_edit = None;
             self.input = None;
             self.tab = 0;
             self.previews.clear();
@@ -598,6 +599,9 @@ impl SearchView {
                 .as_ref()
                 .is_some_and(|e| e.picker.read(cx).is_open())
         {
+            return;
+        }
+        if self.arr_ui.quick_edit.is_some() {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -886,7 +890,9 @@ impl SearchView {
                 background: None,
             };
             let preview = self.previews.entry(index).or_insert_with(|| {
-                cx.new(|cx| Preview::new(self.runtime.host.clone(), self.frames.clone(), cx))
+                cx.new(|cx| {
+                    Preview::search_thumbnail(self.runtime.host.clone(), self.frames.clone(), cx)
+                })
             });
             preview.update(cx, |view, cx| {
                 view.set_source(

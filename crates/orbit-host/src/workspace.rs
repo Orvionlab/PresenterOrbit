@@ -3481,26 +3481,8 @@ pub fn mutate_presentation_library(
             });
         }
         "createPresentation" => {
-            let mut draft = mutation.clone();
-            let duplicate = draft
-                .remove("duplicate")
-                .map(serde_json::from_value::<CreationChoice>)
-                .transpose()
-                .map_err(|e| e.to_string())?;
-            if let Some(choice) = &duplicate {
-                let library = required_mutation_string(&draft, "libraryId", "Missing library.")?;
-                let title =
-                    required_mutation_string(&draft, "title", "Missing presentation title.")?;
-                if crate::workspace_import::same_title(&workspace, library, title).as_deref()
-                    != Some(choice.item_id.as_str())
-                {
-                    return Err("The duplicate presentation changed. Check the name again.".into());
-                }
-            }
-            let choice = duplicate
-                .map(|d| crate::workspace_import::Duplicate::parse(&d.choice))
-                .transpose()?;
-            let creation = prepare_presentation_document(&workspace, &draft, choice)?;
+            let mut creation = prepare_creation(&workspace, mutation)?;
+            creation.include_library(&workspace)?;
             let workspace =
                 save_read_workspace(path, workspace, &Value::Object(creation.patch), &[])?;
             return Ok(PresentationLibraryMutationResult {
@@ -3700,7 +3682,9 @@ pub(crate) fn import_text_presentation(
     draft: &Map<String, Value>,
     duplicate: crate::workspace_import::Duplicate,
 ) -> Result<Map<String, Value>, String> {
-    prepare_presentation_document(workspace, draft, Some(duplicate)).map(|creation| creation.patch)
+    let mut creation = prepare_presentation_document(workspace, draft, Some(duplicate))?;
+    creation.include_library(workspace)?;
+    Ok(creation.patch)
 }
 
 #[derive(serde::Deserialize)]
@@ -3710,11 +3694,95 @@ struct CreationChoice {
     choice: String,
 }
 
+impl PreparedPresentation {
+    // Previews need only the created item. Copy the full library only for a write.
+    fn include_library(&mut self, workspace: &Value) -> Result<(), String> {
+        let mut items = value_array(
+            workspace
+                .as_object()
+                .ok_or("Workspace must be an object.")?,
+            "library",
+        )?;
+        if let Some(item) = self.item.take() {
+            if let Some(existing) = items.iter_mut().find(|v| v["id"] == self.item_id) {
+                *existing = item;
+            } else {
+                items.push(item);
+            }
+        }
+        self.patch.insert("library".into(), Value::Array(items));
+        Ok(())
+    }
+}
+
 struct PreparedPresentation {
+    item: Option<Value>,
     patch: Map<String, Value>,
     item_id: String,
     playlist_id: Option<String>,
     arrangement_id: Option<String>,
+}
+
+fn prepare_creation(
+    workspace: &Value,
+    mutation: &Map<String, Value>,
+) -> Result<PreparedPresentation, String> {
+    let mut draft = mutation.clone();
+    let duplicate = draft
+        .remove("duplicate")
+        .map(serde_json::from_value::<CreationChoice>)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(choice) = &duplicate {
+        let library = required_mutation_string(&draft, "libraryId", "Missing library.")?;
+        let title = required_mutation_string(&draft, "title", "Missing presentation title.")?;
+        if crate::workspace_import::same_title(workspace, library, title).as_deref()
+            != Some(choice.item_id.as_str())
+        {
+            return Err("The duplicate presentation changed. Check the name again.".into());
+        }
+    }
+    let choice = duplicate
+        .map(|d| crate::workspace_import::Duplicate::parse(&d.choice))
+        .transpose()?;
+    prepare_presentation_document(workspace, &draft, choice)
+}
+
+pub fn preview_presentation_creation(
+    workspace: &Value,
+    mutation: &Value,
+) -> Result<(Value, Option<Value>), String> {
+    let draft = mutation
+        .as_object()
+        .ok_or("Expected a presentation creation object.")?;
+    if mutation["type"] != "createPresentation" {
+        return Err("Expected a presentation creation.".into());
+    }
+    let creation = prepare_creation(workspace, draft)?;
+    let item = match creation.item {
+        Some(item) => item,
+        None => workspace["library"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == creation.item_id))
+            .ok_or("Missing existing presentation.")?
+            .clone(),
+    };
+    let entry = if let Some(id) = draft.get("playlistId") {
+        let entries = creation.patch["playlist"]
+            .as_array()
+            .and_then(|lists| lists.iter().find(|list| list["id"] == *id))
+            .and_then(|list| list["items"].as_array())
+            .ok_or("Missing presentation playlist.")?;
+        let entry = match draft.get("placeholderId") {
+            Some(id) => entries.iter().find(|entry| entry["id"] == *id),
+            None => entries.last(),
+        }
+        .ok_or("Missing created playlist entry.")?;
+        Some(entry.clone())
+    } else {
+        None
+    };
+    Ok((item, entry))
 }
 
 fn prepare_presentation_document(
@@ -3755,7 +3823,9 @@ fn prepare_presentation_document(
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
     let mut libraries = value_array(document, "libraries")?;
-    let mut library_items = value_array(document, "library")?;
+    let library_items = workspace["library"]
+        .as_array()
+        .ok_or("Missing presentation library.")?;
     let mut playlists = value_array(document, "playlist")?;
     let library_id = required_mutation_string(
         mutation,
@@ -3854,7 +3924,7 @@ fn prepare_presentation_document(
     let replace = duplicate == Some(Duplicate::Replace) && existing.is_some();
     let (mut title, mut item_id) = unique_created_presentation_identity(
         base_title,
-        &library_items,
+        library_items,
         libraries[library_index]
             .get("itemIds")
             .and_then(Value::as_array)
@@ -3891,7 +3961,23 @@ fn prepare_presentation_document(
             .as_array()
             .filter(|groups| groups.len() == slides.len() && mutation.contains_key("slideContents"))
             .ok_or("Slide groups must match the supplied slide contents.")?;
-        for (slide, group) in slides.iter_mut().zip(groups) {
+        for (index, (slide, group)) in slides.iter_mut().zip(groups).enumerate() {
+            if group
+                .as_str()
+                .is_some_and(crate::output_arrangement::is_local_group)
+            {
+                let details = mutation
+                    .get("slideOptions")
+                    .and_then(|v| v.get(index))
+                    .and_then(|v| v["localGroup"].as_object())
+                    .ok_or("Missing local group details.")?;
+                validate_mutation_keys(details, &["name", "color"], "local group")?;
+                let (name, color) = local_group_details(group.as_str(), details)?;
+                slide["groupId"] = group.clone();
+                slide["groupName"] = json!(name);
+                slide["groupColor"] = json!(color);
+                continue;
+            }
             if group.is_null() {
                 continue;
             }
@@ -4054,13 +4140,7 @@ fn prepare_presentation_document(
     let created_arrangement_id = if use_existing {
         None
     } else {
-        if let Some(existing) = library_items
-            .iter_mut()
-            .find(|value| value["id"] == item_id)
-        {
-            *existing = item;
-        } else {
-            library_items.push(item);
+        if !replace {
             libraries[library_index]["itemIds"]
                 .as_array_mut()
                 .ok_or("Destination library item index is required.")?
@@ -4115,10 +4195,10 @@ fn prepare_presentation_document(
 
     let patch = Map::from_iter([
         ("libraries".into(), Value::Array(libraries)),
-        ("library".into(), Value::Array(library_items)),
         ("playlist".into(), Value::Array(playlists)),
     ]);
     Ok(PreparedPresentation {
+        item: (!use_existing).then_some(item),
         patch,
         item_id,
         playlist_id: created_playlist_id,
@@ -5223,6 +5303,20 @@ fn validate_group_color(color: &str) -> Result<(), String> {
     }
 }
 
+fn local_group_details<'a>(
+    group: Option<&str>,
+    fields: &'a Map<String, Value>,
+) -> Result<(&'a str, &'a str), String> {
+    let id = group
+        .and_then(|id| id.strip_prefix("local:"))
+        .ok_or("Local group ID is required.")?;
+    uuid::Uuid::parse_str(id).map_err(|_| "Local group ID must contain a UUID.")?;
+    let name = required_mutation_string(fields, "name", "Local group name is required.")?;
+    let color = required_mutation_string(fields, "color", "Local group color is required.")?;
+    validate_group_color(color)?;
+    Ok((name, color))
+}
+
 pub(crate) fn apply_presentation_slide_group(
     item: &mut Value,
     operation: &Map<String, Value>,
@@ -5237,13 +5331,7 @@ pub(crate) fn apply_presentation_slide_group(
         None => return Err("Presentation slide group id is required.".into()),
     };
     let local = if operation.get("type").and_then(Value::as_str) == Some("setLocalSlideGroup") {
-        let id = group
-            .and_then(|id| id.strip_prefix("local:"))
-            .ok_or("Local group ID is required.")?;
-        uuid::Uuid::parse_str(id).map_err(|_| "Local group ID must contain a UUID.")?;
-        let name = required_mutation_string(operation, "name", "Local group name is required.")?;
-        let color = required_mutation_string(operation, "color", "Local group color is required.")?;
-        validate_group_color(color)?;
+        let (name, color) = local_group_details(group, operation)?;
         Some((name, color))
     } else {
         if group.is_some_and(crate::output_arrangement::is_local_group) {
@@ -5453,9 +5541,16 @@ fn apply_import_options(slides: &mut [Value], options: &[Value]) -> Result<(), S
     for (slide, option) in slides.iter_mut().zip(options) {
         validate_mutation_keys(
             option.as_object().ok_or("Slide options must be objects.")?,
-            &["transition", "shortcut", "completion"],
+            &["transition", "shortcut", "completion", "localGroup"],
             "slide option",
         )?;
+        if option.get("localGroup").is_some()
+            && !slide["groupId"]
+                .as_str()
+                .is_some_and(crate::output_arrangement::is_local_group)
+        {
+            return Err("Local group details require a local group id.".into());
+        }
         if !option["transition"].is_null() {
             crate::native_transitions::validate(&option["transition"])?;
             set_presentation_transition(slide, &option["transition"])?;

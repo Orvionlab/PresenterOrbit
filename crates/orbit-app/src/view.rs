@@ -642,6 +642,19 @@ impl AppView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &search_view,
+            |view, _, event: &crate::cues::SlideMenuRequest, cx| {
+                if let crate::cues::SlideMenuRequest::Settings(panel) = event {
+                    request_auxiliary(
+                        view.runtime.host.clone(),
+                        json!({"kind":"settings","panel":panel}),
+                        cx.weak_entity(),
+                        cx,
+                    );
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &cue_thumbnails,
             |view, _, event: &crate::cues::EditSlide, cx| {
                 view.canvas.update(cx, |canvas, cx| {

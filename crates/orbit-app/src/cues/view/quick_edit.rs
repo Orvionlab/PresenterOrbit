@@ -2,7 +2,7 @@ use super::*;
 use orbit_ui::controls::{CheckboxField, ColorPicker};
 
 #[derive(Clone)]
-pub(super) enum Target {
+pub(crate) enum Target {
     Labels(String, Vec<String>),
     Group {
         item: String,
@@ -15,13 +15,13 @@ pub(super) enum Target {
 }
 
 #[derive(Clone)]
-struct Preset {
+pub(crate) struct Preset {
     id: String,
     name: String,
     color: String,
 }
 
-pub(super) struct Editor {
+pub(crate) struct Editor {
     local_id: String,
     global: bool,
     confirmed: bool,
@@ -34,7 +34,7 @@ pub(super) struct Editor {
     _subscription: Subscription,
 }
 
-pub(super) fn settings_item(panel: &'static str, cx: &Context<CueView>) -> MenuEntry {
+pub(super) fn settings_item<V: SlideEditor>(panel: &'static str, cx: &Context<V>) -> MenuEntry {
     let owner = cx.weak_entity();
     MenuItem::new(cx.global::<Translator>().t("settings.title"))
         .on_click(move |_, _, cx| {
@@ -43,11 +43,11 @@ pub(super) fn settings_item(panel: &'static str, cx: &Context<CueView>) -> MenuE
         .into()
 }
 
-pub(super) fn new_group_item(
+pub(super) fn new_group_item<V: SlideEditor>(
     item: &str,
     slide: &str,
     anchor: Point<Pixels>,
-    cx: &Context<CueView>,
+    cx: &Context<V>,
 ) -> MenuEntry {
     let name = cx.global::<Translator>().t("settings.groups.defaultName");
     editor_item(
@@ -60,12 +60,12 @@ pub(super) fn new_group_item(
     )
 }
 
-pub(super) fn edit_item(
+pub(super) fn edit_item<V: SlideEditor>(
     target: Target,
     name: &str,
     color: &str,
     anchor: Point<Pixels>,
-    cx: &Context<CueView>,
+    cx: &Context<V>,
 ) -> MenuEntry {
     let key = if matches!(target, Target::Labels(..)) {
         "cue.menu.editLabel"
@@ -82,13 +82,13 @@ pub(super) fn edit_item(
     )
 }
 
-fn editor_item(
+fn editor_item<V: SlideEditor>(
     title: String,
     target: Target,
     name: String,
     color: String,
     anchor: Point<Pixels>,
-    cx: &Context<CueView>,
+    cx: &Context<V>,
 ) -> MenuEntry {
     let owner = cx.weak_entity();
     MenuItem::new(title)
@@ -102,7 +102,7 @@ fn editor_item(
                                 view.apply_quick_edit(true, window, cx)
                             }
                             InputEvent::Change => {
-                                if let Some(editor) = &mut view.quick_edit {
+                                if let Some(editor) = view.editor_mut() {
                                     editor.confirmed = false;
                                 }
                                 cx.notify()
@@ -114,7 +114,7 @@ fn editor_item(
                     state.focus(window, cx);
                     state.select_all(window, cx);
                 });
-                view.quick_edit = Some(Editor {
+                *view.editor_mut() = Some(Editor {
                     target: target.clone(),
                     local_id: match &target {
                         Target::Group { id, .. } if orbit_host::authoring::is_local_group(id) => {
@@ -139,15 +139,97 @@ fn editor_item(
         .into()
 }
 
-impl CueView {
-    fn dismiss_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.quick_edit = None;
+impl SlideEditor for CueView {
+    fn editor(&self) -> &Option<Editor> {
+        &self.quick_edit
+    }
+    fn editor_mut(&mut self) -> &mut Option<Editor> {
+        &mut self.quick_edit
+    }
+    fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+    }
+    fn assign_labels(
+        &mut self,
+        item: &str,
+        slides: Vec<String>,
+        label: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        actions::set_slide_labels(&self.runtime, cx, item, slides, label);
+    }
+    fn assign_group(&mut self, item: &str, slide: &str, id: Option<&str>, cx: &mut Context<Self>) {
+        actions::set_slide_group(&self.runtime, item, slide, id, cx);
+    }
+    fn assign_local(
+        &mut self,
+        item: &str,
+        slide: &str,
+        id: &str,
+        name: &str,
+        color: &str,
+        cx: &mut Context<Self>,
+    ) {
+        actions::set_local_slide_group(&self.runtime, item, slide, id, name, color, cx);
+    }
+    fn create_quick_group(
+        &mut self,
+        item: &str,
+        slide: &str,
+        name: &str,
+        color: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let task =
+            crate::settings::create_group(&self.runtime, name, color, Some((item, slide)), cx);
+        self.report_quick_edit(task, cx);
+    }
+}
+
+pub(crate) trait SlideEditor:
+    Sized + 'static + gpui::EventEmitter<SlideMenuRequest>
+{
+    fn editor(&self) -> &Option<Editor>;
+    fn editor_mut(&mut self) -> &mut Option<Editor>;
+    fn runtime(&self) -> &Runtime;
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>);
+    fn assign_labels(
+        &mut self,
+        item: &str,
+        slides: Vec<String>,
+        label: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    );
+    fn assign_group(&mut self, item: &str, slide: &str, id: Option<&str>, cx: &mut Context<Self>);
+    fn assign_local(
+        &mut self,
+        item: &str,
+        slide: &str,
+        id: &str,
+        name: &str,
+        color: &str,
+        cx: &mut Context<Self>,
+    );
+    fn create_quick_group(
+        &mut self,
+        item: &str,
+        slide: &str,
+        name: &str,
+        color: &str,
+        cx: &mut Context<Self>,
+    );
+
+    fn dismiss_quick_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        *self.editor_mut() = None;
+        self.restore_focus(window, cx);
         cx.notify();
     }
 
     fn apply_quick_edit(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.quick_edit.as_mut() else {
+        let Some(editor) = self.editor_mut().as_mut() else {
             return;
         };
         let name = editor.name.read(cx).value().trim().to_owned();
@@ -170,13 +252,13 @@ impl CueView {
             editor.confirmed = true;
             cx.notify();
         }
-        let runtime = &self.runtime;
+
         match target {
             Target::Labels(item, slides) => {
                 if global {
                     self.save_global_label(&name, &color, cx);
                 }
-                actions::set_slide_labels(runtime, cx, &item, slides, Some((name, color)))
+                self.assign_labels(&item, slides, Some((name, color)), cx)
             }
             Target::Group {
                 name: ref old_name,
@@ -189,18 +271,16 @@ impl CueView {
                 } else if let Some(preset) =
                     picked.filter(|p| p.name == name && p.color.eq_ignore_ascii_case(&color))
                 {
-                    actions::set_slide_group(runtime, &item, &slide, Some(&preset.id), cx);
+                    self.assign_group(&item, &slide, Some(&preset.id), cx);
                 } else {
-                    actions::set_local_slide_group(
-                        runtime, &item, &slide, &local_id, &name, &color, cx,
-                    );
+                    self.assign_local(&item, &slide, &local_id, &name, &color, cx);
                 }
             }
         }
     }
 
     fn save_global_label(&self, name: &str, color: &str, cx: &mut Context<Self>) {
-        let settings = crate::settings::persist::shown(&self.runtime, cx);
+        let settings = crate::settings::persist::shown(self.runtime(), cx);
         let mut labels = crate::settings::slide_labels(&settings["generalSettings"]);
         if let Some(existing) = labels.iter_mut().find(|label| label.name == name) {
             if existing.color == color {
@@ -219,26 +299,13 @@ impl CueView {
             &json!({"slideLabels":crate::settings::labels_json(&labels)}),
         );
         self.report_quick_edit(
-            crate::settings::persist::save(&self.runtime, cx, payload),
+            crate::settings::persist::save(self.runtime(), cx, payload),
             cx,
         );
     }
 
-    fn create_quick_group(
-        &self,
-        item: &str,
-        slide: &str,
-        name: &str,
-        color: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let task =
-            crate::settings::create_group(&self.runtime, name, color, Some((item, slide)), cx);
-        self.report_quick_edit(task, cx);
-    }
-
     fn report_quick_edit(&self, task: gpui::Task<Result<Value, String>>, cx: &mut Context<Self>) {
-        let runtime = self.runtime.clone();
+        let runtime = self.runtime().clone();
         cx.spawn(async move |_, cx| {
             if let Err(error) = task.await {
                 cx.update(|cx| actions::error(&runtime, cx, error));
@@ -248,7 +315,7 @@ impl CueView {
     }
 
     fn quick_presets(&self, target: &Target, cx: &App) -> Vec<Preset> {
-        let output = self.runtime.output.read(cx);
+        let output = self.runtime().output.read(cx);
         if matches!(target, Target::Labels(..)) {
             return crate::settings::slide_labels(&output.settings["generalSettings"])
                 .into_iter()
@@ -298,7 +365,7 @@ impl CueView {
                                 && editor.color.eq_ignore_ascii_case(&preset.color),
                         )
                         .on_click(cx.processor(move |view, _, window, cx| {
-                            if let Some(editor) = &mut view.quick_edit {
+                            if let Some(editor) = view.editor_mut() {
                                 editor.name.update(cx, |state, cx| {
                                     state.set_value(preset.name.clone(), window, cx);
                                     state.select_all(window, cx);
@@ -317,7 +384,7 @@ impl CueView {
                 anchor.bottom_left(),
                 entries,
                 cx.processor(|view, _, window, cx| {
-                    if let Some(editor) = &mut view.quick_edit {
+                    if let Some(editor) = view.editor_mut() {
                         editor.dropdown = None;
                         editor.name.read(cx).focus_handle(cx).focus(window, cx);
                         cx.notify();
@@ -350,7 +417,7 @@ impl CueView {
                     .selected(menu.is_some())
                     .disabled(empty)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(editor) = &mut view.quick_edit {
+                        if let Some(editor) = view.editor_mut() {
                             editor.dropdown = bounds.get();
                             cx.notify();
                         }
@@ -359,8 +426,8 @@ impl CueView {
             .children(menu)
     }
 
-    pub(super) fn quick_editor(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let editor = self.quick_edit.as_ref()?;
+    fn quick_editor(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let editor = self.editor().as_ref()?;
         let theme = *cx.theme();
         let m = theme.metrics;
         let t = cx.global::<Translator>();
@@ -378,7 +445,7 @@ impl CueView {
                     .compact()
                     .close_on_selection()
                     .on_change(cx.processor(|view, value, _, cx| {
-                        if let Some(editor) = &mut view.quick_edit {
+                        if let Some(editor) = view.editor_mut() {
                             editor.confirmed = false;
                             editor.color = value;
                             cx.notify();
@@ -407,7 +474,7 @@ impl CueView {
                 )
                 .compact()
                 .on_change(cx.processor(|view, checked, window, cx| {
-                    if let Some(editor) = &mut view.quick_edit {
+                    if let Some(editor) = view.editor_mut() {
                         editor.global = checked;
                         editor.confirmed = false;
                         editor.name.read(cx).focus_handle(cx).focus(window, cx);

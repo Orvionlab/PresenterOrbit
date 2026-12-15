@@ -123,6 +123,8 @@ pub fn selected_arrangement_id(item: &Value) -> &str {
     existing_arrangement_id(item, item["selectedArrangementId"].as_str().unwrap_or(""))
 }
 
+pub use crate::workspace::preview_presentation_creation;
+
 pub fn preview_slide_group(item: &mut Value, operation: &Value) -> Result<(), String> {
     crate::workspace::apply_presentation_slide_group(
         item,

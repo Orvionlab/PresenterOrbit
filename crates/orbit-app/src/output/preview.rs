@@ -144,10 +144,33 @@ pub struct Preview {
 
 impl Preview {
     pub fn new(host: Host, frames: Frames, cx: &mut Context<Self>) -> Self {
+        Self::with_sampling(host, frames, false, cx)
+    }
+
+    pub fn search_thumbnail(host: Host, frames: Frames, cx: &mut Context<Self>) -> Self {
+        Self::with_sampling(host, frames, true, cx)
+    }
+
+    fn with_sampling(
+        host: Host,
+        frames: Frames,
+        supersample: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let owner = cx.weak_entity();
         let frame = cx.new(|cx| {
             FrameView::new(
                 move |size, cx| {
+                    // Render small glyphs at twice the device resolution. The atlas samples
+                    // each 2x2 block at its centre when drawing the thumbnail.
+                    let size = if supersample && size.width.max(size.height) <= 960 {
+                        FrameSize {
+                            width: size.width * 2,
+                            height: size.height * 2,
+                        }
+                    } else {
+                        size
+                    };
                     let _ = owner.update(cx, |view: &mut Preview, cx| {
                         let resized = view.size != Some(size);
                         if resized {

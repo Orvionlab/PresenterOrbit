@@ -2,12 +2,11 @@
 //! creation, reorder, arrangement choice, and placeholder links. Ports of `document-*-actions-controller.ts`,
 //! `library-item-persistence-controller.ts`, `playlist-entry-*.ts`, and `playlist-document-reorder-controller.ts`.
 //!
-//! Copies and new documents do not get a provisional document: the host allocates their identity and content, so
-//! the list shows them when it answers. Everything else changes the slices before the host answers.
+//! Song creation previews the same document and playlist entry that the host prepares for storage.
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, Task};
+use gpui::{App, AppContext, Task};
 use serde_json::{json, Value};
 
 use orbit_ui::controls::DEFAULT_HEADER_COLOR;
@@ -1548,50 +1547,140 @@ pub fn create_presentation(
         )
     };
     let before = selection(runtime.ui.read(cx));
-    let request = Persist::new(Kind::Library, mutation, |_: &mut Content, ui: &mut Ui| {
-        ui.create_menu = None;
-    });
-    spawn_persist(runtime, cx, request, move |runtime, response, cx| {
-        let created = response
-            .as_ref()
-            .and_then(|r| r["createdItemId"].as_str().map(str::to_string));
-        if let Some(created) = created
-            .as_ref()
-            .filter(|_| selection(runtime.ui.read(cx)) == before)
-        {
-            let playlist = draft.playlist_id.clone();
-            let index = runtime.content.read(cx).playlist(&playlist).and_then(|p| {
-                p.entries
-                    .iter()
-                    .position(|entry| match &draft.placeholder_id {
-                        Some(id) => &entry.id == id && &entry.linked_item_id == created,
-                        None => entry.kind == EntryKind::Presentation && &entry.item_id == created,
-                    })
-            });
-            let selected_id = if index.is_some() {
-                draft.placeholder_id.unwrap_or_else(|| created.clone())
-            } else {
-                created.clone()
+    let runtime = runtime.clone();
+    let workspace = runtime.content.read(cx).workspace.clone();
+    let path = runtime.content.read(cx).workspace_path.clone();
+    cx.spawn(async move |cx| {
+        let mut request = Persist::new(Kind::Library, mutation, |_, ui| ui.create_menu = None);
+        let mut preview_id = None;
+        if !draft.lyrics.is_empty() {
+            let mutation = request.mutation.clone();
+            let preview = cx
+                .background_spawn(async move {
+                    let (item, entry) = orbit_host::authoring::preview_presentation_creation(
+                        &workspace, &mutation,
+                    )?;
+                    let item = super::model::Item::parse(&item)?;
+                    let entry = entry
+                        .map(|v| Entry::normalize(&v).ok_or("Invalid created playlist entry."))
+                        .transpose()?;
+                    Ok::<_, String>((item, entry))
+                })
+                .await;
+            if cx.update(|cx| runtime.content.read(cx).workspace_path != path) {
+                cx.update(|cx| after(false, cx));
+                return;
+            }
+            let (item, entry) = match preview {
+                Ok(data) => data,
+                Err(error) => {
+                    cx.update(|cx| {
+                        crate::cues::actions::error(&runtime, cx, error);
+                        after(false, cx)
+                    });
+                    return;
+                }
             };
-            runtime.ui.update(cx, |ui, cx| {
-                ui.selected_library_id = draft.library_id;
-                ui.selected_library_ids.clear();
-                ui.selected_playlist_ids.clear();
-                ui.selected_library_item_id = created.clone();
-                ui.selected_playlist_id = playlist.clone();
-                ui.selected_documents = vec![Selected {
-                    item_id: selected_id,
-                    index,
-                }];
-                ui.selected_document_source = Some(if index.is_some() {
-                    Source::Playlist
+            let library = draft.library_id.clone();
+            let playlist = draft.playlist_id.clone();
+            let id = item.id.clone();
+            request = request.with_content_preview(move |content| {
+                if let Some(target) = content.libraries.iter_mut().find(|l| l.id == library) {
+                    if !target.item_ids.contains(&item.id) {
+                        target.item_ids.push(item.id.clone());
+                    }
+                }
+                let items = if content.items.contains(&item.id) {
+                    content.items.map_item(&item.id, |_| item.clone())
                 } else {
-                    Source::Library
-                });
-                ui.selected_document_playlist_id = playlist;
-                cx.notify();
+                    super::model::Items::new(
+                        content
+                            .items
+                            .iter()
+                            .cloned()
+                            .chain([item.clone()])
+                            .collect(),
+                    )
+                };
+                content.replace_items(items);
+                if let Some((target, entry)) = content
+                    .playlists
+                    .iter_mut()
+                    .find(|p| p.id == playlist)
+                    .zip(entry.as_ref())
+                {
+                    if let Some(row) = target.entries.iter_mut().find(|e| e.id == entry.id) {
+                        *row = entry.clone();
+                    } else {
+                        target.entries.push(entry.clone());
+                    }
+                }
             });
+            if cx.update(|cx| selection(runtime.ui.read(cx)) == before) {
+                let draft = draft.clone();
+                preview_id = Some(id.clone());
+                request.optimistic = Box::new(move |content, ui| {
+                    ui.create_menu = None;
+                    select_created(content, ui, &draft, &id);
+                });
+            }
         }
-        after(created.is_some(), cx);
+        let response = runtime.persist(cx, request).await;
+        cx.update(|cx| {
+            let created = response.as_ref().and_then(|r| r["createdItemId"].as_str());
+            let ui = runtime.ui.read(cx);
+            let unchanged = match preview_id {
+                Some(id) => {
+                    created != Some(id.as_str())
+                        && ui.selected_library_item_id == id
+                        && ui.selected_playlist_id == draft.playlist_id
+                        && ui.selected_library_id == draft.library_id
+                }
+                None => selection(ui) == before,
+            };
+            if let Some(id) = created.filter(|_| unchanged) {
+                runtime.ui.update(cx, |ui, cx| {
+                    select_created(runtime.content.read(cx), ui, &draft, id);
+                    cx.notify();
+                });
+            }
+            after(created.is_some(), cx);
+        });
     })
+}
+
+fn select_created(content: &Content, ui: &mut Ui, draft: &NewPresentation, created: &str) {
+    let playlist = draft.playlist_id.clone();
+    let index = content.playlist(&playlist).and_then(|p| {
+        p.entries
+            .iter()
+            .position(|entry| match &draft.placeholder_id {
+                Some(id) => &entry.id == id && entry.linked_item_id == created,
+                None => entry.kind == EntryKind::Presentation && entry.item_id == created,
+            })
+    });
+    let selected_id = if index.is_some() {
+        draft
+            .placeholder_id
+            .clone()
+            .unwrap_or_else(|| created.to_owned())
+    } else {
+        created.to_owned()
+    };
+
+    ui.selected_library_id = draft.library_id.clone();
+    ui.selected_library_ids.clear();
+    ui.selected_playlist_ids.clear();
+    ui.selected_library_item_id = created.to_owned();
+    ui.selected_playlist_id = playlist.clone();
+    ui.selected_documents = vec![Selected {
+        item_id: selected_id,
+        index,
+    }];
+    ui.selected_document_source = Some(if index.is_some() {
+        Source::Playlist
+    } else {
+        Source::Library
+    });
+    ui.selected_document_playlist_id = playlist;
 }

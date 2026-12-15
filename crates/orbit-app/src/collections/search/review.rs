@@ -12,12 +12,13 @@ use crate::collections::{
     arrangements::{presentation_sections, unique_arrangement_name, SectionEdit},
     document_actions, names, song_metadata,
 };
+use crate::cues::quick_edit::{Editor, SlideEditor};
 use crate::cues::{
     model::DocumentSeed, ArrangementBar, ArrangementSurface, Manager, ManagerSurface,
 };
 use crate::state::slices::NewPresentation;
 use gpui::{MouseButton, Pixels, Point};
-use orbit_host::authoring::{preview_slide_group, NO_GROUP};
+use orbit_host::authoring::preview_slide_group;
 use orbit_ui::controls::{CheckboxField, Field, NumberInput, Select, SelectOption};
 use orbit_ui::controls::{ContextMenu, Dialog, MenuEntry, MenuItem};
 
@@ -25,6 +26,7 @@ use super::lyrics::{arrangement, Slide};
 
 #[derive(Default)]
 pub(super) struct ImportUi {
+    pub(super) quick_edit: Option<Editor>,
     bar: ArrangementBar,
     tool: Option<SlideTool>,
     manager: Option<Manager>,
@@ -503,11 +505,6 @@ impl SearchView {
         let position = r.menu?;
         let i = r.selected;
         let page = &r.pages[i];
-        let output = self.runtime.output.read(cx);
-        let settings = output
-            .snapshot
-            .as_ref()
-            .and_then(|v| v["groupSettings"].as_object());
         let entry = |item: MenuItem, edit: Box<dyn Fn(&mut Review)>| {
             let owner = cx.weak_entity();
             MenuEntry::from(item.on_click(move |_, _, cx| {
@@ -521,73 +518,6 @@ impl SearchView {
                     .ok();
             }))
         };
-        let assign_group =
-            |id: Option<String>| {
-                let owner = cx.weak_entity();
-                move |_: (), _: &mut Window, cx: &mut App| {
-                    let _ =
-                        owner.update(cx, |v, cx| {
-                            v.edit_review(cx,|r|{
-r.menu=None;
-let mut item=(*r.item().value).clone();
-let op=json!({"type":"setSlidesGroup","slideIds":r.ids(),"groupId":id});
-if preview_slide_group(&mut item,&op).is_err(){r.error=Some("search.groupFailed");return;}
-if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(pages));}
-})
-                        });
-                }
-            };
-        let assigned = orbit_host::authoring::effective_slide_group_id(&r.pages, i);
-        let mut groups = vec![
-            MenuItem::new(t.t("cue.menu.noGroup"))
-                .on_click(assign_group(Some(NO_GROUP.into())))
-                .into(),
-            entry(
-                MenuItem::new(t.t("search.continueGroup")),
-                Box::new(|r| {
-                    let selection = r.selection.clone();
-                    r.change_pages(|pages| {
-                        for i in selection {
-                            if let Some(obj) = pages[i].as_object_mut() {
-                                obj.remove("groupId");
-                            }
-                        }
-                    });
-                }),
-            ),
-            MenuEntry::Separator,
-        ];
-        groups.extend(crate::cues::group_choices(
-            settings,
-            assigned.as_deref(),
-            cx,
-            assign_group,
-        ));
-        let labels = crate::cues::label_choices(
-            crate::settings::slide_labels(&output.settings["generalSettings"]),
-            page,
-            cx,
-            |label| {
-                let owner = cx.weak_entity();
-                move |_: (), _: &mut Window, cx: &mut App| {
-                    let _ = owner.update(cx, |v, cx| {
-                        v.edit_review(cx, |r| {
-                            r.menu = None;
-                            for &i in &r.selection {
-                                if let Some((name, color)) = &label {
-                                    r.pages[i]["label"] = json!(name);
-                                    r.pages[i]["labelColor"] = json!(color);
-                                } else if let Some(obj) = r.pages[i].as_object_mut() {
-                                    obj.remove("label");
-                                    obj.remove("labelColor");
-                                }
-                            }
-                            r.dirty = true;
-                        })
-                    });
-                }
-            },
-        );
         let tool = |key| {
             let owner = cx.weak_entity();
             MenuItem::new(t.t(key))
@@ -607,18 +537,16 @@ if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(page
         {
             entries.push(tool("cue.menu.removeCompletion"));
         }
+        entries.push(MenuEntry::Separator);
+        entries.extend(crate::cues::slide_menus(
+            self,
+            &r.item(),
+            page,
+            r.ids(),
+            position,
+            cx,
+        ));
         entries.extend([
-            MenuEntry::Separator,
-            MenuEntry::Submenu {
-                label: t.t("cue.menu.group").into(),
-                disabled: false,
-                entries: groups,
-            },
-            MenuEntry::Submenu {
-                label: t.t("cue.menu.label").into(),
-                disabled: false,
-                entries: labels,
-            },
             MenuEntry::Separator,
             entry(
                 MenuItem::new(t.t("common.duplicate")),
@@ -841,6 +769,7 @@ if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(page
         .child(grid)
         .child(footer)
         .children(self.page_menu(r, t, cx))
+        .children(self.quick_editor(cx))
         .children(self.arrangement_menu_element(cx))
         .into_any_element()
     }
@@ -1151,7 +1080,15 @@ impl Review {
                     .ok_or("completion.targetInvalid")?;
                 completion["completionTargetCueId"] = json!(format!("slide-{}", index + 1));
             }
-            draft.lyric_options.push(json!({"transition":page["transition"],"shortcut":page["shortcut"],"completion":completion}));
+            let mut options = json!({"transition":page["transition"],"shortcut":page["shortcut"],"completion":completion});
+            if page["groupId"]
+                .as_str()
+                .is_some_and(orbit_host::authoring::is_local_group)
+            {
+                options["localGroup"] =
+                    json!({"name":page["groupName"],"color":page["groupColor"]});
+            }
+            draft.lyric_options.push(options);
             draft.lyric_labels.push(if page["label"].is_string() {
                 json!({"name":page["label"],"color":page["labelColor"]})
             } else {
@@ -1330,28 +1267,41 @@ impl SearchView {
                     return;
                 };
                 let owner = cx.weak_entity();
+                let review = view.review.take();
+                let lyrics = view.lyrics.take();
+                runtime.search.update(cx, |search, cx| {
+                    search.open = false;
+                    cx.notify();
+                });
                 document_actions::create_presentation(
                     &runtime,
                     cx,
                     draft,
                     duplicate,
                     move |saved, cx| {
-                        owner
-                            .update(cx, |view, cx| {
-                                if saved {
-                                    view.review = None;
-                                    view.lyrics = None;
-                                    view.runtime.search.update(cx, |search, cx| {
-                                        search.open = false;
-                                        cx.notify();
-                                    });
-                                } else if let Some(r) = &mut view.review {
-                                    r.saving = false;
-                                    r.error = Some("newPresentation.saveFailed");
-                                }
+                        if saved {
+                            return;
+                        }
+                        let _ = owner.update(cx, |view, cx| {
+                            if view.runtime.content.read(cx).workspace_path != workspace
+                                || view.review.is_some()
+                                || view.lyrics.is_some()
+                            {
+                                return;
+                            }
+                            view.review = review;
+                            view.lyrics = lyrics;
+                            if let Some(r) = &mut view.review {
+                                r.saving = false;
+                                r.error = Some("newPresentation.saveFailed");
+                            }
+                            view.tab = 4;
+                            view.runtime.search.update(cx, |search, cx| {
+                                search.open = true;
                                 cx.notify();
-                            })
-                            .ok();
+                            });
+                            cx.notify();
+                        });
                     },
                 )
                 .detach();
@@ -1469,5 +1419,114 @@ impl SearchView {
                 r.draft.playlist_id.clone(),
                 |r, v| r.draft.playlist_id = v,
             ))
+    }
+}
+
+impl gpui::EventEmitter<crate::cues::SlideMenuRequest> for SearchView {}
+
+impl SlideEditor for SearchView {
+    fn editor(&self) -> &Option<Editor> {
+        &self.arr_ui.quick_edit
+    }
+    fn editor_mut(&mut self) -> &mut Option<Editor> {
+        &mut self.arr_ui.quick_edit
+    }
+    fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+    fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+    fn assign_labels(
+        &mut self,
+        _: &str,
+        slides: Vec<String>,
+        label: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_review(cx, |r| {
+            for page in &mut r.pages {
+                if !slides.iter().any(|id| page["id"] == *id) {
+                    continue;
+                }
+                if let Some((name, color)) = &label {
+                    page["label"] = json!(name);
+                    page["labelColor"] = json!(color);
+                } else if let Some(obj) = page.as_object_mut() {
+                    obj.remove("label");
+                    obj.remove("labelColor");
+                }
+            }
+            r.dirty = true;
+        });
+    }
+    fn assign_group(&mut self, _: &str, slide: &str, id: Option<&str>, cx: &mut Context<Self>) {
+        let op = match id {
+            Some(id) => json!({"type":"setSlideGroup","slideId":slide,"groupId":id}),
+            None => json!({"type":"ungroupSlide","slideId":slide}),
+        };
+        self.apply_review_group(op, cx);
+    }
+    fn assign_local(
+        &mut self,
+        _: &str,
+        slide: &str,
+        id: &str,
+        name: &str,
+        color: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_review_group(json!({"type":"setLocalSlideGroup","slideId":slide,"groupId":id,"name":name,"color":color}),cx);
+    }
+    fn create_quick_group(
+        &mut self,
+        item: &str,
+        slide: &str,
+        name: &str,
+        color: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = self.review.as_mut().filter(|r| !r.saving) else {
+            return;
+        };
+        // The global preset must have its host-assigned ID before the song can be saved.
+        review.saving = true;
+        cx.notify();
+        let task = crate::settings::create_group(&self.runtime, name, color, None, cx);
+        let (item, slide) = (item.to_owned(), slide.to_owned());
+        cx.spawn(async move |owner, cx| {
+            let result = task.await;
+            let _ = owner.update(cx, |view, cx| {
+                let Some(review) = view.review.as_mut() else {
+                    return;
+                };
+                review.saving = false;
+                if let Some(id) = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v["createdGroupId"].as_str())
+                {
+                    view.assign_group(&item, &slide, Some(id), cx);
+                } else {
+                    view.edit_review(cx, |r| r.error = Some("search.groupFailed"));
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl SearchView {
+    fn apply_review_group(&mut self, op: Value, cx: &mut Context<Self>) {
+        self.edit_review(cx, |r| {
+            let mut item = json!({"slides":r.pages});
+            if preview_slide_group(&mut item, &op).is_err() {
+                r.error = Some("search.groupFailed");
+                return;
+            }
+            if let Some(pages) = item["slides"].as_array() {
+                r.change_pages(|p| p.clone_from(pages));
+            }
+        });
     }
 }

@@ -4,13 +4,14 @@ pub(crate) use arrangement_bar::{ArrangementBar, ArrangementSurface};
 mod arrangement_manager;
 pub(crate) use arrangement_manager::{Manager, ManagerSurface};
 mod preview_text;
-mod quick_edit;
+pub(crate) mod quick_edit;
+use quick_edit::SlideEditor;
 mod slide_menu;
 mod view_options;
 pub(super) use slide_menu::connected_media;
 pub(crate) use slide_menu::edit_slides;
 pub use slide_menu::SlideMenuRequest;
-pub(crate) use slide_menu::{group_choices, SlideShortcut};
+pub(crate) use slide_menu::{slide_menus, SlideShortcut};
 
 use super::{
     actions,
@@ -4352,35 +4353,7 @@ impl CueView {
             entries.extend(self.slide_action_entries(item, cue, cx));
         }
         entries.push(MenuEntry::Separator);
-        entries.push(self.group_menu(item, cue, anchor, cx));
-        let labels = crate::settings::slide_labels(
-            &self.runtime.output.read(cx).settings["generalSettings"],
-        );
-        let assign = |name_color: Option<(String, String)>| {
-            let (runtime, item) = (self.runtime.clone(), item.id.clone());
-            let slides = selected.clone();
-            move |_: (), _: &mut gpui::Window, cx: &mut gpui::App| {
-                actions::set_slide_labels(&runtime, cx, &item, slides.clone(), name_color.clone());
-            }
-        };
-        let mut choices = vec![
-            quick_edit::edit_item(
-                quick_edit::Target::Labels(item.id.clone(), selected.clone()),
-                cue["label"].as_str().unwrap_or_default(),
-                cue["labelColor"].as_str().unwrap_or("transparent"),
-                anchor,
-                cx,
-            ),
-            MenuEntry::Separator,
-        ];
-        choices.extend(label_choices(labels, cue, cx, assign));
-        choices.push(MenuEntry::Separator);
-        choices.push(quick_edit::settings_item("slideLabels", cx));
-        entries.push(MenuEntry::Submenu {
-            label: t.t("cue.menu.label").into(),
-            disabled: false,
-            entries: choices,
-        });
+        entries.extend(slide_menus(self, item, cue, selected.clone(), anchor, cx));
         entries.extend([
             MenuEntry::Separator,
             action("cue.menu.copyTextStyle", "copy-style"),

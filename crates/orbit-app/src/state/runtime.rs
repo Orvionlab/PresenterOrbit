@@ -606,7 +606,7 @@ impl Runtime {
                             }
                         }
                     }
-                    if kind == Kind::Playlist {
+                    if kind == Kind::Playlist || mutation["type"] == "createPresentation" {
                         cx.update(|cx| {
                             self.ui.update(cx, |ui, cx| {
                                 ui.restore_unchanged(&before, &requested);
