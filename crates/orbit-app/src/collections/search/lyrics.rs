@@ -234,7 +234,7 @@ impl Editor {
         let mut list = div()
             .id("track-results")
             .track_scroll(&self.track_scroll)
-            .pr(m.space_lg)
+            .pr(m.scrollbar_width())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
@@ -405,7 +405,7 @@ impl Editor {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.lyrics_scroll)
-                            .pr(m.space_lg)
+                            .pr(m.scrollbar_width())
                             .child(
                                 Textarea::new("song-text", &self.text)
                                     .label(t.t("search.lyrics"))
@@ -571,7 +571,7 @@ impl Editor {
             let mut list = div()
                 .id("quick-preview")
                 .track_scroll(&view.text_scroll)
-                .pr(m.space_lg)
+                .pr(m.scrollbar_width())
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll();
@@ -677,7 +677,7 @@ impl Editor {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .pr(m.space_lg)
+                            .pr(m.scrollbar_width())
                             .min_w_0()
                             .gap(m.space_sm)
                             .id("song-fields")

@@ -549,7 +549,7 @@ fn scroll_area(
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .pr(cx.theme().metrics.space_lg)
+        .pr(cx.theme().metrics.scrollbar_width())
         .child(
             content
                 .size_full()

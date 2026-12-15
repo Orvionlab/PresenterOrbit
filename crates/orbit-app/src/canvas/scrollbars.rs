@@ -19,7 +19,7 @@ impl CanvasScrollbars {
         let metrics = cx.theme().metrics;
         let colors = cx.theme().colors;
         let limits = view.pan_limits();
-        let width = metrics.space_lg;
+        let width = metrics.scrollbar_width();
         let handle = CanvasScrollHandle {
             viewport: gpui::size(
                 (px(view.viewport.x) - inset.x).max(px(0.)),

@@ -313,7 +313,9 @@ impl RenderOnce for MenuPanel {
                     .min_h_0()
                     .max_h(max_rows_height)
                     .track_scroll(&scroll)
-                    .when(reserve_scrollbar, |rows| rows.pr(theme.metrics.space_lg))
+                    .when(reserve_scrollbar, |rows| {
+                        rows.pr(theme.metrics.scrollbar_width())
+                    })
                     .overflow_y_scroll()
                     .children(entries),
             )

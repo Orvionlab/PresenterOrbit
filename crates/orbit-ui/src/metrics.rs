@@ -90,6 +90,12 @@ macro_rules! metrics {
     };
 }
 
+impl Metrics {
+    pub fn scrollbar_width(&self) -> Pixels {
+        self.space_sm + self.space_2xs * 2.
+    }
+}
+
 metrics! {
     density {
         control_height "orbit-control-height" 30.0,

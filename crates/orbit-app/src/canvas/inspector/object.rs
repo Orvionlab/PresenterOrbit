@@ -913,7 +913,7 @@ impl SlideCanvas {
             .flex_col()
             .gap(theme.metrics.space_xs)
             .p(theme.metrics.space_sm)
-            .pr(theme.metrics.space_lg);
+            .pr(theme.metrics.scrollbar_width());
         if tab == "shape" {
             body = body.child(
                 div()

@@ -789,7 +789,7 @@ impl SearchView {
         } else {
             gpui::Pixels::ZERO
         };
-        let width = width - m.space_lg - m.space_xs - edge * 2.;
+        let width = width - m.scrollbar_width() - m.space_xs - edge * 2.;
         let tile_width = (width - gap * (columns - 1) as f32) / columns as f32;
         let ratio = item.value["slides"][0]["height"]
             .as_f64()
@@ -1243,7 +1243,7 @@ impl Render for SearchView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pr(m.space_lg)
+                    .pr(m.scrollbar_width())
                     .track_scroll(&self.text_scroll)
                     .whitespace_normal()
                     .child(if text.is_empty() {
@@ -1351,7 +1351,7 @@ impl Render for SearchView {
                                     .flex_col()
                                     .flex_1()
                                     .min_h_0()
-                                    .pr(m.space_lg)
+                                    .pr(m.scrollbar_width())
                                     .child(list),
                                 Scrollbar::vertical("search-results-scroll", &self.scroll),
                             )),

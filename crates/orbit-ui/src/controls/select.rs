@@ -340,7 +340,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 .overflow_y_scroll()
                 .py(theme.metrics.space_2xs)
                 .when(show_scrollbar, |list| {
-                    list.track_scroll(&scroll).pr(theme.metrics.space_lg)
+                    list.track_scroll(&scroll)
+                        .pr(theme.metrics.scrollbar_width())
                 })
                 .children(rows.collect::<Vec<_>>());
             deferred(

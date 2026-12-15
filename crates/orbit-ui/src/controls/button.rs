@@ -295,6 +295,7 @@ pub struct IconButton {
     selected: bool,
     full_height: bool,
     inline: bool,
+    scrollbar_arrow: bool,
     large_icon: bool,
     foreground_hover: Option<bool>,
     caption: Option<SharedString>,
@@ -318,6 +319,7 @@ impl IconButton {
             selected: false,
             full_height: false,
             inline: false,
+            scrollbar_arrow: false,
             large_icon: false,
             foreground_hover: None,
             caption: None,
@@ -358,6 +360,11 @@ impl IconButton {
     /// A control-height square instead of the compact one.
     pub fn full_height(mut self) -> Self {
         self.full_height = true;
+        self
+    }
+
+    pub(super) fn scrollbar_arrow(mut self) -> Self {
+        self.scrollbar_arrow = true;
         self
     }
 
@@ -405,7 +412,9 @@ impl RenderOnce for IconButton {
             Some(false) => theme.colors.text_muted,
             None => colors.text,
         };
-        let size = if self.inline {
+        let size = if self.scrollbar_arrow {
+            theme.metrics.scrollbar_width()
+        } else if self.inline {
             theme.metrics.space_lg
         } else if self.toolbar {
             theme.metrics.control_height + theme.metrics.space_xs
@@ -492,6 +501,7 @@ impl RenderOnce for IconButton {
                         icon.size(theme.metrics.space_lg + theme.metrics.space_snug)
                     })
                     .when(self.inline, |icon| icon.size(theme.metrics.space_md))
+                    .when(self.scrollbar_arrow, |icon| icon.size(size))
                     .text_color(text)
                     .when(foreground && !self.disabled && !self.selected, |icon| {
                         icon.group_hover("icon-button-foreground", |style| {

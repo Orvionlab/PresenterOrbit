@@ -22,7 +22,7 @@ impl Scrollbar {
     ) -> ContainerQuery {
         container_query(move |size, window, cx| {
             let theme = *cx.theme();
-            let width = theme.metrics.space_lg;
+            let width = theme.metrics.scrollbar_width();
             let length = if vertical { size.height } else { size.width };
             let range = handle.content_size() - handle.viewport_bounds().size;
             let overflow = if vertical { range.height } else { range.width };
@@ -81,7 +81,7 @@ impl Scrollbar {
                     format!("chevron-{direction}"),
                     t.t(key),
                 )
-                .inline()
+                .scrollbar_arrow()
                 .disabled(target(handle.offset()) == handle.offset())
                 .on_click(move |_, _, cx| {
                     handle.set_offset(target(handle.offset()));

@@ -642,7 +642,9 @@ impl InputList {
                             .flex_col()
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
-                            .when(self.items.len() > 4, |list| list.pr(theme.metrics.space_lg))
+                            .when(self.items.len() > 4, |list| {
+                                list.pr(theme.metrics.scrollbar_width())
+                            })
                             .children(items)
                             .children(self.items.is_empty().then(|| {
                                 div()
