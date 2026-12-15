@@ -424,7 +424,7 @@ fn add_selection_to_playlist(runtime: &Runtime, cx: &mut App, item: &str) {
             ids.push(item.to_owned());
         }
         if !ids.is_empty() {
-            add_entries(runtime, cx, &playlist, ids, AddMode::Search).detach();
+            add_entries(runtime, cx, &playlist, ids, AddMode::SelectedArrangement).detach();
             runtime.search.update(cx, |search, cx| {
                 search.open = false;
                 cx.notify();

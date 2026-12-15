@@ -164,15 +164,6 @@ impl Playlist {
     pub fn is_folder(&self) -> bool {
         self.kind == "folder"
     }
-
-    /// `getPlaylistItemIds`.
-    pub fn item_ids(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.kind == EntryKind::Presentation)
-            .map(|entry| entry.item_id.clone())
-            .collect()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +195,7 @@ impl Item {
             .as_str()
             .ok_or("A library item has no id.")?
             .to_string();
+        orbit_host::authoring::library_source_id(value)?;
         let arrangements = value["arrangements"]
             .as_array()
             .map(|list| {

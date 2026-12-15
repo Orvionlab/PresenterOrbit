@@ -119,6 +119,15 @@ pub fn existing_arrangement_id<'a>(item: &Value, id: &'a str) -> &'a str {
     }
 }
 
+/// Copies made by Add to share an origin. Explicit duplicates start a new one.
+pub fn library_source_id(item: &Value) -> Result<&str, &'static str> {
+    item.get("librarySourceId")
+        .unwrap_or(&item["id"])
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or("Invalid library source ID.")
+}
+
 pub fn selected_arrangement_id(item: &Value) -> &str {
     existing_arrangement_id(item, item["selectedArrangementId"].as_str().unwrap_or(""))
 }

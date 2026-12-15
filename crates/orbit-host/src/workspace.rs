@@ -3071,7 +3071,15 @@ pub fn mutate_presentation_library(
                 });
             }
         }
-        "copyItems" => {
+        "copyItems" | "addItems" => {
+            let adding = operation == "addItems";
+            if adding
+                && mutation.keys().any(|key| {
+                    !matches!(key.as_str(), "type" | "sourceItemIds" | "targetLibraryId")
+                })
+            {
+                return Err("Unexpected field in library addition.".into());
+            }
             let target_library_id = required_mutation_string(
                 mutation,
                 "targetLibraryId",
@@ -3204,7 +3212,20 @@ pub fn mutate_presentation_library(
                 .collect::<HashSet<_>>();
             let mut copies = Vec::with_capacity(source_items.len());
             let mut copied_item_ids = Vec::with_capacity(source_items.len());
+            let mut origins = HashSet::new();
+            if adding {
+                for item in library_items
+                    .iter()
+                    .filter(|item| target_item_ids.contains(&item["id"]))
+                {
+                    origins.insert(crate::authoring::library_source_id(item)?.to_owned());
+                }
+            }
             for (source_item_id, source_item) in source_items {
+                let origin = crate::authoring::library_source_id(&source_item)?;
+                if adding && !origins.insert(origin.to_owned()) {
+                    continue;
+                }
                 let copied_item_id = unique_copy_id(&source_item_id, &used_item_ids);
                 used_item_ids.insert(copied_item_id.clone());
                 let source_title = match source_item.get("title").and_then(Value::as_str) {
@@ -3219,6 +3240,11 @@ pub fn mutate_presentation_library(
                 let mut copied_item = source_item.as_object().cloned().ok_or_else(|| {
                     "Presentation library copy snapshot items must be objects.".to_string()
                 })?;
+                if adding {
+                    copied_item.insert("librarySourceId".into(), json!(origin));
+                } else {
+                    copied_item.remove("librarySourceId");
+                }
                 copied_item.insert("id".to_string(), json!(&copied_item_id));
                 copied_item.insert("title".to_string(), json!(&copied_title));
                 copies.push(Value::Object(copied_item));
@@ -3297,19 +3323,24 @@ pub fn mutate_presentation_library(
             let target_ids = libraries[target_index]["itemIds"]
                 .as_array()
                 .ok_or("Missing library item IDs.")?;
+            let mut origins = HashSet::new();
             for item in &library_items {
-                if (target_ids.contains(&item["id"])
-                    || item["id"]
-                        .as_str()
-                        .is_some_and(|id| item_ids.iter().any(|m| m == id)))
-                    && !names.insert(
-                        item["title"]
-                            .as_str()
-                            .ok_or("Missing presentation title.")?
-                            .trim()
-                            .to_lowercase(),
-                    )
+                if !target_ids.contains(&item["id"]) && !item_ids.iter().any(|id| item["id"] == *id)
                 {
+                    continue;
+                }
+                if !origins.insert(crate::authoring::library_source_id(item)?) {
+                    return Err(
+                        "This presentation already exists in the destination library.".into(),
+                    );
+                }
+                if !names.insert(
+                    item["title"]
+                        .as_str()
+                        .ok_or("Missing presentation title.")?
+                        .trim()
+                        .to_lowercase(),
+                ) {
                     return Err(
                         "A presentation with this name already exists in the destination library."
                             .into(),

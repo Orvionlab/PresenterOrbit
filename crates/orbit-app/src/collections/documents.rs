@@ -1322,18 +1322,6 @@ impl DocumentsView {
                 .map(|(_, entry)| entry.item_id)
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| menu.id.clone());
-            let current_library = content.library_id_for_item(&item_id).to_string();
-            let libraries: Vec<(String, String)> = content
-                .libraries
-                .iter()
-                .filter(|library| library.id != current_library)
-                .map(|library| (library.id.clone(), library.title.clone()))
-                .collect();
-            let all_libraries: Vec<(String, String)> = content
-                .libraries
-                .iter()
-                .map(|library| (library.id.clone(), library.title.clone()))
-                .collect();
             let doc_action = |label: String,
                               shortcut: Option<&'static str>,
                               action: &'static str,
@@ -1357,108 +1345,103 @@ impl DocumentsView {
                 ));
                 entries.push(MenuEntry::Separator);
             }
-            // Add to
-            let mut add_entries: Vec<MenuEntry> = all_libraries
-                .iter()
-                .map(|(id, title)| {
-                    let id = id.clone();
-                    item(
-                        title.clone(),
-                        None,
-                        false,
-                        Box::new(move |runtime, cx| {
-                            actions::add_documents_to_library(runtime, cx, &id).detach_task()
-                        }),
-                    )
-                })
-                .collect();
-            if !all_libraries.is_empty() && !others.is_empty() {
-                add_entries.push(MenuEntry::Separator);
+            let selected = actions::library_sources(content, &documents);
+            let mut add_entries = Vec::new();
+            let mut move_entries = Vec::new();
+            if !content.libraries.is_empty() {
+                add_entries.push(MenuEntry::Header(t.t("collections.menu.library").into()));
             }
-            add_entries.extend(others.iter().map(|(id, title)| {
-                let id = id.clone();
-                item(
-                    title.clone(),
-                    None,
-                    false,
-                    Box::new(move |runtime, cx| {
-                        actions::add_documents_to_playlist(runtime, cx, &id).detach_task()
-                    }),
-                )
-            }));
+            for library in &content.libraries {
+                let present = content.items.by_ids(&library.item_ids).any(|item| {
+                    orbit_host::authoring::library_source_id(&item.value)
+                        .is_ok_and(|id| selected.contains(id))
+                });
+                let destination = || {
+                    MenuItem::new(library.title.clone())
+                        .label_icon("library")
+                        .checked(present)
+                        .disabled(present)
+                };
+                let id = library.id.clone();
+                let add_runtime = runtime.clone();
+                add_entries.push(
+                    destination()
+                        .on_click(move |_, _, cx| {
+                            actions::add_documents_to_library(&add_runtime, cx, &id).detach_task()
+                        })
+                        .into(),
+                );
+                if menu.source == Source::Library {
+                    let id = library.id.clone();
+                    let runtime = runtime.clone();
+                    move_entries.push(
+                        destination()
+                            .on_click(move |_, _, cx| {
+                                actions::move_documents_to_library(&runtime, cx, &id).detach_task()
+                            })
+                            .into(),
+                    );
+                }
+            }
+            if !others.is_empty() {
+                add_entries.push(MenuEntry::Header(t.t("collections.menu.playlist").into()));
+                add_entries.extend(others.into_iter().map(|(id, title)| {
+                    let runtime = runtime.clone();
+                    MenuEntry::from(MenuItem::new(title).label_icon("list").on_click(
+                        move |_, _, cx| {
+                            actions::add_documents_to_playlist(&runtime, cx, &id).detach_task()
+                        },
+                    ))
+                }));
+            }
             entries.push(MenuEntry::Submenu {
                 label: t.t("collections.menu.addTo").into(),
                 disabled: add_entries.is_empty(),
                 entries: add_entries,
             });
             if menu.source == Source::Library {
-                // Move to
                 entries.push(MenuEntry::Submenu {
                     label: t.t("collections.menu.moveTo").into(),
-                    disabled: libraries.is_empty(),
-                    entries: libraries
-                        .iter()
-                        .map(|(id, title)| {
-                            let id = id.clone();
-                            item(
-                                title.clone(),
-                                None,
-                                false,
-                                Box::new(move |runtime, cx| {
-                                    actions::move_documents_to_library(runtime, cx, &id)
-                                        .detach_task()
-                                }),
-                            )
-                        })
-                        .collect(),
+                    disabled: move_entries.is_empty(),
+                    entries: move_entries,
                 });
             }
-            // Arrangements of a playlist presentation row.
-            if menu.source == Source::Playlist {
-                if let (Some((_, entry)), Some(doc)) = (
-                    actions::menu_entry(content, ui),
-                    content.items.get(&item_id),
-                ) {
-                    let master = MenuItem::new(t.t("arrangements.master"))
-                        .checked(entry.arrangement_id.is_empty());
-                    let master = {
-                        let item_id = item_id.clone();
-                        let runtime = runtime.clone();
-                        master.on_click(move |_, _, cx| {
-                            actions::handle_document_menu_action(
-                                &runtime,
-                                cx,
-                                "arrangement:",
-                                &item_id,
-                            )
-                        })
-                    };
-                    let mut arrangements = vec![MenuEntry::from(master)];
-                    for arrangement in &doc.arrangements {
-                        let (item_id, runtime, id) =
-                            (item_id.clone(), runtime.clone(), arrangement.id.clone());
-                        arrangements.push(
-                            MenuItem::new(arrangement.name.clone())
-                                .checked(entry.arrangement_id == arrangement.id)
-                                .on_click(move |_, _, cx| {
-                                    actions::handle_document_menu_action(
-                                        &runtime,
-                                        cx,
-                                        &format!("arrangement:{id}"),
-                                        &item_id,
-                                    )
-                                })
-                                .into(),
-                        );
-                    }
-                    entries.push(MenuEntry::Submenu {
-                        label: t.t("arrangements.menu").into(),
-                        disabled: multi,
-                        entries: arrangements,
-                    });
-                }
-            }
+            entries.push(MenuEntry::Separator);
             let document = content.items.get(&item_id);
+            if let Some(doc) = document {
+                let entry = actions::menu_entry(content, ui);
+                let selected = match menu.source {
+                    Source::Library => orbit_host::authoring::selected_arrangement_id(&doc.value),
+                    Source::Playlist => entry
+                        .as_ref()
+                        .map_or("", |(_, entry)| entry.arrangement_id.as_str()),
+                };
+                let arrangement = |name: String, id: &str| {
+                    let runtime = runtime.clone();
+                    let item_id = item_id.clone();
+                    let action = format!("arrangement:{id}");
+                    MenuEntry::from(
+                        MenuItem::new(name)
+                            .checked(!multi && selected == id)
+                            .on_click(move |_, _, cx| {
+                                actions::handle_document_menu_action(
+                                    &runtime, cx, &action, &item_id,
+                                )
+                            }),
+                    )
+                };
+                let mut arrangements = vec![arrangement(t.t("arrangements.master"), "")];
+                arrangements.extend(
+                    doc.arrangements
+                        .iter()
+                        .map(|a| arrangement(a.name.clone(), &a.id)),
+                );
+                entries.push(MenuEntry::Submenu {
+                    label: t.t("arrangements.menu").into(),
+                    disabled: multi,
+                    entries: arrangements,
+                });
+            }
             entries.push(MenuEntry::Submenu {
                 label: t.t("cue.destination").into(),
                 disabled: false,
@@ -1578,27 +1561,30 @@ impl DocumentsView {
                 disabled: false,
                 entries: sizes,
             });
-            let theme_view = cx.weak_entity();
-            entries.push(
-                MenuItem::new(t.t("cue.menu.themes"))
-                    .disabled(
-                        multi
-                            || self.saving_theme
-                            || !document.is_some_and(|item| {
-                                item.value["slides"]
-                                    .as_array()
-                                    .is_some_and(|slides| !slides.is_empty())
-                            }),
-                    )
-                    .on_click({
-                        let item_id = item_id.clone();
-                        move |_, _, cx| {
-                            let _ = theme_view
-                                .update(cx, |view, cx| view.open_theme_picker(item_id.clone(), cx));
-                        }
-                    })
-                    .into(),
-            );
+            if menu.source == Source::Playlist {
+                let theme_view = cx.weak_entity();
+                entries.push(
+                    MenuItem::new(t.t("cue.menu.themes"))
+                        .disabled(
+                            multi
+                                || self.saving_theme
+                                || !document.is_some_and(|item| {
+                                    item.value["slides"]
+                                        .as_array()
+                                        .is_some_and(|slides| !slides.is_empty())
+                                }),
+                        )
+                        .on_click({
+                            let item_id = item_id.clone();
+                            move |_, _, cx| {
+                                let _ = theme_view.update(cx, |view, cx| {
+                                    view.open_theme_picker(item_id.clone(), cx)
+                                });
+                            }
+                        })
+                        .into(),
+                );
+            }
             entries.push(doc_action(t.t("toolbar.reflow"), None, "reflow", multi));
             entries.push(MenuEntry::Separator);
             entries.push(doc_action(
@@ -1631,7 +1617,7 @@ impl DocumentsView {
                     t.t("collections.menu.showInLibrary"),
                     None,
                     "show-library",
-                    multi || current_library.is_empty(),
+                    multi || content.library_id_for_item(&item_id).is_empty(),
                 ));
             } else {
                 entries.push(doc_action(t.t("common.rename"), None, "rename", multi));

@@ -20,6 +20,7 @@ const WINDOW_MARGIN: Pixels = px(8.);
 pub struct MenuItem {
     label: SharedString,
     icon: Option<SharedString>,
+    label_icon: Option<SharedString>,
     icon_element: Option<AnyElement>,
     checked: bool,
     meta: Option<SharedString>,
@@ -33,6 +34,7 @@ impl MenuItem {
         Self {
             label: label.into(),
             icon: None,
+            label_icon: None,
             icon_element: None,
             checked: false,
             meta: None,
@@ -45,6 +47,26 @@ impl MenuItem {
     pub fn icon(mut self, name: impl Into<SharedString>) -> Self {
         self.icon = Some(name.into());
         self
+    }
+
+    /// Place the icon beside the label, leaving the marker column free for a check.
+    pub fn label_icon(mut self, name: impl Into<SharedString>) -> Self {
+        self.label_icon = Some(name.into());
+        self
+    }
+
+    fn render_label_icon(&self, cx: &App) -> Option<gpui::Div> {
+        let theme = cx.theme();
+        self.label_icon.as_ref().map(|name| {
+            div()
+                .flex_none()
+                .mr(theme.metrics.space_sm)
+                .child(icon(name).text_color(if self.disabled {
+                    theme.colors.disabled_text
+                } else {
+                    theme.colors.text
+                }))
+        })
     }
 
     pub fn icon_element(mut self, icon: impl IntoElement) -> Self {
@@ -381,7 +403,6 @@ fn render_entries(
                         let label = label.clone();
                         move || format!("menu-header-{label}")
                     })
-                    .bg(theme.colors.popover_bg)
                     .flex_none()
                     .pl(ICON_COLUMN)
                     .pr(theme.metrics.space_sm)
@@ -411,6 +432,7 @@ fn render_entries(
                     };
                     let close = context.close.clone();
                     let marker = item.marker(row_text);
+                    let label_icon = item.render_label_icon(cx);
                     let body = match item.content {
                         Some(content) => div()
                             .flex()
@@ -424,6 +446,7 @@ fn render_entries(
                             .w_full()
                             .items_center()
                             .child(icon_column().children(marker))
+                            .children(label_icon)
                             .child(row_label(item.label))
                             .when_some(item.meta, |row, meta| {
                                 row.child(div().flex_none().text_xs().child(meta))
@@ -471,6 +494,7 @@ fn render_entries(
                     } else {
                         theme.colors.text
                     });
+                    let label_icon = item.render_label_icon(cx);
                     let MenuItem {
                         label,
                         disabled,
@@ -569,6 +593,7 @@ fn render_entries(
                             })
                         })
                         .child(icon_column().children(marker))
+                        .children(label_icon)
                         .child(row_label(label))
                         .child(icon("chevron-right").text_color(if disabled {
                             theme.colors.disabled_text

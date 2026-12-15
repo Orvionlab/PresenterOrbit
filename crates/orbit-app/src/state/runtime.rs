@@ -152,7 +152,7 @@ pub struct Runtime {
 /// `isReplaySafePresentationLibraryMutation`: intents addressed by stable ids can run again on a refreshed
 /// workspace. Content, structural, and position-based intents cannot.
 pub fn replay_safe_library_mutation(mutation: &Value) -> bool {
-    const SAFE: [&str; 15] = [
+    const SAFE: [&str; 16] = [
         "create",
         "createPresentation",
         "rename",
@@ -160,6 +160,7 @@ pub fn replay_safe_library_mutation(mutation: &Value) -> bool {
         "reorder",
         "delete",
         "copyItems",
+        "addItems",
         "moveItems",
         "deleteItems",
         "createArrangement",

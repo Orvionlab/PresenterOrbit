@@ -337,8 +337,7 @@ pub fn set_entries_hidden(
 }
 
 pub enum AddMode {
-    Library,
-    Search,
+    SelectedArrangement,
     Copy,
 }
 
@@ -349,19 +348,14 @@ pub fn add_entries(
     item_ids: Vec<String>,
     mode: AddMode,
 ) -> Task<()> {
-    let skip_existing = matches!(mode, AddMode::Library);
     let use_selected = !matches!(mode, AddMode::Copy);
     let id = playlist_id.to_string();
     let request = Persist::new(
         Kind::Playlist,
-        json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": skip_existing,"useSelectedArrangement":use_selected }),
+        json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": false, "useSelectedArrangement": use_selected }),
         move |content: &mut Content, ui: &mut Ui| {
             if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                let existing: HashSet<String> = playlist.item_ids().into_iter().collect();
                 for item_id in &item_ids {
-                    if skip_existing && existing.contains(item_id) {
-                        continue;
-                    }
                     let base = format!("presentation-{item_id}");
                     let mut entry_id = base.clone();
                     let mut suffix = 2;
@@ -420,7 +414,24 @@ pub fn add_documents_to_playlist(
         return None;
     }
     let ids = documents.into_iter().map(|(id, _)| id).collect();
-    Some(add_entries(runtime, cx, playlist_id, ids, AddMode::Library))
+    Some(add_entries(
+        runtime,
+        cx,
+        playlist_id,
+        ids,
+        AddMode::SelectedArrangement,
+    ))
+}
+
+pub(super) fn library_sources<'a>(
+    content: &'a Content,
+    documents: &[(String, usize)],
+) -> HashSet<&'a str> {
+    documents
+        .iter()
+        .filter_map(|(id, _)| content.items.get(id))
+        .filter_map(|item| orbit_host::authoring::library_source_id(&item.value).ok())
+        .collect()
 }
 
 /// `addDocumentItemsToLibrary`: copies of the menu's documents appended to another library.
@@ -443,7 +454,7 @@ pub fn add_documents_to_library(
     let request = Persist::new(
         Kind::Library,
         json!({
-            "type": "copyItems",
+            "type": "addItems",
             "sourceItemIds": ids.iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "targetLibraryId": library_id,
         }),
@@ -690,8 +701,11 @@ pub fn handle_document_menu_action(runtime: &Runtime, cx: &mut App, action: &str
                 )
                 .detach_task();
             }
-            return;
+        } else {
+            super::arrangements::select_arrangement(runtime, cx, item_id, arrangement, None)
+                .detach_task();
         }
+        return;
     }
     if let Some(destination) = action.strip_prefix("destination:") {
         for (id, _) in &documents {
