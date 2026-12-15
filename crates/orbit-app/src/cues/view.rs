@@ -2033,18 +2033,19 @@ impl CueView {
                 .border(width)
         };
         let show_selection = selected && self.show_selection;
-        let live_width = if table || announcement_live || show_selection {
+        let live_width = if live { thickness } else { Pixels::ZERO };
+        let announcement_width = if announcement_live {
             thickness
         } else {
-            metrics.space_xs
+            Pixels::ZERO
         };
-        let announcement_offset = if live { live_width } else { Pixels::ZERO };
-        let selection_offset = announcement_offset
-            + if announcement_live {
-                thickness
-            } else {
-                Pixels::ZERO
-            };
+        let selection_width = if !show_selection {
+            Pixels::ZERO
+        } else if table {
+            thickness
+        } else {
+            metrics.space_snug - live_width - announcement_width
+        };
         div()
             .relative()
             .flex()
@@ -2052,23 +2053,18 @@ impl CueView {
             .min_w_0()
             .child(tile)
             .when(live, |el| {
-                el.child(frame(live_width, Pixels::ZERO).border_color(theme.colors.live))
+                el.child(frame(thickness, selection_width).border_color(theme.colors.live))
             })
             .when(announcement_live, |el| {
                 el.child(
-                    frame(thickness, announcement_offset)
+                    frame(thickness, selection_width + live_width)
                         .debug_selector(move || format!("cue-announcement-live-{index}"))
                         .border_color(theme.colors.live_announcement),
                 )
             })
             .when(show_selection, |el| {
-                let width = if table {
-                    thickness
-                } else {
-                    metrics.space_snug - selection_offset
-                };
                 el.child(
-                    frame(width, selection_offset)
+                    frame(selection_width, Pixels::ZERO)
                         .border_color(theme.colors.selected)
                         .debug_selector(move || format!("cue-selection-{index}")),
                 )
