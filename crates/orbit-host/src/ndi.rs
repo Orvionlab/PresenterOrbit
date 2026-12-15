@@ -166,7 +166,7 @@ impl AlphaMode {
     }
     fn pixels(self, source: &[u8]) -> Vec<u8> {
         let mut pixels = source.to_vec();
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             match self {
                 Self::None => pixel[3] = 255,
                 Self::Straight => {
@@ -982,7 +982,7 @@ impl NdiService {
                 .map(|pair| pair.key_screen_id.clone());
             self.stop_output(&source_screen_id);
             if let Some(ref key_screen_id) = key_screen_id {
-                self.stop_output(&key_screen_id);
+                self.stop_output(key_screen_id);
             }
             self.key_fill_pair_states.remove(&source_screen_id);
             self.output_errors.remove(&source_screen_id);

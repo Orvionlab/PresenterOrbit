@@ -381,7 +381,7 @@ impl PlaybackSnapshot {
         Value::Object(value)
     }
 
-    fn to_control_payload(self, command: PlaybackCommand, captured_at_ms: u64) -> Value {
+    fn into_control_payload(self, command: PlaybackCommand, captured_at_ms: u64) -> Value {
         let mut value = self
             .to_value(captured_at_ms)
             .as_object()
@@ -962,7 +962,7 @@ impl PlaybackRegistry {
         let changed = track.apply(command, now);
         let snapshot = track.snapshot_at(now);
         Some(PlaybackCommandOutcome {
-            payload: snapshot.to_control_payload(command, unix_time_millis()),
+            payload: snapshot.into_control_payload(command, unix_time_millis()),
             changed,
         })
     }
@@ -983,7 +983,7 @@ impl PlaybackRegistry {
         Some(PlaybackCommandOutcome {
             payload: track
                 .snapshot_at(now)
-                .to_control_payload(command, unix_time_millis()),
+                .into_control_payload(command, unix_time_millis()),
             changed,
         })
     }

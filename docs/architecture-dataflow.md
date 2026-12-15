@@ -489,6 +489,6 @@ state in memory.
 
 - `npm run check` is the quick gate: toolchain and workflow-pin checks, the orbit-app color-literal
   check, locale consistency, version agreement, workspace compatibility, formatting of scripts, `cargo fmt`,
-  and clippy (`scripts/check-clippy.mts`: none in `orbit-app` and `orbit-ui`, `orbit-host` within its baseline).
+  and Clippy (`scripts/check-clippy.mts` denies warnings across the workspace).
 - `npm run verify` adds the [operator end-to-end tests](e2e-testing.md).
 - `node scripts/gpui-smoke.mts --dir <unpacked package>` starts a packaged build on a private data folder.

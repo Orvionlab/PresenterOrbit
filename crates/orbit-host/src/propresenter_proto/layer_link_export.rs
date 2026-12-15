@@ -1320,7 +1320,7 @@ fn decode_link_payload(
             set_text_source(layer, "Timecode");
             Ok(())
         }
-        _ => return Err("unknown data link property".into()),
+        _ => Err("unknown data link property".into()),
     }
 }
 

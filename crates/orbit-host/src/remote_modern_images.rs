@@ -261,7 +261,7 @@ fn render_glyph(glyph: &str, color: &str) -> Result<Vec<u8>, String> {
     let mut pixels = vec![0; width * height * 4];
     let mut compositor = crate::native_compositor::NativeCompositor::new_preview();
     compositor.render_into(&mut pixels, width, height, &content)?;
-    if !pixels.chunks_exact(4).any(|pixel| pixel[3] > 0) {
+    if !pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0) {
         return Err("The built-in icon glyph could not be rendered.".into());
     }
     crate::native_compositor::NativeFrame {

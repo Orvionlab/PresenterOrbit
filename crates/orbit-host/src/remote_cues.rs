@@ -152,7 +152,7 @@ pub(crate) fn playlist_catalog(workspace: &Value) -> Result<Value, String> {
             summaries.push(serde_json::json!({"id":id,"presentationId":item["id"],"title":item["title"],"arrangementId":selected.get("selectedArrangementId"),"arrangementTitle":arrangement_title,"slides":cue_summaries(&slides)}));
         }
         result.push(
-            serde_json::json!({"id":playlist["id"],"title":playlist["title"],"entries":summaries,"modern":{"type":playlist.get("type"),"parentId":playlist.get("parentId"),"items":modern_playlist_items(playlist_items, &items)?}}),
+            serde_json::json!({"id":playlist["id"],"title":playlist["title"],"entries":summaries,"modern":{"type":playlist.get("type"),"parentId":playlist.get("parentId"),"items":modern_playlist_items(playlist_items, items)?}}),
         );
     }
     Ok(Value::Array(result))

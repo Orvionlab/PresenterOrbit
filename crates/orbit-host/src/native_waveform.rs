@@ -30,7 +30,9 @@ struct Overview {
     peaks: Vec<f32>,
 }
 
-static CACHE: OnceLock<Mutex<Vec<(CacheKey, Arc<Overview>)>>> = OnceLock::new();
+type WaveformCache = Vec<(CacheKey, Arc<Overview>)>;
+
+static CACHE: OnceLock<Mutex<WaveformCache>> = OnceLock::new();
 
 fn decode(path: &Path) -> Result<Overview, String> {
     let file = File::open(path)

@@ -1665,13 +1665,21 @@ fn is_text(layer: &Value) -> bool {
         .is_some_and(|kind| kind.eq_ignore_ascii_case("text"))
 }
 
+struct LayerText<'a> {
+    text: &'a str,
+    runs: &'a [Value],
+    paragraph_style: &'a Map<String, Value>,
+}
+
 /// One `Slide.Element`. `text`, `runs` and `paragraph_style` are only written for text layers; the
 /// primary text layer takes the paragraphs of the composed slide text style.
 fn encode_layer(
     layer: &Value,
-    text: &str,
-    runs: &[Value],
-    paragraph_style: &Map<String, Value>,
+    LayerText {
+        text,
+        runs,
+        paragraph_style,
+    }: LayerText<'_>,
     primary: bool,
     relative: &BTreeMap<String, String>,
     default_color: &str,
@@ -1853,9 +1861,11 @@ pub(super) fn slide_elements(
             if primary {
                 return encode_layer(
                     layer,
-                    content,
-                    slide_runs,
-                    &primary_style,
+                    LayerText {
+                        text: content,
+                        runs: slide_runs,
+                        paragraph_style: &primary_style,
+                    },
                     true,
                     relative,
                     default_color,
@@ -1867,9 +1877,11 @@ pub(super) fn slide_elements(
             let paragraph_style = layer["textStyle"].as_object().cloned().unwrap_or_default();
             encode_layer(
                 layer,
-                text,
-                runs,
-                &paragraph_style,
+                LayerText {
+                    text,
+                    runs,
+                    paragraph_style: &paragraph_style,
+                },
                 false,
                 relative,
                 default_color,
@@ -1877,7 +1889,7 @@ pub(super) fn slide_elements(
             )
         })
         .collect::<Vec<_>>();
-    if !layers.iter().any(|layer| is_text(layer)) {
+    if !layers.iter().any(is_text) {
         elements.push(default_text());
     }
     Some(elements)
@@ -2027,7 +2039,7 @@ fn losses_with_context(
         && layer["fillColors"].as_array().is_some_and(|colors| {
             colors
                 .iter()
-                .any(|color| !color.as_str().is_some_and(|color| is_color(color)))
+                .any(|color| !color.as_str().is_some_and(is_color))
         })
     {
         lost(

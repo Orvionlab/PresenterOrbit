@@ -522,7 +522,7 @@ impl NativeFrame {
     /// Encode the BGRA framebuffer for transport to a Tauri WebView.
     pub fn encode_png(&self) -> Result<Vec<u8>, String> {
         let mut rgba = self.pixels.clone();
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let width = u32::try_from(self.width)
@@ -576,7 +576,7 @@ impl NativeFrame {
         packet.extend_from_slice(&height.to_le_bytes());
         packet.extend_from_slice(&stride.to_le_bytes());
         packet.extend_from_slice(&payload_bytes_u32.to_le_bytes());
-        for pixel in self.pixels.chunks_exact(4) {
+        for pixel in self.pixels.as_chunks::<4>().0 {
             packet.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
         Ok(packet)
@@ -1309,15 +1309,21 @@ impl NativeCompositor {
         let mut layers = compose_layered_frame(
             namespace,
             content,
-            width,
-            height,
-            scroll_elapsed_seconds,
+            FrameGeometry {
+                width,
+                height,
+                scroll_elapsed_seconds,
+            },
             media_download_pending,
-            &mut self.renderer,
-            &mut self.background_image_cache,
-            &mut self.layer_cache,
-            build_visuals.as_deref(),
-            live_theme_slide.as_ref(),
+            FrameResources {
+                renderer: &mut self.renderer,
+                background_image_cache: &mut self.background_image_cache,
+                cache: &mut self.layer_cache,
+            },
+            SlideVisuals {
+                build_visuals: build_visuals.as_deref(),
+                live_theme_slide: live_theme_slide.as_ref(),
+            },
         );
         selection_state.1 = self.renderer.prepare_video_start;
         // Loading and composing the first incoming frame must not consume its transition.
@@ -1612,7 +1618,7 @@ fn crop_scale_layered_frame(
             cropped.into_raw()
         } else {
             let mut premultiplied = cropped.into_raw();
-            for pixel in premultiplied.chunks_exact_mut(4) {
+            for pixel in premultiplied.as_chunks_mut::<4>().0 {
                 let alpha = u16::from(pixel[3]);
                 for channel in &mut pixel[..3] {
                     *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
@@ -1631,14 +1637,15 @@ fn crop_scale_layered_frame(
                 image::imageops::FilterType::Triangle,
             )
             .into_raw();
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 let alpha = u16::from(pixel[3]);
-                if alpha == 0 {
-                    pixel[..3].fill(0);
-                } else {
+                if let Some(alpha) = std::num::NonZeroU16::new(alpha) {
                     for channel in &mut pixel[..3] {
-                        *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                        *channel =
+                            ((u16::from(*channel) * 255 + alpha.get() / 2) / alpha).min(255) as u8;
                     }
+                } else {
+                    pixel[..3].fill(0);
                 }
             }
             pixels
@@ -2064,9 +2071,11 @@ impl NativeCompositor {
                     previous.id.clone(),
                     json!([previous.visual_key, elapsed]),
                     true,
-                    width,
-                    height,
-                    native_output_elapsed_seconds(),
+                    FrameGeometry {
+                        width,
+                        height,
+                        scroll_elapsed_seconds: native_output_elapsed_seconds(),
+                    },
                     &mut self.layer_cache,
                     |target| {
                         paint_background_media(
@@ -2373,6 +2382,102 @@ impl Default for NativeCompositor {
     fn default() -> Self {
         Self::new()
     }
+}
+
+struct FrameGeometry {
+    width: usize,
+    height: usize,
+    scroll_elapsed_seconds: f64,
+}
+
+struct SlideVisuals<'a> {
+    build_visuals: Option<&'a [native_object_builds::BuildVisual]>,
+    live_theme_slide: Option<&'a SceneSlide>,
+}
+
+struct FrameResources<'a> {
+    renderer: &'a mut NativeRenderRuntime,
+    background_image_cache: &'a mut VecDeque<CachedBackgroundImage>,
+    cache: &'a mut NativeLayerCache,
+}
+
+struct ImageEffects<'a> {
+    effects: &'a [crate::native_media_effects::ResolvedEffect],
+    desaturate: bool,
+    brightness: f64,
+    contrast: f64,
+    hue: f64,
+    saturation: f64,
+}
+
+struct ImagePlacement<'a> {
+    scale: &'a str,
+    transform: Option<&'a serde_json::Map<String, Value>>,
+    filter: image::imageops::FilterType,
+}
+
+struct PixelSurface<'a> {
+    pixels: &'a mut [u8],
+    width: usize,
+    height: usize,
+}
+
+struct ImageStyle<'a> {
+    scale: &'a str,
+    alignment: &'a str,
+    opacity: f32,
+    layer: &'a serde_json::Map<String, Value>,
+    shape: Option<&'a ShapeGeometry>,
+    crop_scale_x: f64,
+    crop_scale_y: f64,
+    feather_amount: ShapeFeather,
+    filter: image::imageops::FilterType,
+}
+
+struct ImageRect {
+    left: isize,
+    top: isize,
+    target_width: usize,
+    target_height: usize,
+}
+
+struct ShapeFill<'a> {
+    css: &'a str,
+    opacity: f32,
+    geometry: &'a ShapeGeometry,
+    feather_amount: ShapeFeather,
+}
+
+struct ShapeBounds {
+    left: isize,
+    top: isize,
+    right: isize,
+    bottom: isize,
+}
+
+struct RectStroke<'a> {
+    stroke_width: isize,
+    css: &'a str,
+    opacity: f32,
+    stroke_style: Option<&'a str>,
+    scale: f32,
+}
+
+struct ShapeStroke<'a> {
+    stroke_width: isize,
+    color: &'a str,
+    opacity: f32,
+    geometry: &'a ShapeGeometry,
+    stroke_style: Option<&'a str>,
+    scale: f32,
+    feather_amount: ShapeFeather,
+}
+
+struct TextLayerOptions<'a> {
+    fallback: &'a str,
+    linked_text_context: &'a Value,
+    use_presentation_text: bool,
+    paint_box: bool,
 }
 
 struct RenderTarget<'a> {
@@ -2970,7 +3075,7 @@ fn layer_pixel_bounds(
     let mut bottom = 0;
     // Only the two outermost nontransparent pixels on each row affect the bounds.
     for (y, row) in pixels.chunks_exact(width * 4).enumerate() {
-        let mut row = row.chunks_exact(4);
+        let mut row = row.as_chunks::<4>().0.iter();
         let Some(first) = row.position(|pixel| pixel[3] != 0) else {
             continue;
         };
@@ -3009,9 +3114,11 @@ fn render_native_layer<F>(
     id: String,
     key_source: Value,
     dynamic_media: bool,
-    width: usize,
-    height: usize,
-    scroll_elapsed_seconds: f64,
+    FrameGeometry {
+        width,
+        height,
+        scroll_elapsed_seconds,
+    }: FrameGeometry,
     cache: &mut NativeLayerCache,
     draw: F,
 ) -> NativeLayerFrame
@@ -3307,9 +3414,11 @@ fn apply_text_reveal_child_effects(
                 id,
                 key_source,
                 true,
-                width,
-                height,
-                scroll_elapsed_seconds,
+                FrameGeometry {
+                    width,
+                    height,
+                    scroll_elapsed_seconds,
+                },
                 cache,
                 draw,
             );
@@ -3343,15 +3452,21 @@ fn apply_text_reveal_child_effects(
 fn compose_layered_frame(
     namespace: &str,
     content: &Value,
-    width: usize,
-    height: usize,
-    scroll_elapsed_seconds: f64,
+    FrameGeometry {
+        width,
+        height,
+        scroll_elapsed_seconds,
+    }: FrameGeometry,
     media_download_pending: bool,
-    renderer: &mut NativeRenderRuntime,
-    background_image_cache: &mut VecDeque<CachedBackgroundImage>,
-    cache: &mut NativeLayerCache,
-    build_visuals: Option<&[native_object_builds::BuildVisual]>,
-    live_theme_slide: Option<&SceneSlide>,
+    FrameResources {
+        renderer,
+        background_image_cache,
+        cache,
+    }: FrameResources<'_>,
+    SlideVisuals {
+        build_visuals,
+        live_theme_slide,
+    }: SlideVisuals<'_>,
 ) -> Vec<NativeLayerFrame> {
     let mut layers = Vec::new();
     let background = content
@@ -3365,11 +3480,13 @@ fn compose_layered_frame(
         "background-color".to_string(),
         Value::String(background.clone()),
         false,
-        width,
-        height,
-        scroll_elapsed_seconds,
+        FrameGeometry {
+            width,
+            height,
+            scroll_elapsed_seconds,
+        },
         cache,
-        |target| paint_css_background(&mut target.pixels, width, height, &background),
+        |target| paint_css_background(target.pixels, width, height, &background),
     ));
 
     let video_input = video_input_layer(content);
@@ -3447,11 +3564,13 @@ fn compose_layered_frame(
                     "theme-background".to_string(),
                     Value::String(background.clone()),
                     false,
-                    width,
-                    height,
-                    scroll_elapsed_seconds,
+                    FrameGeometry {
+                        width,
+                        height,
+                        scroll_elapsed_seconds,
+                    },
                     cache,
-                    |target| paint_css_background(&mut target.pixels, width, height, &background),
+                    |target| paint_css_background(target.pixels, width, height, &background),
                 ));
             }
         }
@@ -3540,9 +3659,11 @@ fn compose_layered_frame(
                     id,
                     key_source,
                     dynamic,
-                    width,
-                    height,
-                    scroll_elapsed_seconds,
+                    FrameGeometry {
+                        width,
+                        height,
+                        scroll_elapsed_seconds,
+                    },
                     cache,
                     draw,
                 )
@@ -3589,11 +3710,13 @@ fn compose_layered_frame(
             "fallback-text".to_string(),
             key_source,
             false,
-            width,
-            height,
-            scroll_elapsed_seconds,
+            FrameGeometry {
+                width,
+                height,
+                scroll_elapsed_seconds,
+            },
             cache,
-            |target| draw_fallback_text(&mut target.pixels, width, height, text, renderer),
+            |target| draw_fallback_text(target.pixels, width, height, text, renderer),
         ));
     }
 
@@ -3628,15 +3751,21 @@ fn compose_layered_frame(
         let mut announcement = compose_layered_frame(
             &format!("{namespace}:announcement"),
             overlay,
-            width,
-            height,
-            scroll_elapsed_seconds,
+            FrameGeometry {
+                width,
+                height,
+                scroll_elapsed_seconds,
+            },
             media_download_pending,
-            renderer,
-            background_image_cache,
-            cache,
-            None,
-            None,
+            FrameResources {
+                renderer,
+                background_image_cache,
+                cache,
+            },
+            SlideVisuals {
+                build_visuals: None,
+                live_theme_slide: None,
+            },
         );
         announcement.retain(|layer| layer.id != "background-color");
         for layer in &mut announcement {
@@ -3752,11 +3881,13 @@ fn compose_layered_frame(
                 "message".to_string(),
                 Value::String(message.to_string()),
                 false,
-                width,
-                height,
-                scroll_elapsed_seconds,
+                FrameGeometry {
+                    width,
+                    height,
+                    scroll_elapsed_seconds,
+                },
                 cache,
-                |target| draw_fallback_text(&mut target.pixels, width, height, message, renderer),
+                |target| draw_fallback_text(target.pixels, width, height, message, renderer),
             ));
         }
     }
@@ -3812,9 +3943,11 @@ fn push_background_media_layer(
         id.to_string(),
         key_source,
         dynamic,
-        width,
-        height,
-        scroll_elapsed_seconds,
+        FrameGeometry {
+            width,
+            height,
+            scroll_elapsed_seconds,
+        },
         cache,
         |target| paint_background_media(target, content, renderer, background_image_cache, None),
     ));
@@ -3880,9 +4013,11 @@ fn push_scene_layers(
                 id,
                 key_source,
                 dynamic,
-                width,
-                height,
-                scroll_elapsed_seconds,
+                FrameGeometry {
+                    width,
+                    height,
+                    scroll_elapsed_seconds,
+                },
                 cache,
                 draw,
             )
@@ -3926,7 +4061,7 @@ fn compose_frame(
         .or_else(|| content.get("background"))
         .and_then(background_css)
         .unwrap_or_else(|| "#000000".to_string());
-    paint_css_background(&mut output.pixels, output.width, output.height, &background);
+    paint_css_background(output.pixels, output.width, output.height, &background);
 
     let video_input = video_input_layer(content);
     let draw_video_input =
@@ -3969,7 +4104,7 @@ fn compose_frame(
             .unwrap_or(true)
         {
             if let Some(background) = slide.source.get("background").and_then(background_css) {
-                paint_css_background(&mut output.pixels, output.width, output.height, &background);
+                paint_css_background(output.pixels, output.width, output.height, &background);
             }
         }
     }
@@ -3985,13 +4120,7 @@ fn compose_frame(
         .map(|slide| draw_scene_slide(output, slide, text, linked_text_context, true, renderer))
         .unwrap_or(false);
     if !rendered_theme_text && !theme_slide.as_ref().is_some_and(suppresses_text_fallback) {
-        draw_fallback_text(
-            &mut output.pixels,
-            output.width,
-            output.height,
-            text,
-            renderer,
-        );
+        draw_fallback_text(output.pixels, output.width, output.height, text, renderer);
     }
 
     draw_video_input("foreground", output, renderer);
@@ -4079,7 +4208,7 @@ fn compose_frame(
             draw_scene_slide(output, &slide, message, linked_text_context, true, renderer);
         } else {
             draw_fallback_text(
-                &mut output.pixels,
+                output.pixels,
                 output.width,
                 output.height,
                 message,
@@ -4319,7 +4448,7 @@ fn content_has_scrolling_text(value: &Value, elapsed_seconds: f64) -> bool {
     match value {
         Value::Object(object) => {
             let scrolling = object.get("scrollingEnabled").and_then(Value::as_bool) == Some(true);
-            let style = scrolling.then(|| object);
+            let style = scrolling.then_some(object);
             style.is_some_and(|style| scrolling_is_active(style, elapsed_seconds))
                 || object
                     .values()
@@ -4428,35 +4557,37 @@ fn paint_background_media(
         .and_then(Value::as_str)
         .unwrap_or("fit");
     paint_image_background(
-        &mut output.pixels,
-        output.width,
-        output.height,
+        PixelSurface {
+            pixels: output.pixels,
+            width: output.width,
+            height: output.height,
+        },
         &image,
-        scale,
-        content["backgroundMediaTransform"].as_object(),
-        // This work happens synchronously on the output render path. Triangle
+        ImagePlacement { scale, transform: content["backgroundMediaTransform"].as_object(), filter: // This work happens synchronously on the output render path. Triangle
         // keeps a 1080p still responsive when it has to be scaled for a larger
         // physical output; Lanczos can visibly stall the transition.
-        image::imageops::FilterType::Triangle,
+        image::imageops::FilterType::Triangle },
         cacheable.then_some(background_image_cache),
-        &effects,
-        content.get("backgroundDesaturate").and_then(Value::as_bool) == Some(true),
-        content
-            .get("backgroundBrightness")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0),
-        content
-            .get("backgroundContrast")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.0),
-        content
-            .get("backgroundHue")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0),
-        content
-            .get("backgroundSaturation")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.0),
+        ImageEffects {
+            effects: &effects,
+            desaturate: content.get("backgroundDesaturate").and_then(Value::as_bool) == Some(true),
+            brightness: content
+                .get("backgroundBrightness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            contrast: content
+                .get("backgroundContrast")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+            hue: content
+                .get("backgroundHue")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            saturation: content
+                .get("backgroundSaturation")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+        },
     );
 }
 
@@ -4587,20 +4718,26 @@ pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<Nati
     let mut pixels = vec![0; width * height * 4];
     let transform = crate::output_scene::media_transform(asset);
     paint_image_background(
-        &mut pixels,
-        width,
-        height,
+        PixelSurface {
+            pixels: &mut pixels,
+            width,
+            height,
+        },
         &Arc::new(image),
-        crate::output_scene::asset_scale(asset).unwrap_or("fit"),
-        transform.as_ref().and_then(Value::as_object),
-        image::imageops::FilterType::Triangle,
+        ImagePlacement {
+            scale: crate::output_scene::asset_scale(asset).unwrap_or("fit"),
+            transform: transform.as_ref().and_then(Value::as_object),
+            filter: image::imageops::FilterType::Triangle,
+        },
         None,
-        &effects,
-        asset["mediaDesaturate"] == true,
-        asset["mediaBrightness"].as_f64().unwrap_or(0.0),
-        asset["mediaContrast"].as_f64().unwrap_or(1.0),
-        asset["mediaHue"].as_f64().unwrap_or(0.0),
-        asset["mediaSaturation"].as_f64().unwrap_or(1.0),
+        ImageEffects {
+            effects: &effects,
+            desaturate: asset["mediaDesaturate"] == true,
+            brightness: asset["mediaBrightness"].as_f64().unwrap_or(0.0),
+            contrast: asset["mediaContrast"].as_f64().unwrap_or(1.0),
+            hue: asset["mediaHue"].as_f64().unwrap_or(0.0),
+            saturation: asset["mediaSaturation"].as_f64().unwrap_or(1.0),
+        },
     );
     Ok(NativeFrame {
         width,
@@ -4611,20 +4748,26 @@ pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<Nati
 }
 
 fn paint_image_background(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    PixelSurface {
+        pixels,
+        width,
+        height,
+    }: PixelSurface<'_>,
     image: &Arc<DynamicImage>,
-    scale: &str,
-    transform: Option<&serde_json::Map<String, Value>>,
-    filter: image::imageops::FilterType,
+    ImagePlacement {
+        scale,
+        transform,
+        filter,
+    }: ImagePlacement<'_>,
     cache: Option<&mut VecDeque<CachedBackgroundImage>>,
-    effects: &[crate::native_media_effects::ResolvedEffect],
-    desaturate: bool,
-    brightness: f64,
-    contrast: f64,
-    hue: f64,
-    saturation: f64,
+    ImageEffects {
+        effects,
+        desaturate,
+        brightness,
+        contrast,
+        hue,
+        saturation,
+    }: ImageEffects<'_>,
 ) {
     // FFmpeg supplies opaque RGB. Write directly into the output plane when no
     // resampling or effects are needed, avoiding a full RGBA allocation and scan.
@@ -4679,18 +4822,21 @@ fn paint_image_background(
             height,
             scale: normalized_scale,
             layers: render_background_layers(
-                width,
-                height,
+                (width, height),
                 image.as_ref(),
-                scale,
-                transform,
-                filter,
-                effects,
-                desaturate,
-                brightness,
-                contrast,
-                hue,
-                saturation,
+                ImagePlacement {
+                    scale,
+                    transform,
+                    filter,
+                },
+                ImageEffects {
+                    effects,
+                    desaturate,
+                    brightness,
+                    contrast,
+                    hue,
+                    saturation,
+                },
             ),
         };
         paint_background_layers(pixels, width, height, &cached.layers);
@@ -4713,18 +4859,21 @@ fn paint_image_background(
     }
 
     let layers = render_background_layers(
-        width,
-        height,
+        (width, height),
         image.as_ref(),
-        scale,
-        transform,
-        filter,
-        effects,
-        desaturate,
-        brightness,
-        contrast,
-        hue,
-        saturation,
+        ImagePlacement {
+            scale,
+            transform,
+            filter,
+        },
+        ImageEffects {
+            effects,
+            desaturate,
+            brightness,
+            contrast,
+            hue,
+            saturation,
+        },
     );
     paint_background_layers(pixels, width, height, &layers);
 }
@@ -4833,18 +4982,21 @@ fn adjusted_object_media_image(
 }
 
 fn render_background_layers(
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     image: &DynamicImage,
-    scale: &str,
-    transform: Option<&serde_json::Map<String, Value>>,
-    filter: image::imageops::FilterType,
-    effects: &[crate::native_media_effects::ResolvedEffect],
-    desaturate: bool,
-    brightness: f64,
-    contrast: f64,
-    hue: f64,
-    saturation: f64,
+    ImagePlacement {
+        scale,
+        transform,
+        filter,
+    }: ImagePlacement<'_>,
+    ImageEffects {
+        effects,
+        desaturate,
+        brightness,
+        contrast,
+        hue,
+        saturation,
+    }: ImageEffects<'_>,
 ) -> Vec<RenderedBackgroundLayer> {
     let adjusted = adjusted_media_image(image, desaturate, brightness, contrast, hue, saturation);
     let image = adjusted.as_ref().unwrap_or(image);
@@ -4860,26 +5012,32 @@ fn render_background_layers(
     if let Some(transform) = transform {
         let mut pixels = vec![0; width * height * 4];
         paint_image_in_rect(
-            &mut pixels,
-            width,
-            height,
+            PixelSurface {
+                pixels: &mut pixels,
+                width,
+                height,
+            },
             image,
-            0,
-            0,
-            width,
-            height,
-            scale,
-            transform
-                .get("mediaAlignment")
-                .and_then(Value::as_str)
-                .unwrap_or("Middle Center"),
-            1.,
-            transform,
-            None,
-            1.,
-            1.,
-            ShapeFeather::NONE,
-            filter,
+            ImageRect {
+                left: 0,
+                top: 0,
+                target_width: width,
+                target_height: height,
+            },
+            ImageStyle {
+                scale,
+                alignment: transform
+                    .get("mediaAlignment")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Middle Center"),
+                opacity: 1.,
+                layer: transform,
+                shape: None,
+                crop_scale_x: 1.,
+                crop_scale_y: 1.,
+                feather_amount: ShapeFeather::NONE,
+                filter,
+            },
         );
         return vec![RenderedBackgroundLayer {
             pixels,
@@ -4947,7 +5105,7 @@ fn rendered_background_layer(
     let height = image.height() as usize;
     let opaque = image.pixels().all(|pixel| pixel[3] == 255);
     let mut pixels = image.into_raw();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     RenderedBackgroundLayer {
@@ -5000,7 +5158,9 @@ fn draw_background_layer(
             continue;
         }
         for (offset, source) in layer.pixels[source_start..source_end]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
         {
             blend_pixel(
@@ -5241,10 +5401,12 @@ fn draw_scene_layer_content(
                 output,
                 slide,
                 &outline,
-                fallback,
-                linked_text_context,
-                use_presentation_text,
-                paint_box,
+                TextLayerOptions {
+                    fallback,
+                    linked_text_context,
+                    use_presentation_text,
+                    paint_box,
+                },
                 renderer,
                 text_reveal_visual,
             );
@@ -5261,10 +5423,12 @@ fn draw_scene_layer_content(
                 output,
                 slide,
                 &outline,
-                fallback,
-                linked_text_context,
-                use_presentation_text,
-                paint_box,
+                TextLayerOptions {
+                    fallback,
+                    linked_text_context,
+                    use_presentation_text,
+                    paint_box,
+                },
                 renderer,
                 text_reveal_visual,
             );
@@ -5284,10 +5448,12 @@ fn draw_scene_layer_content(
                     output,
                     slide,
                     layer,
-                    fallback,
-                    linked_text_context,
-                    use_presentation_text,
-                    paint_box && line_mask,
+                    TextLayerOptions {
+                        fallback,
+                        linked_text_context,
+                        use_presentation_text,
+                        paint_box: paint_box && line_mask,
+                    },
                     renderer,
                     text_reveal_visual,
                 )
@@ -5296,10 +5462,12 @@ fn draw_scene_layer_content(
             output,
             slide,
             layer,
-            fallback,
-            linked_text_context,
-            use_presentation_text,
-            paint_box,
+            TextLayerOptions {
+                fallback,
+                linked_text_context,
+                use_presentation_text,
+                paint_box,
+            },
             renderer,
             text_reveal_visual,
         ),
@@ -5380,17 +5548,23 @@ fn draw_shape_layer(
     }
     if fill != "transparent" && geometry.is_closed() {
         paint_shape_css(
-            &mut output.pixels,
-            output.width,
-            output.height,
-            left,
-            top,
-            right,
-            bottom,
-            &fill,
-            opacity,
-            &geometry,
-            feather_amount,
+            PixelSurface {
+                pixels: output.pixels,
+                width: output.width,
+                height: output.height,
+            },
+            ShapeBounds {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            ShapeFill {
+                css: &fill,
+                opacity,
+                geometry: &geometry,
+                feather_amount,
+            },
         );
         rendered = true;
     }
@@ -5571,7 +5745,7 @@ fn draw_shape_shadow(
             let mut covered_color = shadow_color;
             covered_color[3] = ((covered_color[3] as u16 * coverage as u16 + 127) / 255) as u8;
             blend_pixel(
-                &mut output.pixels,
+                output.pixels,
                 output.width,
                 target_x as usize,
                 target_y as usize,
@@ -5756,26 +5930,32 @@ fn draw_slide_media_in_bounds(
         return true;
     }
     paint_image_in_rect(
-        &mut output.pixels,
-        output.width,
-        output.height,
+        PixelSurface {
+            pixels: output.pixels,
+            width: output.width,
+            height: output.height,
+        },
         &image,
-        left,
-        top,
-        width,
-        height,
-        scale,
-        alignment,
-        opacity,
-        layer,
-        shape,
-        crop_scale_x,
-        crop_scale_y,
-        feather_amount,
-        if is_video || ndi {
-            image::imageops::FilterType::Triangle
-        } else {
-            image::imageops::FilterType::Lanczos3
+        ImageRect {
+            left,
+            top,
+            target_width: width,
+            target_height: height,
+        },
+        ImageStyle {
+            scale,
+            alignment,
+            opacity,
+            layer,
+            shape,
+            crop_scale_x,
+            crop_scale_y,
+            feather_amount,
+            filter: if is_video || ndi {
+                image::imageops::FilterType::Triangle
+            } else {
+                image::imageops::FilterType::Lanczos3
+            },
         },
     );
     true
@@ -5823,23 +6003,29 @@ fn text_media_fill_has_source(style: &serde_json::Map<String, Value>) -> bool {
 }
 
 fn paint_image_in_rect(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
+    PixelSurface {
+        pixels,
+        width,
+        height,
+    }: PixelSurface<'_>,
     image: &DynamicImage,
-    left: isize,
-    top: isize,
-    target_width: usize,
-    target_height: usize,
-    scale: &str,
-    alignment: &str,
-    opacity: f32,
-    layer: &serde_json::Map<String, Value>,
-    shape: Option<&ShapeGeometry>,
-    crop_scale_x: f64,
-    crop_scale_y: f64,
-    feather_amount: ShapeFeather,
-    filter: image::imageops::FilterType,
+    ImageRect {
+        left,
+        top,
+        target_width,
+        target_height,
+    }: ImageRect,
+    ImageStyle {
+        scale,
+        alignment,
+        opacity,
+        layer,
+        shape,
+        crop_scale_x,
+        crop_scale_y,
+        feather_amount,
+        filter,
+    }: ImageStyle<'_>,
 ) {
     let target_width_f = target_width.max(1) as f64;
     let target_height_f = target_height.max(1) as f64;
@@ -6088,7 +6274,7 @@ fn shape_fill_css(layer: &serde_json::Map<String, Value>) -> String {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
         let first = colors.first().copied().unwrap_or("#0b63f6");
-        let second = colors.get(1).copied().unwrap_or_else(|| {
+        let second = colors.get(1).copied().unwrap_or({
             if colors.is_empty() {
                 "#14c8e8"
             } else {
@@ -6403,20 +6589,28 @@ fn paint_shape_background_effect(
     let mask_height = height + 2 * outset as usize;
     let mut coverage = vec![0_u8; mask_width * mask_height * 4];
     paint_shape_css(
-        &mut coverage,
-        mask_width,
-        mask_height,
-        outset,
-        outset,
-        width as isize + outset,
-        height as isize + outset,
-        "#ffffff",
-        opacity,
-        geometry,
-        feather_amount,
+        PixelSurface {
+            pixels: &mut coverage,
+            width: mask_width,
+            height: mask_height,
+        },
+        ShapeBounds {
+            left: outset,
+            top: outset,
+            right: width as isize + outset,
+            bottom: height as isize + outset,
+        },
+        ShapeFill {
+            css: "#ffffff",
+            opacity,
+            geometry,
+            feather_amount,
+        },
     );
     let coverage = coverage
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| pixel[3])
         .collect::<Vec<_>>();
     crate::native_render::paint_backdrop_effect(
@@ -6433,17 +6627,23 @@ fn paint_shape_background_effect(
 }
 
 fn paint_shape_css(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    left: isize,
-    top: isize,
-    right: isize,
-    bottom: isize,
-    css: &str,
-    opacity: f32,
-    geometry: &ShapeGeometry,
-    feather_amount: ShapeFeather,
+    PixelSurface {
+        pixels,
+        width,
+        height,
+    }: PixelSurface<'_>,
+    ShapeBounds {
+        left,
+        top,
+        right,
+        bottom,
+    }: ShapeBounds,
+    ShapeFill {
+        css,
+        opacity,
+        geometry,
+        feather_amount,
+    }: ShapeFill<'_>,
 ) {
     let gradient = parse_linear_gradient(css);
     let color = if gradient.is_none() {
@@ -6495,18 +6695,24 @@ fn paint_shape_css(
 }
 
 fn paint_rect_outline(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    left: isize,
-    top: isize,
-    right: isize,
-    bottom: isize,
-    stroke_width: isize,
-    css: &str,
-    opacity: f32,
-    stroke_style: Option<&str>,
-    scale: f32,
+    PixelSurface {
+        pixels,
+        width,
+        height,
+    }: PixelSurface<'_>,
+    ShapeBounds {
+        left,
+        top,
+        right,
+        bottom,
+    }: ShapeBounds,
+    RectStroke {
+        stroke_width,
+        css,
+        opacity,
+        stroke_style,
+        scale,
+    }: RectStroke<'_>,
 ) {
     let color = parse_color(css).unwrap_or([255, 255, 255, 255]);
     let max_x = width as isize;
@@ -6595,7 +6801,7 @@ fn draw_layer_border(
         .unwrap_or("#ffffff");
     if let ShapeGeometry::Path { points, closed } = geometry {
         paint_path_outline(
-            &mut output.pixels,
+            output.pixels,
             output.width,
             output.height,
             left,
@@ -6614,55 +6820,73 @@ fn draw_layer_border(
         );
     } else if geometry.is_rectangle() && feather_amount.amount <= 0.0 {
         paint_rect_outline(
-            &mut output.pixels,
-            output.width,
-            output.height,
-            left,
-            top,
-            right,
-            bottom,
-            stroke_width,
-            stroke_color,
-            opacity,
-            layer.get("strokeStyle").and_then(Value::as_str),
-            scale as f32,
+            PixelSurface {
+                pixels: output.pixels,
+                width: output.width,
+                height: output.height,
+            },
+            ShapeBounds {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            RectStroke {
+                stroke_width,
+                css: stroke_color,
+                opacity,
+                stroke_style: layer.get("strokeStyle").and_then(Value::as_str),
+                scale: scale as f32,
+            },
         );
     } else {
         paint_shape_outline(
-            &mut output.pixels,
-            output.width,
-            output.height,
-            left,
-            top,
-            right,
-            bottom,
-            stroke_width,
-            stroke_color,
-            opacity,
-            geometry,
-            layer.get("strokeStyle").and_then(Value::as_str),
-            scale as f32,
-            feather_amount,
+            PixelSurface {
+                pixels: output.pixels,
+                width: output.width,
+                height: output.height,
+            },
+            ShapeBounds {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            ShapeStroke {
+                stroke_width,
+                color: stroke_color,
+                opacity,
+                geometry,
+                stroke_style: layer.get("strokeStyle").and_then(Value::as_str),
+                scale: scale as f32,
+                feather_amount,
+            },
         );
     }
     true
 }
 
 fn paint_shape_outline(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    left: isize,
-    top: isize,
-    right: isize,
-    bottom: isize,
-    stroke_width: isize,
-    color: &str,
-    opacity: f32,
-    geometry: &ShapeGeometry,
-    stroke_style: Option<&str>,
-    scale: f32,
-    feather_amount: ShapeFeather,
+    PixelSurface {
+        pixels,
+        width,
+        height,
+    }: PixelSurface<'_>,
+    ShapeBounds {
+        left,
+        top,
+        right,
+        bottom,
+    }: ShapeBounds,
+    ShapeStroke {
+        stroke_width,
+        color,
+        opacity,
+        geometry,
+        stroke_style,
+        scale,
+        feather_amount,
+    }: ShapeStroke<'_>,
 ) {
     let target_width = (right - left).max(1) as f32;
     let target_height = (bottom - top).max(1) as f32;
@@ -6963,12 +7187,14 @@ fn paint_css_background(pixels: &mut [u8], width: usize, height: usize, css: &st
     }
 
     let color = parse_color(css).unwrap_or([0, 0, 0, 255]);
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.copy_from_slice(&color);
     }
 }
 
-fn parse_linear_gradient(value: &str) -> Option<(Vec<(f32, [u8; 4])>, f32)> {
+type LinearGradient = (Vec<(f32, [u8; 4])>, f32);
+
+fn parse_linear_gradient(value: &str) -> Option<LinearGradient> {
     let value = value.trim();
     let prefix = "linear-gradient(";
     if !value.to_ascii_lowercase().starts_with(prefix) || !value.ends_with(')') {
@@ -7122,10 +7348,12 @@ fn draw_text_layer(
     output: &mut RenderTarget,
     slide: &SceneSlide,
     layer: &SceneLayer,
-    fallback: &str,
-    linked_text_context: &Value,
-    use_presentation_text: bool,
-    paint_box: bool,
+    TextLayerOptions {
+        fallback,
+        linked_text_context,
+        use_presentation_text,
+        paint_box,
+    }: TextLayerOptions<'_>,
     renderer: &mut NativeRenderRuntime,
     text_reveal_visual: Option<&native_object_builds::TextRevealVisual>,
 ) -> bool {
@@ -7262,12 +7490,11 @@ fn draw_text_layer(
         .get("usePresentationText")
         .and_then(Value::as_bool)
         .unwrap_or(use_presentation_text);
-    let base_text = if use_presentation_text
+    let base_text = if (use_presentation_text
         && (layer.kind == SceneLayerKind::Text
-            || (layer.kind == SceneLayerKind::Shape && source_text.is_empty()))
+            || (layer.kind == SceneLayerKind::Shape && source_text.is_empty())))
+        || (source_text.is_empty() && source.get("usePresentationText").is_none())
     {
-        fallback
-    } else if source_text.is_empty() && source.get("usePresentationText").is_none() {
         fallback
     } else {
         source_text
@@ -7456,17 +7683,23 @@ fn draw_text_layer(
         let fill = shape_fill_css(source);
         if fill != "transparent" && geometry.is_closed() {
             paint_shape_css(
-                &mut output.pixels,
-                output.width,
-                output.height,
-                left,
-                top,
-                right,
-                bottom,
-                &fill,
-                opacity,
-                &geometry,
-                shape_feather_amount(source),
+                PixelSurface {
+                    pixels: output.pixels,
+                    width: output.width,
+                    height: output.height,
+                },
+                ShapeBounds {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                ShapeFill {
+                    css: &fill,
+                    opacity,
+                    geometry: &geometry,
+                    feather_amount: shape_feather_amount(source),
+                },
             );
             rendered = true;
         }
@@ -7558,7 +7791,7 @@ fn draw_text_layer(
     renderer.cut_out_backdrop = cut_out;
     let text_rendered = if scrolling && !text.is_empty() {
         renderer.draw_scrolling_text_box_with_media(
-            &mut output.pixels,
+            output.pixels,
             output.width,
             output.height,
             &text,
@@ -7576,7 +7809,7 @@ fn draw_text_layer(
         )
     } else {
         renderer.draw_text_box_with_media(
-            &mut output.pixels,
+            output.pixels,
             output.width,
             output.height,
             &text,

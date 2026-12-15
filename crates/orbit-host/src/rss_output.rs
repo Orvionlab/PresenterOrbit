@@ -169,21 +169,11 @@ fn run_worker(receiver: Receiver<RssServiceMessage>, stop: Arc<AtomicBool>) {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct RssCacheEntry {
     items: Option<Vec<RssItem>>,
     fetched_at: Option<Instant>,
     retry_after: Option<Instant>,
-}
-
-impl Default for RssCacheEntry {
-    fn default() -> Self {
-        Self {
-            items: None,
-            fetched_at: None,
-            retry_after: None,
-        }
-    }
 }
 
 /// Native output RSS cache. The owning application state protects this value

@@ -310,7 +310,7 @@ pub fn render(
                 }
                 Pattern::Focus { grid, spacing } => {
                     let ring = (dx.hypot(dy) / 2.0).floor() as usize;
-                    [if ring % 2 == 0 || (*grid && on_grid(*spacing)) {
+                    [if ring.is_multiple_of(2) || (*grid && on_grid(*spacing)) {
                         255
                     } else {
                         0

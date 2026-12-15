@@ -812,7 +812,7 @@ pub fn invoke_app(app: &Host, method: &str, args: &[Value]) -> Result<Value, Str
         service.listen(&audio["inspector"])?;
         return Ok(Value::Null);
     }
-    invoke(&service, &app_sink(app), &app_directory(app)?, method, args)
+    invoke(service, &app_sink(app), &app_directory(app)?, method, args)
 }
 
 /// Applies the saved input at startup. An unavailable device is reported

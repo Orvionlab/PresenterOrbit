@@ -194,41 +194,41 @@ fn bridge_invoke_inner(
     match method {
         "getVersion" => Ok(json!(app.version())),
         "getAppUpdateStatus" => Ok(app.updater().status()),
-        "replaceLibrarySearchIndex" => replace_library_search_index(&state, &args),
-        "searchLibraryIndex" => search_library_index(&state, &args),
+        "replaceLibrarySearchIndex" => replace_library_search_index(state, &args),
+        "searchLibraryIndex" => search_library_index(state, &args),
         "getRemoteNetworkAddress" => remote::network_address().map(Value::String),
-        "getSettings" => get_settings(&app, &state, args.first() == Some(&Value::Bool(true))),
+        "getSettings" => get_settings(app, state, args.first() == Some(&Value::Bool(true))),
         "saveSettings" => save_settings(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             Some(expected_settings_revision(&args)?),
         ),
         "mutateGroupSettings" => mutate_group_settings(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             argument(&args, 1)?,
             expected_settings_revision_at(&args, 2)?,
             args.get(3).cloned().unwrap_or(Value::Null),
         ),
         "mutateKeyMappings" => mutate_key_mappings(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             argument(&args, 1)?,
             expected_settings_revision_at(&args, 2)?,
             args.get(3).cloned().unwrap_or(Value::Null),
         ),
         "mutateScreenConfig" => mutate_screen_config(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             argument(&args, 1)?,
             expected_settings_revision_at(&args, 2)?,
             args.get(3).cloned().unwrap_or(Value::Null),
         ),
-        "windowCommand" => window_command(&app, argument(&args, 0)?),
+        "windowCommand" => window_command(app, argument(&args, 0)?),
         "openExternalUrl" => open_external_url(argument(&args, 0)?),
         "listAudioInputDevices" => app.list_audio_input_devices(),
         "getAudioInputStatus" => Ok(state
@@ -257,49 +257,49 @@ fn bridge_invoke_inner(
                 .map_err(|_| "Native audio state is unavailable.")?
                 .preview_audio_input(capture, inspector)
         }
-        "openSettingsWindow" => open_settings_window(&app, argument(&args, 0)?),
+        "openSettingsWindow" => open_settings_window(app, argument(&args, 0)?),
         "openAuxiliaryWindow" => app.windows().open_auxiliary_window(argument(&args, 0)?),
         "prepareAuxiliaryWindows" => app.windows().prepare_auxiliary_windows(),
         "closeAuxiliaryWindow" => app.windows().close_auxiliary_window(&argument(&args, 0)?),
         "listInstalledFonts" => Ok(json!(native_fonts::installed_font_families())),
-        "openLogFiles" => open_log_files(&app),
+        "openLogFiles" => open_log_files(app),
         "showItemInFolder" => show_item_in_folder(argument(&args, 0)?),
         "readClipboardText" => read_clipboard_text(),
         "writeClipboardText" => write_clipboard_text(argument(&args, 0)?),
-        "exportDiagnostics" => export_diagnostics(&app, &state),
+        "exportDiagnostics" => export_diagnostics(app, state),
         "applyAudioSettings" => apply_audio_settings(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             Some(expected_settings_revision(&args)?),
             args.get(2).cloned().unwrap_or(Value::Null),
         ),
         "applyScreenConfig" => apply_screen_config(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             Some(expected_settings_revision(&args)?),
         ),
         "setDisplayOutputVisibility" => set_display_output_visibility(
-            &app,
-            &state,
+            app,
+            state,
             argument(&args, 0)?,
             argument(&args, 1)?,
             args.get(2),
         ),
-        "closeDisplayOutput" => close_display_output(&app, &state, argument(&args, 0)?),
-        "controlPlayback" => control_playback(&app, &state, argument(&args, 0)?),
-        "controlTimer" => control_timer(&state, &args),
+        "closeDisplayOutput" => close_display_output(app, state, argument(&args, 0)?),
+        "controlPlayback" => control_playback(app, state, argument(&args, 0)?),
+        "controlTimer" => control_timer(state, &args),
         "reportRemoteCommandResult" => state.remote_status.report(&argument(&args, 0)?),
         "testTriggerBinding" => {
-            let path = group_settings_workspace_path(&state, argument(&args, 0)?)?
+            let path = group_settings_workspace_path(state, argument(&args, 0)?)?
                 .ok_or("Trigger binding test requires an active workspace.")?;
             let binding_id = argument(&args, 1)?;
             let binding_id = binding_id
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or("Trigger binding id is required.")?;
-            let workspace_io = lock_workspace_io(&state)?;
+            let workspace_io = lock_workspace_io(state)?;
             workspace_io.require_active(&path)?;
             let workspace = workspace::read_workspace(std::path::Path::new(&path))?;
             if !workspace
@@ -322,17 +322,17 @@ fn bridge_invoke_inner(
             drop(workspace_io);
             Ok(Value::Null)
         }
-        "updateAutomationSchedule" => update_automation_schedule(&state, argument(&args, 0)?),
-        "scheduleAutomationActions" => schedule_automation_actions(&state, argument(&args, 0)?),
+        "updateAutomationSchedule" => update_automation_schedule(state, argument(&args, 0)?),
+        "scheduleAutomationActions" => schedule_automation_actions(state, argument(&args, 0)?),
         "getSlideCompletion" => get_slide_completion(state),
         "cancelSlideCompletion" => cancel_slide_completion(state, argument(&args, 0)?),
-        "getNdiStatus" => get_ndi_status(&state),
-        "startNdiOutput" => start_ndi_output(&state, argument(&args, 0)?, argument(&args, 1)?),
-        "updateNdiOutput" => update_ndi_output(&state, argument(&args, 0)?, argument(&args, 1)?),
-        "stopNdiOutput" => stop_ndi_output(&state, argument(&args, 0)?),
-        "stopAllNdiOutputs" => stop_all_ndi_outputs(&state),
-        "updateOutputScene" => update_output_scene(&app, &state, argument(&args, 0)?),
-        "getOutputContent" => get_output_content(&state, argument(&args, 0)?),
+        "getNdiStatus" => get_ndi_status(state),
+        "startNdiOutput" => start_ndi_output(state, argument(&args, 0)?, argument(&args, 1)?),
+        "updateNdiOutput" => update_ndi_output(state, argument(&args, 0)?, argument(&args, 1)?),
+        "stopNdiOutput" => stop_ndi_output(state, argument(&args, 0)?),
+        "stopAllNdiOutputs" => stop_all_ndi_outputs(state),
+        "updateOutputScene" => update_output_scene(app, state, argument(&args, 0)?),
+        "getOutputContent" => get_output_content(state, argument(&args, 0)?),
         "prepareMedia" => native_render::media_preload::prepare(argument(&args, 0)?),
         "getMediaPreparationStatus" => native_render::media_preload::status(),
         "getNativeMediaPlayback" => {
@@ -345,53 +345,53 @@ fn bridge_invoke_inner(
                 })
                 .transpose()?
                 .unwrap_or(false);
-            get_native_media_playback(&state, argument(&args, 0)?, false, announcements)
+            get_native_media_playback(state, argument(&args, 0)?, false, announcements)
         }
         "getNativeMusicPlayback" => {
-            get_native_media_playback(&state, argument(&args, 0)?, true, false)
+            get_native_media_playback(state, argument(&args, 0)?, true, false)
         }
         "getProgramAudioLevels" => Ok(json!(native_audio::program_audio_levels())),
         "getMarkerPositions" => Ok(native_render::marker_positions()),
         "acceptMarkerPositions" => native_render::accept_marker_positions(&argument(&args, 0)?),
-        "listWindowedOutputs" => list_windowed_outputs(&state),
-        "createWindowedOutput" => create_windowed_output(&app, &state, &args),
-        "focusWindowedOutput" => focus_windowed_output(&app, &state, argument(&args, 0)?),
-        "getOutputOptions" => get_output_options(&app, &state),
-        "loadWorkspace" => load_workspace(&app, &state, argument(&args, 0)?),
-        "readWorkspaceSnapshot" => read_workspace_snapshot(app, &state, argument(&args, 0)?),
+        "listWindowedOutputs" => list_windowed_outputs(state),
+        "createWindowedOutput" => create_windowed_output(app, state, &args),
+        "focusWindowedOutput" => focus_windowed_output(app, state, argument(&args, 0)?),
+        "getOutputOptions" => get_output_options(app, state),
+        "loadWorkspace" => load_workspace(app, state, argument(&args, 0)?),
+        "readWorkspaceSnapshot" => read_workspace_snapshot(app, state, argument(&args, 0)?),
         "backup" => backup::command(app, &args),
         "workspacePackage" => workspace_sync_commands::package(app, state, &args, &mut |_| {}),
         "selectSyncRepository" => workspace_sync_commands::select_repository(),
-        "previewWorkspaceSync" => workspace_sync_commands::run(&app, &state, &args, false),
-        "applyWorkspaceSync" => workspace_sync_commands::run(&app, &state, &args, true),
-        "selectOrbitWorkspaceFolder" => select_orbit_workspace_folder(&app, &state),
-        "listOrbitWorkspaces" => list_orbit_workspaces(&app, &state),
+        "previewWorkspaceSync" => workspace_sync_commands::run(app, state, &args, false),
+        "applyWorkspaceSync" => workspace_sync_commands::run(app, state, &args, true),
+        "selectOrbitWorkspaceFolder" => select_orbit_workspace_folder(app, state),
+        "listOrbitWorkspaces" => list_orbit_workspaces(app, state),
         "createOrbitWorkspace" => {
-            create_orbit_workspace(&app, &state, string_argument(&args, 0, "Workspace name")?)
+            create_orbit_workspace(app, state, string_argument(&args, 0, "Workspace name")?)
         }
         "switchOrbitWorkspace" => {
-            switch_orbit_workspace(&app, &state, string_argument(&args, 0, "Workspace path")?)
+            switch_orbit_workspace(app, state, string_argument(&args, 0, "Workspace path")?)
         }
         "renameOrbitWorkspace" => rename_orbit_workspace(
-            &app,
-            &state,
+            app,
+            state,
             string_argument(&args, 0, "Workspace path")?,
             string_argument(&args, 1, "Workspace name")?,
         ),
         "duplicateOrbitWorkspace" => duplicate_orbit_workspace(
-            &app,
-            &state,
+            app,
+            state,
             string_argument(&args, 0, "Workspace path")?,
             string_argument(&args, 1, "Workspace name")?,
         ),
         "deleteOrbitWorkspace" => {
-            delete_orbit_workspace(&app, &state, string_argument(&args, 0, "Workspace path")?)
+            delete_orbit_workspace(app, state, string_argument(&args, 0, "Workspace path")?)
         }
         "exportPresentation" => {
-            export_presentation(&state, argument(&args, 0)?, argument(&args, 1)?)
+            export_presentation(state, argument(&args, 0)?, argument(&args, 1)?)
         }
         "exportProPresenterWorkspace" => {
-            export_pro_presenter_workspace(app, &state, argument(&args, 0)?)
+            export_pro_presenter_workspace(app, state, argument(&args, 0)?)
         }
         "selectPresentationTextFile" => select_presentation_text_file(),
         "selectPresentationImportFiles" => portable_bundle_commands::select_files(
@@ -437,59 +437,59 @@ fn bridge_invoke_inner(
         "selectLogoImage" => select_logo_image(),
         "selectAudioFiles" => select_audio_files(),
         "selectMediaSmartPlaylistFolder" => select_media_smart_playlist_folder(),
-        "saveWorkspaceContent" => save_workspace_content(&app, &state, &args),
-        "saveLibraryItem" => save_library_item(&state, &args),
-        "listThemes" => list_workspace_field(&state, &args, "themes"),
-        "saveTheme" => save_named_workspace_value(&state, &args, "themes"),
-        "deleteTheme" => delete_workspace_theme(&state, &args),
-        "listMasks" => list_workspace_field(&state, &args, "masks"),
-        "saveMask" => save_named_workspace_value(&state, &args, "masks"),
-        "mutateMasks" => mutate_masks(&state, &args),
-        "listProps" => list_props(&state, &args),
-        "mutateProps" => mutate_props(&state, &args),
-        "mutateCountdownTimers" => mutate_countdown_timers(&state, &args),
-        "saveProps" => save_props(&state, &args),
-        "listStage" => list_stage(&state, &args),
-        "mutateStageContent" => mutate_stage_content(&state, &args),
-        "saveStage" => save_stage(&state, &args),
-        "saveMediaLibrary" => save_media_library(&state, &args),
-        "saveMediaLibraries" => save_media_libraries(&state, &args),
-        "saveMediaSettings" => save_media_settings(&state, &args),
+        "saveWorkspaceContent" => save_workspace_content(app, state, &args),
+        "saveLibraryItem" => save_library_item(state, &args),
+        "listThemes" => list_workspace_field(state, &args, "themes"),
+        "saveTheme" => save_named_workspace_value(state, &args, "themes"),
+        "deleteTheme" => delete_workspace_theme(state, &args),
+        "listMasks" => list_workspace_field(state, &args, "masks"),
+        "saveMask" => save_named_workspace_value(state, &args, "masks"),
+        "mutateMasks" => mutate_masks(state, &args),
+        "listProps" => list_props(state, &args),
+        "mutateProps" => mutate_props(state, &args),
+        "mutateCountdownTimers" => mutate_countdown_timers(state, &args),
+        "saveProps" => save_props(state, &args),
+        "listStage" => list_stage(state, &args),
+        "mutateStageContent" => mutate_stage_content(state, &args),
+        "saveStage" => save_stage(state, &args),
+        "saveMediaLibrary" => save_media_library(state, &args),
+        "saveMediaLibraries" => save_media_libraries(state, &args),
+        "saveMediaSettings" => save_media_settings(state, &args),
         "saveMotionBackground" => save_motion_background(state, &args, |_| true),
         "selectMacroImage" => {
-            let path = active_workspace(&state, argument(&args, 0)?)?;
+            let path = active_workspace(state, argument(&args, 0)?)?;
             macro_image::choose(&path).map(|image| json!(image))
         }
-        "exportPresentationBundle" => portable_bundle_commands::export(&state, &args),
-        "exportHandout" => handout_commands::run(&state, &args, false),
-        "previewHandout" => handout_commands::preview(&state, &args),
+        "exportPresentationBundle" => portable_bundle_commands::export(state, &args),
+        "exportHandout" => handout_commands::run(state, &args, false),
+        "previewHandout" => handout_commands::preview(state, &args),
         "acceptLinkedServiceState" => state.linked_services.accept(argument(&args, 0)?),
-        "controlTicker" => ticker_commands::control(&app, &state, &args),
-        "getTickerStatus" => ticker_commands::status(&app, &state, &args),
-        "saveTickers" => ticker_commands::save(&state, &args),
+        "controlTicker" => ticker_commands::control(app, state, &args),
+        "getTickerStatus" => ticker_commands::status(app, state, &args),
+        "saveTickers" => ticker_commands::save(state, &args),
         "choosePresentationArtwork" => chord_chart_commands::choose_artwork(state, &args),
-        "chooseChordChart" => chord_chart_commands::choose(&state, &args),
-        "printHandout" => handout_commands::run(&state, &args, true),
-        "importPresentationBundle" => portable_bundle_commands::import(&state, &args),
-        "importPowerPointImages" => powerpoint_import_commands::run(&app, &state, &args),
-        "importKeynotePresentation" => keynote_import_commands::run(&state, &args),
+        "chooseChordChart" => chord_chart_commands::choose(state, &args),
+        "printHandout" => handout_commands::run(state, &args, true),
+        "importPresentationBundle" => portable_bundle_commands::import(state, &args),
+        "importPowerPointImages" => powerpoint_import_commands::run(app, state, &args),
+        "importKeynotePresentation" => keynote_import_commands::run(state, &args),
         "selectCaptureDirectory" => capture_commands::select_capture_directory(&args),
-        "saveCapturePreset" => capture_commands::save_capture_preset(&app, &state, &args),
+        "saveCapturePreset" => capture_commands::save_capture_preset(app, state, &args),
         "renameCapturePreset" => capture_commands::rename_capture_preset(state, &args),
-        "deleteCapturePreset" => capture_commands::delete_capture_preset(&app, &state, &args),
-        "startCapture" => capture_commands::start_capture(&app, &state, &args),
-        "stopCapture" => capture_commands::stop_capture_action(&state, &args),
-        "getCaptureStatus" => capture_commands::capture_status(&state),
+        "deleteCapturePreset" => capture_commands::delete_capture_preset(app, state, &args),
+        "startCapture" => capture_commands::start_capture(app, state, &args),
+        "stopCapture" => capture_commands::stop_capture_action(state, &args),
+        "getCaptureStatus" => capture_commands::capture_status(state),
         "getTransitionCatalog" => Ok(native_transitions::catalog_value()),
         "getMediaEffectCatalog" => Ok(native_media_effects::catalog_value()),
-        "listMissingMedia" => list_missing_media(&state, &args),
-        "reviewMediaCleanup" => review_media_cleanup(&state, &args),
-        "cleanUnusedMedia" => clean_unused_media(&state, &args),
-        "relinkMissingMedia" => relink_missing_media(&app, &state, &args),
+        "listMissingMedia" => list_missing_media(state, &args),
+        "reviewMediaCleanup" => review_media_cleanup(state, &args),
+        "cleanUnusedMedia" => clean_unused_media(state, &args),
+        "relinkMissingMedia" => relink_missing_media(app, state, &args),
         "relinkMissingMediaFromSearchPaths" => {
-            relink_missing_media_from_search_paths(&app, &state, &args)
+            relink_missing_media_from_search_paths(app, state, &args)
         }
-        "listMediaSearchLocations" => media_search_locations(&app),
+        "listMediaSearchLocations" => media_search_locations(app),
         "selectMediaSearchPath" => Ok(FileDialog::new()
             .set_title("Choose missing media search path")
             .pick_folder()
@@ -497,14 +497,14 @@ fn bridge_invoke_inner(
                 || json!({"canceled":true}),
                 |path| json!({"canceled":false,"path":path}),
             )),
-        "forgetMissingMedia" => forget_missing_media(&state, &args),
-        "saveMediaState" => save_media_state(&state, &args),
-        "mutateMediaLibrary" => mutate_media_library(&state, &args),
-        "mutatePresentationLibrary" => mutate_presentation_library(&state, &args),
-        "mutatePresentationPlaylist" => mutate_presentation_playlist(&state, &args),
+        "forgetMissingMedia" => forget_missing_media(state, &args),
+        "saveMediaState" => save_media_state(state, &args),
+        "mutateMediaLibrary" => mutate_media_library(state, &args),
+        "mutatePresentationLibrary" => mutate_presentation_library(state, &args),
+        "mutatePresentationPlaylist" => mutate_presentation_playlist(state, &args),
         "selectThemeAssetFile" => select_theme_asset_file(&argument(&args, 0)?),
-        "getLibraryItemLocation" => get_library_item_location(&state, &args),
-        "saveLibraryItems" => save_library_items(&state, &args),
+        "getLibraryItemLocation" => get_library_item_location(state, &args),
+        "saveLibraryItems" => save_library_items(state, &args),
         // Tauri's WebView API has no cross-platform equivalent of Chromium's
         // `replaceMisspelling`. The renderer falls back to its preserved text
         // selection when this returns false.
@@ -1061,7 +1061,7 @@ fn mutate_group_settings(
             saved_workspace
                 .as_ref()
                 .and_then(|workspace| workspace.get("groupSettings"))
-                .map_or(true, |current| current != next)
+                != Some(next)
         });
     if let Some(group_id) = deleted_group_id.as_deref() {
         if workspace_path.is_some() {
@@ -1737,12 +1737,8 @@ fn plan_group_settings_mutation(
             return plan_group_settings_add(global_group_settings, workspace, requested_mutation);
         }
     }
-    if workspace.is_some() && matches!(mutation_type, "rename" | "update") {
-        return plan_group_settings_update(
-            global_group_settings,
-            workspace.expect("workspace checked above"),
-            requested_mutation,
-        );
+    if let (Some(workspace), "rename" | "update") = (workspace, mutation_type) {
+        return plan_group_settings_update(global_group_settings, workspace, requested_mutation);
     }
 
     let mutation =
@@ -4418,7 +4414,7 @@ enum NativeDueOutputAction {
     ClearBackground,
     ClearMessage(Option<String>),
     ClearProps,
-    SelectMedia(NativeDueMediaAction),
+    SelectMedia(Box<NativeDueMediaAction>),
     SetMediaPaused(bool),
 }
 
@@ -4486,7 +4482,9 @@ fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
             };
             Some(NativeDueOutputAction::SetMediaPaused(pause))
         }
-        Some("media") => native_due_media_action(action).map(NativeDueOutputAction::SelectMedia),
+        Some("media") => native_due_media_action(action)
+            .map(Box::new)
+            .map(NativeDueOutputAction::SelectMedia),
         _ => None,
     }
 }
@@ -5060,13 +5058,13 @@ pub(crate) fn execute_native_remote_command(
 ) -> Result<Value, String> {
     let state = app.state::<AppState>();
     if command == "ticker" {
-        return ticker_commands::execute_remote(app, &state, payload);
+        return ticker_commands::execute_remote(app, state, payload);
     }
     if command == "timelineTransport" {
-        return remote_timeline_commands::execute(app, &state, payload);
+        return remote_timeline_commands::execute(app, state, payload);
     }
     if command == "capture" {
-        return capture_commands::execute_remote(app, &state, payload);
+        return capture_commands::execute_remote(app, state, payload);
     }
     if command == "media"
         && matches!(
@@ -5074,21 +5072,21 @@ pub(crate) fn execute_native_remote_command(
             Some("seek" | "inPoint" | "outPoint" | "restart")
         )
     {
-        return remote_playback_commands::execute(app, &state, payload);
+        return remote_playback_commands::execute(app, state, payload);
     }
     if matches!(
         command,
         "timer" | "prop" | "cue" | "libraryCue" | "playlistCue" | "stageMessage" | "media"
     ) {
-        return remote_controls::execute(app, &state, command, payload);
+        return remote_controls::execute(app, state, command, payload);
     }
     if command == "clearLayer" {
-        return execute_native_remote_clear_layer(app, &state, payload);
+        return execute_native_remote_clear_layer(app, state, payload);
     }
     if matches!(command, "nextSlide" | "previousSlide") {
         return execute_native_remote_slide_navigation(
             app,
-            &state,
+            state,
             if command == "nextSlide" { 1 } else { -1 },
             payload["workspacePath"].as_str(),
             None,
@@ -5127,7 +5125,7 @@ pub(crate) fn execute_native_remote_command(
     let (snapshot, renderer_patch) = clear_all_in_output_snapshot(&cached_snapshot)?;
     let changed = snapshot != cached_snapshot;
     let (revision, pending_rss_urls) = commit_native_output_snapshot(
-        &state,
+        state,
         &mut snapshot_state,
         snapshot,
         &rss_snapshot,
@@ -5768,7 +5766,7 @@ fn commit_output_with_cue(
     mut snapshot: Value,
     rss_snapshot: &rss_output::OutputRssSnapshot,
     transport_change: Option<(output_playback::PlaybackLayer, bool)>,
-    mut automation: Option<&mut native_automation::NativeAutomationScheduler>,
+    automation: Option<&mut native_automation::NativeAutomationScheduler>,
     cue_patch: Option<&mut Value>,
 ) -> Result<(u64, Vec<String>), String> {
     let cue_update = if let Some(patch) = cue_patch.filter(|patch| patch["liveSlide"].is_object()) {
@@ -5856,7 +5854,7 @@ fn commit_output_with_cue(
         if let Some((layer, paused)) = transport_change {
             refresh_unmapped_transport_sources(state, &rebuilt_source_ids, layer, paused)?;
         }
-        if let Some(automation) = automation.as_deref_mut() {
+        if let Some(automation) = automation {
             automation.apply_presentation(automation_update);
         } else {
             state
@@ -6078,8 +6076,8 @@ fn rebuild_output_from_latest_rss(app: &Host) -> Result<(), String> {
         output_scene::build_live_output_scene_state(&cached.snapshot, &cached.live_props)?;
     let (canonical_inputs, pending_rss_urls) =
         rss_output::resolve_output_scenes(canonical_inputs, &rss_snapshot);
-    if canonical_output_content_changed(&state, &canonical_inputs)? {
-        update_canonical_output_content(&state, canonical_inputs)?;
+    if canonical_output_content_changed(state, &canonical_inputs)? {
+        update_canonical_output_content(state, canonical_inputs)?;
     }
     drop(snapshot_state);
     // Revalidation discovered while rebuilding is queued only after all RSS
@@ -6392,7 +6390,7 @@ fn schedule_output_consumer_refresh(app: &Host) {
             .state::<AppState>()
             .output_render_requested
             .load(Ordering::Acquire);
-        if let Err(error) = refresh_output_consumers_latest(&app.state::<AppState>(), target) {
+        if let Err(error) = refresh_output_consumers_latest(app.state::<AppState>(), target) {
             eprintln!("Failed to refresh native output consumers: {error}");
         }
         if app
@@ -6508,7 +6506,7 @@ fn schedule_output_prerender(app: &Host) {
             .state::<AppState>()
             .output_render_requested
             .load(Ordering::Acquire);
-        if let Err(error) = prerender_next_output_frames(&app.state::<AppState>(), target) {
+        if let Err(error) = prerender_next_output_frames(app.state::<AppState>(), target) {
             eprintln!("Failed to prerender next native output: {error}");
         }
 
@@ -7194,7 +7192,7 @@ fn create_windowed_output(app: &Host, state: &AppState, args: &[Value]) -> Resul
         } = event
         {
             let state = lifecycle_app.state::<AppState>();
-            if let Err(error) = resize_native_output_surface(&state, &lifecycle_window_label, *size)
+            if let Err(error) = resize_native_output_surface(state, &lifecycle_window_label, *size)
             {
                 record_diagnostic(
                     &lifecycle_app,
@@ -7210,13 +7208,13 @@ fn create_windowed_output(app: &Host, state: &AppState, args: &[Value]) -> Resul
                 .ok()
                 .and_then(|outputs| outputs.get(&lifecycle_id).cloned());
             if let Some(output) = output {
-                let _ = present_native_output(&state, &output);
+                let _ = present_native_output(state, &output);
             }
             return;
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
             if remove_native_output_surface(
-                &lifecycle_app.state::<AppState>(),
+                lifecycle_app.state::<AppState>(),
                 &lifecycle_window_label,
             ) {
                 api.prevent_close();
@@ -7236,7 +7234,7 @@ fn create_windowed_output(app: &Host, state: &AppState, args: &[Value]) -> Resul
         let Some(_) = removed else {
             return;
         };
-        let _ = clear_native_audio_source(&state, &lifecycle_source_screen_id);
+        let _ = clear_native_audio_source(state, &lifecycle_source_screen_id);
         if let Ok(mut surfaces) = state.native_output_surfaces.lock() {
             surfaces.remove(&lifecycle_window_label);
         }
@@ -8150,7 +8148,7 @@ fn synchronize_display_outputs_inner(
             {
                 let state = lifecycle_app.state::<AppState>();
                 if let Err(error) =
-                    resize_native_output_surface(&state, &lifecycle_window_label, *size)
+                    resize_native_output_surface(state, &lifecycle_window_label, *size)
                 {
                     record_diagnostic(
                         &lifecycle_app,
@@ -8166,11 +8164,11 @@ fn synchronize_display_outputs_inner(
                     .ok()
                     .and_then(|outputs| outputs.get(&lifecycle_screen_id).cloned());
                 if let Some(output) = output.filter(|output| output.active) {
-                    let _ = present_native_output(&state, &output);
+                    let _ = present_native_output(state, &output);
                 }
             } else if let WindowEvent::CloseRequested { api, .. } = event {
                 if remove_native_output_surface(
-                    &lifecycle_app.state::<AppState>(),
+                    lifecycle_app.state::<AppState>(),
                     &lifecycle_window_label,
                 ) {
                     api.prevent_close();
@@ -8188,7 +8186,7 @@ fn synchronize_display_outputs_inner(
                     .lock()
                     .map(|mut outputs| outputs.remove(&lifecycle_screen_id).is_some())
                     .unwrap_or(false);
-                let _ = clear_native_audio_source(&state, &lifecycle_screen_id);
+                let _ = clear_native_audio_source(state, &lifecycle_screen_id);
                 if let Ok(mut surfaces) = state.native_output_surfaces.lock() {
                     surfaces.remove(&lifecycle_window_label);
                 }
@@ -9065,7 +9063,7 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                     if now >= next_native_output_frame {
                         native_render::expire_prepared_seek(now);
                         let _ = tick_display_output_controls(
-                            &ticker_app,
+                            ticker_app,
                             state,
                             &mut hovered_display_outputs,
                         );
@@ -9100,7 +9098,7 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                                 }
                             }
                         }
-                        match tick_native_messages(&ticker_app, state) {
+                        match tick_native_messages(ticker_app, state) {
                             Ok(()) => message_tick_error = None,
                             Err(error) => {
                                 if message_tick_error.as_ref() != Some(&error) {
@@ -9130,9 +9128,9 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                                 scheduler.tick_now()
                             })
                             .unwrap_or_default();
-                        tick_timeline_soundtrack(&ticker_app, state);
+                        tick_timeline_soundtrack(ticker_app, state);
                         for event in due {
-                            let event = apply_native_output_due_event(&ticker_app, state, &event)
+                            let event = apply_native_output_due_event(ticker_app, state, &event)
                                 .ok()
                                 .flatten()
                                 .unwrap_or(event);

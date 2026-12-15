@@ -43,7 +43,7 @@ pub(crate) fn encode(
 
     let mut children = Vec::new();
     for library in libraries {
-        if parent_id(library)? != "" {
+        if !parent_id(library)?.is_empty() {
             continue;
         }
         if let Some(node) = encode_library(library, &indexes, relative, media_type)? {
@@ -1137,7 +1137,7 @@ fn media_url(
             "Media item export path {exported_path:?} must remain under Media/."
         ));
     }
-    let parsed = url::Url::parse(&absolute)
+    let parsed = url::Url::parse(absolute)
         .map_err(|error| format!("Media item URL is invalid: {error}."))?;
     if parsed.scheme() != "file" || parsed.to_file_path().is_err() {
         return Err(format!(

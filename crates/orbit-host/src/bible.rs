@@ -932,7 +932,7 @@ fn parse_vpl(text: &str) -> Result<Vec<(String, u32, u32, String)>, String> {
         if body.is_empty() {
             continue;
         }
-        validate_label(&body, "Bible verse text", 20_000).map_err(|_| {
+        validate_label(body, "Bible verse text", 20_000).map_err(|_| {
             format!(
                 "World English Bible VPL line {} has empty or oversized verse text.",
                 line_number + 1

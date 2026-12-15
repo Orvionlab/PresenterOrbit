@@ -300,7 +300,7 @@ impl RemoteStatusHandle {
             return Err("The Network Link command belongs to a different workspace.".into());
         }
         {
-            let workspace_io = crate::lock_workspace_io(&state)?;
+            let workspace_io = crate::lock_workspace_io(state)?;
             workspace_io.require_active(&path)?;
             let workspace = crate::workspace::read_workspace(&path)?;
             crate::remote_controls::validate_target(&workspace, payload)?;
@@ -376,7 +376,7 @@ impl RemoteStatusHandle {
                     if command == "timerDefinition" {
                         let timer_id = payload["id"].as_str().ok_or("A timer id is required.")?;
                         let workspace = {
-                            let workspace_io = crate::lock_workspace_io(&state)?;
+                            let workspace_io = crate::lock_workspace_io(state)?;
                             workspace_io.require_active(&path)?;
                             crate::workspace::read_workspace(&path)?
                         };
@@ -452,14 +452,13 @@ pub fn build_output_remote_status(snapshot: &Value) -> Result<Value, String> {
     let slide_id = input.live_slide_id.as_deref();
     let slide_index = slide_id
         .and_then(|id| live_slide_index(&slides, id, input.live_cue_instance_id.as_deref()));
-    let current_slide =
-        slide_index.and_then(|index| slides.get(index).map(|slide| slide_summary(slide)));
+    let current_slide = slide_index.and_then(|index| slides.get(index).map(slide_summary));
     let previous_slide = slide_index
         .filter(|index| *index > 0)
-        .and_then(|index| slides.get(index - 1).map(|slide| slide_summary(slide)));
+        .and_then(|index| slides.get(index - 1).map(slide_summary));
     let next_slide = slide_index
         .filter(|index| *index + 1 < slides.len())
-        .and_then(|index| slides.get(index + 1).map(|slide| slide_summary(slide)));
+        .and_then(|index| slides.get(index + 1).map(slide_summary));
 
     let presentation = live_item.map(|item| {
         json!({
@@ -1292,13 +1291,13 @@ fn execute_command(
     ) || crate::remote_definitions::is_definition_command(command)
     {
         let state = app.state::<crate::AppState>();
-        let mut workspace_io = match crate::lock_workspace_io(&state) {
+        let mut workspace_io = match crate::lock_workspace_io(state) {
             Ok(guard) => guard,
             Err(error) => return (Failed, json!({"ok":false,"error":error})),
         };
         if let Err(error) = crate::remote_controls::validate_workspace_command(
             app,
-            &state,
+            state,
             &mut workspace_io,
             &payload,
         ) {
@@ -1672,7 +1671,7 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str, extra_headers
     };
     let response = format!(
         "HTTP/1.1 {status} {status_text}\r\nContent-Length: {}\r\nConnection: close\r\n{CORS_HEADERS}{extra_headers}\r\n{body}",
-        body.as_bytes().len()
+        body.len()
     );
     let _ = stream.write_all(response.as_bytes());
 }

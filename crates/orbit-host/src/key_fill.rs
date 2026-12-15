@@ -148,7 +148,7 @@ pub fn validate_screens(value: &Value) -> Result<(), String> {
 }
 
 pub fn convert_pixels(pixels: &mut [u8], signal: KeyFillSignal) {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = pixel[3];
         match signal {
             KeyFillSignal::Key => pixel[..3].fill(alpha),
@@ -312,7 +312,7 @@ impl PairDelay {
         }
         let mut frames = self.retained.clone().unwrap_or_else(|| {
             let mut pixels = vec![0; width * height * 4];
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel[3] = 255;
             }
             let frame = crate::native_compositor::NativeFrame {

@@ -48,11 +48,11 @@ pub fn validate_data(data: &str) -> Result<(), String> {
 
 /// Decode canonical base64 image data without validating the image format.
 pub fn decode_data(data: &str) -> Result<Vec<u8>, String> {
-    if data.len() > 5_592_408 || data.len() % 4 != 0 {
+    if data.len() > 5_592_408 || !data.len().is_multiple_of(4) {
         return Err("Macro image base64 is invalid or exceeds 4 MiB.".into());
     }
     let mut decoded = Vec::with_capacity(data.len() / 4 * 3);
-    for chunk in data.as_bytes().chunks_exact(4) {
+    for chunk in data.as_bytes().as_chunks::<4>().0 {
         let mut value = 0u32;
         let mut padding = 0;
         for byte in chunk {

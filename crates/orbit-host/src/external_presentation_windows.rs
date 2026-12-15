@@ -635,9 +635,11 @@ fn step(active: &ComSession, action: impl FnOnce(&Dispatch) -> Result<VARIANT, S
     active.require_position().map(Some)
 }
 
+type PowerPointWorker = (Sender<(Request, Sender<Reply>)>, JoinHandle<()>);
+
 #[derive(Default)]
 pub struct PowerPointBackend {
-    worker: Option<(Sender<(Request, Sender<Reply>)>, JoinHandle<()>)>,
+    worker: Option<PowerPointWorker>,
 }
 
 impl PowerPointBackend {

@@ -763,7 +763,7 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
         Value::Bool(
             configured
                 .get("checkForUpdatesOnStartup")
-                .map_or(true, json_value_is_truthy),
+                .is_none_or(json_value_is_truthy),
         ),
     );
     normalized.insert(
@@ -1463,9 +1463,11 @@ fn add_imported_group(
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .unwrap_or("#0f7db7");
-    let key = include_key
-        .then(|| group.get("key").and_then(Value::as_str).unwrap_or_default())
-        .unwrap_or_default();
+    let key = if include_key {
+        group.get("key").and_then(Value::as_str).unwrap_or_default()
+    } else {
+        Default::default()
+    };
     groups.insert(
         id.clone(),
         serde_json::json!({

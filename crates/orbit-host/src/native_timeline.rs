@@ -102,15 +102,14 @@ fn validate_timecode_and_soundtrack_fields(timeline: &Value) -> Result<(), Strin
     };
     match timeline.get("timecodeOffsetSeconds") {
         None if enabled => return Err("Timeline timecode needs a start offset.".into()),
-        None => {}
-        Some(value) => {
+        Some(value)
             if !value
                 .as_f64()
-                .is_some_and(|offset| offset.is_finite() && (0.0..86400.0).contains(&offset))
-            {
-                return Err("Timeline timecode offset must be within 24 hours.".into());
-            }
+                .is_some_and(|offset| offset.is_finite() && (0.0..86400.0).contains(&offset)) =>
+        {
+            return Err("Timeline timecode offset must be within 24 hours.".into());
         }
+        None | Some(_) => {}
     }
     if timeline
         .get("soundtrackMediaId")

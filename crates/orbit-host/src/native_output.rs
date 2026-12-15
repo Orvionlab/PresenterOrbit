@@ -304,7 +304,7 @@ impl NativeOutputSurface {
                 .map(|ready| ready.pixels.clone())
                 .unwrap_or_else(|| {
                     let mut pixels = vec![0; frame.width * frame.height * 4];
-                    for pixel in pixels.chunks_exact_mut(4) {
+                    for pixel in pixels.as_chunks_mut::<4>().0 {
                         pixel[3] = 255;
                     }
                     pixels

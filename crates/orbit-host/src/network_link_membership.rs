@@ -192,7 +192,7 @@ fn join(app: &Host, request: JoinRequest) -> Result<NetworkLinkSettings, String>
         port: request.port,
         password: request.password,
     };
-    crate::network_link_commands::update_settings(app, &state, |current| {
+    crate::network_link_commands::update_settings(app, state, |current| {
         add_peer(current, &request.group, peer)
     })
 }
@@ -224,7 +224,7 @@ pub fn accept(app: &Host, source: IpAddr, body: &[u8]) -> Result<Value, String> 
         port: invitation.port,
         password: invitation.password,
     };
-    let settings = crate::network_link_commands::update_settings(app, &state, |current| {
+    let settings = crate::network_link_commands::update_settings(app, state, |current| {
         add_peer(current, &invitation.group, peer)
     })?;
     serde_json::to_value(JoinReply {

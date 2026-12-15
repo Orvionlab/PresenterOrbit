@@ -40,20 +40,11 @@ pub struct NetworkLinkPeer {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Default)]
 pub struct NetworkLinkSettings {
     pub enabled: bool,
     pub group: String,
     pub peers: Vec<NetworkLinkPeer>,
-}
-
-impl Default for NetworkLinkSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            group: String::new(),
-            peers: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -1057,7 +1048,7 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
         .map_err(|_| "Workspace state is unavailable.")?
         .clone()
         .ok_or("An active workspace is required for Network Link.")?;
-    let workspace_io = crate::lock_workspace_io(&state)?;
+    let workspace_io = crate::lock_workspace_io(state)?;
     workspace_io.require_active(&path)?;
     let workspace = crate::workspace::read_workspace(&path)?;
     let snapshot = crate::lock_output_snapshot_state(&state.output_snapshot)?
@@ -1091,10 +1082,7 @@ pub fn receive_and_apply(app: &Host, body: &[u8]) -> Result<Value, String> {
     } else {
         crate::execute_native_remote_command(app, command, &payload)
     };
-    let mut result = match applied {
-        Ok(result) => result,
-        Err(error) => return Err(error),
-    };
+    let mut result = applied?;
     if result.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(result
             .get("error")

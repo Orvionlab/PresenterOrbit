@@ -1374,16 +1374,16 @@ fn build_screen_scene_base(
             .flatten()
     });
 
-    let mut presentation_theme_slide = if !has_stage_layout
-        && look_layers.slide
-        && input.live_slide.is_some()
+    let mut presentation_theme_slide = if let Some(slide) = input
+        .live_slide
+        .as_ref()
+        .filter(|_| !has_stage_layout && look_layers.slide)
     {
         let theme = if raw_look_themes.presentation_theme_id.is_empty() {
             resolve_content_theme_slide(input, &effective_theme_id)
         } else {
             resolve_look_theme_slide(&input.themes, &effective_theme_id)
         };
-        let slide = input.live_slide.as_ref().expect("Live slide is present.");
         if slide.get("primaryTextLayerId").is_some() || slide.get("presentationThemeId").is_some() {
             let mut composed = crate::slide_composition::compose_slide(slide, theme);
             composed
@@ -1406,8 +1406,9 @@ fn build_screen_scene_base(
         input
             .live_slide
             .as_ref()
-            .map(|slide| string_field(slide, "content").or_else(|| string_field(slide, "text")))
-            .flatten()
+            .and_then(|slide| {
+                string_field(slide, "content").or_else(|| string_field(slide, "text"))
+            })
             .unwrap_or_default()
     } else {
         String::new()

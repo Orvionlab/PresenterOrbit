@@ -150,9 +150,7 @@ impl NativeMediaCache {
         let url = validate_remote_url(raw).ok()?;
         let mut state = self.state.lock().ok()?;
         let now = next_clock(&mut state);
-        let Some(entry) = state.entries.get(url.as_str()).cloned() else {
-            return None;
-        };
+        let entry = state.entries.get(url.as_str()).cloned()?;
         if !entry.path.is_file() {
             state.bytes = state.bytes.saturating_sub(entry.bytes);
             state.entries.remove(url.as_str());
@@ -168,9 +166,11 @@ impl NativeMediaCache {
         let mut urls = Vec::new();
         let mut seen = HashSet::new();
         collect_media_urls(content, &mut urls, &mut seen);
-        urls.into_iter()
-            .take(MAX_PREFETCH_URLS)
-            .fold(false, |pending, url| self.prefetch(&url) || pending)
+        let mut pending = false;
+        for url in urls.into_iter().take(MAX_PREFETCH_URLS) {
+            pending |= self.prefetch(&url);
+        }
+        pending
     }
 
     fn prefetch(&self, raw_url: &str) -> bool {
@@ -865,7 +865,7 @@ fn collect_media_urls(value: &Value, output: &mut Vec<String>, seen: &mut HashSe
                 }
             }
             for (key, value) in object {
-                if !MEDIA_KEYS.iter().any(|candidate| candidate == &key) {
+                if !MEDIA_KEYS.iter().any(|candidate| candidate == key) {
                     collect_media_urls(value, output, seen);
                 }
             }

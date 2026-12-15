@@ -26,7 +26,7 @@ use crate::native_text_animation::{GroupKey, Grouping, TextAnimation};
 use crate::native_text_layout::{
     decoration_source_index, draw_blocks, layout_text, text_height, underline_glyph_visible,
     underline_reveal_index, with_superscript, ParagraphStyle, TextBlock, TextLayoutSpec, TextRun,
-    RUN_STRIKETHROUGH, RUN_UNDERLINE,
+    TextVisibility, RUN_STRIKETHROUGH, RUN_UNDERLINE,
 };
 
 #[path = "native_media_preload.rs"]
@@ -2107,13 +2107,15 @@ impl NativeRenderRuntime {
             &mut self.font_system,
             &mut self.swash_cache,
             default_color,
-            visible_underlines,
-            base_underline,
-            paragraph_opacities.as_deref(),
-            child_underline_opacities,
-            initial_visible_underlines,
-            isolated_underline_child,
-            grouping,
+            TextVisibility {
+                visible_underlines,
+                base_underline,
+                paragraph_opacities: paragraph_opacities.as_deref(),
+                child_opacities: child_underline_opacities,
+                initial_visible_underlines,
+                isolated_child: isolated_underline_child,
+                grouping,
+            },
             |key, x, y, width, height, color, opacity, source| {
                 let alpha = (color.a() as f32 * opacity).round() as u8;
                 let run_color = (color != default_color).then_some(color);
@@ -2156,13 +2158,15 @@ impl NativeRenderRuntime {
             &blocks,
             vertical_offset,
             style,
-            paragraph_opacities.as_deref(),
-            visible_underlines,
-            base_underline,
-            child_underline_opacities,
-            initial_visible_underlines,
-            isolated_underline_child,
-            grouping,
+            TextVisibility {
+                paragraph_opacities: paragraph_opacities.as_deref(),
+                visible_underlines,
+                base_underline,
+                child_opacities: child_underline_opacities,
+                initial_visible_underlines,
+                isolated_child: isolated_underline_child,
+                grouping,
+            },
             |key, x, y, alpha, color| {
                 if self.text_animation.is_some() {
                     groups
@@ -2721,7 +2725,7 @@ fn text_reveal_paragraph_opacities(
                 } else if ordinal == 0 {
                     1.0
                 } else {
-                    children.get(&(ordinal - 1)).copied().unwrap_or_else(|| {
+                    children.get(&(ordinal - 1)).copied().unwrap_or({
                         if ordinal < initial_visible {
                             1.0
                         } else {
@@ -2758,10 +2762,7 @@ fn text_reveal_paragraph_opacities(
     if ended_with_break {
         opacities.push(1.0);
     }
-    opacities
-        .iter()
-        .any(|opacity| *opacity == 0.0)
-        .then_some(opacities)
+    opacities.contains(&0.0).then_some(opacities)
 }
 
 fn text_reveal_child_opacities(style: &Map<String, Value>) -> Option<HashMap<usize, f32>> {
@@ -2816,7 +2817,7 @@ fn text_reveal_underline_opacity(
             }
         }
         (Some(_), None) => 0.0,
-        (None, Some(index)) => child_opacities.get(&index).copied().unwrap_or_else(|| {
+        (None, Some(index)) => child_opacities.get(&index).copied().unwrap_or({
             if index < initial_visible {
                 1.0
             } else {
@@ -3183,13 +3184,15 @@ fn append_text_decorations(
     blocks: &[TextBlock],
     vertical_offset: isize,
     style: &Map<String, Value>,
-    paragraph_opacities: Option<&[f32]>,
-    visible_underlines: Option<usize>,
-    base_underline: bool,
-    child_opacities: Option<&HashMap<usize, f32>>,
-    initial_visible_underlines: usize,
-    isolated_child: Option<usize>,
-    grouping: Grouping,
+    TextVisibility {
+        paragraph_opacities,
+        visible_underlines,
+        base_underline,
+        child_opacities,
+        initial_visible_underlines,
+        isolated_child,
+        grouping,
+    }: TextVisibility<'_>,
     mut paint: impl FnMut(GroupKey, usize, usize, u8, Option<Color>),
 ) {
     let mut layer_flags = 0;
@@ -3322,7 +3325,7 @@ fn append_text_decorations(
                             let unit = thickness.max(1);
                             let phase = (x - start) / unit;
                             let painted = match pattern {
-                                "dot" => phase % 3 == 0,
+                                "dot" => phase.is_multiple_of(3),
                                 "dash" => phase % 7 < 4,
                                 "dash-dot" => matches!(phase % 7, 0..=3 | 5),
                                 "dash-dot-dot" => matches!(phase % 9, 0..=3 | 5 | 7),
@@ -3502,11 +3505,13 @@ fn paint_text_fill_mask_with_media(
                 pixels,
                 canvas_width,
                 canvas_height,
-                mask,
-                mask_width,
-                mask_height,
-                left,
-                top,
+                TextMask {
+                    mask,
+                    mask_width,
+                    mask_height,
+                    left,
+                    top,
+                },
                 style,
                 image,
             );
@@ -3529,11 +3534,13 @@ fn paint_text_fill_mask_with_media(
             paint_cut_out_mask(
                 pixels,
                 canvas_width,
-                mask,
-                mask_width,
-                mask_height,
-                left,
-                top,
+                TextMask {
+                    mask,
+                    mask_width,
+                    mask_height,
+                    left,
+                    top,
+                },
                 backdrop,
             )
         });
@@ -3543,11 +3550,13 @@ fn paint_text_fill_mask_with_media(
             pixels,
             canvas_width,
             canvas_height,
-            mask,
-            mask_width,
-            mask_height,
-            left,
-            top,
+            TextMask {
+                mask,
+                mask_width,
+                mask_height,
+                left,
+                top,
+            },
             style,
         );
     }
@@ -3556,11 +3565,13 @@ fn paint_text_fill_mask_with_media(
             pixels,
             canvas_width,
             canvas_height,
-            mask,
-            mask_width,
-            mask_height,
-            left,
-            top,
+            TextMask {
+                mask,
+                mask_width,
+                mask_height,
+                left,
+                top,
+            },
             style,
         );
     }
@@ -3643,15 +3654,25 @@ fn paint_text_fill_mask_with_media(
     rendered
 }
 
-fn paint_media_fill_mask(
-    pixels: &mut [u8],
-    canvas_width: usize,
-    canvas_height: usize,
-    mask: &[u8],
+struct TextMask<'a> {
+    mask: &'a [u8],
     mask_width: usize,
     mask_height: usize,
     left: isize,
     top: isize,
+}
+
+fn paint_media_fill_mask(
+    pixels: &mut [u8],
+    canvas_width: usize,
+    canvas_height: usize,
+    TextMask {
+        mask,
+        mask_width,
+        mask_height,
+        left,
+        top,
+    }: TextMask<'_>,
     style: &Map<String, Value>,
     image: &DynamicImage,
 ) -> bool {
@@ -3773,11 +3794,13 @@ fn text_media_alignment_factor(alignment: &str, vertical: bool) -> f64 {
 fn paint_cut_out_mask(
     pixels: &mut [u8],
     canvas_width: usize,
-    mask: &[u8],
-    mask_width: usize,
-    mask_height: usize,
-    left: isize,
-    top: isize,
+    TextMask {
+        mask,
+        mask_width,
+        mask_height,
+        left,
+        top,
+    }: TextMask<'_>,
     backdrop: &CutOutBackdrop,
 ) -> bool {
     let mut painted = false;
@@ -3808,11 +3831,13 @@ fn paint_difference_mask(
     pixels: &mut [u8],
     canvas_width: usize,
     canvas_height: usize,
-    mask: &[u8],
-    mask_width: usize,
-    mask_height: usize,
-    left: isize,
-    top: isize,
+    TextMask {
+        mask,
+        mask_width,
+        mask_height,
+        left,
+        top,
+    }: TextMask<'_>,
     style: &Map<String, Value>,
 ) -> bool {
     let layer_opacity = style_number(style, "_layerOpacity", 1.0).clamp(0.0, 1.0);
@@ -3851,11 +3876,13 @@ fn paint_blurred_text_mask(
     pixels: &mut [u8],
     canvas_width: usize,
     canvas_height: usize,
-    mask: &[u8],
-    mask_width: usize,
-    mask_height: usize,
-    left: isize,
-    top: isize,
+    TextMask {
+        mask,
+        mask_width,
+        mask_height,
+        left,
+        top,
+    }: TextMask<'_>,
     style: &Map<String, Value>,
 ) -> bool {
     let radius = (style_number(style, "backgroundBlurAmount", 0.0).max(0.0)
@@ -4032,8 +4059,8 @@ fn scroll_direction(style: &Map<String, Value>) -> ScrollDirection {
 }
 
 fn bounded_scroll_dimensions(width: usize, height: usize) -> Option<(usize, usize)> {
-    let mut width = width.min(MAX_SCROLL_CONTENT_DIMENSION).max(1);
-    let mut height = height.min(MAX_SCROLL_CONTENT_DIMENSION).max(1);
+    let mut width = width.clamp(1, MAX_SCROLL_CONTENT_DIMENSION);
+    let mut height = height.clamp(1, MAX_SCROLL_CONTENT_DIMENSION);
     let max_pixels = MAX_SCROLL_BUFFER_BYTES / 4;
     if width > max_pixels {
         width = max_pixels;
@@ -5129,7 +5156,7 @@ fn decode_image_bytes_bounded(
         ..resvg::usvg::Options::default()
     };
     options.fontdb_mut().load_system_fonts();
-    let tree = resvg::usvg::Tree::from_data(&bytes, &options)
+    let tree = resvg::usvg::Tree::from_data(bytes, &options)
         .map_err(|error| format!("Could not parse SVG {}: {error}", path.display()))?;
     let size = tree.size().to_int_size();
     if size.width() == 0 || size.height() == 0 {

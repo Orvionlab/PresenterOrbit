@@ -150,7 +150,7 @@ pub(super) fn handle(
         data::workspace_path(&status)?,
         &presentation.path,
         std::slice::from_ref(slide),
-        ((request.quality.min(960) * 100 + 959) / 960).clamp(1, 100) as u8,
+        (request.quality.min(960) * 100).div_ceil(960).clamp(1, 100) as u8,
     )?;
     let [encoded] = images.as_slice() else {
         return Err("The slide renderer did not return exactly one thumbnail.".into());

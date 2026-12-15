@@ -1153,8 +1153,7 @@ impl<'a> Frame<'a> {
     fn split_channels(&self, displacement: impl Fn(usize) -> (Rgba, Rgba)) -> (Rgba, Rgba) {
         let mut a = [0.0; 4];
         let mut b = [0.0; 4];
-        for channel in 0..3 {
-            let (from, to) = displacement(channel);
+        for (channel, (from, to)) in (0..3).map(displacement).enumerate() {
             a[channel] = from[channel];
             b[channel] = to[channel];
             a[3] += from[3] / 3.0;

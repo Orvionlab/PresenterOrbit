@@ -1691,7 +1691,7 @@ fn numeric_value(value: Option<&Value>) -> Option<f64> {
 fn safe_integer(value: Option<&Value>) -> Option<u64> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let number = numeric_value(value)?;
-    (number >= 0.0 && number <= MAX_SAFE_INTEGER && number.fract() == 0.0).then(|| number as u64)
+    ((0.0..=MAX_SAFE_INTEGER).contains(&number) && number.fract() == 0.0).then_some(number as u64)
 }
 
 fn optional_non_empty_string(value: Option<&Value>) -> Option<String> {

@@ -18,7 +18,7 @@ use std::{
 use serde_json::{json, Value};
 use tungstenite::{
     accept_hdr_with_config,
-    handshake::server::{ErrorResponse, Request, Response},
+    handshake::server::{Callback, ErrorResponse, Request, Response},
     protocol::{frame::coding::CloseCode, CloseFrame, WebSocketConfig},
     Message, WebSocket,
 };
@@ -99,7 +99,7 @@ impl Backend for AppBackend {
             .clone()
             .ok_or("An active workspace is required.")?;
         let (document, revision) = {
-            let mut io = crate::lock_workspace_io(&state)?;
+            let mut io = crate::lock_workspace_io(state)?;
             io.require_active(&path)?;
             (crate::workspace::read_workspace(&path)?, io.revision(&path))
         };
@@ -112,7 +112,7 @@ impl Backend for AppBackend {
             value => value,
         };
         let image = modern::images::render(&document, kind, source_id)?;
-        let mut io = crate::lock_workspace_io(&state)?;
+        let mut io = crate::lock_workspace_io(state)?;
         io.require_active(&path)?;
         io.require_revision(&path, revision)?;
         Ok(image)
@@ -169,10 +169,10 @@ impl Backend for AppBackend {
         quality: u8,
     ) -> Result<Vec<String>, String> {
         let state = self.app.state::<crate::AppState>();
-        let path_on_disk = crate::active_workspace(&state, json!(workspace))?;
+        let path_on_disk = crate::active_workspace(state, json!(workspace))?;
         let key = format!("{path}\n{quality}\n{}", Value::from(slides.to_vec()));
         {
-            let mut io = crate::lock_workspace_io(&state)?;
+            let mut io = crate::lock_workspace_io(state)?;
             io.require_active(&path_on_disk)?;
             let revision = io.revision(&path_on_disk);
             if let Some(images) = cached_slide_images(&path_on_disk, revision, &key)? {
@@ -180,9 +180,9 @@ impl Backend for AppBackend {
             }
         }
         let (document, catalog, revision) =
-            crate::remote_controls::workspace_snapshot(&state, &path_on_disk)?;
+            crate::remote_controls::workspace_snapshot(state, &path_on_disk)?;
         let images = preview::render_with_catalog(&document, &catalog, path, slides, quality)?;
-        let mut io = crate::lock_workspace_io(&state)?;
+        let mut io = crate::lock_workspace_io(state)?;
         io.require_active(&path_on_disk)?;
         io.require_revision(&path_on_disk, revision)?;
         drop(io);
@@ -547,6 +547,25 @@ fn accept_loop(
     }
 }
 
+struct Handshake<'a> {
+    credentials: &'a Credentials,
+    is_modern: &'a mut bool,
+}
+
+impl Callback for Handshake<'_> {
+    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        let path = request.uri().path();
+        *self.is_modern = path == "/v1/ws";
+        if (*self.is_modern && !self.credentials.remote.is_empty())
+            || (path == "/stagedisplay" && !self.credentials.stage.is_empty())
+        {
+            Ok(response)
+        } else {
+            Err(not_found())
+        }
+    }
+}
+
 fn not_found() -> ErrorResponse {
     let mut response = ErrorResponse::new(Some("Not found.".to_string()));
     *response.status_mut() = tungstenite::http::StatusCode::NOT_FOUND;
@@ -610,17 +629,10 @@ fn serve_connection(
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES));
-    let mut accepted = false;
     let mut is_modern = false;
-    let callback = |request: &Request, response: Response| {
-        is_modern = request.uri().path() == "/v1/ws";
-        accepted = (is_modern && !credentials.remote.is_empty())
-            || (request.uri().path() == "/stagedisplay" && !credentials.stage.is_empty());
-        if accepted {
-            Ok(response)
-        } else {
-            Err(not_found())
-        }
+    let callback = Handshake {
+        credentials,
+        is_modern: &mut is_modern,
     };
     let Ok(mut socket) = accept_hdr_with_config(stream, callback, Some(config)) else {
         return;

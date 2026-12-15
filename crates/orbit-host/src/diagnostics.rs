@@ -61,10 +61,9 @@ pub fn append_event(data_directory: &Path, event: LogEvent<'_>) {
     if fs::metadata(&path)
         .map(|metadata| metadata.len() >= MAX_LOG_BYTES)
         .unwrap_or(false)
+        && fs::rename(&path, &previous_path).is_err()
     {
-        if fs::rename(&path, &previous_path).is_err() {
-            let _ = fs::write(&path, "");
-        }
+        let _ = fs::write(&path, "");
     }
 
     let value = json!({

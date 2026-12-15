@@ -259,8 +259,10 @@ unsafe fn copy_video(video: &Video) -> Result<DynamicImage, String> {
             video.data.add(y * video.stride as usize),
             video.width as usize * 4,
         );
-        for (input, output) in row.chunks_exact(4).zip(
-            pixels[y * video.width as usize * 4..][..video.width as usize * 4].chunks_exact_mut(4),
+        for (input, output) in row.as_chunks::<4>().0.iter().zip(
+            pixels[y * video.width as usize * 4..][..video.width as usize * 4]
+                .as_chunks_mut::<4>()
+                .0,
         ) {
             output.copy_from_slice(&[
                 input[2],
@@ -287,7 +289,7 @@ pub fn encode_preview(image: Option<Arc<DynamicImage>>) -> Result<Vec<u8>, Strin
         .to_rgba8();
     let (width, height) = image.dimensions();
     let mut pixels = image.into_raw();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     crate::native_compositor::NativeFrame {

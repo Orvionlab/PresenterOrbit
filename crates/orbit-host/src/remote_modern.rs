@@ -210,9 +210,8 @@ impl Session {
     }
 
     fn receive(&mut self, backend: &dyn Backend, encoded: &str) -> Result<Value, String> {
-        let message = self.codec.decode(encoded).map_err(|error| {
+        let message = self.codec.decode(encoded).inspect_err(|_| {
             trace("decode-failed");
-            error
         })?;
         self.receive_plain(backend, message)
     }
@@ -225,9 +224,8 @@ impl Session {
         if !message.is_object() {
             return Err("A Remote message must be an object.".into());
         }
-        let request = Request::parse(&message).map_err(|error| {
+        let request = Request::parse(&message).inspect_err(|_| {
             trace("request-validation-failed");
-            error
         })?;
         #[cfg(debug_assertions)]
         if std::env::var_os("PRESENTER_ORBIT_REMOTE_TRACE").is_some()

@@ -8077,7 +8077,7 @@ fn reorder_playlist_entries_by_id(
         .iter()
         .position(|entry| entry.get("id").and_then(Value::as_str) == Some(target_entry_id))
         .ok_or_else(|| "Presentation playlist reorder target was not found.".to_string())?;
-    if source_indexes.iter().any(|index| *index == target_index) {
+    if source_indexes.contains(&target_index) {
         return Ok(Vec::new());
     }
     let source_index_set = source_indexes.iter().copied().collect::<HashSet<_>>();
@@ -8647,10 +8647,12 @@ pub fn plan_media_library_mutation(
     })
 }
 
+type MediaLibraryChange = (Vec<Value>, Vec<Value>, Option<String>);
+
 fn duplicate_media_library(
     workspace: &Value,
     library_id: &str,
-) -> Result<(Vec<Value>, Vec<Value>, Option<String>), String> {
+) -> Result<MediaLibraryChange, String> {
     let document = workspace
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -8732,7 +8734,7 @@ fn duplicate_media_library(
 fn delete_media_library(
     workspace: &Value,
     library_ids: &[String],
-) -> Result<(Vec<Value>, Vec<Value>, Option<String>), String> {
+) -> Result<MediaLibraryChange, String> {
     let document = workspace
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -11243,20 +11245,25 @@ fn collect_transaction_files(
     Ok(())
 }
 
+#[cfg(windows)]
+fn set_windows_readonly(path: &Path, readonly: bool) -> std::io::Result<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    if permissions.readonly() != readonly {
+        permissions.set_readonly(readonly);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
 fn sync_file(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-        if metadata.permissions().readonly() {
-            let mut permissions = metadata.permissions();
-            permissions.set_readonly(false);
-            fs::set_permissions(path, permissions).map_err(|error| error.to_string())?;
-        }
-        return OpenOptions::new()
+        set_windows_readonly(path, false).map_err(|error| error.to_string())?;
+        OpenOptions::new()
             .write(true)
             .open(path)
             .and_then(|file| file.sync_all())
-            .map_err(|error| error.to_string());
+            .map_err(|error| error.to_string())
     }
 
     #[cfg(not(windows))]
@@ -13319,7 +13326,7 @@ where
     I: Iterator<Item = &'a str>,
 {
     let existing = existing.collect::<Vec<_>>();
-    if !existing.iter().any(|value| *value == base) {
+    if !existing.contains(&base) {
         return base.to_string();
     }
     let mut index = 2;

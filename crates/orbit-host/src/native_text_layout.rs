@@ -680,8 +680,7 @@ fn layout_paragraph(
     if let Some(tabs) = paragraph.tabs.as_ref().filter(|_| text.contains('\t')) {
         layout_tabbed(
             font_system,
-            text,
-            &runs,
+            (text, &runs),
             tabs,
             hang,
             spec,
@@ -751,8 +750,7 @@ fn layout_paragraph(
 /// word spacing. A hanging marker reserves the start of the first column.
 fn layout_tabbed(
     font_system: &mut FontSystem,
-    text: &str,
-    runs: &[TextRun],
+    (text, runs): (&str, &[TextRun]),
     tabs: &TabStops,
     hang: Option<f32>,
     spec: &TextLayoutSpec,
@@ -1005,19 +1003,31 @@ fn new_block(
     }
 }
 
+pub(crate) struct TextVisibility<'a> {
+    pub(crate) visible_underlines: Option<usize>,
+    pub(crate) base_underline: bool,
+    pub(crate) paragraph_opacities: Option<&'a [f32]>,
+    pub(crate) child_opacities: Option<&'a std::collections::HashMap<usize, f32>>,
+    pub(crate) initial_visible_underlines: usize,
+    pub(crate) isolated_child: Option<usize>,
+    pub(crate) grouping: crate::native_text_animation::Grouping,
+}
+
 /// Reports glyph coverage in text-box coordinates, like `Buffer::draw` for a single buffer.
 pub(crate) fn draw_blocks(
     blocks: &[TextBlock],
     font_system: &mut FontSystem,
     cache: &mut SwashCache,
     color: Color,
-    visible_underlines: Option<usize>,
-    base_underline: bool,
-    paragraph_opacities: Option<&[f32]>,
-    child_opacities: Option<&std::collections::HashMap<usize, f32>>,
-    initial_visible_underlines: usize,
-    isolated_child: Option<usize>,
-    grouping: crate::native_text_animation::Grouping,
+    TextVisibility {
+        visible_underlines,
+        base_underline,
+        paragraph_opacities,
+        child_opacities,
+        initial_visible_underlines,
+        isolated_child,
+        grouping,
+    }: TextVisibility<'_>,
     mut callback: impl FnMut(
         crate::native_text_animation::GroupKey,
         i32,
@@ -1071,7 +1081,7 @@ pub(crate) fn draw_blocks(
                     }
                     (Some(_), None) => 0.0,
                     (None, Some(index)) => child_opacities.map_or(1.0, |opacities| {
-                        opacities.get(&index).copied().unwrap_or_else(|| {
+                        opacities.get(&index).copied().unwrap_or({
                             if index < initial_visible_underlines {
                                 1.0
                             } else {
@@ -1118,7 +1128,7 @@ pub(crate) fn underline_glyph_visible(
     if base_underline {
         return visible_count > 0;
     }
-    underline_reveal_index(metadata).map_or(true, |index| index < visible_count)
+    underline_reveal_index(metadata).is_none_or(|index| index < visible_count)
 }
 
 pub(crate) fn decoration_source_index(metadata: usize) -> Option<usize> {

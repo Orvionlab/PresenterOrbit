@@ -58,8 +58,8 @@ impl CaptureCodec {
             || height < 16
             || width > 3840
             || height > 2160
-            || width % 2 != 0
-            || height % 2 != 0
+            || !width.is_multiple_of(2)
+            || !height.is_multiple_of(2)
         {
             return Err("Recording dimensions must be even, between 16 and 3840×2160.".into());
         }
@@ -425,7 +425,7 @@ impl AudioTimeline {
     }
 
     fn write_samples(&mut self, samples: &[f32]) -> std::io::Result<()> {
-        for frame in samples.chunks_exact(AUDIO_CHANNELS) {
+        for frame in samples.as_chunks::<AUDIO_CHANNELS>().0 {
             for sources in &self.map {
                 let sample: f32 = sources.iter().map(|source| frame[*source]).sum();
                 self.file.write_all(&sample.to_le_bytes())?;

@@ -277,7 +277,7 @@ pub(super) fn decode_text_scroller(
         match f64_field(fields, number)
             .filter(|value| value.is_finite() && (0.0..=0.5).contains(value))
         {
-            Some(value) if value == 0.0 => {
+            Some(0.0) => {
                 style.insert(key.into(), json!(0.0));
             }
             Some(value) => match feather_axis {
@@ -411,15 +411,14 @@ pub(super) fn losses_with_context(
         );
     }
     if scroller_encoded {
-        if super::super::import_export_report::present(&style["scrollRepeatDistance"])
-            || active_scrolling(style)
+        if (super::super::import_export_report::present(&style["scrollRepeatDistance"])
+            || active_scrolling(style))
+            && style_axis(style, layer.get("bounds")).is_none()
         {
-            if style_axis(style, layer.get("bounds")).is_none() {
-                lost(
-                    "textStyle/scrollRepeatDistance",
-                    "repeat distance requires a positive text-bounds dimension on its scrolling axis",
-                );
-            }
+            lost(
+                "textStyle/scrollRepeatDistance",
+                "repeat distance requires a positive text-bounds dimension on its scrolling axis",
+            );
         }
         for key in ["scrollFeatherLeft", "scrollFeatherRight"] {
             if numeric_differs(&style[key], 0.0) {

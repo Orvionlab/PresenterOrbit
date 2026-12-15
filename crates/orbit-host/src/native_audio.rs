@@ -355,6 +355,7 @@ impl NdiDecoderTrack {
 /// windows while the Rust playback registry remains the clock authority.
 /// Remote HTTP(S) sources enter the shared bounded native media cache before
 /// the decoder opens them; Tauri asset URLs remain renderer-only values.
+#[derive(Default)]
 pub struct NativeAudioRegistry {
     inputs: inputs::Inputs,
     input_preview: Option<input_preview::InputPreview>,
@@ -373,23 +374,15 @@ pub struct NativeAudioRegistry {
     crossfades: HashMap<String, crossfade::AudioCrossfade>,
 }
 
-impl Default for NativeAudioRegistry {
-    fn default() -> Self {
-        Self {
-            inputs: inputs::Inputs::default(),
-            input_preview: None,
-            input_media_probe: None,
-            sink: None,
-            device_key: String::new(),
-            tracks: HashMap::new(),
-            ndi_settings_keys: HashMap::new(),
-            ndi_content: HashMap::new(),
-            ndi_decoders: HashMap::new(),
-            ndi_decoder_errors: HashMap::new(),
-            music_ended_reported: HashMap::new(),
-            crossfades: HashMap::new(),
-        }
-    }
+struct LayerPlayback<'a> {
+    gain: f32,
+    delay: Duration,
+    looping: bool,
+    loop_settings: Option<&'a Value>,
+    routing: AudioRouting,
+    asset_routing: Option<&'a Value>,
+    rate: f32,
+    selection_id: Option<&'a Value>,
 }
 
 impl NativeAudioRegistry {
@@ -641,18 +634,20 @@ impl NativeAudioRegistry {
             match self.sync_layer(
                 source_id,
                 PlaybackLayer::Media,
-                &path,
+                path,
                 media_state,
-                gain,
-                delay,
-                background_loops(content),
-                None,
-                routing.clone(),
-                content
-                    .get("backgroundAudioRouting")
-                    .filter(|value| !value.is_null()),
-                playback_rate(content, PlaybackLayer::Media),
-                None,
+                LayerPlayback {
+                    gain,
+                    delay,
+                    looping: background_loops(content),
+                    loop_settings: None,
+                    routing: routing.clone(),
+                    asset_routing: content
+                        .get("backgroundAudioRouting")
+                        .filter(|value| !value.is_null()),
+                    rate: playback_rate(content, PlaybackLayer::Media),
+                    selection_id: None,
+                },
             ) {
                 Ok(duration) => {
                     status.media_active = true;
@@ -671,18 +666,20 @@ impl NativeAudioRegistry {
             match self.sync_layer(
                 source_id,
                 PlaybackLayer::Music,
-                &path,
+                path,
                 music_state,
-                gain,
-                delay,
-                music_loops(content),
-                Some(content),
-                routing.clone(),
-                content
-                    .get("musicAudioRouting")
-                    .filter(|value| !value.is_null()),
-                1.0,
-                content.get("audioSelectionId"),
+                LayerPlayback {
+                    gain,
+                    delay,
+                    looping: music_loops(content),
+                    loop_settings: Some(content),
+                    routing: routing.clone(),
+                    asset_routing: content
+                        .get("musicAudioRouting")
+                        .filter(|value| !value.is_null()),
+                    rate: 1.0,
+                    selection_id: content.get("audioSelectionId"),
+                },
             ) {
                 Ok(duration) => {
                     status.music_active = true;
@@ -1040,14 +1037,16 @@ impl NativeAudioRegistry {
         layer: PlaybackLayer,
         path: &Path,
         state: PlaybackState,
-        gain: f32,
-        delay: Duration,
-        looping: bool,
-        loop_settings: Option<&Value>,
-        routing: AudioRouting,
-        asset_routing: Option<&Value>,
-        rate: f32,
-        selection_id: Option<&Value>,
+        LayerPlayback {
+            gain,
+            delay,
+            looping,
+            loop_settings,
+            routing,
+            asset_routing,
+            rate,
+            selection_id,
+        }: LayerPlayback<'_>,
     ) -> Result<Option<f64>, String> {
         let key = track_key(source_id, layer);
         let gain = gain
@@ -1135,7 +1134,7 @@ impl NativeAudioRegistry {
             Some(settings) => music_loop_limit(settings, duration)?,
             None => None,
         };
-        let (tap_writer, tap_reader) = PcmTap::new(
+        let (tap_writer, tap_reader) = PcmTap::new_output(
             decoder.channels().get() as usize,
             (decoder.sample_rate().get() as f32 * rate).max(1.0) as u32,
         );
@@ -1151,11 +1150,11 @@ impl NativeAudioRegistry {
         // has been applied. Otherwise a failing/non-zero seek can leak samples
         // from the beginning before the temporary player is dropped.
         player.pause();
-        if looping && loop_limit.is_some() {
+        if let Some(limit) = loop_limit.filter(|_| looping) {
             let source = BoundedLoopSource::new(
                 decoder,
                 duration.ok_or("Audio loop count requires a known duration.")?,
-                loop_limit.unwrap(),
+                limit,
             )?;
             let tapped = TappedSource::new(source.speed(rate), tap_writer);
             let asset = RoutedSource::new(tapped, asset_routing).amplify(asset_gain);
@@ -1236,7 +1235,7 @@ impl NativeAudioRegistry {
             return;
         };
         let beep = SyncBeepSource::new(crate::test_pattern::clock_seconds());
-        let (tap_writer, tap_reader) = PcmTap::new(2, SyncBeepSource::SAMPLE_RATE);
+        let (tap_writer, tap_reader) = PcmTap::new_output(2, SyncBeepSource::SAMPLE_RATE);
         let player = Player::connect_new(sink.mixer());
         player.set_volume(gain);
         let routed = RoutedSource::new(TappedSource::new(beep, tap_writer), routing);
@@ -1306,17 +1305,12 @@ fn playback_state(content: &Value, layer: PlaybackLayer) -> PlaybackState {
         .and_then(Value::as_object)
         .and_then(|value| value.get(layer.as_str()))
         .and_then(Value::as_bool);
-    let status = if state
-        .and_then(|value| value.get("shuttle"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        PlaybackStatus::Paused
-    } else if state
-        .and_then(|value| value.get("delayed"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    let status = if ["shuttle", "delayed"].iter().any(|key| {
+        state
+            .and_then(|value| value.get(*key))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }) {
         PlaybackStatus::Paused
     } else if state_status == Some("ended") {
         PlaybackStatus::Ended
@@ -1532,6 +1526,8 @@ pub(crate) fn main_audio_sink_key(device: &str, channels: u16) -> String {
     format!("{}:{channels}", canonical_device_key(device))
 }
 
+type SoundtrackPlayer = (Player, Option<f64>, Option<Arc<Mutex<Option<String>>>>);
+
 /// A paused player for a timeline soundtrack on the main output, routed, leveled
 /// and delayed like other main-output audio.
 pub(crate) fn connect_soundtrack_player(
@@ -1539,7 +1535,7 @@ pub(crate) fn connect_soundtrack_player(
     path: &Path,
     main: &Value,
     reverse: bool,
-) -> Result<(Player, Option<f64>, Option<Arc<Mutex<Option<String>>>>), String> {
+) -> Result<SoundtrackPlayer, String> {
     let file = File::open(path)
         .map_err(|error| format!("Cannot open soundtrack '{}': {error}", path.display()))?;
     let decoder = Decoder::try_from(file)
@@ -2377,7 +2373,7 @@ struct PcmTapWriter {
 struct PcmTap;
 
 impl PcmTap {
-    fn new(channels: usize, sample_rate: u32) -> (PcmTapWriter, PcmTapReader) {
+    fn new_output(channels: usize, sample_rate: u32) -> (PcmTapWriter, PcmTapReader) {
         Self::new_with_layout(channels, sample_rate, false)
     }
 
@@ -2820,9 +2816,9 @@ fn native_source_duration(
         .ok_or_else(|| "Native video source duration is unavailable.".to_string())
 }
 
-fn open_ndi_decoder(
-    path: &Path,
-) -> Result<(Decoder<BufReader<File>>, Option<f64>, usize, u32), String> {
+type NdiDecoder = (Decoder<BufReader<File>>, Option<f64>, usize, u32);
+
+fn open_ndi_decoder(path: &Path) -> Result<NdiDecoder, String> {
     let file = File::open(path)
         .map_err(|error| format!("Cannot open native NDI audio '{}': {error}", path.display()))?;
     let decoder = Decoder::try_from(file).map_err(|error| {

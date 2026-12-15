@@ -129,7 +129,7 @@ fn jpeg(slide: &Value, background: &Value, quality: u8) -> Result<Vec<u8>, Strin
     let frame =
         crate::native_compositor::render_slide_still_over(slide, background, width, height)?;
     let mut rgb = Vec::with_capacity(width * height * 3);
-    for pixel in frame.pixels.chunks_exact(4) {
+    for pixel in frame.pixels.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
     let mut jpeg = Vec::new();

@@ -310,7 +310,7 @@ fn begin_capture(
             .get(&screen)
             .cloned()
             .ok_or("Recording source screen is unavailable.")?;
-        canonical_output_content(&state, &screen, content)
+        canonical_output_content(state, &screen, content)
     };
     let mut capture = state
         .capture

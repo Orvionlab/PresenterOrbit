@@ -292,16 +292,17 @@ fn solve_8x8(mut matrix: [[f64; 9]; 8]) -> Option<[f64; 8]> {
         }
         matrix.swap(column, pivot);
         let divisor = matrix[column][column];
-        for cell in column..=8 {
-            matrix[column][cell] /= divisor;
+        for cell in &mut matrix[column][column..] {
+            *cell /= divisor;
         }
-        for row in 0..8 {
-            if row == column {
+        let pivot_row = matrix[column];
+        for (index, row) in matrix.iter_mut().enumerate() {
+            if index == column {
                 continue;
             }
-            let factor = matrix[row][column];
-            for cell in column..=8 {
-                matrix[row][cell] -= factor * matrix[column][cell];
+            let factor = row[column];
+            for (cell, pivot) in row[column..].iter_mut().zip(&pivot_row[column..]) {
+                *cell -= factor * pivot;
             }
         }
     }

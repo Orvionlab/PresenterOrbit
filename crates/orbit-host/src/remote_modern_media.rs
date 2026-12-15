@@ -583,7 +583,7 @@ fn navigate_playlist(
     Ok(Value::Null)
 }
 
-fn active_source_id<'a>(status: &'a Value, kind: MediaKind) -> Result<&'a str, String> {
+fn active_source_id(status: &Value, kind: MediaKind) -> Result<&str, String> {
     let state_key = match kind {
         MediaKind::Audio => "audio",
         MediaKind::Graphics => "background",

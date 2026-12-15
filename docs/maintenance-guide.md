@@ -40,7 +40,7 @@ npm run check     # quick gate
 npm run verify    # check plus the focused end-to-end suite
 ```
 
-`npm run check` runs the toolchain, workflow-pin, color-literal, locale, version, and workspace-compatibility checks, Prettier on scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts`. The last runs `cargo clippy --workspace --all-targets`. `orbit-app` and `orbit-ui` must have no findings. The `orbitHostClippyWarnings` baseline in `scripts/maintenance-baseline.json` tracks the existing `orbit-host` warnings and must be lowered as they are fixed.
+`npm run check` runs the toolchain, workflow-pin, color-literal, locale, version, and workspace-compatibility checks, Prettier on scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts`. The last runs `cargo clippy --workspace --all-targets -- -D warnings`. All workspace crates must be warning-free.
 
 The focused end-to-end suite exercises complete operator workflows through GPUI's test platform with real host services, temporary workspace files, and real output child processes. Internal unit/component/timing and Node unit suites were removed by product request. See [E2E testing](e2e-testing.md) for coverage, isolation, and hardware limitations. Prefer internal E2E automation; the user handles routine visual checks.
 

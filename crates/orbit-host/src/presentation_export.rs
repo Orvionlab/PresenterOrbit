@@ -725,7 +725,9 @@ pub(crate) fn encode_pdf_with_page_scale(
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} {page_height}] /Resources << /XObject << /Slide {image_id} 0 R >> >> /Contents {content_id} 0 R >>").into_bytes());
         let rgb = frame
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
             .collect::<Vec<_>>();
         let mut image = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n", frame.width, frame.height, rgb.len()).into_bytes();

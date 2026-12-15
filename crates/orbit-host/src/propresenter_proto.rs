@@ -177,11 +177,11 @@ fn read_varint(bytes: &[u8], index: &mut usize) -> Result<u64, String> {
     Err("ProPresenter protobuf contains an overlong varint.".to_string())
 }
 
-fn bytes_field<'a>(fields: &'a [Field], number: u32) -> Option<&'a [u8]> {
+fn bytes_field(fields: &[Field], number: u32) -> Option<&[u8]> {
     fields
         .iter()
         .find_map(|field| {
-            (field.number == number).then(|| match &field.value {
+            (field.number == number).then_some(match &field.value {
                 WireValue::Bytes(value) => value.as_slice(),
                 _ => &[] as &[u8],
             })
@@ -189,7 +189,7 @@ fn bytes_field<'a>(fields: &'a [Field], number: u32) -> Option<&'a [u8]> {
         .filter(|value| !value.is_empty())
 }
 
-fn bytes_fields<'a>(fields: &'a [Field], number: u32) -> impl Iterator<Item = &'a [u8]> {
+fn bytes_fields(fields: &[Field], number: u32) -> impl Iterator<Item = &[u8]> {
     fields.iter().filter_map(move |field| {
         if field.number != number {
             return None;
@@ -1050,19 +1050,19 @@ fn parse_rtf_list_tables(rtf: &str) -> RtfListTables {
     }
     if let Some(group) = rtf_find_destination(rtf, "listoverridetable") {
         for item in rtf_group_children(group) {
-            if !rtf_direct_controls(&item)
+            if !rtf_direct_controls(item)
                 .iter()
                 .any(|(name, _)| name == "listoverride")
             {
                 continue;
             }
             let Some(id) =
-                rtf_direct_value(&item, "listid").and_then(|value| i32::try_from(value).ok())
+                rtf_direct_value(item, "listid").and_then(|value| i32::try_from(value).ok())
             else {
                 continue;
             };
             let Some(override_id) =
-                rtf_direct_value(&item, "ls").and_then(|value| i32::try_from(value).ok())
+                rtf_direct_value(item, "ls").and_then(|value| i32::try_from(value).ok())
             else {
                 continue;
             };
@@ -1882,16 +1882,16 @@ fn decode_base_slide(base_slide: &[Field], name: Option<String>, prop: bool) -> 
 }
 
 fn decode_base_slide_with_runs(base_slide: &[Field], name: Option<String>, prop: bool) -> Value {
-    let width = nested_field(&base_slide, 6).and_then(|size| f64_field(&size, 1));
-    let height = nested_field(&base_slide, 6).and_then(|size| f64_field(&size, 2));
-    let background_enabled = bool_field(&base_slide, 4);
-    let background = nested_field(&base_slide, 5).and_then(|value| color(&value));
+    let width = nested_field(base_slide, 6).and_then(|size| f64_field(&size, 1));
+    let height = nested_field(base_slide, 6).and_then(|size| f64_field(&size, 2));
+    let background_enabled = bool_field(base_slide, 4);
+    let background = nested_field(base_slide, 5).and_then(|value| color(&value));
     let mut primary_text = None;
     let mut primary_template = false;
     let mut primary_runs = None;
     let mut layers = Vec::new();
     let (build_steps, mut unreadable) = layer_build_export::decode_steps(base_slide);
-    for (index, element) in bytes_fields(&base_slide, 1).enumerate() {
+    for (index, element) in bytes_fields(base_slide, 1).enumerate() {
         let Ok(element) = decode_message(element) else {
             unreadable.push(format!("slide object {} could not be read", index + 1));
             continue;
@@ -3467,7 +3467,8 @@ fn timer_configuration(configuration: &[Field]) -> Option<Map<String, Value>> {
                 json!({"targetTimePeriod": if period == 0 { "am" } else { "pm" }}),
             );
         }
-    } else if let Some(elapsed) = nested_field(configuration, 3) {
+    } else {
+        let elapsed = nested_field(configuration, 3)?;
         let start = f64_field(&elapsed, 1)?;
         if !start.is_finite() || start < 0.0 {
             return None;
@@ -3488,8 +3489,6 @@ fn timer_configuration(configuration: &[Field]) -> Option<Map<String, Value>> {
         if let Some(end) = end {
             value.insert("elapsedEndSeconds".to_string(), json!(end));
         }
-    } else {
-        return None;
     }
     Some(value)
 }
@@ -7937,7 +7936,8 @@ fn decode_playlist_item(entry: &[Field], index: usize) -> Option<Value> {
         }
     } else if nested_field(entry, 5).is_some() {
         item.insert("type".to_string(), json!("cue"));
-    } else if let Some(placeholder) = nested_field(entry, 8) {
+    } else {
+        let placeholder = nested_field(entry, 8)?;
         item.insert("type".to_string(), json!("placeholder"));
         if let Some(linked) = nested_field(&placeholder, 1) {
             if let Some(presentation) = nested_field(&linked, 4) {
@@ -7948,8 +7948,6 @@ fn decode_playlist_item(entry: &[Field], index: usize) -> Option<Value> {
                 playlist_document_reference(&presentation, &mut item);
             }
         }
-    } else {
-        return None;
     }
     Some(Value::Object(item))
 }
@@ -8329,7 +8327,7 @@ fn rtf_paragraph_list_assignments(
             active = Some(lists.len() - 1);
         }
         let list = &mut lists[active.expect("new list exists")];
-        if !list.formats.contains_key(&level) {
+        if let std::collections::btree_map::Entry::Vacant(e) = list.formats.entry(level) {
             let counter = counters[level as usize]
                 .as_ref()
                 .expect("counter was initialized");
@@ -8340,7 +8338,7 @@ fn rtf_paragraph_list_assignments(
                     json!(counter.next),
                 );
             }
-            list.formats.insert(level, format.clone());
+            e.insert(format.clone());
             list.levels.insert(level, level_style);
         }
         assignments.push(Some((list.id, level)));

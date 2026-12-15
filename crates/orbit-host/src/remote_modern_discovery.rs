@@ -56,8 +56,8 @@ fn service_info(port: u16, name: &str) -> Result<ServiceInfo, String> {
         return Err("A nonzero Remote port is required for mDNS discovery.".into());
     }
     let title = name;
-    let instance = instance_name(&title);
-    let hostname = format!("{}.local.", hostname_label(&title));
+    let instance = instance_name(title);
+    let hostname = format!("{}.local.", hostname_label(title));
     ServiceInfo::new(
         SERVICE_TYPE,
         &instance,

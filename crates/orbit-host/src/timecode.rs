@@ -53,7 +53,7 @@ impl Timecode {
         frames: u32,
         rate: FrameRate,
     ) -> Option<Self> {
-        let dropped = rate == FrameRate::Fps2997Drop && seconds == 0 && minutes % 10 != 0;
+        let dropped = rate == FrameRate::Fps2997Drop && seconds == 0 && !minutes.is_multiple_of(10);
         (hours < 24
             && minutes < 60
             && seconds < 60

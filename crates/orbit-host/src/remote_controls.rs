@@ -110,7 +110,7 @@ pub(crate) fn workspace_snapshot(
 
 pub(crate) fn catalog(app: &Host) -> Result<Value, String> {
     let state = app.state::<AppState>();
-    let mut workspace_io = crate::lock_workspace_io(&state)?;
+    let mut workspace_io = crate::lock_workspace_io(state)?;
     let path = state
         .active_workspace
         .lock()
@@ -118,15 +118,15 @@ pub(crate) fn catalog(app: &Host) -> Result<Value, String> {
         .clone();
     let Some(path) = path else {
         return Ok(
-            json!({"workspacePath":null,"libraries":[],"playlists":[],"audienceLooks":[],"macros":[],"messages":[],"timerDefinitions":[],"messageDefinitions":[],"stageLayouts":[],"clearGroups":[],"recordingPresets":[],"mediaBins":[],"tickers":[],"ticker":null,"captureStatus":crate::capture_commands::capture_status(&state)?}),
+            json!({"workspacePath":null,"libraries":[],"playlists":[],"audienceLooks":[],"macros":[],"messages":[],"timerDefinitions":[],"messageDefinitions":[],"stageLayouts":[],"clearGroups":[],"recordingPresets":[],"mediaBins":[],"tickers":[],"ticker":null,"captureStatus":crate::capture_commands::capture_status(state)?}),
         );
     };
     workspace_io.require_active(&path)?;
     let revision = workspace_io.revision(&path);
     let (_, mut catalog) = cached_catalog(&path, revision)?;
     catalog["ticker"] =
-        crate::ticker_commands::resolve(app, &state, crate::native_ticker::snapshot(&path)?)?;
-    catalog["captureStatus"] = crate::capture_commands::capture_status(&state)?;
+        crate::ticker_commands::resolve(app, state, crate::native_ticker::snapshot(&path)?)?;
+    catalog["captureStatus"] = crate::capture_commands::capture_status(state)?;
     Ok(catalog)
 }
 
@@ -140,8 +140,8 @@ fn workspace_catalog(path: &std::path::Path, workspace: &Value) -> Result<Value,
             .ok_or_else(|| format!("Workspace {field} must be an array."))?;
         Ok(entries.iter().map(|entry| json!({"id":entry["id"],"title":entry["title"],"enabled":field != "macros" || macro_has_enabled_actions(entry)})).collect())
     };
-    let (timer_definitions, message_definitions) = crate::remote_definitions::catalog(&workspace)?;
-    let mut catalog = json!({"workspacePath":path,"timerDefinitions":timer_definitions,"messageDefinitions":message_definitions,"libraries":crate::remote_cues::library_catalog(&workspace)?,"playlists":crate::remote_cues::playlist_catalog(&workspace)?,"mediaBins":crate::remote_media::catalog(&workspace)?,"tickers":summarize("tickers")?,"audienceLooks":summarize("audienceLooks")?,"macros":summarize("macros")?,"messages":summarize("messages")?,"stageLayouts":summarize("stageLayouts")?,"clearGroups":summarize("clearGroups")?,"recordingPresets":workspace["recordingPresets"].as_array().ok_or("Workspace recordingPresets must be an array.")?.iter().map(|entry|json!({"id":entry["id"],"title":entry["title"],"enabled":entry.get("capture").is_some()})).collect::<Vec<_>>()});
+    let (timer_definitions, message_definitions) = crate::remote_definitions::catalog(workspace)?;
+    let mut catalog = json!({"workspacePath":path,"timerDefinitions":timer_definitions,"messageDefinitions":message_definitions,"libraries":crate::remote_cues::library_catalog(workspace)?,"playlists":crate::remote_cues::playlist_catalog(workspace)?,"mediaBins":crate::remote_media::catalog(workspace)?,"tickers":summarize("tickers")?,"audienceLooks":summarize("audienceLooks")?,"macros":summarize("macros")?,"messages":summarize("messages")?,"stageLayouts":summarize("stageLayouts")?,"clearGroups":summarize("clearGroups")?,"recordingPresets":workspace["recordingPresets"].as_array().ok_or("Workspace recordingPresets must be an array.")?.iter().map(|entry|json!({"id":entry["id"],"title":entry["title"],"enabled":entry.get("capture").is_some()})).collect::<Vec<_>>()});
     let mut modern = serde_json::Map::new();
     for field in [
         "audienceLooks",

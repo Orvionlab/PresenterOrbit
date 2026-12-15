@@ -373,11 +373,13 @@ pub(crate) fn mutate(
             workspace,
             item,
             timeline,
-            item_id,
-            library_id,
-            playlist_id,
-            playlist_entry_id,
-            arrangement_id,
+            TimelineSelection {
+                item_id,
+                library_id,
+                playlist_id,
+                playlist_entry_id,
+                arrangement_id,
+            },
             position,
         )?
     } else {
@@ -497,16 +499,26 @@ fn validate_target_context(
     Ok(())
 }
 
+struct TimelineSelection<'a> {
+    item_id: &'a str,
+    library_id: Option<&'a str>,
+    playlist_id: Option<&'a str>,
+    playlist_entry_id: Option<&'a str>,
+    arrangement_id: Option<&'a str>,
+}
+
 fn select_timeline_start(
     snapshot: &Value,
     workspace: &Value,
     item: &Value,
     timeline: &Value,
-    item_id: &str,
-    library_id: Option<&str>,
-    playlist_id: Option<&str>,
-    playlist_entry_id: Option<&str>,
-    arrangement_id: Option<&str>,
+    TimelineSelection {
+        item_id,
+        library_id,
+        playlist_id,
+        playlist_entry_id,
+        arrangement_id,
+    }: TimelineSelection<'_>,
     position: f64,
 ) -> Result<(Value, Value), String> {
     let mut selected_item = item.clone();
