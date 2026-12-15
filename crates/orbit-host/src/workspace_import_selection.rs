@@ -35,6 +35,89 @@ struct Filter {
 pub struct ImportSelection {
     /// `None` imports everything.
     filter: Option<Filter>,
+    conflicts: Conflicts,
+}
+
+/// What the operator chose for imported collections whose name the workspace already has.
+/// Names are compared without case; a conflict without a choice gets a numbered name.
+#[derive(Default)]
+pub struct Conflicts {
+    lists: HashMap<String, HashMap<String, String>>,
+    /// Library name to presentation name to choice, for libraries that are merged.
+    presentations: HashMap<String, HashMap<String, String>>,
+}
+
+impl Conflicts {
+    /// `{ list: { name: choice } }` with the lists `libraries`, `macroCollections`, `propFolders`
+    /// and `themes` (`rename`, `merge`, `skip`), `playlists` (`rename`, `replace`, `skip`), and
+    /// `presentations: { library: { presentation: replace | keepBoth | useExisting } }`.
+    pub fn parse(value: Option<&Value>) -> Result<Self, String> {
+        let mut parsed = Self::default();
+        let Some(value) = value else {
+            return Ok(parsed);
+        };
+        let choices = |value: &Value, list: &str, allowed: &[&str]| {
+            value
+                .as_object()
+                .ok_or_else(|| format!("Import conflicts '{list}' must be an object."))?
+                .iter()
+                .map(|(name, choice)| match choice.as_str() {
+                    Some(choice) if allowed.contains(&choice) => {
+                        Ok((key(name), choice.to_string()))
+                    }
+                    _ => Err(format!(
+                        "Unknown import conflict choice for '{name}' in '{list}'."
+                    )),
+                })
+                .collect::<Result<HashMap<_, _>, String>>()
+        };
+        for (list, value) in value
+            .as_object()
+            .ok_or("Import conflicts must be an object.")?
+        {
+            match list.as_str() {
+                "libraries" | "macroCollections" | "propFolders" | "themes" => {
+                    let parsed_list = choices(value, list, &["rename", "merge", "skip"])?;
+                    parsed.lists.insert(list.clone(), parsed_list);
+                }
+                "playlists" => {
+                    let parsed_list = choices(value, list, &["rename", "replace", "skip"])?;
+                    parsed.lists.insert(list.clone(), parsed_list);
+                }
+                "presentations" => {
+                    for (library, value) in value
+                        .as_object()
+                        .ok_or("Import conflicts 'presentations' must be an object.")?
+                    {
+                        let library_choices =
+                            choices(value, list, &["replace", "keepBoth", "useExisting"])?;
+                        parsed.presentations.insert(key(library), library_choices);
+                    }
+                }
+                _ => return Err(format!("Unknown import conflict list '{list}'.")),
+            }
+        }
+        Ok(parsed)
+    }
+
+    pub(crate) fn choice(&self, list: &str, name: &str) -> &str {
+        self.lists
+            .get(list)
+            .and_then(|choices| choices.get(&key(name)))
+            .map_or("rename", String::as_str)
+    }
+
+    pub(crate) fn presentation(&self, library: &str, name: &str) -> &str {
+        self.presentations
+            .get(&key(library))
+            .and_then(|choices| choices.get(&key(name)))
+            .map_or("keepBoth", String::as_str)
+    }
+}
+
+/// Names are compared trimmed and without case.
+pub(crate) fn key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 impl ImportSelection {
@@ -81,7 +164,12 @@ impl ImportSelection {
                 categories,
                 items,
             }),
+            conflicts: Conflicts::parse(value.get("conflicts"))?,
         })
+    }
+
+    pub fn conflicts(&self) -> &Conflicts {
+        &self.conflicts
     }
 
     pub fn wants(&self, category: &str) -> bool {
@@ -219,5 +307,26 @@ pub fn inventory(content: &Value) -> Value {
         "timers": list(&["countdownTimers"]),
         "presets": list(&["mediaEffectPresets", "transitionPresets"]),
     });
-    json!({ "libraries": libraries, "counts": counts, "items": items })
+    let titles = |values: &mut dyn Iterator<Item = &Value>| {
+        let mut titles = Vec::<Value>::new();
+        for title in values.filter_map(|value| value["title"].as_str()) {
+            if !title.is_empty() && !titles.iter().any(|known| known == title) {
+                titles.push(json!(title));
+            }
+        }
+        titles
+    };
+    // The collection names an import into an existing workspace can collide with.
+    let collections = json!({
+        "playlists": titles(&mut content["playlist"].as_array().into_iter().flatten()
+            .filter(|playlist| playlist["parentId"].as_str().is_none_or(str::is_empty))),
+        "macroCollections": titles(&mut content["macroCollections"].as_array().into_iter().flatten()),
+        "themes": titles(&mut crate::authoring::reusable_themes(&content["themes"])),
+        "propFolders": titles(&mut content["props"].as_array().into_iter().flatten()
+            .filter_map(|prop| prop["folder"].as_str())
+            .map(|folder| json!({ "title": folder }))
+            .collect::<Vec<_>>()
+            .iter()),
+    });
+    json!({ "libraries": libraries, "counts": counts, "items": items, "collections": collections })
 }

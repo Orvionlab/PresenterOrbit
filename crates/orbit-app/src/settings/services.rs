@@ -313,6 +313,7 @@ impl SettingsView {
                                 path: path.to_string(),
                                 libraries,
                                 categories,
+                                collections: result["inventory"]["collections"].clone(),
                             });
                         } else {
                             view.pro_import_failed("The ProPresenter workspace has no path.", cx);
@@ -325,17 +326,50 @@ impl SettingsView {
         );
     }
 
-    pub(super) fn run_pro_import(&mut self, cx: &mut Context<Self>) {
-        use super::pro_presenter_import::{report_from, selection, ImportReport};
+    /// Asks about collections the workspace already has, then imports.
+    pub(super) fn start_pro_import(&mut self, cx: &mut Context<Self>) {
+        use super::pro_presenter_import::{conflicts, selection, Conflicts};
         let Some(ProImport::Select {
             path,
             libraries,
             categories,
+            collections,
         }) = self.services.pro_import.as_ref()
         else {
             return;
         };
-        let args = vec![json!(path), selection(libraries, categories)];
+        let queue = conflicts(
+            &self.runtime.content.read(cx).workspace,
+            libraries,
+            categories,
+            collections,
+        );
+        let conflicts = Conflicts::new(path.clone(), selection(libraries, categories), queue);
+        self.services.pro_import = Some(ProImport::Conflicts(conflicts));
+        self.continue_pro_import(cx);
+    }
+
+    pub(super) fn answer_pro_conflict(&mut self, choice: &'static str, cx: &mut Context<Self>) {
+        if let Some(ProImport::Conflicts(conflicts)) = &mut self.services.pro_import {
+            conflicts.answer(choice);
+        }
+        self.continue_pro_import(cx);
+    }
+
+    fn continue_pro_import(&mut self, cx: &mut Context<Self>) {
+        let Some(ProImport::Conflicts(conflicts)) = &self.services.pro_import else {
+            return;
+        };
+        if conflicts.current().is_some() {
+            cx.notify();
+            return;
+        }
+        let args = vec![json!(conflicts.path), conflicts.selection()];
+        self.run_pro_import(args, cx);
+    }
+
+    fn run_pro_import(&mut self, args: Vec<Value>, cx: &mut Context<Self>) {
+        use super::pro_presenter_import::{report_from, ImportReport};
         self.services.pro_import = Some(ProImport::Importing);
         self.runtime
             .status

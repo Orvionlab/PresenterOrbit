@@ -32,6 +32,17 @@ fn propresenter_media_reaches_preview_after_reloading_the_active_workspace(
     )
     .unwrap();
     let before = cx.update(|cx| runtime.content.read(cx).workspace.clone());
+    // The host refuses a conflict choice it does not know before it reads anything.
+    assert!(app
+        .host
+        .invoke(
+            "selectProPresenterWorkspace",
+            vec![
+                json!(source.0),
+                json!({"libraries":[],"categories":["media"],"conflicts":{"libraries":{"Default":"overwrite"}}}),
+            ],
+        )
+        .is_err());
     let imported = app
         .host
         .invoke(

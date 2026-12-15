@@ -108,8 +108,204 @@ pub(super) enum ProImport {
         path: String,
         libraries: Vec<Choice>,
         categories: Vec<Choice>,
+        /// Collection names in the ProPresenter workspace, from the scan.
+        collections: Value,
     },
+    Conflicts(Conflicts),
     Importing,
+}
+
+/// An imported collection whose name the workspace already has.
+pub struct Conflict {
+    pub list: &'static str,
+    /// The library of a presentation conflict.
+    pub library: Option<String>,
+    pub name: String,
+}
+
+pub struct Conflicts {
+    pub path: String,
+    pub selection: Value,
+    pub queue: Vec<Conflict>,
+    pub index: usize,
+    pub apply_all: bool,
+    /// Choices that apply to every later conflict of their list.
+    pub all: Vec<(&'static str, &'static str)>,
+    pub answers: Value,
+}
+
+impl Conflicts {
+    pub fn new(path: String, selection: Value, queue: Vec<Conflict>) -> Self {
+        let mut conflicts = Self {
+            path,
+            selection,
+            queue,
+            index: 0,
+            apply_all: false,
+            all: Vec::new(),
+            answers: json!({}),
+        };
+        conflicts.settle();
+        conflicts
+    }
+
+    pub fn current(&self) -> Option<&Conflict> {
+        self.queue.get(self.index)
+    }
+
+    pub fn choices(list: &str) -> [&'static str; 3] {
+        match list {
+            "presentations" => ["useExisting", "keepBoth", "replace"],
+            "playlists" => ["skip", "rename", "replace"],
+            _ => ["skip", "rename", "merge"],
+        }
+    }
+
+    pub fn answer(&mut self, choice: &'static str) {
+        let Some(conflict) = self.current() else {
+            return;
+        };
+        if self.apply_all {
+            self.all.push((conflict.list, choice));
+        }
+        self.record(self.index, choice);
+        self.index += 1;
+        self.apply_all = false;
+        self.settle();
+    }
+
+    /// The host's selection with the choices made.
+    pub fn selection(&self) -> Value {
+        let mut selection = self.selection.clone();
+        selection["conflicts"] = self.answers.clone();
+        selection
+    }
+
+    fn record(&mut self, index: usize, choice: &str) {
+        let conflict = &self.queue[index];
+        let mut answers = &mut self.answers[conflict.list];
+        if let Some(library) = &conflict.library {
+            answers = &mut answers[library.as_str()];
+        }
+        answers[conflict.name.as_str()] = json!(choice);
+    }
+
+    /// Moves past conflicts that need no question: presentations of libraries that are not
+    /// merged, and conflicts an earlier choice applies to.
+    fn settle(&mut self) {
+        while let Some(conflict) = self.current() {
+            let library_merged = conflict
+                .library
+                .as_ref()
+                .is_none_or(|library| self.answers["libraries"][library.as_str()] == "merge");
+            if !library_merged {
+                self.index += 1;
+                continue;
+            }
+            let Some((_, choice)) = self.all.iter().find(|(list, _)| *list == conflict.list) else {
+                return;
+            };
+            self.record(self.index, choice);
+            self.index += 1;
+        }
+    }
+}
+
+/// Conflicts in question order: libraries, presentations of those libraries, then macro, prop
+/// and theme collections and top-level playlists. Names are compared without case.
+pub fn conflicts(
+    workspace: &Value,
+    libraries: &[Choice],
+    categories: &[Choice],
+    collections: &Value,
+) -> Vec<Conflict> {
+    let key = |name: &str| name.trim().to_lowercase();
+    let titles = |values: &mut dyn Iterator<Item = &Value>| {
+        values
+            .filter_map(|value| value["title"].as_str().map(key))
+            .collect::<BTreeSet<_>>()
+    };
+    let list = |name: &str| workspace[name].as_array().into_iter().flatten();
+    let mut queue = Vec::new();
+    let mut presentations = Vec::new();
+    for library in libraries.iter().filter(|library| library.is_checked()) {
+        let Some(existing) = list("libraries")
+            .find(|existing| existing["title"].as_str().map(key) == Some(key(&library.key)))
+        else {
+            continue;
+        };
+        queue.push(Conflict {
+            list: "libraries",
+            library: None,
+            name: library.key.clone(),
+        });
+        let ids = existing["itemIds"].as_array().into_iter().flatten();
+        let taken =
+            titles(&mut ids.filter_map(|id| list("library").find(|item| item["id"] == *id)));
+        for item in library.items.iter().filter(|item| item.checked) {
+            if taken.contains(&key(&item.name)) {
+                presentations.push(Conflict {
+                    list: "presentations",
+                    library: Some(library.key.clone()),
+                    name: item.name.clone(),
+                });
+            }
+        }
+    }
+    queue.extend(presentations);
+    let wanted = |category: &str| {
+        categories
+            .iter()
+            .any(|choice| choice.key == category && choice.is_checked())
+    };
+    let top_level = |playlist: &&Value| playlist["parentId"].as_str().is_none_or(str::is_empty);
+    let prop_folders = workspace["propFolders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(list("props").filter_map(|prop| prop["folder"].as_str()))
+        .map(key)
+        .collect::<BTreeSet<_>>();
+    for (list_name, category, taken) in [
+        (
+            "macroCollections",
+            "macros",
+            titles(&mut list("macroCollections")),
+        ),
+        ("propFolders", "props", prop_folders),
+        (
+            "themes",
+            "themes",
+            titles(&mut orbit_host::authoring::reusable_themes(
+                &workspace["themes"],
+            )),
+        ),
+        (
+            "playlists",
+            "playlists",
+            titles(&mut list("playlist").filter(top_level)),
+        ),
+    ] {
+        if !wanted(category) {
+            continue;
+        }
+        for name in collections[list_name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if taken.contains(&key(name)) {
+                queue.push(Conflict {
+                    list: list_name,
+                    library: None,
+                    name: name.to_string(),
+                });
+            }
+        }
+    }
+    queue
 }
 
 pub struct Report {
@@ -317,7 +513,12 @@ pub fn report_from(workspace: &Value) -> Report {
         }
     }
     let groups = group_diagnostics(&warnings, workspace["importedFrom"].as_str().unwrap_or(""));
-    let len = |key: &str| workspace[key].as_array().map_or(0, Vec::len);
+    // The workspace also holds what it had before; the host counts what this import added.
+    let len = |key: &str| {
+        workspace["stats"]["imported"][key]
+            .as_u64()
+            .map_or(0, |count| count as usize)
+    };
     let counts = [
         ("libraries", len("libraries")),
         ("playlists", len("playlist")),
@@ -465,6 +666,77 @@ impl SettingsView {
                     .into_any_element(),
                 )
             }
+            ProImport::Conflicts(conflicts) => {
+                let conflict = conflicts.current()?;
+                let list = conflict.list;
+                let message = t.format(
+                    &format!("settings.import.conflict.message.{list}"),
+                    &[
+                        ("name", &conflict.name),
+                        ("library", conflict.library.as_deref().unwrap_or_default()),
+                    ],
+                );
+                let apply_all = CheckboxField::new(
+                    "pro-import-conflict-apply-all",
+                    t.t(&format!("settings.import.conflict.applyToAll.{list}")),
+                    conflicts.apply_all,
+                )
+                .on_change({
+                    let weak = weak.clone();
+                    move |checked, _, cx| {
+                        weak.update(cx, |view, cx| {
+                            if let Some(ProImport::Conflicts(conflicts)) =
+                                &mut view.services.pro_import
+                            {
+                                conflicts.apply_all = checked;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                });
+                let mut dialog = Dialog::new(
+                    "pro-import-conflict",
+                    t.t(&format!("settings.import.conflict.title.{list}")),
+                    t.t("common.close"),
+                    close,
+                )
+                .width(px(520.))
+                .close_on_backdrop(false)
+                .close_on_enter(false)
+                .child(
+                    column()
+                        .gap(theme.metrics.space_md)
+                        .child(div().child(message))
+                        .child(div().self_start().child(apply_all)),
+                )
+                .footer(
+                    ActionButton::new("pro-import-conflict-cancel", t.t("common.cancel"))
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.services.pro_import = None;
+                            cx.notify();
+                        })),
+                );
+                for choice in Conflicts::choices(list) {
+                    let variant = if choice == "replace" {
+                        ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Secondary
+                    };
+                    dialog = dialog.footer(
+                        ActionButton::new(
+                            format!("pro-import-conflict-{choice}"),
+                            t.t(&format!("settings.import.conflict.choice.{choice}")),
+                        )
+                        .variant(variant)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.answer_pro_conflict(choice, cx);
+                        })),
+                    );
+                }
+                Some(dialog.into_any_element())
+            }
             ProImport::Importing => {
                 // One bar for the whole import: reading presentations fills the first 40%, stickers and
                 // slide media 10% each, and the uncounted save eases toward the end until the workspace is loaded.
@@ -498,6 +770,7 @@ impl SettingsView {
                 path,
                 libraries,
                 categories,
+                ..
             } => {
                 let row = |id: String, label: String, choice: &Choice, on: Toggle, open: Toggle| {
                     let (weak, open_weak) = (weak.clone(), weak.clone());
@@ -697,7 +970,7 @@ impl SettingsView {
                     .footer(
                         ActionButton::new("pro-import-run", t.t("settings.import.select.confirm"))
                             .disabled(!any)
-                            .on_click(cx.listener(|view, _, _, cx| view.run_pro_import(cx))),
+                            .on_click(cx.listener(|view, _, _, cx| view.start_pro_import(cx))),
                     )
                     .into_any_element(),
                 )

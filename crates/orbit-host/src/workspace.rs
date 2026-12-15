@@ -11439,7 +11439,12 @@ pub(crate) fn import_pro_presenter_workspace_using(
                 document.remove("groups");
                 document.remove("groupSettings");
             }
-            propresenter_merge::merge(&workspace, &mut portable, selection.wants("settings"))?;
+            propresenter_merge::merge(
+                &workspace,
+                &mut portable,
+                selection.wants("settings"),
+                selection.conflicts(),
+            )?;
             persist(workspace, &portable)
         },
     )?;
