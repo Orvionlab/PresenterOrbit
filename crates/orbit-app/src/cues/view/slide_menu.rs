@@ -15,21 +15,6 @@ pub enum SlideMenuRequest {
 impl gpui::EventEmitter<SlideMenuRequest> for CueView {}
 impl gpui::EventEmitter<action_palette::Request> for CueView {}
 
-const GROUP_FAMILIES: &[&str] = &[
-    "verse",
-    "chorus",
-    "bridge",
-    "prechorus",
-    "tag",
-    "intro",
-    "ending",
-    "outro",
-    "interlude",
-    "vamp",
-    "turnaround",
-    "blank",
-];
-
 pub(super) fn colored_choice(name: &str, color: Option<gpui::Rgba>, cx: &App) -> MenuItem {
     let theme = cx.theme();
     MenuItem::new(name.to_owned()).content(
@@ -52,19 +37,7 @@ pub(super) fn colored_choice(name: &str, color: Option<gpui::Rgba>, cx: &App) ->
 pub(super) fn ordered_groups(
     groups: Option<&serde_json::Map<String, Value>>,
 ) -> Vec<(&String, &Value)> {
-    let mut groups = groups.into_iter().flatten().collect::<Vec<_>>();
-    groups.sort_by_key(|(id, setting)| {
-        let family = id.split('-').next().unwrap_or(id);
-        (
-            GROUP_FAMILIES
-                .iter()
-                .position(|key| *key == family)
-                .unwrap_or(GROUP_FAMILIES.len()),
-            setting["name"].as_str().unwrap_or(id),
-        )
-    });
-
-    groups
+    groups.into_iter().flatten().collect()
 }
 
 pub(crate) fn group_choices<F: Fn((), &mut Window, &mut App) + 'static>(
@@ -176,8 +149,7 @@ pub(crate) fn slide_menus<V: SlideEditor>(
         disabled: slide.is_empty(),
         entries,
     };
-    let labels =
-        crate::settings::slide_labels(&view.runtime().output.read(cx).settings["generalSettings"]);
+    let labels = crate::settings::slide_labels(view.runtime(), cx);
     let assign = |label: Option<(String, String)>| {
         let (owner, item, slides) = (cx.weak_entity(), item.id.clone(), selected.clone());
         move |_, _: &mut Window, cx: &mut App| {

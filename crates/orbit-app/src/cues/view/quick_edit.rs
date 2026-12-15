@@ -256,7 +256,7 @@ pub(crate) trait SlideEditor:
         match target {
             Target::Labels(item, slides) => {
                 if global {
-                    self.save_global_label(&name, &color, cx);
+                    self.save_workspace_label(&name, &color, cx);
                 }
                 self.assign_labels(&item, slides, Some((name, color)), cx)
             }
@@ -279,27 +279,20 @@ pub(crate) trait SlideEditor:
         }
     }
 
-    fn save_global_label(&self, name: &str, color: &str, cx: &mut Context<Self>) {
-        let settings = crate::settings::persist::shown(self.runtime(), cx);
-        let mut labels = crate::settings::slide_labels(&settings["generalSettings"]);
-        if let Some(existing) = labels.iter_mut().find(|label| label.name == name) {
-            if existing.color == color {
-                return;
-            }
-            existing.color = color.into();
-        } else {
-            labels = crate::settings::add_label(&labels, name);
-            if let Some(label) = labels.last_mut() {
-                label.name = name.into();
-                label.color = color.into();
-            }
+    fn save_workspace_label(&self, name: &str, color: &str, cx: &mut Context<Self>) {
+        let mut labels = crate::settings::slide_labels(self.runtime(), cx);
+        if labels.iter().any(|label| {
+            label.name.eq_ignore_ascii_case(name) && label.color.eq_ignore_ascii_case(color)
+        }) {
+            return;
         }
-        let payload = crate::settings::persist::general_payload(
-            &settings,
-            &json!({"slideLabels":crate::settings::labels_json(&labels)}),
-        );
+        labels = crate::settings::add_label(&labels, name);
+        if let Some(label) = labels.last_mut() {
+            label.name = name.into();
+            label.color = color.into();
+        }
         self.report_quick_edit(
-            crate::settings::persist::save(self.runtime(), cx, payload),
+            crate::settings::save_slide_labels(self.runtime(), &labels, cx),
             cx,
         );
     }
@@ -317,7 +310,7 @@ pub(crate) trait SlideEditor:
     fn quick_presets(&self, target: &Target, cx: &App) -> Vec<Preset> {
         let output = self.runtime().output.read(cx);
         if matches!(target, Target::Labels(..)) {
-            return crate::settings::slide_labels(&output.settings["generalSettings"])
+            return crate::settings::slide_labels(self.runtime(), cx)
                 .into_iter()
                 .map(|label| Preset {
                     id: label.id,

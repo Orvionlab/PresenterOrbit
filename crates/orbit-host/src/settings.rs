@@ -14,7 +14,6 @@ const SETTINGS_FILE_NAME: &str = "settings.json";
 const COMPATIBLE_KEYS: &[&str] = &[
     "audioSettings",
     "generalSettings",
-    "groupSettings",
     "keyMappings",
     "presenterOrbitWorkspacePath",
     "remoteSettings",
@@ -883,10 +882,51 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
     Value::Object(normalized)
 }
 
-pub fn normalize_group_settings_value(value: &Value) -> Value {
-    let mut normalized = default_group_settings();
-    normalized.extend(normalize_group_setting_entries(value));
-    Value::Object(normalized)
+pub(crate) fn default_group_settings() -> Map<String, Value> {
+    [
+        ("verse", "Verse", "#0f7db7", "A"),
+        ("verse-1", "Verse 1", "#0f7db7", "A"),
+        ("verse-2", "Verse 2", "#0b6697", "S"),
+        ("verse-3", "Verse 3", "#0a5782", "D"),
+        ("verse-4", "Verse 4", "#084c72", "F"),
+        ("verse-5", "Verse 5", "#074565", "G"),
+        ("verse-6", "Verse 6", "#063e59", "H"),
+        ("chorus", "Chorus", "#d00069", "C"),
+        ("chorus-1", "Chorus 1", "#d00069", "C"),
+        ("chorus-2", "Chorus 2", "#b9005d", "X"),
+        ("chorus-3", "Chorus 3", "#a60054", "Z"),
+        ("chorus-4", "Chorus 4", "#94004a", ""),
+        ("bridge", "Bridge", "#8d00df", "B"),
+        ("bridge-1", "Bridge 1", "#8d00df", "B"),
+        ("bridge-2", "Bridge 2", "#6f00b1", "N"),
+        ("bridge-3", "Bridge 3", "#510083", "M"),
+        ("prechorus", "PreChorus", "#db2c8f", "P"),
+        ("tag", "Tag", "#d73434", "T"),
+        ("intro", "Intro", "#aaa528", "I"),
+        ("ending", "Ending", "#999326", "E"),
+        ("outro", "Outro", "#858024", "O"),
+        ("interlude", "Interlude", "#20b95a", ""),
+        ("vamp", "Vamp", "#22a851", ""),
+        ("turnaround", "Turnaround", "#239846", ""),
+        ("blank", "Blank", "#000000", ""),
+    ]
+    .into_iter()
+    .map(|(id, name, color, key)| {
+        (
+            id.to_string(),
+            serde_json::json!({ "name": name, "color": color, "key": key }),
+        )
+    })
+    .collect()
+}
+
+pub(crate) fn default_slide_labels() -> Value {
+    serde_json::json!([
+        { "id": "blank-slide", "name": "Blank Slide", "color": "#6b7280" },
+        { "id": "instrumental", "name": "Instrumental", "color": "#2563eb" },
+        { "id": "repeat", "name": "Repeat", "color": "#16a34a" },
+        { "id": "spoken-word", "name": "Spoken Word", "color": "#d97706" }
+    ])
 }
 
 pub fn normalize_workspace_group_settings_value(value: &Value) -> Value {
@@ -901,7 +941,7 @@ pub fn normalize_workspace_group_settings_value(value: &Value) -> Value {
 pub struct GroupSettingsMutationResult {
     pub group_settings: Value,
     pub created_group_id: Option<String>,
-    pub deleted_group_id: Option<String>,
+    pub deleted_group_ids: HashSet<String>,
     pub changed: bool,
 }
 
@@ -922,7 +962,7 @@ pub fn mutate_group_settings_value(
         .cloned()
         .expect("normalized group settings must be an object");
     let mut created_group_id = None;
-    let mut deleted_group_id = None;
+    let mut deleted_group_ids = HashSet::new();
 
     match mutation_type {
         "add" => {
@@ -935,9 +975,19 @@ pub fn mutate_group_settings_value(
             validate_new_group_identity(base_name)?;
             let color = required_group_mutation_string(mutation, "color")?;
             let key = group_mutation_string(mutation, "key")?;
-            let name = unique_group_name(base_name, &groups, None);
+            if mutation.contains_key("assignment") {
+                if let Some(id) = matching_group(&groups, base_name, color) {
+                    return Ok(GroupSettingsMutationResult {
+                        changed: false,
+                        group_settings: original,
+                        created_group_id: Some(id.to_owned()),
+                        deleted_group_ids,
+                    });
+                }
+            }
+            let name = base_name;
             let base_id = {
-                let candidate = settings_slug(&name);
+                let candidate = settings_slug(name);
                 if candidate.is_empty() {
                     "group".to_string()
                 } else {
@@ -968,12 +1018,11 @@ pub fn mutate_group_settings_value(
                     "Group setting name '{requested_name}' is reserved."
                 ));
             }
-            let name = unique_group_name(requested_name, &groups, Some(group_id));
             groups
                 .get_mut(group_id)
                 .and_then(Value::as_object_mut)
                 .ok_or_else(|| format!("Group setting '{group_id}' is invalid."))?
-                .insert("name".to_string(), Value::String(name));
+                .insert("name".to_string(), Value::from(requested_name));
         }
         "update" => {
             validate_group_mutation_keys(mutation, &["type", "groupId", "patch"])?;
@@ -1001,23 +1050,70 @@ pub fn mutate_group_settings_value(
                 }
             }
         }
+        "reorder" => {
+            validate_group_mutation_keys(mutation, &["type", "groupIds", "target", "after"])?;
+            let moving = selected_group_ids(mutation, &groups)?;
+            let target = required_group_mutation_string(mutation, "target")?;
+            if !groups.contains_key(target) || moving.contains(target) {
+                return Err("Group drop target must be an unselected group.".into());
+            }
+            let after = mutation
+                .get("after")
+                .and_then(Value::as_bool)
+                .ok_or("Group drop position must be a boolean.")?;
+            let (selected, rest): (Vec<_>, Vec<_>) =
+                groups.into_iter().partition(|(id, _)| moving.contains(id));
+            let mut selected = selected.into_iter();
+            groups = Map::new();
+            for (id, value) in rest {
+                let anchor = id == target;
+                if anchor && !after {
+                    groups.extend(&mut selected);
+                }
+                groups.insert(id, value);
+                if anchor && after {
+                    groups.extend(&mut selected);
+                }
+            }
+        }
         "delete" => {
-            validate_group_mutation_keys(mutation, &["type", "groupId", "slideLabels"])?;
-            let group_id = required_group_mutation_string(mutation, "groupId")?;
-            validate_group_slide_labels(mutation)?;
-            groups.remove(group_id);
-            deleted_group_id = Some(group_id.to_string());
+            validate_group_mutation_keys(mutation, &["type", "groupIds"])?;
+            deleted_group_ids = selected_group_ids(mutation, &groups)?;
+            groups.retain(|id, _| !deleted_group_ids.contains(id));
         }
         _ => return Err("Unsupported group settings mutation.".to_string()),
     }
 
+    // JSON object equality ignores key order, but the palette order is user-editable.
+    let reordered = original
+        .as_object()
+        .is_some_and(|before| before.keys().ne(groups.keys()));
     let group_settings = Value::Object(normalize_group_setting_entries(&Value::Object(groups)));
     Ok(GroupSettingsMutationResult {
-        changed: group_settings != original,
+        changed: reordered || group_settings != original,
         group_settings,
         created_group_id,
-        deleted_group_id,
+        deleted_group_ids,
     })
+}
+
+fn selected_group_ids(
+    mutation: &Map<String, Value>,
+    groups: &Map<String, Value>,
+) -> Result<HashSet<String>, String> {
+    let ids = mutation
+        .get("groupIds")
+        .and_then(Value::as_array)
+        .filter(|ids| !ids.is_empty())
+        .ok_or("Select at least one group.")?;
+    let mut selected = HashSet::new();
+    for id in ids {
+        let id = id.as_str().ok_or("Group IDs must be strings.")?;
+        if !groups.contains_key(id) || !selected.insert(id.to_owned()) {
+            return Err(format!("Unknown or duplicate group '{id}'."));
+        }
+    }
+    Ok(selected)
 }
 
 fn validate_group_mutation_keys(
@@ -1028,41 +1124,6 @@ fn validate_group_mutation_keys(
         return Err(format!(
             "Unsupported group settings mutation field '{key}'."
         ));
-    }
-    Ok(())
-}
-
-fn validate_group_slide_labels(mutation: &Map<String, Value>) -> Result<(), String> {
-    let labels = mutation
-        .get("slideLabels")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Group deletion slide labels must be an array.".to_string())?;
-    let mut identities = HashSet::with_capacity(labels.len());
-    for entry in labels {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| "Group deletion slide labels must be objects.".to_string())?;
-        validate_group_mutation_keys(entry, &["itemId", "slideId", "label"])?;
-        let item_id = entry
-            .get("itemId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Group deletion slide label item id is required.".to_string())?;
-        let slide_id = entry
-            .get("slideId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Group deletion slide label slide id is required.".to_string())?;
-        if entry.get("label").and_then(Value::as_str).is_none() {
-            return Err("Group deletion slide label must be a string.".to_string());
-        }
-        if !identities.insert((item_id.to_string(), slide_id.to_string())) {
-            return Err(format!(
-                "Group deletion supplied duplicate label for slide '{slide_id}' in item '{item_id}'."
-            ));
-        }
     }
     Ok(())
 }
@@ -1113,25 +1174,6 @@ fn required_group_mutation_string<'a>(
     })
 }
 
-fn unique_group_name(
-    base_name: &str,
-    groups: &Map<String, Value>,
-    ignored_id: Option<&str>,
-) -> String {
-    let existing_names = groups
-        .iter()
-        .filter(|(group_id, _)| ignored_id != Some(group_id.as_str()))
-        .filter_map(|(_, group)| group.get("name").and_then(Value::as_str))
-        .collect::<Vec<_>>();
-    let mut name = base_name.trim().to_string();
-    let mut index = 2;
-    while existing_names.contains(&name.as_str()) {
-        name = format!("{} {index}", base_name.trim());
-        index += 1;
-    }
-    name
-}
-
 fn validate_new_group_identity(base_name: &str) -> Result<(), String> {
     let name = base_name.trim();
     let id = settings_slug(name);
@@ -1145,26 +1187,8 @@ fn validate_new_group_identity(base_name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn merge_imported_group_settings_value(
-    current: &Value,
-    groups: &[Value],
-    library: &[Value],
-) -> Value {
-    let mut normalized = normalize_group_settings_value(current)
-        .as_object()
-        .cloned()
-        .expect("normalized group settings must be an object");
-
-    for group in groups {
-        add_imported_group(&mut normalized, group, true, None);
-    }
-    add_presentation_groups(&mut normalized, library);
-    Value::Object(normalized)
-}
-
 pub(crate) fn merge_pro_presenter_groups(current: &Value, groups: &[Value]) -> Value {
     let mut settings = normalize_group_setting_entries(current);
-    let defaults = default_group_settings();
     for group in groups {
         let Some(name) = group["name"]
             .as_str()
@@ -1173,17 +1197,8 @@ pub(crate) fn merge_pro_presenter_groups(current: &Value, groups: &[Value]) -> V
         else {
             continue;
         };
-        if let Some(id) = group_by_name(&settings, name).map(str::to_owned) {
-            // Let imported colors and shortcuts replace factory values but preserve user edits.
-            if defaults.get(&id) == settings.get(&id) {
-                if let Some(existing) = settings.get_mut(&id) {
-                    for key in ["color", "key"] {
-                        if let Some(value) = group.get(key) {
-                            existing[key] = value.clone();
-                        }
-                    }
-                }
-            }
+        let color = group["color"].as_str().unwrap_or("#0f7db7");
+        if matching_group(&settings, name, color).is_some() {
             continue;
         }
         let base = settings_slug(name);
@@ -1196,18 +1211,36 @@ pub(crate) fn merge_pro_presenter_groups(current: &Value, groups: &[Value]) -> V
             id = format!("{base}-{n}");
             n += 1;
         }
-        add_imported_group(&mut settings, group, true, Some(&id));
+        settings.insert(
+            id,
+            serde_json::json!({
+                "name": name,
+                "color": color,
+                "key": group["key"].as_str().unwrap_or_default(),
+            }),
+        );
     }
     Value::Object(settings)
 }
 
-fn group_by_name<'a>(settings: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
-    settings.iter().find_map(|(id, group)| {
-        group["name"]
+pub(crate) fn preset_matches(entry: &Value, name: &str, color: &str) -> bool {
+    entry["name"]
+        .as_str()
+        .is_some_and(|n| n.trim().eq_ignore_ascii_case(name.trim()))
+        && entry["color"]
             .as_str()
-            .is_some_and(|existing| existing.trim().eq_ignore_ascii_case(name.trim()))
-            .then_some(id.as_str())
-    })
+            .is_some_and(|c| c.eq_ignore_ascii_case(color))
+}
+
+fn matching_group<'a>(
+    settings: &'a Map<String, Value>,
+    name: &str,
+    color: &str,
+) -> Option<&'a str> {
+    settings
+        .iter()
+        .find(|(_, group)| preset_matches(group, name, color))
+        .map(|(id, _)| id.as_str())
 }
 
 /// Only explicit ProPresenter application references can bind a section to a preset.
@@ -1232,7 +1265,10 @@ pub(crate) fn resolve_presentation_groups(item: &mut Value, settings: &Value, gr
         let name = application
             .and_then(|entry| entry["name"].as_str())
             .or_else(|| group["applicationGroupName"].as_str());
-        if let Some(id) = name.and_then(|name| group_by_name(settings, name)) {
+        let color = application.unwrap_or(group)["color"]
+            .as_str()
+            .unwrap_or("#0f7db7");
+        if let Some(id) = name.and_then(|name| matching_group(settings, name, color)) {
             if let Some(source) = group["sourceId"].as_str() {
                 aliases.insert(source.into(), Value::from(id));
                 group["id"] = Value::from(id);
@@ -1250,46 +1286,6 @@ pub(crate) fn resolve_presentation_groups(item: &mut Value, settings: &Value, gr
             {
                 slide["groupId"] = id.clone();
             }
-        }
-    }
-}
-
-pub(crate) fn pro_presenter_workspace_group_settings(
-    current: &Value,
-    existing: &Value,
-    groups: &[Value],
-    library: &mut [Value],
-) -> Value {
-    let mut settings = default_group_settings();
-    settings.extend(normalize_group_setting_entries(current));
-    settings.extend(normalize_group_setting_entries(existing));
-    let settings = merge_pro_presenter_groups(&Value::Object(settings), groups);
-    for item in library {
-        resolve_presentation_groups(item, &settings, groups);
-    }
-    settings
-}
-
-fn add_presentation_groups(normalized: &mut Map<String, Value>, library: &[Value]) {
-    for item in library {
-        let Some(item) = item.as_object() else {
-            continue;
-        };
-        for group in item
-            .get("groups")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            add_imported_group(normalized, group, false, None);
-        }
-        for slide in item
-            .get("slides")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            add_imported_slide_group(normalized, slide);
         }
     }
 }
@@ -1434,92 +1430,6 @@ fn normalize_group_setting_entries(value: &Value) -> Map<String, Value> {
     normalized
 }
 
-fn add_imported_group(
-    groups: &mut Map<String, Value>,
-    value: &Value,
-    include_key: bool,
-    id_source: Option<&str>,
-) {
-    let Some(group) = value.as_object() else {
-        return;
-    };
-    let name = group
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let id_source = id_source
-        .or_else(|| group.get("id").and_then(Value::as_str))
-        .unwrap_or(&name);
-    if crate::output_arrangement::is_local_group(id_source) {
-        return;
-    }
-    let id = settings_slug(id_source);
-    if id.is_empty() || id == "no-group" || groups.contains_key(&id) {
-        return;
-    }
-    let color = group
-        .get("color")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("#0f7db7");
-    let key = if include_key {
-        group.get("key").and_then(Value::as_str).unwrap_or_default()
-    } else {
-        Default::default()
-    };
-    groups.insert(
-        id.clone(),
-        serde_json::json!({
-            "name": if name.is_empty() { id.as_str() } else { name.as_str() },
-            "color": color,
-            "key": key
-        }),
-    );
-}
-
-fn add_imported_slide_group(groups: &mut Map<String, Value>, value: &Value) {
-    let Some(slide) = value.as_object() else {
-        return;
-    };
-    let source = if slide.contains_key("groupId") {
-        slide
-            .get("groupId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    } else {
-        slide
-            .get("groupName")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    if crate::output_arrangement::is_local_group(&source) {
-        return;
-    }
-    let id = settings_slug(&source);
-    let name = slide
-        .get("groupName")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| id.clone());
-    if !is_valid_imported_group(&id, &name) || groups.contains_key(&id) {
-        return;
-    }
-    groups.insert(
-        id,
-        serde_json::json!({ "name": name, "color": "#0f7db7", "key": "" }),
-    );
-}
-
-fn is_valid_imported_group(id: &str, name: &str) -> bool {
-    !id.is_empty()
-        && id != "no-group"
-        && !is_generated_slide_metadata_label(id)
-        && !is_generated_slide_metadata_label(name)
-}
-
 fn string_entries(value: &Value) -> Map<String, Value> {
     value
         .as_object()
@@ -1568,44 +1478,6 @@ fn is_generated_slide_metadata_label(value: &str) -> bool {
         || value.strip_prefix("new-slide-copy-").is_some_and(|digits| {
             !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit())
         })
-}
-
-fn default_group_settings() -> Map<String, Value> {
-    [
-        ("verse", "Verse", "#0f7db7", "A"),
-        ("verse-1", "Verse 1", "#0f7db7", "A"),
-        ("verse-2", "Verse 2", "#0b6697", "S"),
-        ("verse-3", "Verse 3", "#0a5782", "D"),
-        ("verse-4", "Verse 4", "#084c72", "F"),
-        ("verse-5", "Verse 5", "#074565", "G"),
-        ("verse-6", "Verse 6", "#063e59", "H"),
-        ("chorus", "Chorus", "#d00069", "C"),
-        ("chorus-1", "Chorus 1", "#d00069", "C"),
-        ("chorus-2", "Chorus 2", "#b9005d", "X"),
-        ("chorus-3", "Chorus 3", "#a60054", "Z"),
-        ("chorus-4", "Chorus 4", "#94004a", ""),
-        ("bridge", "Bridge", "#8d00df", "B"),
-        ("bridge-1", "Bridge 1", "#8d00df", "B"),
-        ("bridge-2", "Bridge 2", "#6f00b1", "N"),
-        ("bridge-3", "Bridge 3", "#510083", "M"),
-        ("prechorus", "PreChorus", "#db2c8f", "P"),
-        ("tag", "Tag", "#d73434", "T"),
-        ("intro", "Intro", "#aaa528", "I"),
-        ("ending", "Ending", "#999326", "E"),
-        ("outro", "Outro", "#858024", "O"),
-        ("interlude", "Interlude", "#20b95a", ""),
-        ("vamp", "Vamp", "#22a851", ""),
-        ("turnaround", "Turnaround", "#239846", ""),
-        ("blank", "Blank", "#000000", ""),
-    ]
-    .into_iter()
-    .map(|(id, name, color, key)| {
-        (
-            id.to_string(),
-            serde_json::json!({ "name": name, "color": color, "key": key }),
-        )
-    })
-    .collect()
 }
 
 fn default_key_mappings() -> Map<String, Value> {

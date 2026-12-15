@@ -1539,6 +1539,11 @@
   "@cue.defaultSlide": {
     "description": "User-facing default slide text in the cue interface."
   },
+  "settings.groups.deleteMany": "Delete {count} groups",
+  "@settings.groups.deleteMany": {
+    "description": "Context menu action for deleting the selected workspace groups.",
+    "placeholders": { "count": { "type": "String" } }
+  },
   "settings.groups.delete": "Delete",
   "@settings.groups.delete": {
     "description": "Button text for deleting a group."
@@ -4299,13 +4304,13 @@
   "@cue.menu.ungroup": {
     "description": "Removes the slide's group marker, or starts a neutral group on an inherited slide."
   },
-  "cue.saveGlobalGroup": "Save to global groups",
+  "cue.saveGlobalGroup": "Save to workspace groups",
   "@cue.saveGlobalGroup": {
     "description": "Also make the group reusable outside this section of the presentation."
   },
-  "cue.saveGlobalLabel": "Save to global labels",
+  "cue.saveGlobalLabel": "Save to workspace labels",
   "@cue.saveGlobalLabel": {
-    "description": "Also save the slide label and its color for reuse across workspaces."
+    "description": "Also save the slide label and its color for reuse in this workspace."
   },
   "cue.menu.editLabel": "Edit…",
   "@cue.menu.editLabel": {

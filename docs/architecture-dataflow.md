@@ -423,25 +423,25 @@ settings. Workspace records keep logical screen IDs, stage-layout assignments,
 and Looks. The host combines them when producing effective routing. Physical
 audio capture bindings are scoped by workspace ID in the computer's settings.
 
-Group add, rename, color/key updates, and delete use the typed
-`mutateGroupSettings` semantic intent. Its UI queue waits for both the
-global settings tail and the selected workspace tail, reads both current
-revisions at execution time, and makes exactly one native call. A workspace
-delete removes canonical and legacy group metadata, clears matching slide
-assignments, and applies UI-supplied localized fallback labels in the
-same native transaction. The accepted response records each returned revision
-and carries canonical group settings plus the workspace snapshot when one was
-supplied; a global-only call sends no workspace revision and does not mutate
-library content.
+Reusable groups and slide labels belong to the active workspace. SQLite stores
+`groupSettings` and `slideLabels` in the workspace metadata. New workspaces
+start with their own editable copies of the built-in groups and slide labels.
+Deleting the last entry leaves an empty collection. Group order follows the
+stored object key order, and dragging moves IDs without changing assignments. Individual slide labels and presentation-local
+groups remain on the presentation. Opening a workspace never populates its
+presets from the computer settings or from slide text.
 
-An add intent can include one presentation item and slide assignment. Rust
-allocates the final group identity across the global and workspace scopes,
-preserves unrelated entries in each scope, adds the same canonical group to
-both, and assigns the slide before either file is committed. The UI uses
-this path for the cue-menu “new group” workflow when a workspace is active;
-prompting and optimistic state remain UI concerns. Without a workspace,
-the existing UI persistence path remains necessary because there is no
-native workspace document in which to store the slide assignment.
+The UI queues `mutateGroupSettings` and `mutateSlideLabels` on the workspace
+lane. The host checks the active path and revisions, validates the requested
+change, and returns the canonical workspace and its revision. Adding a group
+can also assign it to a slide. A delete validates the entire selection before
+removing the groups, their slide assignments, and group trigger bindings in
+one transaction. It preserves independent slide labels.
+
+ProPresenter import merges selected group definitions and, when settings are
+selected, slide labels into the destination workspace by name and color.
+The first matching entry in workspace order wins. Export reads
+both collections from that workspace.
 
 Shortcut edits use the typed `mutateKeyMappings` intent instead of replacing a
 UI-computed settings snapshot. Rust validates the command identity,

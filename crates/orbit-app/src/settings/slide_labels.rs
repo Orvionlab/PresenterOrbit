@@ -1,6 +1,6 @@
-//! `SlideLabelsSettingsPanel.tsx` and `slide-label-utils.ts`: the configured slide labels, which the cue
-//! context menu assigns and the cue cards show. The list is a general setting; the host normalizes it.
+//! Reusable slide labels in the active workspace.
 
+use crate::state::runtime::Runtime;
 use gpui::{
     div, prelude::*, AnyElement, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Subscription, Window,
@@ -24,9 +24,16 @@ pub struct SlideLabel {
     pub color: String,
 }
 
-/// The labels of the saved general settings; an entry without id, name, and color is not a label.
-pub fn slide_labels(general: &Value) -> Vec<SlideLabel> {
-    general["slideLabels"]
+pub fn slide_labels(runtime: &Runtime, cx: &gpui::App) -> Vec<SlideLabel> {
+    let content = runtime.content.read(cx);
+    let draft = runtime
+        .output
+        .read(cx)
+        .settings_drafts
+        .section_patch(&content.workspace_path, "slideLabels");
+    draft
+        .get("slideLabels")
+        .unwrap_or(&content.workspace["slideLabels"])
         .as_array()
         .into_iter()
         .flatten()
@@ -41,7 +48,15 @@ pub fn slide_labels(general: &Value) -> Vec<SlideLabel> {
         .collect()
 }
 
-pub fn labels_json(labels: &[SlideLabel]) -> Value {
+pub(crate) fn save_slide_labels(
+    runtime: &Runtime,
+    labels: &[SlideLabel],
+    cx: &mut gpui::App,
+) -> gpui::Task<Result<Value, String>> {
+    super::persist::mutate(runtime, cx, "mutateSlideLabels", labels_json(labels))
+}
+
+fn labels_json(labels: &[SlideLabel]) -> Value {
     json!(labels
         .iter()
         .map(|label| json!({"id": label.id, "name": label.name, "color": label.color}))
@@ -67,7 +82,7 @@ pub fn add_label(labels: &[SlideLabel], base_name: &str) -> Vec<SlideLabel> {
         .collect()
 }
 
-/// `updateSlideLabel`: a blank name, or one that another label has, changes nothing (`None`).
+/// A blank name cancels the edit.
 pub fn update_label(
     labels: &[SlideLabel],
     id: &str,
@@ -75,14 +90,8 @@ pub fn update_label(
     color: Option<&str>,
 ) -> Option<Vec<SlideLabel>> {
     let name = name.map(str::trim);
-    if let Some(name) = name {
-        if name.is_empty()
-            || labels
-                .iter()
-                .any(|label| label.id != id && label.name == name)
-        {
-            return None;
-        }
+    if name.is_some_and(str::is_empty) {
+        return None;
     }
     Some(
         labels
@@ -117,17 +126,19 @@ pub struct Rename {
 
 #[derive(Default)]
 pub struct SlideLabels {
+    workspace_generation: u64,
     pub renaming: Option<Rename>,
     pub menu: Option<(String, Point<Pixels>)>,
 }
 
 impl SettingsView {
     pub(super) fn save_labels(&mut self, labels: &[SlideLabel], cx: &mut Context<Self>) {
-        self.patch_general(json!({ "slideLabels": labels_json(labels) }), cx);
+        let task = save_slide_labels(&self.runtime, labels, cx);
+        self.report(task, cx);
     }
 
     fn current_labels(&self, cx: &gpui::App) -> Vec<SlideLabel> {
-        slide_labels(&self.settings(cx)["generalSettings"])
+        slide_labels(&self.runtime, cx)
     }
 
     fn begin_label_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,6 +286,13 @@ impl SettingsView {
     pub(super) fn slide_labels_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
+        let generation = self.runtime.content.read(cx).load_generation;
+        if self.slide_labels.workspace_generation != generation {
+            self.slide_labels = SlideLabels {
+                workspace_generation: generation,
+                ..Default::default()
+            };
+        }
         let labels = self.current_labels(cx);
         let rows: Vec<AnyElement> = labels
             .iter()

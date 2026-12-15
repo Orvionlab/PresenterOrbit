@@ -423,13 +423,15 @@ pub fn group_definitions(workspace: &Value) -> Result<Map<String, Value>, String
         .as_object()
         .ok_or("Workspace group settings are required.")?
         .clone();
+    let mut used = std::collections::HashSet::new();
     for (id, group) in &mut groups {
         let name = group["name"].as_str().ok_or("Missing group name.")?;
+        let color = group["color"].as_str().ok_or("Missing group color.")?;
         let source = imported
             .iter()
-            .find(|entry| entry["name"] == name)
-            .and_then(|entry| entry["id"].as_str())
-            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+            .filter(|entry| crate::settings::preset_matches(entry, name, color))
+            .filter_map(|entry| uuid::Uuid::parse_str(entry["id"].as_str()?).ok())
+            .find(|uuid| used.insert(*uuid));
         group["id"] = json!(source
             .unwrap_or_else(|| uuid::Uuid::new_v5(
                 &uuid::Uuid::NAMESPACE_URL,

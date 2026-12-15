@@ -116,19 +116,6 @@ pub(crate) fn recover(
                 .get("screens")
                 .cloned()
                 .filter(|_| pending["previousScreens"] == settings["screenConfig"]);
-            let groups = pending
-                .get("groupSettings")
-                .cloned()
-                .filter(|_| pending["previousGroupSettings"] == settings["groupSettings"]);
-            let labels = pending.get("slideLabels").cloned().filter(|_| {
-                pending["previousSlideLabels"] == settings["generalSettings"]["slideLabels"]
-            });
-            if let Some(groups) = groups {
-                settings["groupSettings"] = groups;
-            }
-            if let Some(labels) = labels {
-                settings["generalSettings"]["slideLabels"] = labels;
-            }
             settings[ROUTING][id] = bindings;
             if let Some(screens) = screens {
                 settings["screenConfig"] = screens;
@@ -150,12 +137,7 @@ pub(crate) fn save(
     patch: &Value,
 ) -> Result<Value, String> {
     let id = workspace_id(&workspace)?.to_owned();
-    let labels_changed =
-        current["generalSettings"]["slideLabels"] != next["generalSettings"]["slideLabels"];
-    let groups_changed = current["groupSettings"] != next["groupSettings"];
-    let changed = groups_changed
-        || labels_changed
-        || current[ROUTING][&id] != next[ROUTING][&id]
+    let changed = current[ROUTING][&id] != next[ROUTING][&id]
         || current["screenConfig"] != next["screenConfig"];
     let empty_patch = patch.as_object().is_some_and(Map::is_empty);
     if !changed {
@@ -172,15 +154,6 @@ pub(crate) fn save(
     let token = uuid::Uuid::new_v4().to_string();
     let mut candidate = current.clone();
     candidate[PENDING][&id] = json!({ "token": token, "bindings": next[ROUTING][&id] });
-    if groups_changed {
-        candidate[PENDING][&id]["previousGroupSettings"] = current["groupSettings"].clone();
-        candidate[PENDING][&id]["groupSettings"] = next["groupSettings"].clone();
-    }
-    if labels_changed {
-        candidate[PENDING][&id]["previousSlideLabels"] =
-            current["generalSettings"]["slideLabels"].clone();
-        candidate[PENDING][&id]["slideLabels"] = next["generalSettings"]["slideLabels"].clone();
-    }
     if current["screenConfig"] != next["screenConfig"] {
         candidate[PENDING][&id]["previousScreens"] = current["screenConfig"].clone();
         candidate[PENDING][&id]["screens"] = next["screenConfig"].clone();

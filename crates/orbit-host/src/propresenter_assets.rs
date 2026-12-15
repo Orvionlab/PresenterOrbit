@@ -238,8 +238,8 @@ pub(super) fn sync_imported_media(workspace_path: &Path, directory: &Path) -> Re
 pub(super) fn save(
     workspace_path: &Path,
     source_root: &Path,
-    patch: &Value,
-    persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
+    mut patch: Value,
+    persist: impl FnOnce(Value, Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let container = media_directory(workspace_path, "ProPresenter Imports")?;
     let folder = workspace_path
@@ -253,7 +253,6 @@ pub(super) fn save(
     );
     let mut charts = Vec::new();
     let result = (|| {
-        let mut patch = patch.clone();
         for key in ["library", "themes", "props", "masks", "stageLayouts"] {
             if let Some(values) = patch.get_mut(key) {
                 capture.rewrite(values, key)?;
@@ -278,7 +277,7 @@ pub(super) fn save(
             themes.extend(crate::authoring::reusable_themes(&workspace["themes"]).cloned());
         }
         sync_imported_media(workspace_path, &capture.root)?;
-        persist(workspace, &patch)
+        persist(workspace, patch)
     })();
     if result.is_err() {
         for directory in charts {

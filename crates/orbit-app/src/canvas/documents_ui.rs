@@ -1218,6 +1218,10 @@ impl SlideCanvas {
                 "mutatePresentationLibrary",
                 json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlideEnabled","slideId":self.slide_id,"enabled":value}}),
             ),
+            "slideLabel" if value.is_object() => (
+                "mutatePresentationLibrary",
+                json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setSlidesLabel","slideIds":[self.slide_id],"label":value}}),
+            ),
             "slideLabel" => {
                 let name = value.as_str().unwrap_or("").trim();
                 if root["slides"]
@@ -1229,8 +1233,7 @@ impl SlideCanvas {
                 {
                     return true;
                 }
-                let settings = &self.runtime.output.read(cx).settings;
-                let labels = crate::settings::slide_labels(&settings["generalSettings"]);
+                let labels = crate::settings::slide_labels(&self.runtime, cx);
                 let label = if name.is_empty() {
                     Value::Null
                 } else if let Some(label) = labels.iter().find(|l| l.name == name) {
@@ -1242,11 +1245,7 @@ impl SlideCanvas {
                     };
                     new.name = name.to_owned();
                     let label = json!({"name":name,"color":new.color});
-                    let payload = crate::settings::persist::general_payload(
-                        settings,
-                        &json!({"slideLabels":crate::settings::labels_json(&next)}),
-                    );
-                    let save = crate::settings::persist::save(&self.runtime, cx, payload);
+                    let save = crate::settings::save_slide_labels(&self.runtime, &next, cx);
                     let runtime = self.runtime.clone();
                     cx.spawn(async move |_, cx| {
                         if let Err(error) = save.await {

@@ -226,14 +226,7 @@ impl SettingsView {
     fn trigger_context(&self, cx: &gpui::App) -> (Value, Value, Value) {
         let workspace = (*self.runtime.content.read(cx).workspace).clone();
         let settings = self.settings(cx);
-        let groups = if workspace["groupSettings"]
-            .as_object()
-            .is_some_and(|g| !g.is_empty())
-        {
-            workspace["groupSettings"].clone()
-        } else {
-            settings["groupSettings"].clone()
-        };
+        let groups = workspace["groupSettings"].clone();
         (workspace, groups, settings["keyMappings"].clone())
     }
 

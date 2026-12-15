@@ -54,7 +54,7 @@ mod video_preview;
 pub(crate) mod video_targets;
 mod view;
 
-pub(crate) use slide_labels::{add_label, labels_json, slide_labels, SlideLabel};
+pub(crate) use slide_labels::{add_label, save_slide_labels, slide_labels, SlideLabel};
 pub use view::SettingsView;
 
 /// The state runtime of the main window, which the auxiliary windows share so that a saved setting reaches the

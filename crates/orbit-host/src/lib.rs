@@ -204,8 +204,8 @@ fn bridge_invoke_inner(
             argument(&args, 0)?,
             Some(expected_settings_revision(&args)?),
         ),
-        "mutateGroupSettings" => mutate_group_settings(
-            app,
+        "mutateGroupSettings" | "mutateSlideLabels" => mutate_workspace_presets(
+            method,
             state,
             argument(&args, 0)?,
             argument(&args, 1)?,
@@ -726,17 +726,6 @@ where
     }
 }
 
-fn read_normalized_group_settings(app: &Host, state: &AppState) -> Result<Value, String> {
-    let _settings_operation = state
-        .settings_operations
-        .lock()
-        .map_err(|_| "Settings state is unavailable.".to_string())?;
-    let settings = read_settings(app)?;
-    Ok(settings::normalize_group_settings_value(
-        settings.get("groupSettings").unwrap_or(&Value::Null),
-    ))
-}
-
 fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Result<Value, String> {
     let settings_operation = state
         .settings_operations
@@ -976,10 +965,7 @@ fn normalize_native_settings(settings: &mut Value) -> Result<(), String> {
         settings.get("generalSettings").unwrap_or(&Value::Null),
     );
     settings.insert("generalSettings".to_string(), general_settings);
-    let group_settings = settings::normalize_group_settings_value(
-        settings.get("groupSettings").unwrap_or(&Value::Null),
-    );
-    settings.insert("groupSettings".to_string(), group_settings);
+    settings.remove("groupSettings");
     let key_mappings =
         settings::normalize_key_mappings_value(settings.get("keyMappings").unwrap_or(&Value::Null));
     settings.insert("keyMappings".to_string(), key_mappings);
@@ -1003,198 +989,66 @@ fn merge_objects(existing: Value, incoming: Value) -> Result<Value, String> {
     Ok(Value::Object(existing))
 }
 
-fn mutate_group_settings(
-    app: &Host,
+fn mutate_workspace_presets(
+    method: &str,
     state: &AppState,
     requested_workspace: Value,
     mutation: Value,
     expected_settings_revision: u64,
     expected_workspace_revision: Value,
 ) -> Result<Value, String> {
-    let workspace_path = group_settings_workspace_path(state, requested_workspace)?;
-    let expected_workspace_revision =
-        group_settings_workspace_revision(workspace_path.as_deref(), &expected_workspace_revision)?;
-    let requested_mutation = mutation;
-    let assignment = group_assignment_details(&requested_mutation)?;
-    if assignment.is_some() && workspace_path.is_none() {
-        return Err("Group assignment requires an active workspace.".to_string());
-    }
-    let _settings_operation = state
-        .settings_operations
-        .lock()
-        .map_err(|_| "Settings state is unavailable.".to_string())?;
-    let mut workspace_io = if let Some(path) = workspace_path.as_ref() {
-        let expected_workspace_revision = expected_workspace_revision
-            .ok_or_else(|| "Workspace base revision is required.".to_string())?;
-        let mut workspace_io = lock_workspace_io(state)?;
-        workspace_io.require_revision(path, expected_workspace_revision)?;
-        Some(workspace_io)
-    } else {
-        None
-    };
-    let mut settings_revision = state
+    let path = group_settings_workspace_path(state, requested_workspace)?
+        .ok_or("Preset changes require an active workspace.")?;
+    let revision = expected_workspace_revision
+        .as_u64()
+        .ok_or("Workspace base revision is required.")?;
+    let mut io = lock_workspace_io(state)?;
+    io.require_revision(&path, revision)?;
+    let settings_revision = state
         .settings_revision
         .lock()
-        .map_err(|_| "Settings state is unavailable.".to_string())?;
+        .map_err(|_| "Settings state is unavailable.")?;
     settings_revision.require(expected_settings_revision)?;
-
-    let mut settings = read_settings(app)?;
-    normalize_native_settings(&mut settings)?;
-    let global_group_settings = native_group_settings_for_mutation(&settings);
-    let workspace = workspace_path
-        .as_ref()
-        .map(|path| workspace::read_workspace(path))
-        .transpose()?;
-    let (mutation, workspace_group_settings) = plan_group_settings_mutation(
-        &global_group_settings,
-        workspace.as_ref(),
-        &requested_mutation,
-    )?;
-    let settings_changed = mutation.changed;
-    let deleted_group_id = mutation.deleted_group_id.clone();
-    let created_group_id = mutation.created_group_id.clone();
-
-    let mut saved_workspace = workspace;
-    let mut workspace_changed = false;
-    let workspace_group_settings_changed = workspace_path.is_some()
-        && workspace_group_settings.as_ref().is_some_and(|next| {
-            saved_workspace
-                .as_ref()
-                .and_then(|workspace| workspace.get("groupSettings"))
-                != Some(next)
-        });
-    if let Some(group_id) = deleted_group_id.as_deref() {
-        if workspace_path.is_some() {
-            let workspace = saved_workspace
-                .as_mut()
-                .ok_or_else(|| "Workspace is unavailable for group deletion.".to_string())?;
-            let cleaned = workspace::reset_group_references(
-                workspace,
-                group_id,
-                requested_mutation
-                    .get("slideLabels")
-                    .ok_or_else(|| "Group deletion slide labels are required.".to_string())?,
-            )?;
-            workspace_changed = cleaned > 0;
-        }
-    }
-    if let Some((item_id, slide_id)) = assignment.as_ref() {
-        let group_id = created_group_id.as_deref().ok_or_else(|| {
-            "Group assignment is only supported when creating a group.".to_string()
-        })?;
-        let workspace = saved_workspace
-            .as_mut()
-            .ok_or_else(|| "Workspace is unavailable for group assignment.".to_string())?;
-        workspace_changed |=
-            workspace::assign_group_reference(workspace, item_id, slide_id, group_id)?;
-    }
-    let changed = settings_changed || workspace_group_settings_changed || workspace_changed;
-    let workspace_write = workspace_path.is_some()
-        && (settings_changed || workspace_group_settings_changed || workspace_changed);
-    let mut event_settings = settings;
-    let persisted_group_settings;
-    let mut workspace_patch = json!({
-        "groupSettings": workspace_group_settings
-            .clone()
-            .unwrap_or_else(|| mutation.group_settings.clone())
-    });
-    if deleted_group_id.is_some() && workspace_path.is_some() {
-        let workspace = saved_workspace
-            .as_ref()
-            .ok_or_else(|| "Workspace is unavailable for group deletion.".to_string())?;
-        for field in ["groups", "library"] {
-            if let Some(value) = workspace.get(field) {
-                workspace_patch[field] = value.clone();
-            }
-        }
-    }
-    if assignment.is_some() && workspace_path.is_some() {
-        let workspace = saved_workspace
-            .as_ref()
-            .ok_or_else(|| "Workspace is unavailable for group assignment.".to_string())?;
-        if let Some(value) = workspace.get("library") {
-            workspace_patch["library"] = value.clone();
-        }
-    }
-    if changed {
-        if settings_changed {
-            event_settings["groupSettings"] = mutation.group_settings.clone();
-            normalize_native_settings(&mut event_settings)?;
-            if let Some(document) = event_settings.as_object_mut() {
-                document.remove("settingsRevision");
-            }
-        }
-        persisted_group_settings = event_settings
-            .get("groupSettings")
-            .cloned()
-            .unwrap_or_else(|| settings::normalize_group_settings_value(&Value::Null));
-        if settings_changed {
-            let settings_file = settings_path(app)?;
-            let serialized =
-                serde_json::to_string_pretty(&event_settings).map_err(|error| error.to_string())?;
-            saved_workspace = persist_settings_then_workspace(&settings_file, &serialized, || {
-                workspace_path.as_ref().map_or_else(
-                    || Ok(None),
-                    |path| workspace::save_workspace(path, &workspace_patch).map(Some),
-                )
-            })?;
-        } else if workspace_write {
-            let path = workspace_path
-                .as_ref()
-                .ok_or_else(|| "Workspace path is unavailable for group deletion.".to_string())?;
-            saved_workspace = workspace::save_workspace(path, &workspace_patch).map(Some)?;
-        }
-    } else {
-        persisted_group_settings = event_settings
-            .get("groupSettings")
-            .cloned()
-            .unwrap_or_else(|| settings::normalize_group_settings_value(&Value::Null));
-    }
-
-    let next_settings_revision = if settings_changed {
-        settings_revision.advance()
-    } else {
-        settings_revision.current
-    };
-    let next_workspace_revision = if let Some(path) = workspace_path.as_ref() {
-        let workspace_io = workspace_io
-            .as_mut()
-            .ok_or_else(|| "Workspace I/O state is unavailable.".to_string())?;
-        Some(if workspace_write {
-            workspace_io.advance_revision(path)
-        } else {
-            workspace_io.revision(path)
-        })
-    } else {
-        None
-    };
-
-    let mut response = json!({
-        "changed": changed,
-        "groupSettings": persisted_group_settings,
-        "settingsRevision": next_settings_revision,
-    });
-    if let Some(created_group_id) = mutation.created_group_id {
-        response["createdGroupId"] = json!(created_group_id);
-    }
-    if let Some(deleted_group_id) = deleted_group_id {
-        response["deletedGroupId"] = json!(deleted_group_id);
-    }
-    if let Some(revision) = next_workspace_revision {
-        response["revision"] = json!(revision);
-        response["workspace"] =
-            saved_workspace.ok_or_else(|| "Saved workspace is unavailable.".to_string())?;
-    }
-
-    drop(workspace_io);
     drop(settings_revision);
-    // Keep the settings-operation guard through the notification so a
-    // concurrent settings save cannot publish a newer global event first.
-    if settings_changed {
-        event_settings["settingsRevision"] = json!(next_settings_revision);
-        app.emit("settings-changed", event_settings)
-            .map_err(|error| error.to_string())?;
+    let mut workspace = workspace::read_workspace(&path)?;
+    let mut response = json!({"settingsRevision": expected_settings_revision});
+    let mut groups_changed = false;
+    let patch = if method == "mutateSlideLabels" {
+        workspace::validate_slide_labels(&mutation)?;
+        json!({"slideLabels":mutation})
+    } else {
+        let assignment = group_assignment_details(&mutation)?;
+        let result = settings::mutate_group_settings_value(&workspace["groupSettings"], &mutation)?;
+        groups_changed = result.changed;
+        let mut patch = json!({"groupSettings":result.group_settings});
+        if !result.deleted_group_ids.is_empty() {
+            workspace::reset_group_references(&mut workspace, &result.deleted_group_ids)?;
+            for field in ["groups", "library", "triggerBindings"] {
+                patch[field] = workspace[field].take();
+            }
+        }
+        if let Some(id) = result.created_group_id {
+            if let Some((item, slide)) = assignment {
+                workspace::assign_group_reference(&mut workspace, &item, &slide, &id)?;
+                patch["library"] = workspace["library"].take();
+            }
+            response["createdGroupId"] = json!(id);
+        }
+        response["groupSettings"] = patch["groupSettings"].clone();
+        patch
+    };
+    let changed = groups_changed
+        || patch
+            .as_object()
+            .is_some_and(|fields| fields.iter().any(|(key, value)| workspace[key] != *value));
+    if changed {
+        workspace = workspace::save_workspace(&path, &patch)?;
+        response["revision"] = json!(io.advance_revision(&path));
+    } else {
+        response["revision"] = json!(revision);
     }
+    response["changed"] = json!(changed);
+    response["workspace"] = workspace;
     Ok(response)
 }
 
@@ -1686,335 +1540,6 @@ fn group_assignment_details(mutation: &Value) -> Result<Option<(String, String)>
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Group assignment slide id is required.".to_string())?;
     Ok(Some((item_id.to_string(), slide_id.to_string())))
-}
-
-fn native_group_settings_for_mutation(settings: &Value) -> Value {
-    settings
-        .get("groupSettings")
-        .cloned()
-        .unwrap_or_else(|| settings::normalize_group_settings_value(&Value::Null))
-}
-
-fn effective_group_settings_for_mutation(workspace: &Value, global: &Value) -> Value {
-    let explicit = workspace
-        .get("groupSettings")
-        .cloned()
-        .unwrap_or(Value::Null);
-    if explicit
-        .as_object()
-        .is_some_and(|groups| !groups.is_empty())
-    {
-        return settings::normalize_workspace_group_settings_value(&explicit);
-    }
-
-    let mut resolved = workspace.clone();
-    workspace::merge_missing_workspace_group_settings(&mut resolved, global);
-    let merged = resolved
-        .get("groupSettings")
-        .cloned()
-        .unwrap_or(Value::Null);
-    if merged.as_object().is_some_and(|groups| !groups.is_empty()) {
-        settings::normalize_workspace_group_settings_value(&merged)
-    } else {
-        global.clone()
-    }
-}
-
-fn plan_group_settings_mutation(
-    global_group_settings: &Value,
-    workspace: Option<&Value>,
-    requested_mutation: &Value,
-) -> Result<(settings::GroupSettingsMutationResult, Option<Value>), String> {
-    let mutation_type = requested_mutation
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if mutation_type == "delete" {
-        return plan_group_settings_delete(global_group_settings, workspace, requested_mutation);
-    }
-    if mutation_type == "add" {
-        if let Some(workspace) = workspace {
-            return plan_group_settings_add(global_group_settings, workspace, requested_mutation);
-        }
-    }
-    if let (Some(workspace), "rename" | "update") = (workspace, mutation_type) {
-        return plan_group_settings_update(global_group_settings, workspace, requested_mutation);
-    }
-
-    let mutation =
-        settings::mutate_group_settings_value(global_group_settings, requested_mutation)?;
-    Ok((mutation, None))
-}
-
-fn plan_group_settings_delete(
-    global_group_settings: &Value,
-    workspace: Option<&Value>,
-    requested_mutation: &Value,
-) -> Result<(settings::GroupSettingsMutationResult, Option<Value>), String> {
-    let current_group_settings = workspace
-        .map(|workspace| effective_group_settings_for_mutation(workspace, global_group_settings))
-        .unwrap_or_else(|| global_group_settings.clone());
-    let global_mutation =
-        settings::mutate_group_settings_value(global_group_settings, requested_mutation)?;
-    let workspace_group_settings = workspace
-        .map(|_| {
-            settings::mutate_group_settings_value(&current_group_settings, requested_mutation)
-                .map(|mutation| mutation.group_settings)
-        })
-        .transpose()?;
-    Ok((global_mutation, workspace_group_settings))
-}
-
-fn plan_group_settings_add(
-    global_group_settings: &Value,
-    workspace: &Value,
-    requested_mutation: &Value,
-) -> Result<(settings::GroupSettingsMutationResult, Option<Value>), String> {
-    let global = settings::normalize_group_settings_value(global_group_settings);
-    let workspace_current = workspace_group_settings_for_mutation(workspace, &global);
-    let allocation_input = merged_group_settings_for_allocation(&global, &workspace_current);
-    let allocation = settings::mutate_group_settings_value(&allocation_input, requested_mutation)?;
-    // Quick edits save by name, keeping an existing group's ID and shortcut.
-    if requested_mutation.get("assignment").is_some() {
-        let name = requested_mutation["baseName"]
-            .as_str()
-            .ok_or("Group name is required.")?
-            .trim();
-        if let Some((id, group)) = global
-            .as_object()
-            .into_iter()
-            .flatten()
-            .chain(
-                workspace_current
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|(id, _)| global.get(*id).is_none()),
-            )
-            .find(|(_, group)| {
-                group["name"]
-                    .as_str()
-                    .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
-            })
-        {
-            let mut definition = group.clone();
-            definition["color"] = requested_mutation["color"].clone();
-            let global_next = insert_group_setting(&global, id, &definition)?;
-            let workspace_next = insert_group_setting(&workspace_current, id, &definition)?;
-            return Ok((
-                settings::GroupSettingsMutationResult {
-                    changed: global_next != global,
-                    group_settings: global_next,
-                    created_group_id: Some(id.clone()),
-                    deleted_group_id: None,
-                },
-                Some(workspace_next),
-            ));
-        }
-    }
-    let created_group_id = allocation
-        .created_group_id
-        .clone()
-        .ok_or_else(|| "Group add did not create a group.".to_string())?;
-    let created_group = allocation
-        .group_settings
-        .get(&created_group_id)
-        .cloned()
-        .ok_or_else(|| "Group add did not return its created group.".to_string())?;
-    let global_next = insert_group_setting(&global, &created_group_id, &created_group)?;
-    let workspace_next =
-        insert_group_setting(&workspace_current, &created_group_id, &created_group)?;
-    Ok((
-        settings::GroupSettingsMutationResult {
-            changed: global_next != global,
-            group_settings: global_next,
-            created_group_id: Some(created_group_id),
-            deleted_group_id: None,
-        },
-        Some(workspace_next),
-    ))
-}
-
-fn plan_group_settings_update(
-    global_group_settings: &Value,
-    workspace: &Value,
-    requested_mutation: &Value,
-) -> Result<(settings::GroupSettingsMutationResult, Option<Value>), String> {
-    let global = settings::normalize_group_settings_value(global_group_settings);
-    let workspace_current = workspace_group_settings_for_mutation(workspace, &global);
-    let group_id = requested_group_id(requested_mutation)?;
-    let global_has_target = global
-        .as_object()
-        .is_some_and(|groups| groups.contains_key(&group_id));
-    let workspace_has_target = workspace_current
-        .as_object()
-        .is_some_and(|groups| groups.contains_key(&group_id));
-    if !global_has_target && !workspace_has_target {
-        return Err(format!("Group setting '{group_id}' was not found."));
-    }
-
-    let mutation_type = requested_mutation
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let global_next;
-    let workspace_next;
-    if mutation_type == "rename" {
-        // Resolve the final name once against the union of both scopes. This
-        // prevents a colliding workspace name from causing a different
-        // accepted name than the global scope receives.
-        let allocation_input = merged_group_settings_for_allocation(&global, &workspace_current);
-        let canonical =
-            settings::mutate_group_settings_value(&allocation_input, requested_mutation)?;
-        let canonical_name = canonical
-            .group_settings
-            .get(&group_id)
-            .and_then(|group| group.get("name"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("Group setting '{group_id}' was not found."))?;
-        global_next = update_group_name(&global, &group_id, canonical_name, global_has_target)?;
-        workspace_next = update_group_name(
-            &workspace_current,
-            &group_id,
-            canonical_name,
-            workspace_has_target,
-        )?;
-    } else {
-        // Color/key patches have no name allocation. Apply the same validated
-        // patch independently to each scope that owns the target so unrelated
-        // entries and scope-specific fields remain intact.
-        let allocation_input = merged_group_settings_for_allocation(&global, &workspace_current);
-        settings::mutate_group_settings_value(&allocation_input, requested_mutation)?;
-        global_next =
-            mutate_group_settings_scope(&global, requested_mutation, global_has_target, true)?;
-        workspace_next = mutate_group_settings_scope(
-            &workspace_current,
-            requested_mutation,
-            workspace_has_target,
-            false,
-        )?;
-    }
-    Ok((
-        settings::GroupSettingsMutationResult {
-            changed: global_next != global,
-            group_settings: global_next,
-            created_group_id: None,
-            deleted_group_id: None,
-        },
-        Some(workspace_next),
-    ))
-}
-
-fn update_group_name(
-    current: &Value,
-    group_id: &str,
-    name: &str,
-    has_target: bool,
-) -> Result<Value, String> {
-    let mut groups = current
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "Group settings must be an object.".to_string())?;
-    if has_target {
-        let group = groups
-            .get_mut(group_id)
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| format!("Group setting '{group_id}' was not found."))?;
-        group.insert("name".to_string(), Value::String(name.to_string()));
-    }
-    Ok(Value::Object(groups))
-}
-
-fn workspace_group_settings_for_mutation(workspace: &Value, global: &Value) -> Value {
-    let explicit = workspace
-        .get("groupSettings")
-        .cloned()
-        .unwrap_or(Value::Null);
-    if explicit
-        .as_object()
-        .is_some_and(|groups| !groups.is_empty())
-    {
-        settings::normalize_workspace_group_settings_value(&explicit)
-    } else {
-        settings::normalize_workspace_group_settings_value(&effective_group_settings_for_mutation(
-            workspace, global,
-        ))
-    }
-}
-
-fn merged_group_settings_for_allocation(global: &Value, workspace: &Value) -> Value {
-    let mut merged = global.as_object().cloned().unwrap_or_default();
-    if let Some(workspace) = workspace.as_object() {
-        for (group_id, group) in workspace {
-            if let Some(existing) = merged.get(group_id) {
-                if existing == group {
-                    continue;
-                }
-                let mut suffix = 2;
-                loop {
-                    let candidate = format!("{group_id}-workspace-{suffix}");
-                    if !merged.contains_key(&candidate) {
-                        merged.insert(candidate, group.clone());
-                        break;
-                    }
-                    suffix += 1;
-                }
-            } else {
-                merged.insert(group_id.clone(), group.clone());
-            }
-        }
-    }
-    Value::Object(merged)
-}
-
-fn insert_group_setting(current: &Value, group_id: &str, group: &Value) -> Result<Value, String> {
-    let mut groups = current
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "Group settings must be an object.".to_string())?;
-    groups.insert(group_id.to_string(), group.clone());
-    Ok(Value::Object(groups))
-}
-
-fn requested_group_id(mutation: &Value) -> Result<String, String> {
-    mutation
-        .get("groupId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| "Group settings mutation group id must not be empty.".to_string())
-}
-
-fn mutate_group_settings_scope(
-    current: &Value,
-    requested_mutation: &Value,
-    has_target: bool,
-    global_scope: bool,
-) -> Result<Value, String> {
-    let normalized = if global_scope {
-        settings::normalize_group_settings_value(current)
-    } else {
-        settings::normalize_workspace_group_settings_value(current)
-    };
-    if has_target {
-        return settings::mutate_group_settings_value(&normalized, requested_mutation)
-            .map(|mutation| mutation.group_settings);
-    }
-
-    // Validate the same mutation against a temporary target so a request that
-    // targets the other scope cannot bypass field/name validation here.
-    let group_id = requested_group_id(requested_mutation)?;
-    let mut validation = normalized
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "Group settings must be an object.".to_string())?;
-    validation.insert(
-        group_id,
-        json!({ "name": "Temporary Group", "color": "#0f7db7", "key": "" }),
-    );
-    settings::mutate_group_settings_value(&Value::Object(validation), requested_mutation)?;
-    Ok(normalized)
 }
 
 fn apply_audio_settings(
@@ -2754,7 +2279,6 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "A workspace path is required.".to_string())?;
     let path = existing_workspace_path(Path::new(workspace_path))?;
-    let group_settings = read_normalized_group_settings(app, state)?;
     let _settings_operation = state
         .settings_operations
         .lock()
@@ -2762,8 +2286,7 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
     let mut settings = read_settings(app)?;
     normalize_native_settings(&mut settings)?;
     let mut workspace_io = lock_workspace_io(state)?;
-    let mut workspace = workspace::read_workspace(&path)?;
-    workspace::merge_missing_workspace_group_settings(&mut workspace, &group_settings);
+    let workspace = workspace::read_workspace(&path)?;
     workspace_routing::recover(app, &path, &workspace, &mut settings)?;
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
     capture_commands::stop_capture(state)?;
@@ -3079,7 +2602,6 @@ fn select_pro_presenter_workspace(
             .ok_or("ProPresenter folder path is required.")?,
     );
     let selection = workspace::ImportSelection::parse(selection)?;
-    let current_group_settings = read_normalized_group_settings(app, state)?;
     let _settings_operation = state
         .settings_operations
         .lock()
@@ -3093,26 +2615,14 @@ fn select_pro_presenter_workspace(
     let mut workspace = workspace::import_pro_presenter_workspace_using(
         &source,
         &destination,
-        &current_group_settings,
         workspace::propresenter_app_preferences().as_deref(),
         manage_media_setting(app)?,
         &selection,
-        |workspace, patch, global_labels| {
+        |workspace, patch| {
             workspace_routing::recover(app, &destination, &workspace, &mut settings)?;
             let mut portable = patch.clone();
             let mut next = settings.clone();
-            if selection.wants("groups") {
-                let groups = patch["groups"]
-                    .as_array()
-                    .ok_or("Imported groups must be a list.")?;
-                next["groupSettings"] =
-                    settings::merge_pro_presenter_groups(&settings["groupSettings"], groups);
-            }
             if selection.wants("settings") {
-                general_settings_options::merge_imported_labels(
-                    &mut next["generalSettings"],
-                    global_labels,
-                )?;
                 let (screens, _) = workspace_routing::split_screens(&patch["screenConfig"])?;
                 let (inputs, audio_bindings) =
                     workspace_routing::split_audio_inputs(&patch["audioInputs"])?;
@@ -9600,7 +9110,6 @@ fn activate_orbit_workspace(
     create_id: Option<uuid::Uuid>,
     update_registry: impl FnOnce(&mut Vec<workspace_registry::Entry>, &str) -> Result<(), String>,
 ) -> Result<Value, String> {
-    let group_settings = read_normalized_group_settings(app, state)?;
     let _settings_operation = state
         .settings_operations
         .lock()
@@ -9618,8 +9127,7 @@ fn activate_orbit_workspace(
             .unwrap_or(&Value::Null),
     )?;
     update_registry(&mut registry, &path.to_string_lossy())?;
-    let mut workspace = workspace::read_workspace(&path)?;
-    workspace::merge_missing_workspace_group_settings(&mut workspace, &group_settings);
+    let workspace = workspace::read_workspace(&path)?;
     workspace_routing::recover(app, &path, &workspace, &mut settings)?;
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
     capture_commands::stop_capture(state)?;

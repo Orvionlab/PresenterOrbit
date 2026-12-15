@@ -260,23 +260,20 @@ impl SettingsView {
                 let panel = if self.show_clear_groups {
                     self.clear_groups_panel(window, cx)
                 } else {
-                    let header = metrics.control_height + metrics.space_md * 2.;
-                    let height = window.viewport_size().height
-                        - header
-                        - metrics.panel_padding * 2.
-                        - metrics.control_height_compact
-                        - metrics.panel_gap;
                     div()
-                        .h(height)
+                        .flex_1()
+                        .min_h_0()
                         .child(self.groups_panel(window, cx))
                         .into_any_element()
                 };
                 div()
                     .flex()
                     .flex_col()
+                    .when(!self.show_clear_groups, |this| this.h_full())
                     .gap(metrics.panel_gap)
                     .child(
                         div()
+                            .flex_none()
                             .self_start()
                             .debug_selector(|| "settings-groups-tabs".into())
                             .child(sections),
@@ -483,6 +480,7 @@ impl Render for SettingsView {
         } else {
             self.body(window, cx)
         };
+        let fixed_groups = !searching && self.panel == "groups" && !self.show_clear_groups;
         let padding = theme.metrics.panel_padding;
         let content = div()
             .id(if searching {
@@ -501,14 +499,19 @@ impl Render for SettingsView {
                     .text_color(theme.colors.warning)
                     .child(status)
             }))
-            .child(content_column(body));
+            .child(content_column(body).when(fixed_groups, |column| column.flex_1().min_h_0()));
         let content_scroll = if searching {
             "settings-search-scroll"
         } else {
             "settings-page-scroll"
         };
         let nav = scroll_area("settings-nav-scroll", nav, window, cx);
-        let content = scroll_area(content_scroll, content, window, cx).bg(theme.colors.surface_bg);
+        let content = if fixed_groups {
+            div().flex_1().min_w_0().h_full().child(content.size_full())
+        } else {
+            scroll_area(content_scroll, content, window, cx)
+        }
+        .bg(theme.colors.surface_bg);
         div()
             .size_full()
             .flex()
@@ -559,8 +562,7 @@ fn scroll_area(
         .child(Scrollbar::vertical(id, &handle))
 }
 
-/// Every panel sits in one centred column, and it never shrinks below its content so sections stack and the window scrolls.
-fn content_column(body: AnyElement) -> impl IntoElement {
+fn content_column(body: AnyElement) -> Div {
     div()
         .flex_none()
         .w_full()

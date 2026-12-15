@@ -330,11 +330,7 @@ pub fn shortcut_error(workspace: &Value, settings: &Value, entry: &Value) -> Opt
     .map(|key| key.to_string())
     .collect();
     assigned.extend(KeyMappings::from_settings(settings).shortcuts());
-    let groups = if workspace["groupSettings"].is_object() {
-        &workspace["groupSettings"]
-    } else {
-        &settings["groupSettings"]
-    };
+    let groups = &workspace["groupSettings"];
     for group in groups
         .as_object()
         .into_iter()

@@ -173,7 +173,8 @@ pub(crate) fn ensure_workspace_with_id(path: &Path, id: Uuid) -> Result<(), Stri
         "stageMessage": { "text": "", "state": "cleared" },
         "audienceLooks": [{ "id": "default-look", "title": "Default", "screenLooks": [] }],
         "videoInputs": [], "audioInputs": [], "recordingPresets": [], "tickers": [],
-        "screenConfig": {}, "groupSettings": {}, "groups": [], "keyMappings": {}
+        "screenConfig": {}, "groupSettings": settings::default_group_settings(), "groups": [],
+        "slideLabels": settings::default_slide_labels(), "keyMappings": {}
     });
     workspace
         .as_object_mut()
@@ -329,6 +330,9 @@ fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String>
         root.get("groupSettings").unwrap_or(&Value::Null),
     );
     root.insert("groupSettings".to_string(), group_settings);
+    if let Some(labels) = root.get("slideLabels") {
+        validate_slide_labels(labels)?;
+    }
     let key_mappings = settings::normalize_workspace_key_mappings_value(
         root.get("keyMappings").unwrap_or(&Value::Null),
     );
@@ -359,34 +363,6 @@ fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String>
             .ok_or("Workspace must be an object.")?,
     )?;
     Ok(workspace)
-}
-
-pub fn merge_missing_workspace_group_settings(workspace: &mut Value, current: &Value) {
-    let Some(document) = workspace.as_object_mut() else {
-        return;
-    };
-    if document
-        .get("groupSettings")
-        .and_then(Value::as_object)
-        .is_some_and(|groups| !groups.is_empty())
-    {
-        return;
-    }
-    let current = settings::normalize_group_settings_value(current);
-    let groups = document
-        .get("groups")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let library = document
-        .get("library")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let merged = settings::merge_imported_group_settings_value(&current, groups, library);
-    if merged != current {
-        document.insert("groupSettings".to_string(), merged);
-    }
 }
 
 /// Assign a presentation slide to a newly-created group in the supplied
@@ -446,202 +422,83 @@ fn assign_group_reference_in_place(
     Ok(*item != original_item)
 }
 
-/// Reset every slide assignment that resolves to `group_id`.
-///
-/// ProPresenter imports can carry either a canonical `groupId` or a legacy
-/// `groupName`; the renderer resolves both through the same slug rule. The
-/// `groupId` property wins when it is present, including when it is empty, so
-/// this helper deliberately mirrors that precedence. The renderer's delete
-/// path supplies the localized labels; requiring one label for every matched
-/// slide keeps the native transaction identical to the optimistic state.
-pub fn reset_group_references(
-    workspace: &mut Value,
-    group_id: &str,
-    slide_labels: &Value,
-) -> Result<usize, String> {
-    let mut next_workspace = workspace.clone();
-    let cleaned = reset_group_references_in_place(&mut next_workspace, group_id, slide_labels)?;
-    *workspace = next_workspace;
-    Ok(cleaned)
-}
-
-fn reset_group_references_in_place(
-    workspace: &mut Value,
-    group_id: &str,
-    slide_labels: &Value,
-) -> Result<usize, String> {
-    let group_id = group_id.trim();
-    if group_id.is_empty() {
-        return Err("Group id must not be empty.".to_string());
-    }
-    let labels = parse_group_slide_labels(slide_labels)?;
-    let document = workspace
-        .as_object_mut()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let mut cleaned = 0;
-    if let Some(groups) = document.get_mut("groups") {
-        cleaned += remove_matching_group_entries(groups, group_id)?;
-    }
-    let library = document
-        .get_mut("library")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| "Workspace library must be an array.".to_string())?;
-    let mut matched_labels = HashSet::new();
-
-    for item in library {
-        let item = item
-            .as_object_mut()
-            .ok_or_else(|| "Workspace library items must be objects.".to_string())?;
-        if let Some(groups) = item.get_mut("groups") {
-            cleaned += remove_matching_group_entries(groups, group_id)?;
-        }
-        let item_id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| "Workspace library item id is required.".to_string())?;
-        let Some(slides) = item.get_mut("slides") else {
-            continue;
-        };
-        let slides = slides
-            .as_array_mut()
-            .ok_or_else(|| "Workspace presentation slides must be an array.".to_string())?;
-        for slide in slides {
-            let slide = slide
-                .as_object_mut()
-                .ok_or_else(|| "Workspace presentation slides must be objects.".to_string())?;
-            if !slide_group_reference_matches(slide, group_id) {
-                continue;
-            }
-            let slide_id = slide
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| "Workspace presentation slide id is required.".to_string())?;
-            let identity = (item_id.clone(), slide_id.clone());
-            let label = labels.get(&identity).ok_or_else(|| {
-                format!(
-                    "Group deletion is missing a label for slide '{}' in item '{}'.",
-                    slide_id, item_id
-                )
-            })?;
-            slide.insert("label".to_string(), Value::String(label.clone()));
-            slide.remove("groupId");
-            slide.remove("groupName");
-            slide.remove("sectionId");
-            matched_labels.insert(identity);
-            cleaned += 1;
-        }
-    }
-
-    if matched_labels.len() != labels.len() {
-        let extra = labels
-            .keys()
-            .find(|identity| !matched_labels.contains(*identity))
-            .expect("label count mismatch must have an unmatched identity");
-        return Err(format!(
-            "Group deletion supplied a label for unknown slide '{}' in item '{}'.",
-            extra.1, extra.0
-        ));
-    }
-
-    Ok(cleaned)
-}
-
-fn remove_matching_group_entries(value: &mut Value, group_id: &str) -> Result<usize, String> {
-    let entries = value
-        .as_array_mut()
-        .ok_or_else(|| "Workspace group entries must be an array.".to_string())?;
-    let before = entries.len();
-    entries.retain(|entry| !group_entry_matches(entry, group_id));
-    Ok(before.saturating_sub(entries.len()))
-}
-
-fn group_entry_matches(entry: &Value, group_id: &str) -> bool {
-    let Some(entry) = entry.as_object() else {
-        return false;
-    };
-    if entry
-        .get("id")
-        .and_then(Value::as_str)
-        .is_some_and(crate::output_arrangement::is_local_group)
-    {
-        return false;
-    }
-    ["id", "groupId", "name", "groupName"].iter().any(|key| {
-        entry
-            .get(*key)
-            .and_then(group_reference_slug)
-            .is_some_and(|value| value == group_id)
-    })
-}
-
-fn parse_group_slide_labels(
-    slide_labels: &Value,
-) -> Result<HashMap<(String, String), String>, String> {
-    let labels = slide_labels
+pub(crate) fn validate_slide_labels(value: &Value) -> Result<(), String> {
+    let labels = value
         .as_array()
-        .ok_or_else(|| "Group deletion slide labels must be an array.".to_string())?;
-    let mut parsed = HashMap::with_capacity(labels.len());
-    for entry in labels {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| "Group deletion slide labels must be objects.".to_string())?;
-        if let Some(key) = entry
-            .keys()
-            .find(|key| !["itemId", "slideId", "label"].contains(&key.as_str()))
-        {
-            return Err(format!(
-                "Unsupported group deletion slide label field '{key}'."
-            ));
+        .ok_or("Workspace slide labels must be an array.")?;
+    let mut ids = HashSet::new();
+    for label in labels {
+        let label = label.as_object().ok_or("Slide label must be an object.")?;
+        validate_mutation_keys(label, &["id", "name", "color"], "slide label")?;
+        let id = required_mutation_string(label, "id", "Slide label id is required.")?;
+        required_mutation_string(label, "name", "Slide label name is required.")?;
+        if !ids.insert(id) {
+            return Err("Workspace slide label IDs must be unique.".into());
         }
-        let item_id = entry
-            .get("itemId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Group deletion slide label item id is required.".to_string())?;
-        let slide_id = entry
-            .get("slideId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Group deletion slide label slide id is required.".to_string())?;
-        let label = entry
-            .get("label")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Group deletion slide label must be a string.".to_string())?;
-        if parsed
-            .insert(
-                (item_id.to_string(), slide_id.to_string()),
-                label.to_string(),
-            )
-            .is_some()
-        {
-            return Err(format!(
-                "Group deletion supplied duplicate label for slide '{}' in item '{}'.",
-                slide_id, item_id
-            ));
-        }
+        validate_group_color(required_mutation_string(
+            label,
+            "color",
+            "Slide label color is required.",
+        )?)?;
     }
-    Ok(parsed)
+    Ok(())
 }
 
-fn slide_group_reference_matches(slide: &Map<String, Value>, group_id: &str) -> bool {
-    let value = if slide.contains_key("groupId") {
-        slide.get("groupId")
-    } else {
-        slide.get("groupName")
+pub(crate) fn reset_group_references(
+    workspace: &mut Value,
+    ids: &HashSet<String>,
+) -> Result<(), String> {
+    let matches = |value: &Value| {
+        !value
+            .as_str()
+            .is_some_and(crate::output_arrangement::is_local_group)
+            && group_reference_slug(value).is_some_and(|id| ids.contains(&id))
     };
-    let Some(value) = value else {
-        return false;
+    let remove_groups = |groups: &mut Value, imported: bool| -> Result<(), String> {
+        groups
+            .as_array_mut()
+            .ok_or("Group entries must be an array.")?
+            .retain(|group| !matches(&group["id"]) && !(imported && matches(&group["name"])));
+        Ok(())
     };
-    !value
-        .as_str()
-        .is_some_and(crate::output_arrangement::is_local_group)
-        && group_reference_slug(value).is_some_and(|value| value == group_id)
+    remove_groups(&mut workspace["groups"], true)?;
+    workspace["triggerBindings"]
+        .as_array_mut()
+        .ok_or("Trigger bindings must be an array.")?
+        .retain(|binding| {
+            binding["type"] != "group"
+                || !binding["targetId"]
+                    .as_str()
+                    .is_some_and(|id| ids.contains(id))
+        });
+    for item in workspace["library"]
+        .as_array_mut()
+        .ok_or("Workspace library must be an array.")?
+    {
+        if let Some(groups) = item.get_mut("groups") {
+            remove_groups(groups, false)?;
+        }
+        for slide in item
+            .get_mut("slides")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if matches(slide.get("groupId").unwrap_or(&slide["groupName"])) {
+                let slide = slide.as_object_mut().ok_or("Slide must be an object.")?;
+                for field in [
+                    "groupId",
+                    "groupName",
+                    "groupColor",
+                    "sourceGroupId",
+                    "sectionId",
+                ] {
+                    slide.remove(field);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn group_reference_slug(value: &Value) -> Option<String> {
@@ -895,6 +752,9 @@ pub(crate) fn save_read_workspace_with_routing(
         document.get("groupSettings").unwrap_or(&Value::Null),
     );
     document.insert("groupSettings".to_string(), group_settings);
+    if let Some(labels) = document.get("slideLabels") {
+        validate_slide_labels(labels)?;
+    }
     let key_mappings = settings::normalize_workspace_key_mappings_value(
         document.get("keyMappings").unwrap_or(&Value::Null),
     );
@@ -11452,7 +11312,6 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
             projection.as_ref().is_some_and(|value| value.empty_masks),
         ),
         None,
-        json!({}),
         &json!({}),
         None,
         true,
@@ -11467,7 +11326,6 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
 pub fn import_pro_presenter_workspace_media(
     source: &Path,
     destination: &Path,
-    current_group_settings: &Value,
     preferences: Option<&Path>,
     manage_media: bool,
     selection: &ImportSelection,
@@ -11475,11 +11333,10 @@ pub fn import_pro_presenter_workspace_media(
     import_pro_presenter_workspace_using(
         source,
         destination,
-        current_group_settings,
         preferences,
         manage_media,
         selection,
-        |workspace, patch, _| {
+        |workspace, patch| {
             let mut imported = save_read_workspace(destination, workspace, patch, &[])?;
             if selection.wants("settings") {
                 imported["screenConfig"] = patch["screenConfig"].clone();
@@ -11493,11 +11350,10 @@ pub fn import_pro_presenter_workspace_media(
 pub(crate) fn import_pro_presenter_workspace_using(
     source: &Path,
     destination: &Path,
-    current_group_settings: &Value,
     preferences: Option<&Path>,
     manage_media: bool,
     selection: &ImportSelection,
-    persist: impl FnOnce(Value, &Value, &[Value]) -> Result<Value, String>,
+    persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let source = canonical_source(source)?;
     crate::workspace_import::validate_destination(&source, destination)?;
@@ -11505,13 +11361,10 @@ pub(crate) fn import_pro_presenter_workspace_using(
     let documents = projection
         .as_ref()
         .map_or(source.as_path(), propresenter22::Projection::path);
-    let existing_group_settings = if destination.exists() {
-        read_workspace(destination)?
-            .get("groupSettings")
-            .cloned()
-            .unwrap_or_else(|| json!({}))
+    let existing = if destination.exists() {
+        read_workspace(destination)?["groupSettings"].take()
     } else {
-        json!({})
+        Value::Object(settings::default_group_settings())
     };
     let mut imported_content = read_pro_presenter_content(
         (
@@ -11520,8 +11373,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
             projection.as_ref().is_some_and(|value| value.empty_masks),
         ),
         Some(destination),
-        existing_group_settings,
-        current_group_settings,
+        &existing,
         preferences.filter(|_| projection.is_none()),
         manage_media,
         selection,
@@ -11532,16 +11384,52 @@ pub(crate) fn import_pro_presenter_workspace_using(
     screen_preview_import::resolve_sources(&mut imported_content)?;
     let import_destination = crate::workspace_import::Destination::reserve(destination)?;
     ensure_workspace(destination)?;
-    let labels = imported_content
-        .as_object_mut()
-        .and_then(|content| content.remove("globalLabels"))
-        .ok_or("Missing imported labels.")?;
-    let labels = labels.as_array().ok_or("Invalid imported labels.")?;
     let imported = propresenter_assets::save(
         destination,
         &source,
-        &imported_content,
-        |workspace, patch| persist(workspace, patch, labels),
+        imported_content,
+        |workspace, mut portable| {
+            let document = portable
+                .as_object_mut()
+                .ok_or("Import patch must be an object.")?;
+            let imported = document
+                .remove("globalLabels")
+                .ok_or("Missing imported labels.")?;
+            if selection.wants("settings") {
+                let mut labels = workspace
+                    .get("slideLabels")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let list = labels
+                    .as_array_mut()
+                    .ok_or("Workspace labels must be an array.")?;
+                for label in imported
+                    .as_array()
+                    .ok_or("Imported labels must be an array.")?
+                {
+                    let name = label["name"]
+                        .as_str()
+                        .ok_or("Missing imported label name.")?;
+                    let color = label["color"]
+                        .as_str()
+                        .ok_or("Missing imported label color.")?;
+                    if !list
+                        .iter()
+                        .any(|entry| settings::preset_matches(entry, name, color))
+                    {
+                        let mut label = label.clone();
+                        label["id"] = json!(Uuid::new_v4().to_string());
+                        list.push(label);
+                    }
+                }
+                document.insert("slideLabels".into(), labels);
+            }
+            if !selection.wants("groups") {
+                document.remove("groups");
+                document.remove("groupSettings");
+            }
+            persist(workspace, &portable)
+        },
     )?;
     import_destination.commit();
     Ok(imported)
@@ -11552,8 +11440,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
 fn read_pro_presenter_content(
     (source, original, empty_masks): (&Path, &Path, bool),
     destination: Option<&Path>,
-    existing_group_settings: Value,
-    current_group_settings: &Value,
+    existing_group_settings: &Value,
     preferences: Option<&Path>,
     manage_media: bool,
     selection: &ImportSelection,
@@ -11732,12 +11619,10 @@ fn read_pro_presenter_content(
     } else {
         Vec::new()
     };
-    let group_settings = settings::pro_presenter_workspace_group_settings(
-        current_group_settings,
-        &existing_group_settings,
-        &groups,
-        &mut items,
-    );
+    let group_settings = settings::merge_pro_presenter_groups(existing_group_settings, &groups);
+    for item in &mut items {
+        settings::resolve_presentation_groups(item, &group_settings, &groups);
+    }
     let messages = if selection.wants("messages") {
         let mut messages = import_native_messages(source, &themes, &mut import_stats)?;
         selection.retain_items("messages", &mut [&mut messages])?;
@@ -13385,7 +13270,7 @@ pub fn pro_presenter_export_losses(path: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn export_pro_presenter_workspace(path: &Path, destination: &Path) -> Result<Value, String> {
-    export_pro_presenter_workspace_document(read_workspace(path)?, destination, &[])
+    export_pro_presenter_workspace_document(read_workspace(path)?, destination)
 }
 
 pub fn export_pro_presenter_workspace_with_settings(
@@ -13396,27 +13281,19 @@ pub fn export_pro_presenter_workspace_with_settings(
     let mut workspace = read_workspace(path)?;
     workspace["screenConfig"] = crate::effective_workspace_screens(&workspace, settings);
     workspace["audioInputs"] = crate::effective_workspace_audio_inputs(&workspace, settings);
-    let mut groups = settings::normalize_group_settings_value(&settings["groupSettings"]);
-    let workspace_groups = workspace["groupSettings"]
-        .as_object()
-        .ok_or("Workspace group settings are required.")?;
-    groups
-        .as_object_mut()
-        .ok_or("Global group settings are required.")?
-        .extend(workspace_groups.clone());
-    workspace["groupSettings"] = groups;
-    let general = settings::normalize_general_settings_value(&settings["generalSettings"]);
-    let labels = general["slideLabels"]
-        .as_array()
-        .ok_or("Global slide labels are required.")?;
-    export_pro_presenter_workspace_document(workspace, destination, labels)
+    export_pro_presenter_workspace_document(workspace, destination)
 }
 
 fn export_pro_presenter_workspace_document(
     mut workspace: Value,
     destination: &Path,
-    labels: &[Value],
 ) -> Result<Value, String> {
+    let labels = workspace.get_mut("slideLabels").map(Value::take);
+    let labels = labels
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if destination.exists() {
         return Err("The ProPresenter export destination already exists.".to_string());
     }

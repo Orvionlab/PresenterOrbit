@@ -292,35 +292,47 @@ impl SlideCanvas {
                 if let (Some(label), Some(color)) = (label, color) {
                     let mut options =
                         vec![SelectOption::new(String::new(), t.t("cue.menu.noLabel"))];
-                    options.extend(
-                        crate::settings::slide_labels(
-                            &self.runtime.output.read(cx).settings["generalSettings"],
-                        )
-                        .into_iter()
-                        .map(|l| SelectOption::new(l.name.clone(), l.name)),
-                    );
+                    let labels = crate::settings::slide_labels(&self.runtime, cx);
+                    let selected = labels
+                        .iter()
+                        .find(|entry| label.value == entry.name && color.value == entry.color)
+                        .map(|entry| entry.id.clone())
+                        .unwrap_or_default();
+                    options.extend(labels.iter().map(|entry| {
+                        let title = if labels.iter().any(|other| {
+                            other.id != entry.id
+                                && other.name == entry.name
+                                && other.color != entry.color
+                        }) {
+                            format!("{} ({})", entry.name, entry.color)
+                        } else {
+                            entry.name.clone()
+                        };
+                        SelectOption::new(entry.id.clone(), title)
+                    }));
                     let weak = cx.weak_entity();
                     let field = label.clone();
-                    let picker = Select::new(
-                        "editor-slide-labels",
-                        options,
-                        label.value.as_str().unwrap_or("").to_owned(),
-                    )
-                    .compact()
-                    .value_label(Some(String::new()))
-                    .label(t.t("gpui.editor.slideLabel"))
-                    .disabled(self.document_controls_disabled())
-                    .on_change(move |name, window, cx| {
-                        weak.update(cx, |view, cx| {
-                            if let Some(input) = view.editor.inputs.get("slideLabel") {
-                                input.update(cx, |input, cx| {
-                                    input.set_value(name.clone(), window, cx)
-                                });
-                            }
-                            view.patch_document_field(&field, &json!(name), cx);
-                        })
-                        .ok();
-                    });
+                    let picker = Select::new("editor-slide-labels", options, selected)
+                        .compact()
+                        .value_label(Some(String::new()))
+                        .label(t.t("gpui.editor.slideLabel"))
+                        .disabled(self.document_controls_disabled())
+                        .on_change(move |id, window, cx| {
+                            let preset = labels.iter().find(|entry| entry.id == id);
+                            let name = preset.map(|entry| entry.name.clone()).unwrap_or_default();
+                            let value = preset
+                                .map(|entry| json!({"name":entry.name,"color":entry.color}))
+                                .unwrap_or_else(|| json!(""));
+                            weak.update(cx, |view, cx| {
+                                if let Some(input) = view.editor.inputs.get("slideLabel") {
+                                    input.update(cx, |input, cx| {
+                                        input.set_value(name.clone(), window, cx)
+                                    });
+                                }
+                                view.patch_document_field(&field, &value, cx);
+                            })
+                            .ok();
+                        });
                     body = body.child(
                         div()
                             .flex()
