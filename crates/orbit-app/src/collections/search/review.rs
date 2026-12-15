@@ -563,10 +563,10 @@ if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(page
             cx,
             assign_group,
         ));
-        let labels = crate::cues::label_menu(
+        let labels = crate::cues::label_choices(
             crate::settings::slide_labels(&output.settings["generalSettings"]),
             page,
-            t,
+            cx,
             |label| {
                 let owner = cx.weak_entity();
                 move |_: (), _: &mut Window, cx: &mut App| {
@@ -614,7 +614,11 @@ if let Some(pages)=item["slides"].as_array(){r.change_pages(|p|p.clone_from(page
                 disabled: false,
                 entries: groups,
             },
-            labels,
+            MenuEntry::Submenu {
+                label: t.t("cue.menu.label").into(),
+                disabled: false,
+                entries: labels,
+            },
             MenuEntry::Separator,
             entry(
                 MenuItem::new(t.t("common.duplicate")),

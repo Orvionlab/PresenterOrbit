@@ -217,7 +217,8 @@ impl Projection {
                 ("Configuration/Communications".into(), "CommunicationDevice")
             }
             "KeyMappings" => ("Configuration/KeyMappings".into(), "KeyMappingDocument"),
-            "Labels" | "TestPatterns" | "Ccli" | "Calendar" | "PlaylistTemplates" => return Ok(()),
+            "Labels" => ("Configuration/Labels".into(), "Action.Label"),
+            "TestPatterns" | "Ccli" | "Calendar" | "PlaylistTemplates" => return Ok(()),
             _ => {
                 self.warn(label, "ProPresenter 22 document type is unsupported");
                 return Ok(());
@@ -272,7 +273,15 @@ impl Projection {
             "CommunicationDevices" => merge_rows(&mut data["devices"], &local["devices"], "id"),
             _ => {}
         }
-        let (bytes, omitted) = if kind == "CommunicationDevices" {
+        let (bytes, omitted) = if kind == "Labels" {
+            protobuf::encode_rows(
+                message,
+                data["labels"]
+                    .as_array()
+                    .ok_or("ProPresenter labels are invalid.")?,
+                source,
+            )?
+        } else if kind == "CommunicationDevices" {
             protobuf::encode_rows(
                 message,
                 data["devices"]
@@ -371,7 +380,7 @@ fn selected(selection: &ImportSelection, kind: &str) -> bool {
         "Timers" => "timers",
         "Macros" => "macros",
         "Messages" => "messages",
-        "ClearGroups" | "CommunicationDevices" | "KeyMappings" => "settings",
+        "Labels" | "ClearGroups" | "CommunicationDevices" | "KeyMappings" => "settings",
         "Workspace" => return selection.wants("masks") || selection.wants("settings"),
         _ => return true,
     };

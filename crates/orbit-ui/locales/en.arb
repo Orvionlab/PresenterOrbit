@@ -4299,9 +4299,21 @@
   "@cue.menu.ungroup": {
     "description": "Removes the slide's group marker, or starts a neutral group on an inherited slide."
   },
+  "cue.saveGlobalGroup": "Save to global groups",
+  "@cue.saveGlobalGroup": {
+    "description": "Also make the group reusable outside this section of the presentation."
+  },
+  "cue.saveGlobalLabel": "Save to global labels",
+  "@cue.saveGlobalLabel": {
+    "description": "Also save the slide label and its color for reuse across workspaces."
+  },
+  "cue.menu.editLabel": "Edit…",
+  "@cue.menu.editLabel": {
+    "description": "Opens the quick editor for a slide label."
+  },
   "cue.menu.editGroups": "Edit…",
   "@cue.menu.editGroups": {
-    "description": "Opens group settings with the slide's group selected for editing."
+    "description": "Opens the quick editor for a slide group."
   },
   "cue.groupNamePrompt": "Group name",
   "@cue.groupNamePrompt": {

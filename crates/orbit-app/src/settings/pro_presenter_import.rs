@@ -351,7 +351,12 @@ pub fn report_from(workspace: &Value) -> Report {
         ),
         (
             "settings",
-            len("triggerBindings") + len("communicationDevices") + len("clearGroups"),
+            len("triggerBindings")
+                + len("communicationDevices")
+                + len("clearGroups")
+                + workspace["stats"]["importedGlobalLabelCount"]
+                    .as_u64()
+                    .unwrap_or(0) as usize,
         ),
     ]
     .into_iter()

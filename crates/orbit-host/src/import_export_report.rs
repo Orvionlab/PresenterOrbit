@@ -140,6 +140,15 @@ fn slide_losses(
         {
             continue;
         }
+        if layered
+            && key == "labelColor"
+            && value
+                .as_str()
+                .and_then(crate::native_compositor::parse_color)
+                .is_some()
+        {
+            continue;
+        }
         if layered && key == "layers" {
             let layers = style_source.get("layers").unwrap_or(value);
             for (index, layer) in layers.as_array().into_iter().flatten().enumerate() {

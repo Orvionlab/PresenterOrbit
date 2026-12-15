@@ -18,6 +18,7 @@ pub struct Popover {
     trigger: AnyElement,
     content: Option<AnyElement>,
     on_dismiss: Option<Handler<()>>,
+    outside_press: Option<Handler<()>>,
     anchor: gpui::Anchor,
 }
 
@@ -28,6 +29,7 @@ impl Popover {
             trigger: trigger.into_any_element(),
             content: None,
             on_dismiss: None,
+            outside_press: None,
             anchor: gpui::Anchor::TopLeft,
         }
     }
@@ -41,6 +43,15 @@ impl Popover {
     /// Which corner of the panel meets the trigger: a top corner opens below it, a bottom corner above it.
     pub fn anchor(mut self, anchor: gpui::Anchor) -> Self {
         self.anchor = anchor;
+        self
+    }
+
+    /// Consume an outside press separately from Escape, e.g. to commit an inline edit.
+    pub fn on_outside_press(
+        mut self,
+        handler: impl Fn((), &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.outside_press = Some(Rc::new(handler));
         self
     }
 
@@ -62,7 +73,11 @@ impl RenderOnce for Popover {
         let placed = trigger.clone();
         let escape = self.on_dismiss.clone();
         let viewport = window.viewport_size();
-        let backdrop = match (self.content.is_some(), self.on_dismiss) {
+        let consume = self.outside_press.is_some();
+        let backdrop = match (
+            self.content.is_some(),
+            self.outside_press.or(self.on_dismiss),
+        ) {
             (true, Some(dismiss)) => {
                 // A nested select or color picker can extend outside the panel. Its hitbox
                 // blocks clicks on this backdrop, which sits beneath all popup surfaces.
@@ -71,12 +86,17 @@ impl RenderOnce for Popover {
                         anchored().position(Point::default()).child(
                             div()
                                 .id(child_id(&self.id, "dismiss"))
+                                .when(consume, |el| el.occlude())
                                 .w(viewport.width)
                                 .h(viewport.height)
                                 .capture_any_mouse_down(move |event, window, cx| {
                                     if !window.has_active_prompt()
                                         && !trigger.get().contains(&event.position)
                                     {
+                                        if consume {
+                                            cx.stop_propagation();
+                                            window.prevent_default();
+                                        }
                                         dismiss((), window, cx);
                                     }
                                 }),

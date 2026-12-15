@@ -671,21 +671,27 @@ impl SlideCanvas {
     }
 
     /// The group of every slide, empty for a document without groups.
-    fn slide_groups(&self, count: usize, cx: &Context<Self>) -> Vec<String> {
+    fn slide_groups(&self, count: usize, cx: &Context<Self>) -> (Vec<String>, Vec<Value>) {
         if self.kind != DocumentKind::Slide {
-            return vec![String::new(); count];
+            return (vec![String::new(); count], Vec::new());
         }
         let slides = self
             .root_document(cx)
             .and_then(|item| item["slides"].as_array().cloned())
             .unwrap_or_default();
-        (0..count)
+        let groups = (0..count)
             .map(|index| crate::cues::model::effective_group(&slides, index))
-            .collect()
+            .collect();
+        (groups, slides)
     }
 
     /// The group header's name and color from the live group settings.
-    fn group_style(&self, group: &str, cx: &Context<Self>) -> (String, gpui::Rgba) {
+    fn group_style(
+        &self,
+        group: &str,
+        slides: &[Value],
+        cx: &Context<Self>,
+    ) -> (String, gpui::Rgba) {
         let theme = cx.theme();
         let setting = self
             .runtime
@@ -695,6 +701,10 @@ impl SlideCanvas {
             .as_ref()
             .map(|snapshot| snapshot["groupSettings"][group].clone())
             .unwrap_or(Value::Null);
+        if orbit_host::authoring::is_local_group(group) {
+            let (name, color) = crate::cues::model::group_style(group, &setting, slides, cx);
+            return (name.to_owned(), color);
+        }
         let name = if group.is_empty() {
             cx.global::<Translator>().t("cue.menu.noGroup")
         } else {
@@ -784,7 +794,7 @@ impl SlideCanvas {
             .map(|slide| format!("{owner}:{}", slide.value))
             .collect();
         self.editor.rows.thumbs.retain(|key, _| used.contains(key));
-        let groups = self.slide_groups(count, cx);
+        let (groups, markers) = self.slide_groups(count, cx);
         let grouped = self.kind == DocumentKind::Slide;
         let mut list = div().flex().flex_col().w_full();
         let mut slides = slides.into_iter().enumerate().peekable();
@@ -792,7 +802,7 @@ impl SlideCanvas {
             let key = format!("{owner}:{group}:{first}");
             let collapsed = grouped && self.editor.rows.collapsed.contains(&key);
             if grouped {
-                let (name, color) = self.group_style(group, cx);
+                let (name, color) = self.group_style(group, &markers, cx);
                 let on_color = readable_on(color, theme.colors.text, theme.colors.bg);
                 let weak = cx.weak_entity();
                 list = list.child(

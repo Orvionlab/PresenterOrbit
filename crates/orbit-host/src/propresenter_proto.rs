@@ -4048,6 +4048,25 @@ fn encode_props_with(
     document
 }
 
+pub fn decode_labels(bytes: &[u8]) -> Option<Vec<Value>> {
+    let fields = decode_message(bytes).ok()?;
+    let labels = nested_fields(&fields, 1)
+        .map(|label| {
+            let name = string_field(&label, 2)?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let color = match nested_field(&label, 3) {
+                Some(fields) => color(&fields)?,
+                None => "transparent".into(),
+            };
+            Some(json!({"name":name,"color":color}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (bytes.is_empty() || !labels.is_empty()).then_some(labels)
+}
+
 pub fn decode_groups(bytes: &[u8]) -> Option<Vec<Value>> {
     let fields = decode_message(bytes).ok()?;
     let groups = nested_fields(&fields, 1)
@@ -4074,8 +4093,13 @@ pub fn decode_groups(bytes: &[u8]) -> Option<Vec<Value>> {
 
 fn group_hot_key(code: u64) -> Option<String> {
     match code {
+        0 => Some(String::new()),
         1..=26 => Some(((b'A' + (code as u8 - 1)) as char).to_string()),
         27..=36 => Some(((b'0' + (code as u8 - 27)) as char).to_string()),
+        37..=47 => "= - ] [ ' ; \\ , / . `"
+            .split_whitespace()
+            .nth((code - 37) as usize)
+            .map(str::to_owned),
         65..=84 => Some(format!("F{}", code - 64)),
         86 => Some("RETURN".to_string()),
         87 => Some("TAB".to_string()),
@@ -4094,26 +4118,53 @@ fn group_hot_key(code: u64) -> Option<String> {
     }
 }
 
-pub fn encode_groups(groups: &[Value]) -> Vec<u8> {
+fn encode_named_color(entry: &Value, value: &mut Vec<u8>) -> Result<(), String> {
+    let name = entry["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or("Exported groups and labels require a name.")?;
+    let color = entry["color"]
+        .as_str()
+        .filter(|color| crate::native_compositor::parse_color(color).is_some())
+        .ok_or_else(|| format!("Invalid group or label color for '{name}'."))?;
+    put_string(2, name, value);
+    put_color(3, color, value);
+    Ok(())
+}
+
+pub fn encode_labels(labels: &[Value]) -> Result<Vec<u8>, String> {
     let mut document = Vec::new();
-    for group in groups {
+    for label in labels {
+        let mut value = Vec::new();
+        encode_named_color(label, &mut value)?;
+        put_message(1, value, &mut document);
+    }
+    Ok(document)
+}
+
+pub fn encode_groups(groups: &Map<String, Value>) -> Result<Vec<u8>, String> {
+    let mut document = Vec::new();
+    for group in groups.values() {
         let mut value = Vec::new();
         put_uuid(
             1,
-            group.get("id").and_then(Value::as_str).unwrap_or(""),
+            group["id"]
+                .as_str()
+                .ok_or("Missing export group identity.")?,
             &mut value,
         );
-        put_string(
-            2,
-            group.get("name").and_then(Value::as_str).unwrap_or("Group"),
-            &mut value,
-        );
-        if let Some(color) = group.get("color").and_then(Value::as_str) {
-            put_color(3, color, &mut value);
+        encode_named_color(group, &mut value)?;
+        if let Some(key) = group["key"].as_str() {
+            if let Some(code) = (0..=111).find(|code| group_hot_key(*code).as_deref() == Some(key))
+            {
+                let mut hotkey = Vec::new();
+                put_varint(1, code, &mut hotkey);
+                put_message(4, hotkey, &mut value);
+            }
         }
         put_message(1, value, &mut document);
     }
-    document
+    Ok(document)
 }
 
 /// Decode the portable keyboard/MIDI subset of a ProPresenter KeyMappingDocument.
@@ -7599,14 +7650,25 @@ fn parse_groups(fields: &[Field]) -> (Vec<Value>, BTreeMap<String, Map<String, V
         let Some(id) = uuid(&group, 1) else {
             continue;
         };
+        let application_id = uuid(&group, 5).filter(|id| !id.is_empty() && !is_nil_uuid(id));
+        let application_name = string_field(&group, 6).filter(|name| !name.trim().is_empty());
         let name = string_field(&group, 2)
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| string_field(&group, 6).filter(|value| !value.trim().is_empty()));
-        let group_id = name
-            .as_deref()
-            .map(group_id)
-            .unwrap_or_else(|| crate::output_arrangement::NO_GROUP.to_string());
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| application_name.clone());
+        let group_id = if name.is_some() {
+            let identity = Uuid::parse_str(&id)
+                .unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_URL, id.as_bytes()));
+            crate::output_arrangement::local_group_id(&identity.to_string())
+        } else {
+            crate::output_arrangement::NO_GROUP.to_string()
+        };
         let mut group_value = Map::new();
+        if let Some(value) = application_id {
+            group_value.insert("applicationGroupId".into(), json!(value));
+        }
+        if let Some(value) = application_name {
+            group_value.insert("applicationGroupName".into(), json!(value));
+        }
         group_value.insert("id".to_string(), json!(group_id));
         group_value.insert(
             "name".to_string(),
@@ -7634,27 +7696,6 @@ fn parse_groups(fields: &[Field]) -> (Vec<Value>, BTreeMap<String, Map<String, V
         }
     }
     (groups, cue_groups)
-}
-
-fn group_id(name: &str) -> String {
-    let mut result = String::new();
-    let mut pending_separator = false;
-    for character in name.trim().chars() {
-        if character.is_ascii_alphanumeric() {
-            if pending_separator && !result.is_empty() {
-                result.push('-');
-            }
-            result.push(character.to_ascii_lowercase());
-            pending_separator = false;
-        } else {
-            pending_separator = true;
-        }
-    }
-    if result.is_empty() {
-        "group".to_string()
-    } else {
-        result
-    }
 }
 
 fn parse_timeline(fields: &[Field]) -> Option<Value> {
@@ -8993,6 +9034,7 @@ fn encode_slide(
 pub fn encode_presentation_with_media(
     item: &Value,
     relative_media: &BTreeMap<String, String>,
+    presets: &Map<String, Value>,
 ) -> Vec<u8> {
     let mut document = Vec::new();
     if let Some(source_id) = item.get("sourceId").and_then(Value::as_str) {
@@ -9052,7 +9094,7 @@ pub fn encode_presentation_with_media(
         put_message(13, cue, &mut document);
     }
     let groups = cue_export::cue_groups(item);
-    groups.encode(&cue_ids, &mut document);
+    groups.encode(&cue_ids, presets, &mut document);
     cue_export::encode_arrangements(item, &groups, &mut document);
     document
 }

@@ -5,6 +5,15 @@ use serde_json::{json, Value};
 /// An explicit stop to group inheritance. Slides without a group marker inherit.
 pub const NO_GROUP: &str = "no-group";
 
+/// Local IDs cannot collide with the slug IDs of reusable groups.
+pub fn is_local_group(id: &str) -> bool {
+    id.starts_with("local:")
+}
+
+pub fn local_group_id(id: &str) -> String {
+    format!("local:{id}")
+}
+
 pub(crate) fn resolve_live_arrangement_slides(
     item: &Value,
     live_instance_id: Option<&str>,
@@ -112,7 +121,17 @@ fn resolve_arrangement_slides(
             let inherits_group = slide_group_id(slide).is_none();
             let mut slide = slide.as_object()?.clone();
             if slide_index == 0 && inherits_group {
-                let id = effective_slide_group_id(item_slides, *master_index);
+                let group = effective_slide_group(item_slides, *master_index);
+                if let Some((marker, id)) = &group {
+                    if is_local_group(id) {
+                        for key in ["groupName", "groupColor"] {
+                            if let Some(value) = marker.get(key) {
+                                slide.insert(key.into(), value.clone());
+                            }
+                        }
+                    }
+                }
+                let id = group.map(|(_, id)| id);
                 slide.insert("groupId".into(), json!(id.as_deref().unwrap_or(NO_GROUP)));
             }
             let slide_id = slide.get("id").and_then(Value::as_str)?;
@@ -175,7 +194,7 @@ pub(crate) fn slide_group_marker(
         .find_map(|(index, slide)| slide_group_id(slide).map(|id| (index, slide, id)))
 }
 
-pub(crate) fn effective_slide_group(slides: &[Value], index: usize) -> Option<(&Value, String)> {
+pub fn effective_slide_group(slides: &[Value], index: usize) -> Option<(&Value, String)> {
     slide_group_marker(slides, index)
         .filter(|(_, _, id)| id != NO_GROUP)
         .map(|(_, slide, id)| (slide, id))

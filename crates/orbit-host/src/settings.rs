@@ -1162,60 +1162,112 @@ pub fn merge_imported_group_settings_value(
     Value::Object(normalized)
 }
 
+pub(crate) fn merge_pro_presenter_groups(current: &Value, groups: &[Value]) -> Value {
+    let mut settings = normalize_group_setting_entries(current);
+    let defaults = default_group_settings();
+    for group in groups {
+        let Some(name) = group["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        if let Some(id) = group_by_name(&settings, name).map(str::to_owned) {
+            // Let imported colors and shortcuts replace factory values but preserve user edits.
+            if defaults.get(&id) == settings.get(&id) {
+                if let Some(existing) = settings.get_mut(&id) {
+                    for key in ["color", "key"] {
+                        if let Some(value) = group.get(key) {
+                            existing[key] = value.clone();
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let base = settings_slug(name);
+        if base.is_empty() || base == "no-group" {
+            continue;
+        }
+        let mut id = base.clone();
+        let mut n = 2;
+        while settings.contains_key(&id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        add_imported_group(&mut settings, group, true, Some(&id));
+    }
+    Value::Object(settings)
+}
+
+fn group_by_name<'a>(settings: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    settings.iter().find_map(|(id, group)| {
+        group["name"]
+            .as_str()
+            .is_some_and(|existing| existing.trim().eq_ignore_ascii_case(name.trim()))
+            .then_some(id.as_str())
+    })
+}
+
+/// Only explicit ProPresenter application references can bind a section to a preset.
+pub(crate) fn resolve_presentation_groups(item: &mut Value, settings: &Value, groups: &[Value]) {
+    let Some(settings) = settings.as_object() else {
+        return;
+    };
+    let mut aliases = Map::new();
+    for group in item
+        .get_mut("groups")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let application = group["applicationGroupId"].as_str().and_then(|id| {
+            groups.iter().find(|entry| {
+                entry["id"]
+                    .as_str()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(id))
+            })
+        });
+        let name = application
+            .and_then(|entry| entry["name"].as_str())
+            .or_else(|| group["applicationGroupName"].as_str());
+        if let Some(id) = name.and_then(|name| group_by_name(settings, name)) {
+            if let Some(source) = group["sourceId"].as_str() {
+                aliases.insert(source.into(), Value::from(id));
+                group["id"] = Value::from(id);
+            }
+        }
+    }
+    if aliases.is_empty() {
+        return;
+    }
+    for slide in item["slides"].as_array_mut().into_iter().flatten() {
+        if slide.get("groupId").is_some() {
+            if let Some(id) = slide["sourceGroupId"]
+                .as_str()
+                .and_then(|source| aliases.get(source))
+            {
+                slide["groupId"] = id.clone();
+            }
+        }
+    }
+}
+
 pub(crate) fn pro_presenter_workspace_group_settings(
     current: &Value,
     existing: &Value,
     groups: &[Value],
     library: &mut [Value],
 ) -> Value {
-    let mut imported = Map::new();
-    for group in groups {
-        add_imported_group(&mut imported, group, true, group["name"].as_str());
-    }
-    add_presentation_groups(&mut imported, library);
     let mut settings = default_group_settings();
-    let existing = normalize_group_setting_entries(existing);
-    settings.extend(existing.clone());
-    let preferences = normalize_group_setting_entries(current);
-    for (id, definition) in &mut settings {
-        if let Some(preference) = preferences.get(id).filter(|_| !existing.contains_key(id)) {
-            *definition = preference.clone();
-        }
+    settings.extend(normalize_group_setting_entries(current));
+    settings.extend(normalize_group_setting_entries(existing));
+    let settings = merge_pro_presenter_groups(&Value::Object(settings), groups);
+    for item in library {
+        resolve_presentation_groups(item, &settings, groups);
     }
-    let mut aliases = Map::new();
-    for (id, definition) in imported {
-        let name = settings_slug(definition["name"].as_str().unwrap_or_default());
-        let by_name = |entries: &Map<String, Value>| {
-            entries.iter().find_map(|(key, group)| {
-                (settings_slug(group["name"].as_str().unwrap_or_default()) == name)
-                    .then(|| key.clone())
-            })
-        };
-        if existing.contains_key(&id) {
-            continue;
-        }
-        if let Some(existing_id) = by_name(&existing) {
-            settings.remove(&id);
-            aliases.insert(id, Value::String(existing_id));
-            continue;
-        }
-        let preference = preferences
-            .get(&id)
-            .or_else(|| by_name(&preferences).and_then(|id| preferences.get(&id)));
-        settings.insert(id, preference.cloned().unwrap_or(definition));
-    }
-    if !aliases.is_empty() {
-        for item in library {
-            for (field, key) in [("groups", "id"), ("slides", "groupId")] {
-                for entry in item[field].as_array_mut().into_iter().flatten() {
-                    if let Some(id) = entry[key].as_str().and_then(|id| aliases.get(id)) {
-                        entry[key] = id.clone();
-                    }
-                }
-            }
-        }
-    }
-    Value::Object(settings)
+    settings
 }
 
 fn add_presentation_groups(normalized: &mut Map<String, Value>, library: &[Value]) {
@@ -1399,6 +1451,9 @@ fn add_imported_group(
     let id_source = id_source
         .or_else(|| group.get("id").and_then(Value::as_str))
         .unwrap_or(&name);
+    if crate::output_arrangement::is_local_group(id_source) {
+        return;
+    }
     let id = settings_slug(id_source);
     if id.is_empty() || id == "no-group" || groups.contains_key(&id) {
         return;
@@ -1438,6 +1493,9 @@ fn add_imported_slide_group(groups: &mut Map<String, Value>, value: &Value) {
             .unwrap_or_default()
             .to_string()
     };
+    if crate::output_arrangement::is_local_group(&source) {
+        return;
+    }
     let id = settings_slug(&source);
     let name = slide
         .get("groupName")

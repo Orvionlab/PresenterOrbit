@@ -186,6 +186,9 @@ impl MediaFiles {
         Ok(propresenter_proto::encode_presentation_with_media(
             &item,
             &self.relative,
+            workspace["groupSettings"]
+                .as_object()
+                .ok_or("Missing export group settings.")?,
         ))
     }
 
@@ -409,6 +412,32 @@ pub fn validate_references(workspace: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A section and its application group have separate ProPresenter identities.
+pub fn group_definitions(workspace: &Value) -> Result<Map<String, Value>, String> {
+    let imported = workspace["groups"]
+        .as_array()
+        .ok_or("Workspace groups are required.")?;
+    let mut groups = workspace["groupSettings"]
+        .as_object()
+        .ok_or("Workspace group settings are required.")?
+        .clone();
+    for (id, group) in &mut groups {
+        let name = group["name"].as_str().ok_or("Missing group name.")?;
+        let source = imported
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .and_then(|entry| entry["id"].as_str())
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        group["id"] = json!(source
+            .unwrap_or_else(|| uuid::Uuid::new_v5(
+                &uuid::Uuid::NAMESPACE_URL,
+                format!("presenter-orbit:group/{id}").as_bytes()
+            ))
+            .to_string());
+    }
+    Ok(groups)
 }
 
 pub fn presentation(mut item: Value) -> Value {

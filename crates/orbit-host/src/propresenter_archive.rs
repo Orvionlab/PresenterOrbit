@@ -551,6 +551,7 @@ pub(crate) fn prepare_import(
     let mut seen = std::collections::HashSet::new();
     for (name, bytes) in &archive.documents {
         let mut item = decode_document(name, bytes)?;
+        crate::settings::resolve_presentation_groups(&mut item, &workspace["groupSettings"], &[]);
         let title = title(&item, name);
         let matching_item = |candidate: &str| {
             let key = candidate.trim().to_lowercase();

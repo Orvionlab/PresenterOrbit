@@ -195,7 +195,7 @@ pub fn inventory(content: &Value) -> Value {
         "groups": len("groups"),
         "timers": len("countdownTimers"),
         "presets": len("mediaEffectPresets") + len("transitionPresets"),
-        "settings": len("triggerBindings") + len("communicationDevices") + len("clearGroups")
+        "settings": len("globalLabels") + len("triggerBindings") + len("communicationDevices") + len("clearGroups")
             + len("audienceLooks") + len("videoInputs")
             + len("audioInputs") + len("recordingPresets"),
     });

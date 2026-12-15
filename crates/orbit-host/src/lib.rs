@@ -1778,6 +1778,44 @@ fn plan_group_settings_add(
     let workspace_current = workspace_group_settings_for_mutation(workspace, &global);
     let allocation_input = merged_group_settings_for_allocation(&global, &workspace_current);
     let allocation = settings::mutate_group_settings_value(&allocation_input, requested_mutation)?;
+    // Quick edits save by name, keeping an existing group's ID and shortcut.
+    if requested_mutation.get("assignment").is_some() {
+        let name = requested_mutation["baseName"]
+            .as_str()
+            .ok_or("Group name is required.")?
+            .trim();
+        if let Some((id, group)) = global
+            .as_object()
+            .into_iter()
+            .flatten()
+            .chain(
+                workspace_current
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(id, _)| global.get(*id).is_none()),
+            )
+            .find(|(_, group)| {
+                group["name"]
+                    .as_str()
+                    .is_some_and(|existing| existing.eq_ignore_ascii_case(name))
+            })
+        {
+            let mut definition = group.clone();
+            definition["color"] = requested_mutation["color"].clone();
+            let global_next = insert_group_setting(&global, id, &definition)?;
+            let workspace_next = insert_group_setting(&workspace_current, id, &definition)?;
+            return Ok((
+                settings::GroupSettingsMutationResult {
+                    changed: global_next != global,
+                    group_settings: global_next,
+                    created_group_id: Some(id.clone()),
+                    deleted_group_id: None,
+                },
+                Some(workspace_next),
+            ));
+        }
+    }
     let created_group_id = allocation
         .created_group_id
         .clone()
@@ -3063,11 +3101,22 @@ fn select_pro_presenter_workspace(
         workspace::propresenter_app_preferences().as_deref(),
         manage_media_setting(app)?,
         &selection,
-        |workspace, patch| {
+        |workspace, patch, global_labels| {
             workspace_routing::recover(app, &destination, &workspace, &mut settings)?;
             let mut portable = patch.clone();
             let mut next = settings.clone();
+            if selection.wants("groups") {
+                let groups = patch["groups"]
+                    .as_array()
+                    .ok_or("Imported groups must be a list.")?;
+                next["groupSettings"] =
+                    settings::merge_pro_presenter_groups(&settings["groupSettings"], groups);
+            }
             if selection.wants("settings") {
+                general_settings_options::merge_imported_labels(
+                    &mut next["generalSettings"],
+                    global_labels,
+                )?;
                 let (screens, _) = workspace_routing::split_screens(&patch["screenConfig"])?;
                 let (inputs, audio_bindings) =
                     workspace_routing::split_audio_inputs(&patch["audioInputs"])?;

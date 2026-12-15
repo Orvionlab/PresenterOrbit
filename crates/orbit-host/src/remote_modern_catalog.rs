@@ -510,18 +510,19 @@ fn group_metadata(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let candidates = if !by_id.is_empty() {
-        by_id
-    } else {
-        slide_name
-            .map(|name| {
-                settings
-                    .iter()
-                    .filter(|setting| setting["name"].as_str() == Some(name))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let candidates =
+        if !by_id.is_empty() || group_id.is_some_and(crate::output_arrangement::is_local_group) {
+            by_id
+        } else {
+            slide_name
+                .map(|name| {
+                    settings
+                        .iter()
+                        .filter(|setting| setting["name"].as_str() == Some(name))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
     let setting = match candidates.as_slice() {
         [setting] => Some(*setting),
         [] => None,

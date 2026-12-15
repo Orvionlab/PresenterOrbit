@@ -848,7 +848,7 @@ impl SearchView {
             if let Some(slides) = item.value["slides"].as_array() {
                 id = crate::cues::model::effective_group(slides, index);
                 let group = &snapshot["groupSettings"][&id];
-                let (name, strip) = crate::cues::model::group_style(&id, group, cx);
+                let (name, strip) = crate::cues::model::group_style(&id, group, slides, cx);
                 color = strip;
                 if (index == 0 || orbit_host::authoring::slide_group_id(&slides[index]).is_some())
                     && !id.is_empty()

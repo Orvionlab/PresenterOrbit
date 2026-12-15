@@ -23,11 +23,12 @@ pub const DEFAULT_COLOR: &str = "#0f7db7";
 
 pub(crate) fn create_group(
     runtime: &crate::state::runtime::Runtime,
+    name: &str,
+    color: &str,
     slide: Option<(&str, &str)>,
     cx: &mut gpui::App,
 ) -> gpui::Task<Result<Value, String>> {
-    let name = cx.global::<Translator>().t("settings.groups.defaultName");
-    let mut mutation = json!({"type":"add","baseName":name,"color":DEFAULT_COLOR,"key":""});
+    let mut mutation = json!({"type":"add","baseName":name,"color":color,"key":""});
     if let Some((item, slide)) = slide {
         mutation["assignment"] = json!({"itemId":item,"slideId":slide});
     }
@@ -127,6 +128,12 @@ pub fn slide_group_id(slide: &Value) -> String {
     } else {
         &slide["groupName"]
     };
+    if value
+        .as_str()
+        .is_some_and(orbit_host::authoring::is_local_group)
+    {
+        return String::new();
+    }
     let text = trimmed(value);
     slug_id(if is_generated_label(&text) { "" } else { &text })
 }
@@ -223,7 +230,8 @@ impl SettingsView {
     }
 
     pub(super) fn add_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let task = create_group(&self.runtime, None, cx);
+        let name = cx.global::<Translator>().t("settings.groups.defaultName");
+        let task = create_group(&self.runtime, &name, DEFAULT_COLOR, None, cx);
         self.groups.menu = None;
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;

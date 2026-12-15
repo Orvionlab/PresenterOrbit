@@ -4,6 +4,7 @@ pub(crate) use arrangement_bar::{ArrangementBar, ArrangementSurface};
 mod arrangement_manager;
 pub(crate) use arrangement_manager::{Manager, ManagerSurface};
 mod preview_text;
+mod quick_edit;
 mod slide_menu;
 mod view_options;
 pub(super) use slide_menu::connected_media;
@@ -173,6 +174,7 @@ impl Render for Forms {
     }
 }
 struct Menu {
+    anchor: Point<Pixels>,
     position: Point<Pixels>,
     document: usize,
     index: usize,
@@ -222,6 +224,7 @@ pub struct CueView {
     pub(crate) selection_tools: Rc<Cell<gpui::Bounds<Pixels>>>,
     pub(crate) selection_tool_open: Rc<Cell<bool>>,
     anchor: Option<usize>,
+    quick_edit: Option<quick_edit::Editor>,
     theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
     menu: Option<Menu>,
     form: Option<Form>,
@@ -231,7 +234,7 @@ pub struct CueView {
     reflow_cursor: Option<usize>,
     reflow_selected: Vec<String>,
     reflow_anchor: Option<usize>,
-    reflow_menu: Option<(Point<Pixels>, String)>,
+    reflow_menu: Option<(Point<Pixels>, String, Point<Pixels>)>,
     reflow_scroll: gpui::ScrollHandle,
     reflow_preview_scroll: gpui::ScrollHandle,
     reflow_font: Entity<orbit_ui::controls::SliderState>,
@@ -432,6 +435,7 @@ impl CueView {
             selection_tool_open: Rc::default(),
             anchor: None,
             menu: None,
+            quick_edit: None,
             theme_picker: None,
             form: None,
             notes: None,
@@ -605,6 +609,7 @@ impl CueView {
         {
             self.selected.clear();
             self.anchor = None;
+            self.quick_edit = None;
             self.menu = None;
             self.press = None;
             self.documents.clear();
@@ -1056,7 +1061,7 @@ impl CueView {
         true
     }
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if orbit_ui::controls::text_entry_focused(window) {
+        if self.quick_edit.is_some() || orbit_ui::controls::text_entry_focused(window) {
             return;
         }
         let toggle = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
@@ -1530,7 +1535,7 @@ impl CueView {
             .as_ref()
             .map(|snapshot| snapshot["groupSettings"][&group].clone())
             .unwrap_or(Value::Null);
-        let (name, color) = model::group_style(&group, &setting, cx);
+        let (name, color) = model::group_style(&group, &setting, &item.cues, cx);
         let label = if neutral_group {
             t.t("cue.menu.group")
         } else {
@@ -1853,6 +1858,11 @@ impl CueView {
                         {
                             return;
                         }
+                        let Some(bounds) =
+                            this.tiles.borrow().get(&(document, index, master)).copied()
+                        else {
+                            return;
+                        };
                         let item = &this.documents[document];
                         let id = item.cues[index]["id"].as_str().unwrap_or("");
                         let selected = this.selected_for(item, id);
@@ -1864,6 +1874,7 @@ impl CueView {
                         this.selection_entry = item.entry.clone();
                         this.focus.focus(window, cx);
                         this.menu = Some(Menu {
+                            anchor: bounds.bottom_center(),
                             position: event.position,
                             document,
                             index,
@@ -3817,7 +3828,7 @@ impl CueView {
             .snapshot
             .as_ref()
             .map_or(&Value::Null, |snapshot| &snapshot["groupSettings"][&group]);
-        let (group_name, color) = model::group_style(&group, setting, cx);
+        let (group_name, color) = model::group_style(&group, setting, slides, cx);
         let name = if slides[index]["groupId"] == orbit_host::authoring::NO_GROUP {
             cx.global::<Translator>().t("cue.menu.group")
         } else if index == 0 || orbit_host::authoring::slide_group_id(&slides[index]).is_some() {
@@ -3952,9 +3963,19 @@ impl CueView {
                 let selected = self.reflow_selected.contains(&id);
                 let highlighted =
                     focused == Some(&id) && (self.reflow_anchor.is_none() || selected);
+                let anchor = Rc::new(Cell::new(None));
+                let measured = anchor.clone();
                 row = row.child(
                     div()
                         .id(SharedString::from(format!("reflow-preview-{id}")))
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _, _| measured.set(Some(bounds.bottom_center())),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
                         .debug_selector(move || format!("cue-thumbnail-{index}"))
                         .role(gpui::Role::Button)
                         .aria_label(t.format("cue.selectSlide", &[("number", &number)]))
@@ -4047,7 +4068,9 @@ impl CueView {
                                     view.reflow_selected = vec![id.clone()];
                                     view.reflow_anchor = Some(index);
                                 }
-                                view.reflow_menu = Some((event.position, id.clone()));
+                                if let Some(anchor) = anchor.get() {
+                                    view.reflow_menu = Some((event.position, id.clone(), anchor));
+                                }
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
@@ -4227,8 +4250,8 @@ impl CueView {
     }
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let content = self.runtime.content.read(cx);
-        let (item, slides, cue, selected, position, target) = if self.reflow_open() {
-            let (position, id) = self.reflow_menu.as_ref()?;
+        let (item, slides, cue, selected, position, anchor, target) = if self.reflow_open() {
+            let (position, id, anchor) = self.reflow_menu.as_ref()?;
             let form = self.form.as_ref()?;
             let item = content.items.get(&form.item)?;
             let slides = item.value["slides"].as_array()?.as_slice();
@@ -4239,6 +4262,7 @@ impl CueView {
                 cue,
                 self.reflow_selected.clone(),
                 *position,
+                *anchor,
                 SlideMenuTarget::Reflow(id.clone()),
             )
         } else {
@@ -4252,6 +4276,7 @@ impl CueView {
                 cue,
                 selected,
                 menu.position,
+                menu.anchor,
                 SlideMenuTarget::Cue(menu.document, menu.index),
             )
         };
@@ -4327,7 +4352,7 @@ impl CueView {
             entries.extend(self.slide_action_entries(item, cue, cx));
         }
         entries.push(MenuEntry::Separator);
-        entries.push(self.group_menu(item, cue, cx));
+        entries.push(self.group_menu(item, cue, anchor, cx));
         let labels = crate::settings::slide_labels(
             &self.runtime.output.read(cx).settings["generalSettings"],
         );
@@ -4338,7 +4363,24 @@ impl CueView {
                 actions::set_slide_labels(&runtime, cx, &item, slides.clone(), name_color.clone());
             }
         };
-        entries.push(label_menu(labels, cue, t, assign));
+        let mut choices = vec![
+            quick_edit::edit_item(
+                quick_edit::Target::Labels(item.id.clone(), selected.clone()),
+                cue["label"].as_str().unwrap_or_default(),
+                cue["labelColor"].as_str().unwrap_or("transparent"),
+                anchor,
+                cx,
+            ),
+            MenuEntry::Separator,
+        ];
+        choices.extend(label_choices(labels, cue, cx, assign));
+        choices.push(MenuEntry::Separator);
+        choices.push(quick_edit::settings_item("slideLabels", cx));
+        entries.push(MenuEntry::Submenu {
+            label: t.t("cue.menu.label").into(),
+            disabled: false,
+            entries: choices,
+        });
         entries.extend([
             MenuEntry::Separator,
             action("cue.menu.copyTextStyle", "copy-style"),
@@ -4519,6 +4561,7 @@ impl Render for CueView {
                 )
                 .child(self.reflow_footer(form, cx))
                 .children(self.menu_element(cx))
+                .children(self.quick_editor(cx))
                 .children(self.theme_picker.clone())
                 .into_any_element();
         }
@@ -4756,12 +4799,13 @@ impl Render for CueView {
                     .borrow()
                     .values()
                     .any(|bounds| bounds.contains(&event.position));
-                if !on_slide {
+                if !on_slide && view.quick_edit.is_none() {
                     view.clear_slide_selection(cx);
                 }
             }))
             .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
                 if view.menu.is_none()
+                    && view.quick_edit.is_none()
                     && !view.selection_tool_open.get()
                     && !view.selection_tools.get().contains(&event.position)
                 {
@@ -4867,6 +4911,7 @@ impl Render for CueView {
             .child(body)
             .child(footer)
             .children(menu)
+            .children(self.quick_editor(cx))
             .children(self.theme_picker.clone())
             .children(arrangement_menu)
             .into_any_element()
@@ -4940,12 +4985,13 @@ fn table_height(columns: usize) -> Pixels {
     px(72. + ((8 - columns) as f32 * (128. / 6.)).round())
 }
 
-pub(crate) fn label_menu<F: Fn((), &mut Window, &mut App) + 'static>(
+pub(crate) fn label_choices<F: Fn((), &mut Window, &mut App) + 'static>(
     labels: Vec<crate::settings::SlideLabel>,
     cue: &Value,
-    t: Translator,
+    cx: &App,
     assign: impl Fn(Option<(String, String)>) -> F,
-) -> MenuEntry {
+) -> Vec<MenuEntry> {
+    let t = cx.global::<Translator>();
     let mut label_entries: Vec<MenuEntry> = vec![MenuItem::new(t.t("cue.menu.noLabel"))
         .on_click(assign(None))
         .into()];
@@ -4954,17 +5000,19 @@ pub(crate) fn label_menu<F: Fn((), &mut Window, &mut App) + 'static>(
     }
     for label in labels {
         label_entries.push(
-            MenuItem::new(label.name.clone())
-                .checked(cue["label"].as_str() == Some(label.name.as_str()))
+            slide_menu::colored_choice(&label.name, parse_hex_color(&label.color), cx)
+                .checked(
+                    cue["label"].as_str() == Some(label.name.as_str())
+                        && cue["labelColor"]
+                            .as_str()
+                            .unwrap_or("transparent")
+                            .eq_ignore_ascii_case(&label.color),
+                )
                 .on_click(assign(Some((label.name, label.color))))
                 .into(),
         );
     }
-    MenuEntry::Submenu {
-        label: t.t("cue.menu.label").into(),
-        disabled: false,
-        entries: label_entries,
-    }
+    label_entries
 }
 pub(crate) fn selection_frame(cx: &App) -> gpui::Div {
     let theme = cx.theme();

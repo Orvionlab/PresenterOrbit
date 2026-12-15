@@ -11,8 +11,15 @@ use std::collections::BTreeSet;
 pub(crate) const MEDIA_BACKGROUND: &str = "exportMediaBackground";
 
 pub(super) struct CueGroups {
-    /// ProPresenter group UUID, name, color and the indexes of its slides, in cue order.
-    groups: Vec<(String, String, Option<String>, Vec<usize>)>,
+    groups: Vec<CueGroup>,
+}
+
+struct CueGroup {
+    id: String,
+    name: String,
+    color: Option<String>,
+    preset: Option<String>,
+    slides: Vec<usize>,
 }
 
 /// One ProPresenter group per run of slides sharing an Orbit section, so the master order is
@@ -20,7 +27,7 @@ pub(super) struct CueGroups {
 pub(super) fn cue_groups(item: &Value) -> CueGroups {
     let slides = item["slides"].as_array().map_or(&[][..], Vec::as_slice);
     let scope = item["id"].as_str().unwrap_or("presentation");
-    let mut groups: Vec<(String, String, Option<String>, Vec<usize>)> = Vec::new();
+    let mut groups: Vec<CueGroup> = Vec::new();
     let mut current = None::<(_, usize)>;
     let mut imported = BTreeMap::<_, usize>::new();
     let mut used = BTreeSet::new();
@@ -43,12 +50,12 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
         });
         let run = (key.clone(), group_id.map(str::to_owned));
         if let Some((_, group)) = current.as_ref().filter(|(previous, _)| *previous == run) {
-            groups[*group].3.push(index);
+            groups[*group].slides.push(index);
             continue;
         }
         // An imported group keeps its identity even when its cues are not consecutive.
         if let Some(group) = imported.get(&run).copied() {
-            groups[group].3.push(index);
+            groups[group].slides.push(index);
             current = Some((run, group));
             continue;
         }
@@ -58,6 +65,7 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
         current = Some((run, groups.len()));
         let id = Uuid::parse_str(&key)
             .ok()
+            .or_else(|| group_id?.strip_prefix("local:")?.parse().ok())
             .map(|id| id.to_string())
             .filter(|id| used.insert(id.clone()))
             .unwrap_or_else(|| derived_uuid(&format!("{scope}/group/{key}/{index}")));
@@ -82,7 +90,13 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
             .and_then(|slide| slide["groupColor"].as_str())
             .or_else(|| declared.and_then(|group| group["color"].as_str()))
             .map(str::to_string);
-        groups.push((id, name, color, vec![index]));
+        groups.push(CueGroup {
+            id,
+            name,
+            color,
+            preset: group_id.map(str::to_owned),
+            slides: vec![index],
+        });
     }
     // Groups referenced only by arrangements keep their identity.
     for group in item["groups"].as_array().into_iter().flatten() {
@@ -91,12 +105,13 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
             .and_then(|id| Uuid::parse_str(id).ok())
         {
             if used.insert(id.to_string()) {
-                groups.push((
-                    id.to_string(),
-                    group["name"].as_str().unwrap_or_default().to_string(),
-                    group["color"].as_str().map(str::to_string),
-                    Vec::new(),
-                ));
+                groups.push(CueGroup {
+                    id: id.to_string(),
+                    name: group["name"].as_str().unwrap_or_default().to_string(),
+                    color: group["color"].as_str().map(str::to_string),
+                    preset: group["id"].as_str().map(str::to_string),
+                    slides: Vec::new(),
+                });
             }
         }
     }
@@ -104,17 +119,33 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
 }
 
 impl CueGroups {
-    pub(super) fn encode(&self, cue_ids: &[Vec<u8>], document: &mut Vec<u8>) {
-        for (id, name, color, slides) in &self.groups {
+    pub(super) fn encode(
+        &self,
+        cue_ids: &[Vec<u8>],
+        presets: &Map<String, Value>,
+        document: &mut Vec<u8>,
+    ) {
+        for section in &self.groups {
             let mut group = Vec::new();
-            put_uuid(1, id, &mut group);
+            put_uuid(1, &section.id, &mut group);
+            let preset = section.preset.as_deref().and_then(|id| presets.get(id));
+            let name = preset
+                .and_then(|p| p["name"].as_str())
+                .unwrap_or(&section.name);
             put_string(2, name, &mut group);
-            if let Some(color) = color {
+            if let Some(color) = preset
+                .and_then(|p| p["color"].as_str())
+                .or(section.color.as_deref())
+            {
                 put_color(3, color, &mut group);
+            }
+            if let Some(id) = preset.and_then(|p| p["id"].as_str()) {
+                put_uuid(5, id, &mut group);
+                put_string(6, name, &mut group);
             }
             let mut cue_group = Vec::new();
             put_message(1, group, &mut cue_group);
-            for index in slides {
+            for index in &section.slides {
                 put_message(2, cue_ids[*index].clone(), &mut cue_group);
             }
             put_message(12, cue_group, document);
@@ -136,21 +167,21 @@ impl CueGroups {
             return Some(
                 self.groups
                     .iter()
-                    .filter(|group| group.3.is_empty() && group.0 == section)
-                    .map(|group| group.0.as_str())
+                    .filter(|group| group.slides.is_empty() && group.id == section)
+                    .map(|group| group.id.as_str())
                     .collect(),
             );
         }
         let groups = self
             .groups
             .iter()
-            .filter(|group| group.3.iter().any(|index| members.contains(index)))
+            .filter(|group| group.slides.iter().any(|index| members.contains(index)))
             .collect::<Vec<_>>();
         let covered = groups
             .iter()
-            .flat_map(|group| group.3.iter().copied())
+            .flat_map(|group| group.slides.iter().copied())
             .collect::<BTreeSet<_>>();
-        (covered == members).then(|| groups.iter().map(|group| group.0.as_str()).collect())
+        (covered == members).then(|| groups.iter().map(|group| group.id.as_str()).collect())
     }
 }
 

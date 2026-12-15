@@ -22,7 +22,7 @@ mod composition;
 pub(crate) mod drafts;
 mod general;
 mod groups;
-pub(crate) use groups::create_group;
+pub(crate) use groups::{create_group, DEFAULT_COLOR as DEFAULT_GROUP_COLOR};
 mod input_tab;
 pub(crate) use input_tab::{audio_source_entries, audio_source_label, AudioSource};
 mod inputs;

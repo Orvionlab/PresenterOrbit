@@ -563,6 +563,13 @@ fn group_entry_matches(entry: &Value, group_id: &str) -> bool {
     let Some(entry) = entry.as_object() else {
         return false;
     };
+    if entry
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(crate::output_arrangement::is_local_group)
+    {
+        return false;
+    }
     ["id", "groupId", "name", "groupName"].iter().any(|key| {
         entry
             .get(*key)
@@ -631,7 +638,10 @@ fn slide_group_reference_matches(slide: &Map<String, Value>, group_id: &str) -> 
     let Some(value) = value else {
         return false;
     };
-    group_reference_slug(value).is_some_and(|value| value == group_id)
+    !value
+        .as_str()
+        .is_some_and(crate::output_arrangement::is_local_group)
+        && group_reference_slug(value).is_some_and(|value| value == group_id)
 }
 
 fn group_reference_slug(value: &Value) -> Option<String> {
@@ -4326,6 +4336,7 @@ fn validate_presentation_item_mutation_keys(
         "setSlideTheme" => &["type", "slideId", "assignment"][..],
         "setSlidesTheme" => &["type", "slideIds", "assignment", "expectedSlides"][..],
         "setSlideGroup" => &["type", "slideId", "groupId"][..],
+        "setLocalSlideGroup" => &["type", "slideId", "groupId", "name", "color"][..],
         "setSlidesGroup" => &["type", "slideIds", "groupId"][..],
         "ungroupSlide" => &["type", "slideId"][..],
         "setSlidesLabel" => &["type", "slideIds", "label"][..],
@@ -4744,7 +4755,7 @@ fn mutate_presentation_item(
         "setSlideTheme" | "setSlidesTheme" => {
             apply_presentation_slide_theme(document, &mut next_item, operation)?;
         }
-        "setSlideGroup" | "setSlidesGroup" | "ungroupSlide" => {
+        "setSlideGroup" | "setLocalSlideGroup" | "setSlidesGroup" | "ungroupSlide" => {
             apply_presentation_slide_group(&mut next_item, operation)?;
         }
         "setSlidesLabel" => {
@@ -5200,6 +5211,18 @@ pub(crate) fn apply_presentation_slide_paste(
     created_slide_id.ok_or_else(|| "No presentation slides were pasted.".into())
 }
 
+fn validate_group_color(color: &str) -> Result<(), String> {
+    if color == "transparent"
+        || (matches!(color.len(), 7 | 9)
+            && color.starts_with('#')
+            && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        Ok(())
+    } else {
+        Err("Group color must be a hex color or transparent.".into())
+    }
+}
+
 pub(crate) fn apply_presentation_slide_group(
     item: &mut Value,
     operation: &Map<String, Value>,
@@ -5213,23 +5236,74 @@ pub(crate) fn apply_presentation_slide_group(
         None if operation.get("type").and_then(Value::as_str) == Some("ungroupSlide") => None,
         None => return Err("Presentation slide group id is required.".into()),
     };
+    let local = if operation.get("type").and_then(Value::as_str) == Some("setLocalSlideGroup") {
+        let id = group
+            .and_then(|id| id.strip_prefix("local:"))
+            .ok_or("Local group ID is required.")?;
+        uuid::Uuid::parse_str(id).map_err(|_| "Local group ID must contain a UUID.")?;
+        let name = required_mutation_string(operation, "name", "Local group name is required.")?;
+        let color = required_mutation_string(operation, "color", "Local group color is required.")?;
+        validate_group_color(color)?;
+        Some((name, color))
+    } else {
+        if group.is_some_and(crate::output_arrangement::is_local_group) {
+            return Err("Local groups require a name and color.".into());
+        }
+        None
+    };
     let mut slides = presentation_item_slides(item)?;
+    let mut section_change = None;
     for index in slide_mutation_indices(&slides, operation)? {
         remove_repeated_imported_groups(&mut slides, index);
         let group = group.or_else(|| slide_group_id(&slides[index]).is_none().then_some(NO_GROUP));
         let slide = slides[index]
             .as_object_mut()
             .ok_or("Presentation slides must be objects.")?;
+        if let (Some(old), Some(new)) = (slide.get("groupId").and_then(Value::as_str), group) {
+            if old != new
+                && old != NO_GROUP
+                && new != NO_GROUP
+                && (local.is_some() || crate::output_arrangement::is_local_group(old))
+            {
+                section_change = Some((old.to_string(), new));
+            }
+        }
         if group.is_none_or(|group| {
             group == NO_GROUP || slide.get("groupId").and_then(Value::as_str) != Some(group)
         }) {
             slide.remove("groupName");
             slide.remove("groupColor");
         }
+        if let Some((name, color)) = local {
+            slide.insert("groupName".into(), json!(name));
+            slide.insert("groupColor".into(), json!(color));
+        }
         if let Some(group) = group {
             slide.insert("groupId".into(), json!(group));
         } else {
             slide.remove("groupId");
+        }
+    }
+    if let Some((old, new)) =
+        section_change.filter(|(old, _)| !slides.iter().any(|slide| slide["groupId"] == *old))
+    {
+        let section = format!("section-{old}");
+        for arrangement in item
+            .get_mut("arrangements")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for id in arrangement
+                .get_mut("sectionIds")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if *id == section {
+                    *id = json!(format!("section-{new}"));
+                }
+            }
         }
     }
     set_presentation_item_slides(item, slides)?;
@@ -5254,7 +5328,12 @@ fn remove_repeated_imported_groups(slides: &mut [Value], index: usize) {
     for slide in slides[start + 1..]
         .iter_mut()
         .take_while(|slide| slide["sourceGroupId"] == source)
-        .filter(|slide| slide["groupName"].is_string())
+        .filter(|slide| {
+            slide["groupName"].is_string()
+                && !slide["groupId"]
+                    .as_str()
+                    .is_some_and(crate::output_arrangement::is_local_group)
+        })
         .filter_map(Value::as_object_mut)
     {
         slide.remove("groupId");
@@ -11267,7 +11346,7 @@ pub fn import_pro_presenter_workspace_media(
         preferences,
         manage_media,
         selection,
-        |workspace, patch| {
+        |workspace, patch, _| {
             let mut imported = save_read_workspace(destination, workspace, patch, &[])?;
             if selection.wants("settings") {
                 imported["screenConfig"] = patch["screenConfig"].clone();
@@ -11285,7 +11364,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
     preferences: Option<&Path>,
     manage_media: bool,
     selection: &ImportSelection,
-    persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
+    persist: impl FnOnce(Value, &Value, &[Value]) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let source = canonical_source(source)?;
     crate::workspace_import::validate_destination(&source, destination)?;
@@ -11320,7 +11399,17 @@ pub(crate) fn import_pro_presenter_workspace_using(
     screen_preview_import::resolve_sources(&mut imported_content)?;
     let import_destination = crate::workspace_import::Destination::reserve(destination)?;
     ensure_workspace(destination)?;
-    let imported = propresenter_assets::save(destination, &source, &imported_content, persist)?;
+    let labels = imported_content
+        .as_object_mut()
+        .and_then(|content| content.remove("globalLabels"))
+        .ok_or("Missing imported labels.")?;
+    let labels = labels.as_array().ok_or("Invalid imported labels.")?;
+    let imported = propresenter_assets::save(
+        destination,
+        &source,
+        &imported_content,
+        |workspace, patch| persist(workspace, patch, labels),
+    )?;
     import_destination.commit();
     Ok(imported)
 }
@@ -11344,6 +11433,16 @@ fn read_pro_presenter_content(
     let mut items = Vec::new();
     let mut import_stats = ImportStats::default();
     let wants_settings = selection.wants("settings");
+    let global_labels = if wants_settings {
+        import_native_definitions(
+            source,
+            &mut import_stats,
+            "Labels",
+            propresenter_proto::decode_labels,
+        )
+    } else {
+        Vec::new()
+    };
     let communication_devices = if wants_settings {
         import_native_communications(source, &mut import_stats)?
     } else {
@@ -11489,7 +11588,12 @@ fn read_pro_presenter_content(
         layer_transitions.insert("props".to_string(), transition);
     }
     let groups = if selection.wants("groups") {
-        let mut groups = import_native_groups(source, &mut import_stats)?;
+        let mut groups = import_native_definitions(
+            source,
+            &mut import_stats,
+            "Groups",
+            propresenter_proto::decode_groups,
+        );
         selection.retain_items("groups", &mut [&mut groups])?;
         groups
     } else {
@@ -11576,6 +11680,7 @@ fn read_pro_presenter_content(
         "props": props,
         "groups": groups,
         "groupSettings": group_settings,
+        "globalLabels": global_labels,
         "messages": messages,
         "macros": macros,
         "macroCollections": macro_collections,
@@ -11583,6 +11688,7 @@ fn read_pro_presenter_content(
             "scannedFileCount": import_stats.scanned_file_count,
             "skippedFileCount": import_stats.skipped_file_count,
             "proPresenterVersions": import_stats.application_versions,
+            "importedGlobalLabelCount": global_labels.len(),
             "importedStageLayoutCount": stage_layouts.len(),
             "importedMaskCount": masks.len(),
             "importedThemeCount": imported_theme_count
@@ -12519,32 +12625,31 @@ fn import_native_props(
     Ok((props, layer_transition))
 }
 
-fn import_native_groups(source: &Path, stats: &mut ImportStats) -> Result<Vec<Value>, String> {
-    let candidates = [
-        source.join("Configuration").join("Groups"),
-        source.join("Groups"),
-    ];
-    for candidate in candidates {
+fn import_native_definitions(
+    source: &Path,
+    stats: &mut ImportStats,
+    name: &str,
+    decode: fn(&[u8]) -> Option<Vec<Value>>,
+) -> Vec<Value> {
+    for candidate in [source.join("Configuration").join(name), source.join(name)] {
         if !candidate.is_file() {
             continue;
         }
         stats.scanned();
-        let bytes = match fs::read(&candidate) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                stats.skipped(&candidate, "file could not be read");
-                continue;
+        match fs::read(&candidate) {
+            Ok(bytes) => {
+                if let Some(entries) = decode(&bytes) {
+                    return entries;
+                }
+                stats.skipped(
+                    &candidate,
+                    &format!("file is not a supported ProPresenter {name} document"),
+                );
             }
-        };
-        if let Some(groups) = propresenter_proto::decode_groups(&bytes) {
-            return Ok(groups);
+            Err(_) => stats.skipped(&candidate, "file could not be read"),
         }
-        stats.skipped(
-            &candidate,
-            "file is not a supported ProPresenter groups document",
-        );
     }
-    Ok(Vec::new())
+    Vec::new()
 }
 
 fn import_native_messages(
@@ -13147,7 +13252,7 @@ pub fn pro_presenter_export_losses(path: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn export_pro_presenter_workspace(path: &Path, destination: &Path) -> Result<Value, String> {
-    export_pro_presenter_workspace_document(read_workspace(path)?, destination)
+    export_pro_presenter_workspace_document(read_workspace(path)?, destination, &[])
 }
 
 pub fn export_pro_presenter_workspace_with_settings(
@@ -13158,18 +13263,34 @@ pub fn export_pro_presenter_workspace_with_settings(
     let mut workspace = read_workspace(path)?;
     workspace["screenConfig"] = crate::effective_workspace_screens(&workspace, settings);
     workspace["audioInputs"] = crate::effective_workspace_audio_inputs(&workspace, settings);
-    export_pro_presenter_workspace_document(workspace, destination)
+    let mut groups = settings::normalize_group_settings_value(&settings["groupSettings"]);
+    let workspace_groups = workspace["groupSettings"]
+        .as_object()
+        .ok_or("Workspace group settings are required.")?;
+    groups
+        .as_object_mut()
+        .ok_or("Global group settings are required.")?
+        .extend(workspace_groups.clone());
+    workspace["groupSettings"] = groups;
+    let general = settings::normalize_general_settings_value(&settings["generalSettings"]);
+    let labels = general["slideLabels"]
+        .as_array()
+        .ok_or("Global slide labels are required.")?;
+    export_pro_presenter_workspace_document(workspace, destination, labels)
 }
 
 fn export_pro_presenter_workspace_document(
-    workspace: Value,
+    mut workspace: Value,
     destination: &Path,
+    labels: &[Value],
 ) -> Result<Value, String> {
     if destination.exists() {
         return Err("The ProPresenter export destination already exists.".to_string());
     }
     crate::workspace_export::file_url(destination)?;
     crate::workspace_export::validate_references(&workspace)?;
+    let groups = crate::workspace_export::group_definitions(&workspace)?;
+    workspace["groupSettings"] = Value::Object(groups.clone());
     let playlist_roots = crate::workspace_export::playlist_roots(
         workspace["playlist"]
             .as_array()
@@ -13436,18 +13557,17 @@ fn export_pro_presenter_workspace_document(
         )
         .map_err(|error| error.to_string())?;
     }
-    let groups = value_array(
-        workspace
-            .as_object()
-            .ok_or_else(|| "Workspace must be an object.".to_string())?,
-        "groups",
-    )?;
     if !groups.is_empty() {
-        let folder = destination.join("Configuration");
-        fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         fs::write(
-            folder.join("Groups"),
-            propresenter_proto::encode_groups(&groups),
+            destination.join("Configuration/Groups"),
+            propresenter_proto::encode_groups(&groups)?,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    if !labels.is_empty() {
+        fs::write(
+            destination.join("Configuration/Labels"),
+            propresenter_proto::encode_labels(labels)?,
         )
         .map_err(|error| error.to_string())?;
     }
@@ -13506,6 +13626,7 @@ fn export_pro_presenter_workspace_document(
         "exportedStageLayouts": stage_layouts.len(),
         "exportedProps": props.len(),
         "exportedGroups": groups.len(),
+        "exportedLabels":labels.len(),
         "exportedMessages": messages.len(),
         "exportedMacros": macros.len(),
         "exportedClearGroups": clear_groups.len(),

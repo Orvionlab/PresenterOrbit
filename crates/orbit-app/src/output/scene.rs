@@ -442,18 +442,12 @@ impl SceneInput {
         let groups = self.workspace["groupSettings"]
             .as_object()
             .ok_or("The workspace has no group settings.")?;
-        // `mergeImportedSettings` uses the application settings only for an empty workspace map.
-        scene.insert(
-            "groupSettings".into(),
-            if groups.is_empty() {
-                self.settings
-                    .get("groupSettings")
-                    .ok_or("Output settings have no group settings.")?
-                    .clone()
-            } else {
-                Value::Object(groups.clone())
-            },
-        );
+        let mut available = self.settings["groupSettings"]
+            .as_object()
+            .ok_or("Output settings have no group settings.")?
+            .clone();
+        available.extend(groups.clone());
+        scene.insert("groupSettings".into(), Value::Object(available));
         for key in ["logoImagePath", "logoImageUrl", "ignoreBackgroundColors"] {
             scene.insert(
                 key.into(),

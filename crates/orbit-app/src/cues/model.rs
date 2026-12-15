@@ -160,20 +160,33 @@ pub fn is_presentation_live(live: &Value, document: &Document, cue: &Value) -> b
         && live["livePlaylistId"].as_str().unwrap_or("") == document.playlist
 }
 
+fn local_group<'a>(slides: &'a [Value], id: &str) -> Option<&'a Value> {
+    if !orbit_host::authoring::is_local_group(id) {
+        return None;
+    }
+    slides
+        .iter()
+        .find(|slide| slide["groupId"] == id && slide["groupName"].is_string())
+}
+
 pub(crate) fn group_style<'a>(
     group: &'a str,
     setting: &'a Value,
+    slides: &'a [Value],
     cx: &gpui::App,
 ) -> (&'a str, gpui::Rgba) {
     use orbit_ui::ActiveTheme;
     if group.is_empty() || group == orbit_host::authoring::NO_GROUP {
         ("", orbit_ui::theme::CUE_UNGROUPED)
     } else {
-        let name = setting["name"]
+        let local = local_group(slides, group);
+        let name = local
+            .map_or(&setting["name"], |slide| &slide["groupName"])
             .as_str()
             .filter(|name| !name.is_empty())
             .unwrap_or(group);
-        let color = setting["color"]
+        let color = local
+            .map_or(&setting["color"], |slide| &slide["groupColor"])
             .as_str()
             .and_then(super::parse_hex_color)
             .unwrap_or(cx.theme().colors.cue_default);

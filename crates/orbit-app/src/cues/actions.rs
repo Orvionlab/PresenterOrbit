@@ -741,6 +741,24 @@ pub fn set_slide_labels(
         .detach();
 }
 
+pub fn set_local_slide_group(
+    runtime: &Runtime,
+    item: &str,
+    slide: &str,
+    id: &str,
+    name: &str,
+    color: &str,
+    cx: &mut App,
+) {
+    preview_context_edit(
+        runtime,
+        item,
+        json!({"type":"setLocalSlideGroup","slideId":slide,"groupId":id,"name":name,"color":color}),
+        cx,
+    )
+    .detach();
+}
+
 pub fn set_slide_group(
     runtime: &Runtime,
     item: &str,

@@ -154,7 +154,12 @@ pub(crate) trait ArrangementSurface: Sized + 'static {
             .unwrap_or(Value::Null);
         let group = |section: &arrangements::Section| -> (SharedString, gpui::Rgba) {
             let setting = &settings[&section.name];
-            let (name, configured) = model::group_style(&section.name, setting, cx);
+            let (name, configured) = model::group_style(
+                &section.name,
+                setting,
+                item.value["slides"].as_array().map_or(&[], Vec::as_slice),
+                cx,
+            );
             let color = if section
                 .id
                 .strip_prefix("section-")

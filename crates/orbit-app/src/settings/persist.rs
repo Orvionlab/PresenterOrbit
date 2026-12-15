@@ -17,12 +17,18 @@ pub fn shown(runtime: &Runtime, cx: &App) -> Value {
             orbit_host::effective_workspace_screens(&content.workspace, &settings);
     }
     let mut shown = output.settings_drafts.shown(&settings);
+    if let (Some(available), Some(workspace)) = (
+        shown["groupSettings"].as_object_mut(),
+        content.workspace["groupSettings"].as_object(),
+    ) {
+        available.extend(workspace.clone());
+    }
     for section in ["screenConfig", "groupSettings", "keyMappings"] {
         let base = content
             .workspace
             .get(section)
             .filter(|value| {
-                matches!(section, "groupSettings" | "keyMappings")
+                section == "keyMappings"
                     && value.as_object().is_some_and(|fields| !fields.is_empty())
             })
             .unwrap_or(&shown[section]);

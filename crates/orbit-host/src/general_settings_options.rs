@@ -29,6 +29,31 @@ fn default_slide_labels() -> Value {
     ])
 }
 
+pub(crate) fn merge_imported_labels(general: &mut Value, imported: &[Value]) -> Result<(), String> {
+    let labels = general["slideLabels"]
+        .as_array_mut()
+        .ok_or("Global slide labels must be a list.")?;
+    let defaults = default_slide_labels();
+    for label in imported {
+        if let Some(existing) = labels
+            .iter_mut()
+            .find(|entry| entry["name"] == label["name"])
+        {
+            if defaults
+                .as_array()
+                .is_some_and(|builtins| builtins.contains(existing))
+            {
+                existing["color"] = label["color"].clone();
+            }
+        } else {
+            let mut entry = label.clone();
+            entry["id"] = json!(uuid::Uuid::new_v4().to_string());
+            labels.push(entry);
+        }
+    }
+    Ok(())
+}
+
 pub fn normalize_into(configured: &Map<String, Value>, normalized: &mut Map<String, Value>) {
     for (key, options, default) in MEDIA_IMPORT_OPTIONS {
         let value = configured
