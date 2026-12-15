@@ -714,6 +714,19 @@ impl SearchView {
         items
     }
 
+    fn song_footer(&self, cx: &App) -> gpui::Div {
+        let theme = cx.theme();
+        let m = theme.metrics;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(m.space_sm)
+            .border_t_1()
+            .border_color(theme.colors.border)
+            .pt(m.space_sm)
+    }
+
     fn preview_controls(&self, t: Translator, cx: &mut Context<Self>) -> gpui::Div {
         let active = if self.tab == 2 {
             self.quick_slides
@@ -1063,8 +1076,7 @@ impl Render for SearchView {
         let width = (m.control_height * units).min(viewport.width - m.space_lg * 2.);
         let height = (m.control_height
             * match self.tab {
-                2 => 23.,
-                3 | 4 => 21.,
+                2..=4 => 21.,
                 _ => 17.,
             })
         .min(viewport.height - m.control_height * 3.);

@@ -19,7 +19,7 @@ use crate::cues::{
 use crate::state::slices::NewPresentation;
 use gpui::{MouseButton, Pixels, Point};
 use orbit_host::authoring::preview_slide_group;
-use orbit_ui::controls::{CheckboxField, Field, NumberInput, Select, SelectOption};
+use orbit_ui::controls::{CheckboxField, Field, Select, SelectOption};
 use orbit_ui::controls::{ContextMenu, Dialog, MenuEntry, MenuItem};
 
 use super::lyrics::{arrangement, Slide};
@@ -618,14 +618,8 @@ impl SearchView {
         let theme = *cx.theme();
         let m = theme.metrics;
         let last = self.tab == 4;
-        let footer = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(m.space_sm)
-            .border_t_1()
-            .border_color(theme.colors.border)
-            .pt(m.space_sm)
+        let footer = self
+            .song_footer(cx)
             .child(
                 ActionButton::new("review-back", t.t("common.back"))
                     .variant(ButtonVariant::Secondary)
@@ -786,58 +780,12 @@ pub(super) struct Review {
     dirty: bool,
     menu: Option<Point<Pixels>>,
     gap: Option<usize>,
-    custom: Option<Dimensions>,
     selected: usize,
     selection: Vec<usize>,
     anchor: usize,
     scroll: ScrollHandle,
     saving: bool,
     error: Option<&'static str>,
-}
-
-struct Dimensions {
-    fields: [Entity<InputState>; 2],
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Dimensions {
-    fn new(size: (u32, u32), window: &mut Window, cx: &mut Context<SearchView>) -> Self {
-        let fields = [size.0, size.1].map(|n| input_state(n.to_string(), window, cx));
-        let subscriptions = fields
-            .iter()
-            .map(|field| {
-                cx.subscribe(field, |view, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let size = view
-                            .review
-                            .as_ref()
-                            .and_then(|r| r.custom.as_ref())
-                            .and_then(|custom| custom.value(cx));
-                        if let Some(size) = size {
-                            view.edit_review(cx, |r| r.update_size(size));
-                        }
-                    }
-                })
-            })
-            .collect();
-        Self {
-            fields,
-            _subscriptions: subscriptions,
-        }
-    }
-
-    fn value(&self, cx: &App) -> Option<(u32, u32)> {
-        let [w, h] = self.fields.each_ref().map(|field| {
-            field
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|n| (1..=16384).contains(n))
-        });
-        w.zip(h)
-    }
 }
 
 #[derive(Clone)]
@@ -1049,9 +997,6 @@ impl Review {
 
     fn prepared(&self, cx: &App) -> Result<NewPresentation, &'static str> {
         let mut draft = self.draft.clone();
-        if let Some(size) = &self.custom {
-            draft.size = size.value(cx).ok_or("resolution.invalid")?;
-        }
         let [title, artist, author, publisher, copyright_year, song_number] = self
             .metadata
             .each_ref()
@@ -1107,6 +1052,9 @@ impl Review {
 impl SearchView {
     pub(super) fn next_song(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.lyrics else {
+            return;
+        };
+        let Some(size) = editor.size(cx) else {
             return;
         };
         let source = editor.source(cx);
@@ -1166,7 +1114,7 @@ impl SearchView {
                 playlist_id: String::new(),
                 placeholder_id: None,
                 theme_id: theme_id.clone(),
-                size: crate::resolution::COMMON[0],
+                size,
                 lyrics: vec![],
                 lyric_labels: vec![],
                 lyric_options: vec![],
@@ -1180,7 +1128,6 @@ impl SearchView {
             dirty: false,
             menu: None,
             gap: None,
-            custom: None,
             metadata: [title.as_str(), editor.artist.as_str(), "", "", "", ""]
                 .map(|v| input_state(v, window, cx)),
             selected: 0,
@@ -1190,6 +1137,9 @@ impl SearchView {
             saving: false,
             error: None,
         });
+        if review.draft.size != size {
+            review.update_size(size);
+        }
         if review.source != source {
             review.set_pages(source, Runtime::translator(cx));
         }
@@ -1346,62 +1296,12 @@ impl SearchView {
                     }),
             )
         };
-        let owner = cx.weak_entity();
-        let size = crate::resolution::select("review-size", Some(r.draft.size), &self.runtime, cx)
-            .checked_options()
-            .scrollbar(8)
-            .disabled(r.saving)
-            .on_change(move |size, window, cx| {
-                owner
-                    .update(cx, |view, cx| {
-                        let custom = if size == crate::resolution::CUSTOM {
-                            view.review
-                                .as_ref()
-                                .map(|r| r.draft.size)
-                                .map(|size| Dimensions::new(size, window, cx))
-                        } else {
-                            None
-                        };
-                        view.edit_review(cx, |r| {
-                            r.custom = custom;
-                            if size != crate::resolution::CUSTOM {
-                                r.update_size(size);
-                            }
-                        });
-                    })
-                    .ok();
-            });
         div()
             .flex()
             .flex_col()
             .gap(m.space_sm)
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(t.t("theme.size")),
-            )
-            .child(size)
-            .children(r.custom.as_ref().map(|custom| {
-                div().flex().gap(m.space_sm).children(
-                    ["capture.width", "capture.height"]
-                        .into_iter()
-                        .zip(&custom.fields)
-                        .map(|(key, input)| {
-                            div().flex_1().min_w_0().child(Field::new(
-                                t.t(key),
-                                NumberInput::new(key, input)
-                                    .label(t.t(key))
-                                    .range(1., 16384.)
-                                    .step(1.)
-                                    .stepper()
-                                    .disabled(r.saving),
-                            ))
-                        }),
-                )
-            }))
-            .child(
-                div()
-                    .mt(m.space_sm)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(t.t("clipboardImport.destination")),
             )

@@ -2,7 +2,8 @@ use super::*;
 use crate::theme_picker::ThemePicker;
 use orbit_host::lyrics::{Provider, Track};
 use orbit_ui::controls::{
-    growing_textarea_state, CheckboxField, Field, IconButton, Popover, Textarea, TextareaState,
+    growing_textarea_state, CheckboxField, Field, IconButton, NumberInput, Popover, Textarea,
+    TextareaState,
 };
 
 use orbit_host::lyrics::split;
@@ -14,7 +15,41 @@ fn enabled_sources(runtime: &Runtime, cx: &App) -> Vec<Provider> {
     Provider::enabled(&settings)
 }
 
+struct Dimensions {
+    fields: [Entity<InputState>; 2],
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Dimensions {
+    fn new(size: (u32, u32), window: &mut Window, cx: &mut Context<SearchView>) -> Self {
+        let fields = [size.0, size.1].map(|n| input_state(n.to_string(), window, cx));
+        let subscriptions = fields
+            .iter()
+            .map(|field| cx.subscribe(field, |_, _, _: &InputEvent, cx| cx.notify()))
+            .collect();
+        Self {
+            fields,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn value(&self, cx: &App) -> Option<(u32, u32)> {
+        let [w, h] = self.fields.each_ref().map(|field| {
+            field
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=16384).contains(n))
+        });
+        w.zip(h)
+    }
+}
+
 pub(super) struct Editor {
+    preset: crate::resolution::Size,
+    custom: Option<Dimensions>,
     pub query: Entity<InputState>,
     pub(super) title: Entity<InputState>,
     pub(super) artist: String,
@@ -95,6 +130,8 @@ impl Editor {
                 cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
             ];
         Self {
+            preset: crate::resolution::COMMON[0],
+            custom: None,
             query,
             picker: cx.new(|cx| ThemePicker::new(runtime.clone(), "quick-theme", cx)),
             theme_id: None,
@@ -379,6 +416,71 @@ impl Editor {
             )
     }
 
+    pub(super) fn size(&self, cx: &App) -> Option<crate::resolution::Size> {
+        match &self.custom {
+            Some(custom) => custom.value(cx),
+            None => Some(self.preset),
+        }
+    }
+
+    fn size_field(
+        &self,
+        runtime: &Runtime,
+        t: Translator,
+        cx: &mut Context<SearchView>,
+    ) -> gpui::Div {
+        let m = cx.theme().metrics;
+        let owner = cx.weak_entity();
+        let current = if self.custom.is_some() {
+            crate::resolution::CUSTOM
+        } else {
+            self.preset
+        };
+        let size = crate::resolution::select("review-size", Some(current), runtime, cx)
+            .value_label(self.size(cx).map(crate::resolution::label))
+            .checked_options()
+            .scrollbar(8)
+            .on_change(move |size, window, cx| {
+                owner
+                    .update(cx, |view, cx| {
+                        if let Some(editor) = &mut view.lyrics {
+                            if size == crate::resolution::CUSTOM {
+                                editor.custom.get_or_insert_with(|| {
+                                    Dimensions::new(editor.preset, window, cx)
+                                });
+                            } else {
+                                editor.preset = size;
+                                editor.custom = None;
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(m.space_sm)
+            .child(Field::new(t.t("theme.size"), size))
+            .children(self.custom.as_ref().map(|custom| {
+                div().flex().gap(m.space_sm).children(
+                    ["capture.width", "capture.height"]
+                        .into_iter()
+                        .zip(&custom.fields)
+                        .map(|(key, input)| {
+                            div().flex_1().min_w_0().child(Field::new(
+                                t.t(key),
+                                NumberInput::new(key, input)
+                                    .label(t.t(key))
+                                    .range(1., 16384.)
+                                    .step(1.)
+                                    .stepper(),
+                            ))
+                        }),
+                )
+            }))
+    }
+
     pub fn render_tab(
         &self,
         view: &SearchView,
@@ -420,11 +522,13 @@ impl Editor {
             })
         });
         let fields_width = m.control_height * 12.;
-        let list = if slides.is_empty() {
+        let size = self.size(cx);
+        let list = if size.is_none() {
+            EmptyState::new(t.t("resolution.invalid")).into_any_element()
+        } else if slides.is_empty() {
             EmptyState::new(t.t("search.preview.empty")).into_any_element()
         } else if view.quick_slides {
-            if let Some(layout) = layout {
-                let (w, h) = crate::resolution::COMMON[0];
+            if let (Some(layout), Some((w, h))) = (layout, size) {
                 let pages = slides
                     .iter()
                     .enumerate()
@@ -553,9 +657,9 @@ impl Editor {
                 });
         let next = ActionButton::new("quick-next", t.t("common.next"))
             .variant(ButtonVariant::Primary)
-            .disabled(title.is_empty() || slides.is_empty() || !valid)
+            .disabled(title.is_empty() || slides.is_empty() || size.is_none() || !valid)
             .on_click(cx.listener(|view, _, window, cx| view.next_song(window, cx)));
-        div()
+        let body = div()
             .flex()
             .flex_1()
             .min_h_0()
@@ -585,6 +689,7 @@ impl Editor {
                                 TextInput::new("song-title", &self.title),
                             ))
                             .child(self.lyrics_field(t, cx))
+                            .child(self.size_field(runtime, t, cx))
                             .child(Field::new(t.t("theme.theme"), self.picker.clone()))
                             .child(Field::new(t.t("search.lines"), limit))
                             .child(groups)
@@ -595,22 +700,19 @@ impl Editor {
                         &self.fields_scroll,
                     )),
             )
+            .child(div().flex().flex_col().flex_1().min_w_0().child(list));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(m.space_sm)
+            .child(body)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(m.space_sm)
-                    .child(list)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(view.preview_controls(t, cx))
-                            .child(next),
-                    ),
+                view.song_footer(cx)
+                    .child(div().flex_1())
+                    .child(view.preview_controls(t, cx))
+                    .child(next),
             )
             .into_any_element()
     }
