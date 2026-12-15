@@ -18,10 +18,8 @@ pub struct NativeAutomationScheduler {
     sequence: u64,
     live_key: String,
     presentation_restart_key: String,
-    timeline_cues: Vec<TimelineCue>,
     authored_timeline: crate::native_timeline::TimelineClock,
     soundtrack_plan: Option<crate::native_soundtrack::SoundtrackPlan>,
-    executed_timeline_cues: HashSet<String>,
     builds: Vec<ScheduledBuild>,
     emitted_build_steps: HashSet<u64>,
     build_step_started: HashMap<u64, Duration>,
@@ -45,10 +43,8 @@ impl Default for NativeAutomationScheduler {
             sequence: 0,
             live_key: String::new(),
             presentation_restart_key: String::new(),
-            timeline_cues: Vec::new(),
             authored_timeline: crate::native_timeline::TimelineClock::default(),
             soundtrack_plan: None,
-            executed_timeline_cues: HashSet::new(),
             builds: Vec::new(),
             emitted_build_steps: HashSet::new(),
             build_step_started: HashMap::new(),
@@ -63,14 +59,6 @@ impl Default for NativeAutomationScheduler {
             presentation_ready_for_session: false,
         }
     }
-}
-
-#[derive(Clone)]
-struct TimelineCue {
-    id: String,
-    due_at: Duration,
-    action: Option<Value>,
-    cue_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -118,8 +106,6 @@ struct AutomationPresentationContext {
     slides: Vec<AutomationCueTarget>,
     timeline_started_at_ms: Option<i64>,
     build_step_started_at_ms_by_step: std::collections::BTreeMap<u64, i64>,
-    timeline_offset_seconds: f64,
-    timeline_cues: Value,
     builds: Value,
     completion: Value,
     cue_actions: Vec<Value>,
@@ -209,16 +195,8 @@ pub(crate) struct AutomationPresentationUpdate {
     authored_timeline: Value,
     soundtrack_plan: Option<crate::native_soundtrack::SoundtrackPlan>,
     presentation: Option<AutomationPresentationContext>,
-    timeline_cues: Vec<PreparedTimelineCue>,
     builds: Vec<PreparedBuild>,
     completion: Option<PreparedCompletion>,
-}
-
-struct PreparedTimelineCue {
-    id: String,
-    due_at_ms: i64,
-    action: Option<Value>,
-    cue_id: Option<String>,
 }
 
 struct PreparedBuild {
@@ -362,14 +340,12 @@ impl NativeAutomationScheduler {
             }
             _ => None,
         };
-        let (timeline_cues, builds, completion) =
-            derive_presentation_schedule(presentation.as_ref())?;
+        let (builds, completion) = derive_presentation_schedule(presentation.as_ref())?;
         Ok(AutomationPresentationUpdate {
             timeline_transport,
             authored_timeline,
             soundtrack_plan,
             presentation,
-            timeline_cues,
             builds,
             completion,
         })
@@ -429,9 +405,7 @@ impl NativeAutomationScheduler {
                 self.authored_timeline.running_generation() == Some(generation)
             });
         }
-        if event.get("source").and_then(Value::as_str) == Some("timeline")
-            && self.authored_timeline.active()
-        {
+        if event.get("source").and_then(Value::as_str) == Some("timeline") {
             return false;
         }
         match event.get("liveKey") {
@@ -470,7 +444,6 @@ impl NativeAutomationScheduler {
         if restart_identity_changed {
             self.live_key = live_key.to_string();
             self.presentation_restart_key = restart_key.to_string();
-            self.executed_timeline_cues.clear();
             self.emitted_build_steps.clear();
             self.build_step_started.clear();
             self.completion_emitted = false;
@@ -522,16 +495,6 @@ impl NativeAutomationScheduler {
             }
         }
         self.presentation = update.presentation;
-        self.timeline_cues = update
-            .timeline_cues
-            .into_iter()
-            .map(|cue| TimelineCue {
-                id: cue.id,
-                due_at: monotonic_deadline(cue.due_at_ms, wall_now_ms, monotonic_now),
-                action: cue.action,
-                cue_id: cue.cue_id,
-            })
-            .collect();
         self.builds = update
             .builds
             .into_iter()
@@ -703,43 +666,6 @@ impl NativeAutomationScheduler {
                     "actions": actions
                 }));
             }
-            for cue in self
-                .timeline_cues
-                .iter()
-                .filter(|_| !self.authored_timeline.active())
-            {
-                if cue.due_at > monotonic_now || !self.executed_timeline_cues.insert(cue.id.clone())
-                {
-                    continue;
-                }
-                if let Some(action) = &cue.action {
-                    due.push(json!({
-                        "kind": "actions",
-                        "source": "timeline",
-                        "id": cue.id,
-                        "liveKey": self.live_key,
-                        "actions": [action]
-                    }));
-                } else if let Some(cue_id) = &cue.cue_id {
-                    let mut event = json!({
-                        "kind": "cue",
-                        "source": "timeline",
-                        "id": cue.id,
-                        "liveKey": self.live_key,
-                        "cueId": cue_id,
-                        "advanceFromCurrent": false
-                    });
-                    attach_cue_target(
-                        &mut event,
-                        self.presentation.as_ref(),
-                        &self.live_key,
-                        Some(cue_id),
-                        false,
-                    );
-                    due.push(event);
-                }
-            }
-
             for cue in self.authored_timeline.tick(monotonic_now) {
                 let mut event = if let Some(action) =
                     cue.get("action").filter(|value| value.is_object())
@@ -1042,8 +968,6 @@ impl NativeAutomationScheduler {
         self.build_step_started.clear();
         self.live_key.clear();
         self.presentation_restart_key.clear();
-        self.timeline_cues.clear();
-        self.executed_timeline_cues.clear();
         self.builds.clear();
         self.emitted_build_steps.clear();
         self.completion = None;
@@ -1117,9 +1041,6 @@ fn build_presentation_context(
         })
         .collect();
     let timeline = item.get("timeline").and_then(Value::as_object);
-    let timeline_offset_seconds = timeline
-        .and_then(|timeline| finite_number(timeline.get("timecodeOffsetSeconds")))
-        .unwrap_or(0.0);
     let timeline_cues = timeline
         .and_then(|timeline| timeline.get("cues"))
         .cloned()
@@ -1208,8 +1129,6 @@ fn build_presentation_context(
         slides,
         timeline_started_at_ms,
         build_step_started_at_ms_by_step,
-        timeline_offset_seconds,
-        timeline_cues,
         builds,
         completion,
         cue_actions,
@@ -1492,23 +1411,11 @@ pub(crate) fn validate_slide_completion(slide: &Value) -> Result<(), String> {
 
 fn derive_presentation_schedule(
     presentation: Option<&AutomationPresentationContext>,
-) -> Result<
-    (
-        Vec<PreparedTimelineCue>,
-        Vec<PreparedBuild>,
-        Option<PreparedCompletion>,
-    ),
-    String,
-> {
+) -> Result<(Vec<PreparedBuild>, Option<PreparedCompletion>), String> {
     let Some(presentation) = presentation else {
-        return Ok((Vec::new(), Vec::new(), None));
+        return Ok((Vec::new(), None));
     };
     Ok((
-        parse_timeline_cues(
-            Some(&presentation.timeline_cues),
-            presentation.timeline_started_at_ms,
-            presentation.timeline_offset_seconds,
-        )?,
         parse_builds(
             Some(&presentation.builds),
             presentation.timeline_started_at_ms,
@@ -1618,42 +1525,6 @@ fn attach_cue_target(
         .instance_id
         .as_ref()
         .map_or(Value::Null, |instance_id| json!(instance_id));
-}
-
-fn parse_timeline_cues(
-    value: Option<&Value>,
-    started_at_ms: Option<i64>,
-    offset_seconds: f64,
-) -> Result<Vec<PreparedTimelineCue>, String> {
-    let values = value
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Automation timeline cues must be an array.".to_string())?;
-    let Some(started_at_ms) = started_at_ms else {
-        return Ok(Vec::new());
-    };
-    let mut cues = Vec::new();
-    for value in values {
-        let Some(document) = value.as_object() else {
-            continue;
-        };
-        let id = string_value(document.get("id"));
-        let Some(time_seconds) = finite_number(document.get("timeSeconds")) else {
-            continue;
-        };
-        if id.is_empty() {
-            continue;
-        }
-        cues.push(PreparedTimelineCue {
-            id,
-            due_at_ms: add_seconds(started_at_ms, time_seconds - offset_seconds),
-            action: document
-                .get("action")
-                .filter(|action| action.is_object())
-                .cloned(),
-            cue_id: optional_non_empty_string(document.get("cueId")),
-        });
-    }
-    Ok(cues)
 }
 
 fn parse_builds(
@@ -1821,13 +1692,6 @@ fn safe_integer(value: Option<&Value>) -> Option<u64> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let number = numeric_value(value)?;
     (number >= 0.0 && number <= MAX_SAFE_INTEGER && number.fract() == 0.0).then(|| number as u64)
-}
-
-fn string_value(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
 }
 
 fn optional_non_empty_string(value: Option<&Value>) -> Option<String> {

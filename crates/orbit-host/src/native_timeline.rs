@@ -281,10 +281,6 @@ impl TimelineClock {
         })
     }
 
-    pub(crate) fn active(&self) -> bool {
-        self.transport.is_some()
-    }
-
     pub(crate) fn running_generation(&self) -> Option<&str> {
         self.transport
             .as_ref()

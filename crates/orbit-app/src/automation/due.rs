@@ -58,7 +58,7 @@ pub enum Due {
 /// must name the cue that is still on air.
 fn matches_context(event: &Value, live: &Value) -> bool {
     let transport = &live["timelineTransport"];
-    if event["source"] == "timeline" && transport.is_object() {
+    if event["source"] == "timeline" {
         return transport["mode"] == "playback"
             && !transport["startedAtMs"].is_null()
             && event["timelineGeneration"]
