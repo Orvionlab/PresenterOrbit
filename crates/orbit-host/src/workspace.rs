@@ -69,6 +69,9 @@ mod propresenter_assets;
 #[path = "propresenter_charts.rs"]
 mod propresenter_charts;
 
+#[path = "propresenter_merge.rs"]
+mod propresenter_merge;
+
 #[path = "screen_preview_import.rs"]
 mod screen_preview_import;
 
@@ -11436,6 +11439,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
                 document.remove("groups");
                 document.remove("groupSettings");
             }
+            propresenter_merge::merge(&workspace, &mut portable, selection.wants("settings"))?;
             persist(workspace, &portable)
         },
     )?;

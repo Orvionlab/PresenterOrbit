@@ -6,7 +6,7 @@ Run `npm run test:e2e` for the five core workflows or `npm run verify` for the f
 | --- | --- |
 | Edit and reopen | Rename a presentation and add two slides while saves are queued. After restart, the title, slide order and content survive. |
 | Copy a workspace | A rejected save leaves committed data intact. A relocated copy opens with its own usable media. |
-| Import ProPresenter media | A video imported from a ProPresenter playlist reaches the preview after reloading the workspace. |
+| Import ProPresenter media | A video imported from a ProPresenter playlist reaches the preview after reloading the workspace, and the libraries, presentations, and playlists already in the workspace remain. |
 | Present live | The output process receives the selected slide, backward and forward changes, and clear while a workspace write is pending. |
 | Recover after a crash | A replacement controller can take over the surviving output process with the current scene intact. |
 

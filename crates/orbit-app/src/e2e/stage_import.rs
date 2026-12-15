@@ -31,6 +31,7 @@ fn propresenter_media_reaches_preview_after_reloading_the_active_workspace(
         include_bytes!("../../../../tests/fixtures/propresenter/orbit-int12-video.mp4"),
     )
     .unwrap();
+    let before = cx.update(|cx| runtime.content.read(cx).workspace.clone());
     let imported = app
         .host
         .invoke(
@@ -41,6 +42,17 @@ fn propresenter_media_reaches_preview_after_reloading_the_active_workspace(
             ],
         )
         .unwrap();
+    // An import adds to the active workspace; it never drops what was already there.
+    for key in ["libraries", "library", "playlist"] {
+        let kept = imported["workspace"][key].as_array().unwrap();
+        for entry in before[key].as_array().unwrap() {
+            assert!(
+                kept.iter().any(|kept| kept["id"] == entry["id"]),
+                "{key} lost {}",
+                entry["id"]
+            );
+        }
+    }
     let id = imported["workspace"]["media"][0]["id"].as_str().unwrap();
     let path = &imported["workspace"]["workspacePath"];
     let loaded = app

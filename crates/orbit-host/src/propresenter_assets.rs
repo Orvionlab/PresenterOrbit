@@ -337,18 +337,6 @@ pub(super) fn save(
             .extend(capture.warnings.iter().map(|warning| json!(warning)));
         super::propresenter_charts::attach(&folder, &mut patch, &mut charts)?;
         let workspace = super::read_workspace(workspace_path)?;
-        for key in ["stageLayouts", "masks"] {
-            merge_canvas_documents(&workspace, &mut patch, key)?;
-        }
-        if crate::authoring::reusable_themes(&patch["themes"])
-            .next()
-            .is_none()
-        {
-            let themes = patch["themes"]
-                .as_array_mut()
-                .ok_or("Imported themes must be an array.")?;
-            themes.extend(crate::authoring::reusable_themes(&workspace["themes"]).cloned());
-        }
         sync_imported_media(workspace_path, &capture.root)?;
         persist(workspace, patch)
     })();
@@ -363,36 +351,4 @@ pub(super) fn save(
         }
     }
     result
-}
-
-fn merge_canvas_documents(workspace: &Value, patch: &mut Value, key: &str) -> Result<(), String> {
-    let patch = patch
-        .as_object_mut()
-        .ok_or("Import patch must be an object.")?;
-    let imported = patch
-        .remove(key)
-        .and_then(|value| match value {
-            Value::Array(layouts) => Some(layouts),
-            _ => None,
-        })
-        .ok_or_else(|| format!("Imported {key} must be an array."))?;
-    if imported.is_empty() {
-        return Ok(());
-    }
-    let mut layouts = workspace[key]
-        .as_array()
-        .ok_or_else(|| format!("Workspace {key} must be an array."))?
-        .clone();
-    for layout in imported {
-        let id = layout["id"]
-            .as_str()
-            .ok_or_else(|| format!("An imported document in {key} requires an ID."))?;
-        if let Some(existing) = layouts.iter_mut().find(|existing| existing["id"] == id) {
-            *existing = layout;
-        } else {
-            layouts.push(layout);
-        }
-    }
-    patch.insert(key.into(), Value::Array(layouts));
-    Ok(())
 }

@@ -41,6 +41,20 @@ pub fn countdown_timers() -> Result<Vec<Value>, String> {
     Ok(timers)
 }
 
+pub fn theme_ids() -> Result<Vec<String>, String> {
+    index()?["themes"]
+        .as_array()
+        .ok_or("Sample themes are required.")?
+        .iter()
+        .map(|theme| {
+            theme["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "Sample themes require IDs.".to_string())
+        })
+        .collect()
+}
+
 pub fn themes(workspace: &Path) -> Result<Vec<Value>, String> {
     let root = root()?.join("Themes");
     let index = index()?;
