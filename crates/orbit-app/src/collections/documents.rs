@@ -63,6 +63,7 @@ pub struct Row {
     /// The document a row selects: the presentation, or the placeholder's linked document.
     document: String,
     title: SharedString,
+    library: Option<SharedString>,
     color: String,
     hidden: bool,
 }
@@ -70,6 +71,13 @@ pub struct Row {
 /// The rows of the selected library or playlist, in display order.
 pub fn build_rows(content: &Content, ui: &Ui, t: Translator) -> Vec<Row> {
     if let Some(playlist) = content.playlist(&ui.selected_playlist_id) {
+        let mut libraries = std::collections::HashMap::new();
+        for library in &content.libraries {
+            let title = SharedString::from(library.title.clone());
+            for id in &library.item_ids {
+                libraries.entry(id).or_insert_with(|| title.clone());
+            }
+        }
         return playlist
             .entries
             .iter()
@@ -81,6 +89,7 @@ pub fn build_rows(content: &Content, ui: &Ui, t: Translator) -> Vec<Row> {
                         kind: RowKind::Document,
                         id: entry.id.clone(),
                         document: item.id.clone(),
+                        library: libraries.get(&item.id).cloned(),
                         title: item.display_title(&entry.arrangement_id).into(),
                         color: String::new(),
                     })
@@ -90,6 +99,7 @@ pub fn build_rows(content: &Content, ui: &Ui, t: Translator) -> Vec<Row> {
                     kind: RowKind::Header,
                     id: entry.id.clone(),
                     document: String::new(),
+                    library: None,
                     title: if entry.title.is_empty() {
                         t.t("cue.playlist.header")
                     } else {
@@ -105,6 +115,7 @@ pub fn build_rows(content: &Content, ui: &Ui, t: Translator) -> Vec<Row> {
                         kind: RowKind::Placeholder,
                         id: entry.id.clone(),
                         document: linked.map(|item| item.id.clone()).unwrap_or_default(),
+                        library: linked.and_then(|item| libraries.get(&item.id)).cloned(),
                         title: linked
                             .map_or_else(
                                 || {
@@ -135,6 +146,7 @@ pub fn build_rows(content: &Content, ui: &Ui, t: Translator) -> Vec<Row> {
                     kind: RowKind::Document,
                     id: item.id.clone(),
                     document: item.id.clone(),
+                    library: None,
                     title: item.title.clone().into(),
                     color: String::new(),
                 })
@@ -977,19 +989,44 @@ impl DocumentsView {
                             )
                     }),
             )
-            .child(match renaming {
-                Some(rename) => div()
+            .child(match (renaming, row.library) {
+                (Some(rename), _) => div()
                     .flex_1()
                     .min_w_0()
                     .child(TextInput::new("document-rename", &rename.input).compact())
                     .into_any_element(),
-                None => div()
+                (None, None) => div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .when(strong, |title| title.font_weight(gpui::FontWeight::BOLD))
                     .child(label)
                     .into_any_element(),
+                (None, Some(library)) => {
+                    let mut name = div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_right()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(if selected {
+                            theme.colors.accent_text.opacity(0.8)
+                        } else {
+                            theme.colors.text_muted
+                        });
+                    name.text_style().text_overflow =
+                        Some(gpui::TextOverflow::Truncate("..".into()));
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(theme.metrics.space_sm)
+                        .child(div().flex_none().max_w_full().truncate().child(label))
+                        .child(name.child(library))
+                        .into_any_element()
+                }
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.on_row_click(index, event, window, cx)
