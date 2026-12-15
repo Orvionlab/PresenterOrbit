@@ -2039,12 +2039,16 @@ impl CueView {
         } else {
             Pixels::ZERO
         };
-        let selection_width = if !show_selection {
-            Pixels::ZERO
-        } else if table {
+        let selection_offset = live_width + announcement_width;
+        let selection_width = if table {
             thickness
         } else {
-            metrics.space_snug - live_width - announcement_width
+            metrics.space_snug - selection_offset
+        };
+        let live_offset = if table && show_selection {
+            thickness
+        } else {
+            Pixels::ZERO
         };
         div()
             .relative()
@@ -2053,20 +2057,27 @@ impl CueView {
             .min_w_0()
             .child(tile)
             .when(live, |el| {
-                el.child(frame(thickness, selection_width).border_color(theme.colors.live))
+                el.child(frame(thickness, live_offset).border_color(theme.colors.live))
             })
             .when(announcement_live, |el| {
                 el.child(
-                    frame(thickness, selection_width + live_width)
+                    frame(thickness, live_offset + live_width)
                         .debug_selector(move || format!("cue-announcement-live-{index}"))
                         .border_color(theme.colors.live_announcement),
                 )
             })
             .when(show_selection, |el| {
                 el.child(
-                    frame(selection_width, Pixels::ZERO)
-                        .border_color(theme.colors.selected)
-                        .debug_selector(move || format!("cue-selection-{index}")),
+                    frame(
+                        selection_width,
+                        if table {
+                            Pixels::ZERO
+                        } else {
+                            selection_offset
+                        },
+                    )
+                    .border_color(theme.colors.selected)
+                    .debug_selector(move || format!("cue-selection-{index}")),
                 )
             })
             .when(before || after, |el| {
