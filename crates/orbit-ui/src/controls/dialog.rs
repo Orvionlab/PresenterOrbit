@@ -380,6 +380,7 @@ pub struct BusyDialog {
     id: ElementId,
     message: SharedString,
     page: bool,
+    progress: Option<f32>,
 }
 
 impl BusyDialog {
@@ -388,7 +389,14 @@ impl BusyDialog {
             id: id.into(),
             message: message.into(),
             page: false,
+            progress: None,
         }
+    }
+
+    /// Shows how far the work is, from 0 to 1, instead of the moving indeterminate bar.
+    pub fn progress(mut self, fraction: Option<f32>) -> Self {
+        self.progress = fraction.map(|fraction| fraction.clamp(0., 1.));
+        self
     }
 
     /// A centered loading state covering the page, without a popup frame.
@@ -402,26 +410,29 @@ impl RenderOnce for BusyDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui::{ease_in_out, relative, Animation, AnimationExt};
         let theme = *cx.theme();
+        let segment = div()
+            .h_full()
+            .rounded(theme.metrics.radius_xs)
+            .bg(theme.colors.accent);
         let bar = div()
             .flex_none()
             .h(px(3.))
             .overflow_hidden()
             .rounded(theme.metrics.radius_xs)
             .bg(theme.colors.menu_separator)
-            .child(
-                div()
-                    .h_full()
+            .child(match self.progress {
+                Some(fraction) => segment.w(relative(fraction)).into_any_element(),
+                None => segment
                     .w(relative(0.38))
-                    .rounded(theme.metrics.radius_xs)
-                    .bg(theme.colors.accent)
                     .with_animation(
                         child_id(&self.id, "progress"),
                         Animation::new(std::time::Duration::from_millis(1150))
                             .repeat()
                             .with_easing(gpui::bounce(ease_in_out)),
                         |segment, progress| segment.ml(relative(progress * 0.62)),
-                    ),
-            );
+                    )
+                    .into_any_element(),
+            });
         if self.page {
             return div()
                 .size_full()

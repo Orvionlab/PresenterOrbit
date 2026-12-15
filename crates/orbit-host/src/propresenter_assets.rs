@@ -23,6 +23,11 @@ pub(super) struct Capture<'a> {
     root: PathBuf,
     source_root: &'a Path,
     paths: HashMap<PathBuf, PathBuf>,
+    /// Assets `rewrite` has pointed at their target; `copy_pending` validates and copies them.
+    pending: Vec<PathBuf>,
+    /// Set while `convert_stickers` only lists the stickers `rewrite` would convert.
+    sticker_sources: Option<Vec<PathBuf>>,
+    stickers: HashMap<PathBuf, Result<PathBuf, String>>,
     pub warnings: Vec<String>,
 }
 
@@ -32,6 +37,9 @@ impl<'a> Capture<'a> {
             root,
             source_root,
             paths: HashMap::new(),
+            pending: Vec::new(),
+            sticker_sources: None,
+            stickers: HashMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -74,10 +82,12 @@ impl<'a> Capture<'a> {
     }
 
     fn copy(&mut self, source: PathBuf) -> Result<PathBuf, String> {
+        if self.sticker_sources.is_some() {
+            return Ok(source);
+        }
         if let Some(target) = self.paths.get(&source) {
             return Ok(target.clone());
         }
-        crate::portable_bundle::validate_asset(&source)?;
         let extension = source
             .extension()
             .and_then(|extension| extension.to_str())
@@ -88,21 +98,79 @@ impl<'a> Capture<'a> {
         let target = self
             .root
             .join(format!("{}.{}", self.paths.len(), extension));
-        fs::copy(&source, &target)
-            .map_err(|error| format!("Imported media could not be copied: {error}"))?;
-        self.paths.insert(source, target.clone());
+        self.paths.insert(source.clone(), target.clone());
+        self.pending.push(source);
         Ok(target)
     }
 
-    fn copy_sticker(&mut self, source: PathBuf) -> Result<PathBuf, String> {
-        if let Some(target) = self.paths.get(&source) {
-            return Ok(target.clone());
+    /// Validating decodes images and probes video and audio, so the assets are handled in parallel.
+    pub fn copy_pending(&mut self, progress: super::Progress) -> Result<(), String> {
+        let pending = std::mem::take(&mut self.pending);
+        let total = pending.len();
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let paths = &self.paths;
+        let results = super::parallel_map(&pending, |source| {
+            let result = crate::portable_bundle::validate_asset(source).and_then(|()| {
+                fs::copy(source, &paths[source])
+                    .map(drop)
+                    .map_err(|error| format!("Imported media could not be copied: {error}"))
+            });
+            let done = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            progress("media", done, total);
+            result
+        });
+        results.into_iter().collect()
+    }
+
+    /// Converting a sticker decodes and re-encodes every frame, so all of them are converted in
+    /// parallel before `rewrite` points the slides at the results.
+    pub fn convert_stickers(
+        &mut self,
+        patch: &Value,
+        keys: &[&str],
+        progress: super::Progress,
+    ) -> Result<(), String> {
+        let mut probe = Capture::new(self.root.clone(), self.source_root);
+        probe.sticker_sources = Some(Vec::new());
+        for key in keys {
+            if let Some(values) = patch.get(*key) {
+                probe.rewrite(&mut values.clone(), key)?;
+            }
+        }
+        let sources = probe.sticker_sources.unwrap_or_default();
+        if sources.is_empty() {
+            return Ok(());
         }
         fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
-        let target = self.root.join(format!("{}.png", self.paths.len()));
-        sticker::convert(&source, &target)?;
-        self.paths.insert(source, target.clone());
-        Ok(target)
+        let targets = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| (source, self.root.join(format!("sticker-{index}.png"))))
+            .collect::<HashMap<_, _>>();
+        let total = sources.len();
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let results = super::parallel_map(&sources, |source| {
+            let target = &targets[&source.to_path_buf()];
+            let result = sticker::convert(source, target).map(|()| target.clone());
+            let done = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            progress("stickers", done, total);
+            result
+        });
+        self.stickers = sources.iter().cloned().zip(results).collect();
+        Ok(())
+    }
+
+    fn copy_sticker(&mut self, source: PathBuf) -> Result<PathBuf, String> {
+        if let Some(sources) = &mut self.sticker_sources {
+            if !sources.contains(&source) {
+                sources.push(source.clone());
+            }
+            return Ok(source);
+        }
+        self.stickers
+            .get(&source)
+            .cloned()
+            .unwrap_or_else(|| Err("The sticker was not converted.".into()))
     }
 
     pub fn rewrite(&mut self, value: &mut Value, location: &str) -> Result<(), String> {
@@ -239,6 +307,7 @@ pub(super) fn save(
     workspace_path: &Path,
     source_root: &Path,
     mut patch: Value,
+    progress: super::Progress,
     persist: impl FnOnce(Value, Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let container = media_directory(workspace_path, "ProPresenter Imports")?;
@@ -253,11 +322,15 @@ pub(super) fn save(
     );
     let mut charts = Vec::new();
     let result = (|| {
-        for key in ["library", "themes", "props", "masks", "stageLayouts"] {
+        let keys = ["library", "themes", "props", "masks", "stageLayouts"];
+        capture.convert_stickers(&patch, &keys, progress)?;
+        for key in keys {
             if let Some(values) = patch.get_mut(key) {
                 capture.rewrite(values, key)?;
             }
         }
+        capture.copy_pending(progress)?;
+        progress("saving", 0, 0);
         patch["importWarnings"]
             .as_array_mut()
             .ok_or("Import warnings are required.")?

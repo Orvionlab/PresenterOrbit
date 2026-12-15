@@ -1445,6 +1445,29 @@ impl AppView {
         crate::automation::inputs::event(&self.runtime, event, payload, cx);
         let revisions = self.runtime.lanes.revisions();
         match event {
+            "propresenter-import-progress" => match (
+                payload["phase"].as_str(),
+                payload["done"].as_u64(),
+                payload["total"].as_u64(),
+            ) {
+                (Some(phase), Some(done), Some(total)) => {
+                    self.runtime.status.update(cx, |status, cx| {
+                        let since = status
+                            .import_progress
+                            .as_ref()
+                            .filter(|current| current.phase == phase)
+                            .map_or_else(std::time::Instant::now, |current| current.since);
+                        status.import_progress = Some(crate::state::slices::ImportProgress {
+                            phase: phase.to_string(),
+                            done: done as usize,
+                            total: total as usize,
+                            since,
+                        });
+                        cx.notify();
+                    })
+                }
+                _ => eprintln!("[pro-presenter-import] Invalid progress event: {payload}"),
+            },
             "presenter-orbit:music-playback-ended" => self
                 .media
                 .update(cx, |media, cx| media.ended(payload.clone(), cx)),

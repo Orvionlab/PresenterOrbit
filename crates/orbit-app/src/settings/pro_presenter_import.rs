@@ -465,9 +465,35 @@ impl SettingsView {
                     .into_any_element(),
                 )
             }
-            ProImport::Importing => Some(
-                BusyDialog::new("pro-import-busy", t.t("status.import.reading")).into_any_element(),
-            ),
+            ProImport::Importing => {
+                // One bar for the whole import: reading presentations fills the first 40%, stickers and
+                // slide media 10% each, and the uncounted save eases toward the end until the workspace is loaded.
+                let (message, fraction) = match &self.runtime.status.read(cx).import_progress {
+                    Some(progress) if progress.phase == "saving" => {
+                        window.request_animation_frame();
+                        let seconds = progress.since.elapsed().as_secs_f32();
+                        let eased = 0.6 + 0.38 * (1. - (-seconds / 4.).exp());
+                        (t.t("status.import.progress.saving"), eased)
+                    }
+                    Some(progress) if progress.total > 0 => {
+                        let (done, total) = (progress.done.to_string(), progress.total.to_string());
+                        let values = [("done", done.as_str()), ("total", total.as_str())];
+                        let part = progress.done as f32 / progress.total as f32;
+                        let (key, start, width) = match progress.phase.as_str() {
+                            "stickers" => ("status.import.progress.stickers", 0.4, 0.1),
+                            "media" => ("status.import.progress.media", 0.5, 0.1),
+                            _ => ("status.import.progress.presentations", 0., 0.4),
+                        };
+                        (t.format(key, &values), start + width * part)
+                    }
+                    _ => (t.t("status.import.reading"), 0.),
+                };
+                Some(
+                    BusyDialog::new("pro-import-busy", message)
+                        .progress(Some(fraction))
+                        .into_any_element(),
+                )
+            }
             ProImport::Select {
                 path,
                 libraries,

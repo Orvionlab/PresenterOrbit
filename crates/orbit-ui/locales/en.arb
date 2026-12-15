@@ -4620,9 +4620,25 @@
   "@status.import.scanning": {
     "description": "Status shown while the chosen ProPresenter folder is read to list what can be imported."
   },
-  "status.import.reading": "Saving the ProPresenter workspace in Presenter Orbit...",
+  "status.import.reading": "Preparing the import...",
   "@status.import.reading": {
-    "description": "Status shown while the ProPresenter workspace is imported and saved."
+    "description": "Import dialog status before the first counted ProPresenter import step."
+  },
+  "status.import.progress.presentations": "Reading presentations: {done} of {total}...",
+  "@status.import.progress.presentations": {
+    "description": "Import dialog progress while ProPresenter presentations are decoded."
+  },
+  "status.import.progress.stickers": "Converting stickers: {done} of {total}...",
+  "@status.import.progress.stickers": {
+    "description": "Import dialog progress while ProPresenter stickers are converted to animated images."
+  },
+  "status.import.progress.media": "Copying media: {done} of {total}...",
+  "@status.import.progress.media": {
+    "description": "Import dialog progress while media used on imported slides are checked and copied."
+  },
+  "status.import.progress.saving": "Saving the workspace...",
+  "@status.import.progress.saving": {
+    "description": "Import dialog status while the imported content is written to the workspace."
   },
   "status.import.canceled": "Import canceled.",
   "@status.import.canceled": {

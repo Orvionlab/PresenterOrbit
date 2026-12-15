@@ -379,4 +379,14 @@ impl Ui {
 #[derive(Default)]
 pub struct Status {
     pub message: String,
+    pub import_progress: Option<ImportProgress>,
+}
+
+/// The running ProPresenter import step; a total of 0 has no count.
+pub struct ImportProgress {
+    pub phase: String,
+    pub done: usize,
+    pub total: usize,
+    /// When this phase began, to advance the bar through the uncounted save.
+    pub since: std::time::Instant,
 }

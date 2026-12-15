@@ -3,7 +3,10 @@ use std::{
     fs::{self, File},
     io::{BufReader, Read},
     path::{Component, Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+    },
 };
 
 #[cfg(windows)]
@@ -11316,6 +11319,7 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
         None,
         true,
         &selection,
+        &|_, _, _| {},
     )?;
     let mut inventory = crate::workspace_import_selection::inventory(&content);
     inventory["libraries"] = Value::Array(libraries);
@@ -11336,6 +11340,7 @@ pub fn import_pro_presenter_workspace_media(
         preferences,
         manage_media,
         selection,
+        &|_, _, _| {},
         |workspace, patch| {
             let mut imported = save_read_workspace(destination, workspace, patch, &[])?;
             if selection.wants("settings") {
@@ -11353,6 +11358,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
     preferences: Option<&Path>,
     manage_media: bool,
     selection: &ImportSelection,
+    progress: Progress,
     persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let source = canonical_source(source)?;
@@ -11377,6 +11383,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
         preferences.filter(|_| projection.is_none()),
         manage_media,
         selection,
+        progress,
     )?;
     if let Some(projection) = projection {
         projection.attach_report(&source, &mut imported_content)?;
@@ -11388,6 +11395,7 @@ pub(crate) fn import_pro_presenter_workspace_using(
         destination,
         &source,
         imported_content,
+        progress,
         |workspace, mut portable| {
             let document = portable
                 .as_object_mut()
@@ -11444,6 +11452,7 @@ fn read_pro_presenter_content(
     preferences: Option<&Path>,
     manage_media: bool,
     selection: &ImportSelection,
+    progress: Progress,
 ) -> Result<Value, String> {
     let libraries_root = source.join("Libraries");
     if !libraries_root.is_dir() {
@@ -11479,6 +11488,7 @@ fn read_pro_presenter_content(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     library_entries.sort_by_key(|entry| entry.file_name());
+    let mut wanted_libraries = Vec::new();
     for entry in library_entries {
         if !entry.path().is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
             continue;
@@ -11487,16 +11497,27 @@ fn read_pro_presenter_content(
         if !selection.wants_library(&title) {
             continue;
         }
+        let mut paths = Vec::new();
+        presentation_paths(&entry.path(), &mut paths)?;
+        paths.retain(|path| {
+            let id = presentation_id(&libraries_root, path);
+            let wanted = selection.wants_presentation(&id);
+            known_presentations.insert(id);
+            wanted
+        });
+        wanted_libraries.push((title, paths));
+    }
+    let total = wanted_libraries.iter().map(|(_, paths)| paths.len()).sum();
+    let done = AtomicUsize::new(0);
+    for (title, paths) in wanted_libraries {
         let mut item_ids = Vec::new();
-        collect_presentations(
-            &entry.path(),
-            &libraries_root,
-            selection,
-            &mut known_presentations,
-            &mut items,
-            &mut item_ids,
-            &mut import_stats,
-        )?;
+        collect_presentations(paths, &mut items, &mut item_ids, &mut import_stats, &|| {
+            progress(
+                "presentations",
+                done.fetch_add(1, Ordering::Relaxed) + 1,
+                total,
+            )
+        })?;
         let id = unique_id(
             &safe_name(&title, "library"),
             libraries
@@ -11929,6 +11950,9 @@ fn presentation_paths(folder: &Path, paths: &mut Vec<PathBuf>) -> Result<(), Str
 }
 
 /// Maps `paths` on all cores; the results keep the order of `paths`.
+/// Reports `(phase, done, total)` while a ProPresenter import runs; a total of 0 has no count.
+pub(crate) type Progress<'a> = &'a (dyn Fn(&str, usize, usize) + Sync);
+
 fn parallel_map<T: Send>(paths: &[PathBuf], work: impl Fn(&Path) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let chunk = paths.len().div_ceil(threads).max(1);
@@ -11948,27 +11972,19 @@ fn parallel_map<T: Send>(paths: &[PathBuf], work: impl Fn(&Path) -> T + Sync) ->
 }
 
 fn collect_presentations(
-    folder: &Path,
-    libraries_root: &Path,
-    selection: &ImportSelection,
-    known: &mut HashSet<String>,
+    paths: Vec<PathBuf>,
     items: &mut Vec<Value>,
     item_ids: &mut Vec<String>,
     stats: &mut ImportStats,
+    decoded_one: &(dyn Fn() + Sync),
 ) -> Result<(), String> {
-    let mut paths = Vec::new();
-    presentation_paths(folder, &mut paths)?;
-    paths.retain(|path| {
-        let id = presentation_id(libraries_root, path);
-        let wanted = selection.wants_presentation(&id);
-        known.insert(id);
-        wanted
-    });
     let decoded = parallel_map(&paths, |path| {
-        fs::read(path).ok().map(|bytes| {
+        let decoded = fs::read(path).ok().map(|bytes| {
             let item = propresenter_proto::decode_presentation(&bytes, path);
             (bytes, item)
-        })
+        });
+        decoded_one();
+        decoded
     });
     for (path, decoded) in paths.into_iter().zip(decoded) {
         stats.scanned();

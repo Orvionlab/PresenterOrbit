@@ -2618,6 +2618,17 @@ fn select_pro_presenter_workspace(
         workspace::propresenter_app_preferences().as_deref(),
         manage_media_setting(app)?,
         &selection,
+        &|phase, done, total| {
+            // One event per whole percent keeps thousands of files from flooding the UI thread.
+            if total > 0 && done * 100 / total == (done - 1) * 100 / total {
+                return;
+            }
+            // Progress only drives the import dialog; a stopped foreground has no dialog to update.
+            let _ = app.emit(
+                "propresenter-import-progress",
+                json!({ "phase": phase, "done": done, "total": total }),
+            );
+        },
         |workspace, patch| {
             workspace_routing::recover(app, &destination, &workspace, &mut settings)?;
             let mut portable = patch.clone();

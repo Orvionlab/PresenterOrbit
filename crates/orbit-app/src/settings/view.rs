@@ -62,6 +62,7 @@ impl SettingsView {
             cx.observe(&runtime.output, |_, _, cx| cx.notify()),
             cx.observe(&runtime.content, |_, _, cx| cx.notify()),
             cx.observe(&runtime.capture, |_, _, cx| cx.notify()),
+            cx.observe(&runtime.status, |_, _, cx| cx.notify()),
         ];
         let workspaces = cx
             .try_global::<crate::workspaces::SharedWorkspaces>()

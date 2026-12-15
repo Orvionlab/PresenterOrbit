@@ -25,3 +25,57 @@ opt-level = 2
 # Scene snapshots also need fast JSON cloning and transport in development builds.
 [profile.dev.package.serde_json]
 opt-level = 2
+
+# Workspace saves fingerprint every new media file; unoptimized SHA-256 makes imports take minutes.
+[profile.dev.package.sha2]
+opt-level = 3
+
+# ProPresenter stickers are decoded from WebP and re-encoded as animated PNG on import.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.image-webp]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+# ProPresenter workspaces store every document as a Loro snapshot that the import decodes.
+[profile.dev.package.loro]
+opt-level = 3
+
+[profile.dev.package.loro-common]
+opt-level = 3
+
+[profile.dev.package.loro-delta]
+opt-level = 3
+
+[profile.dev.package.loro-internal]
+opt-level = 3
+
+[profile.dev.package.loro-kv-store]
+opt-level = 3
+
+[profile.dev.package.loro-rle]
+opt-level = 3
+
+[profile.dev.package.loro-thunderdome]
+opt-level = 3
+
+[profile.dev.package.generic-btree]
+opt-level = 3
+
+[profile.dev.package.lz4_flex]
+opt-level = 3

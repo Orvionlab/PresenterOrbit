@@ -337,6 +337,9 @@ impl SettingsView {
         };
         let args = vec![json!(path), selection(libraries, categories)];
         self.services.pro_import = Some(ProImport::Importing);
+        self.runtime
+            .status
+            .update(cx, |status, _| status.import_progress = None);
         cx.notify();
         self.host_call(
             "selectProPresenterWorkspace",
