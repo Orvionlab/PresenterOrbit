@@ -313,6 +313,7 @@ pub(crate) fn run_native(
                         });
                     }
                     if cross_documents
+                        && occurrence.is_some()
                         && response["changed"] == false
                         && response["revision"].as_u64()
                             == Some(runtime.output.read(cx).committed_revision)
