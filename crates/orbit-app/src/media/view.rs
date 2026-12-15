@@ -1477,13 +1477,38 @@ impl MediaBin {
             cx.notify();
         });
     }
-    /// The 16:9 preview height for the painted grid width; a uniform list needs one explicit row height.
-    fn tile_preview_height(&self, cx: &Context<Self>) -> gpui::Pixels {
+    fn scrollbar_space(&self, cx: &Context<Self>) -> gpui::Pixels {
+        let Some(bounds) = *self.grid_bounds.borrow() else {
+            return gpui::px(0.);
+        };
         let metrics = cx.theme().metrics;
+        // Test the full width so narrowing the previews cannot toggle the gutter every frame.
+        let height = if self.grid {
+            let rows = self.visible.len().div_ceil(self.grid_columns);
+            (self.preview_height_for_width(bounds.size.width, cx)
+                + gpui::px(22.)
+                + metrics.space_sm)
+                * rows as f32
+        } else {
+            (metrics.control_height + metrics.space_sm) * self.visible.len() as f32
+        };
+        if height > bounds.size.height {
+            metrics.scrollbar_width()
+        } else {
+            gpui::px(0.)
+        }
+    }
+
+    fn tile_preview_height(&self, cx: &Context<Self>) -> gpui::Pixels {
         let width = self
             .grid_bounds
             .borrow()
             .map_or(gpui::px(160.), |bounds| bounds.size.width);
+        self.preview_height_for_width(width - self.scrollbar_space(cx), cx)
+    }
+
+    fn preview_height_for_width(&self, width: gpui::Pixels, cx: &Context<Self>) -> gpui::Pixels {
+        let metrics = cx.theme().metrics;
         let columns = self.grid_columns as f32;
         let tile = (width - metrics.space_sm * 2. - metrics.space_md * (columns - 1.)) / columns;
         tile * (9. / 16.)
@@ -1495,6 +1520,7 @@ impl MediaBin {
     ) -> Vec<gpui::AnyElement> {
         self.card_bounds.borrow_mut().clear();
         let columns = if self.grid { self.grid_columns } else { 1 };
+        let scrollbar = self.scrollbar_space(cx);
         let selection: Arc<[String]> = self
             .visible
             .iter()
@@ -1513,8 +1539,11 @@ impl MediaBin {
                             + gpui::px(22.)
                             + cx.theme().metrics.space_sm)
                         .gap(cx.theme().metrics.space_md)
-                        .px(cx.theme().metrics.space_sm)
+                        .pl(cx.theme().metrics.space_sm)
+                        .pr(cx.theme().metrics.space_sm + scrollbar)
                         .pt(cx.theme().metrics.space_sm);
+                } else {
+                    line = line.pr(scrollbar);
                 }
                 for index in row * columns..((row + 1) * columns).min(self.visible.len()) {
                     let item = self.rows[self.visible[index]].clone();
