@@ -122,6 +122,12 @@ pub fn control_playback(host: &Host, command: Value) -> Result<Value, String> {
         // The live preview renders from the UI host's own playback clock.
         if result["revision"].is_u64() {
             host.invoke("controlPlayback", vec![command])?;
+            host.align_preview_video(
+                result
+                    .get("programVideoClocks")
+                    .ok_or("Missing program video clocks.")?
+                    .clone(),
+            )?;
         }
         return Ok(result);
     }

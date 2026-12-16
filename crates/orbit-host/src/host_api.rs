@@ -621,6 +621,22 @@ impl Host {
         result
     }
 
+    pub fn program_video_clocks(&self) -> Result<Value, String> {
+        self.state::<AppState>()
+            .output_playback
+            .lock()
+            .map_err(|_| "Output playback state is unavailable.".to_string())?
+            .program_clocks()
+    }
+
+    pub fn align_preview_video(&self, clocks: Value) -> Result<(), String> {
+        self.state::<AppState>()
+            .output_playback
+            .lock()
+            .map_err(|_| "Output playback state is unavailable.".to_string())?
+            .align_preview(clocks)
+    }
+
     /// Direct compositor access for native UI consumers. Pixels remain straight-alpha BGRA8.
     pub fn render_output_bgra_frame(
         &self,

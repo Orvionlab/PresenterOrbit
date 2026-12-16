@@ -405,6 +405,7 @@ pub(crate) struct PlaybackTrack {
     video: bool,
     loop_from_start: bool,
     anchor: Instant,
+    last_program_sample: Option<u64>,
     clock_revision: u64,
     loop_iteration: u64,
     in_seconds: f64,
@@ -487,6 +488,7 @@ impl PlaybackTrack {
             video: false,
             loop_from_start: false,
             anchor: now,
+            last_program_sample: None,
             clock_revision: 1,
             loop_iteration: 0,
             in_seconds: 0.0,
@@ -787,6 +789,28 @@ impl SourcePlayback {
     }
 }
 
+/// A sample of the program clock, taken before the acknowledgement crosses the process link.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VideoClock {
+    source: String,
+    announcement: bool,
+    identity: String,
+    position: f64,
+    rate: f64,
+    playing: bool,
+    iteration: u64,
+    delay: f64,
+    remaining: Option<f64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProgramClocks {
+    captured_at: u64,
+    tracks: Vec<VideoClock>,
+}
+
 /// Rust-owned playback clocks for native output sources.
 ///
 /// Native output audio, video, and NDI consume these canonical snapshots; no
@@ -799,6 +823,101 @@ pub struct PlaybackRegistry {
 impl PlaybackRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn program_clocks(&self) -> Result<Value, String> {
+        let now = Instant::now();
+        let captured_at = unix_time_millis();
+        let mut tracks = Vec::new();
+        for (id, source) in &self.sources {
+            for (announcement, track) in [(false, &source.media), (true, &source.announcement)] {
+                let Some(mut track) = track.clone() else {
+                    continue;
+                };
+                track.advance_to(now);
+                if track.status == PlaybackStatus::Ended {
+                    continue;
+                }
+                tracks.push(VideoClock {
+                    source: id.clone(),
+                    announcement,
+                    identity: track.identity,
+                    position: track.position,
+                    rate: track.rate,
+                    playing: track.status == PlaybackStatus::Playing,
+                    iteration: track.loop_iteration,
+                    delay: track.delay_remaining,
+                    remaining: track.loop_time_remaining,
+                });
+            }
+        }
+        serde_json::to_value(ProgramClocks {
+            captured_at,
+            tracks,
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn align_preview(&mut self, clocks: Value) -> Result<(), String> {
+        let clocks: ProgramClocks =
+            serde_json::from_value(clocks).map_err(|error| error.to_string())?;
+        if clocks.tracks.iter().any(|sample| {
+            sample.source.is_empty()
+                || sample.identity.is_empty()
+                || sample.position < 0.
+                || sample.delay < 0.
+                || sample.remaining.is_some_and(|time| time < 0.)
+        }) {
+            return Err("Invalid program video clock.".into());
+        }
+        let now = Instant::now();
+        let age = Duration::from_millis(
+            unix_time_millis()
+                .checked_sub(clocks.captured_at)
+                .ok_or("Program clock is in the future.")?,
+        );
+        let anchor = now
+            .checked_sub(age)
+            .ok_or("Invalid program clock timestamp.")?;
+        for sample in clocks.tracks {
+            let Some(source) = self.sources.get_mut(&sample.source) else {
+                continue;
+            };
+            let Some(track) = (if sample.announcement {
+                &mut source.announcement
+            } else {
+                &mut source.media
+            }) else {
+                continue;
+            };
+            // A transport command can race a scene acknowledgement. Never apply it to a different take.
+            if track
+                .last_program_sample
+                .is_some_and(|last| last > clocks.captured_at)
+                || track.identity != sample.identity
+                || track.rate != sample.rate
+                || (track.status == PlaybackStatus::Playing) != sample.playing
+                || track.status == PlaybackStatus::Ended
+            {
+                continue;
+            }
+            track.last_program_sample = Some(clocks.captured_at);
+            let previous_iteration = track.loop_iteration;
+            let previous_revision = track.clock_revision;
+            track.anchor = anchor;
+            track.position = sample.position;
+            track.loop_iteration = sample.iteration;
+            track.delay_remaining = sample.delay;
+            track.loop_time_remaining = sample.remaining;
+            track.advance_to(now);
+            if previous_iteration != track.loop_iteration
+                && previous_revision == track.clock_revision
+                && !track.loops_in_video_decoder()
+            {
+                track.restart_decoder(true);
+            }
+        }
+        Ok(())
     }
 
     /// Synchronize a newly received output payload. Existing tracks retain

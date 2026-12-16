@@ -144,6 +144,7 @@ impl Default for Protocol {
 }
 
 pub struct Accepted {
+    pub program_video_clocks: Option<Value>,
     pub revision: u64,
     pub snapshot: Snapshot,
     pub native_patch: Map<String, Value>,
@@ -253,6 +254,7 @@ impl Protocol {
                 });
             if patch.as_ref().is_some_and(Map::is_empty) {
                 return Ok(Delivery::Accepted(Accepted {
+                    program_video_clocks: None,
                     revision: self.revision,
                     snapshot,
                     native_patch,
@@ -289,6 +291,7 @@ impl Protocol {
                 self.baseline = None;
                 self.replace_existing = false;
                 return Ok(Delivery::Accepted(Accepted {
+                    program_video_clocks: result.get("programVideoClocks").cloned(),
                     revision,
                     snapshot,
                     native_patch,

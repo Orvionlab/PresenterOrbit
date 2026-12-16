@@ -355,13 +355,19 @@ impl Shared {
         } else {
             None
         };
-        let result = catch_unwind(AssertUnwindSafe(|| self.host.invoke(method, args)))
+        let mut result = catch_unwind(AssertUnwindSafe(|| self.host.invoke(method, args)))
             .map_err(|_| format!("The output process failed while running '{method}'."))??;
         if method == "updateOutputScene" && scene_accepted(&result) {
             self.scene_accepted.store(true, Ordering::Release);
             if let Some(routing) = routing {
                 self.apply_routing(routing);
             }
+        }
+        if matches!(method, "updateOutputScene" | "controlPlayback")
+            && scene_accepted(&result)
+            && result["revision"].is_u64()
+        {
+            result["programVideoClocks"] = self.host.program_video_clocks()?;
         }
         Ok(result)
     }

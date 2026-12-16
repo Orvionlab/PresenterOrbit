@@ -668,6 +668,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
                 }
                 // The output process takes the scene first. Its answer carries what is on air there, and the
                 // local host, which feeds the previews and the model, then follows it.
+                let mut program_video_clocks = None;
                 let (snapshot, mut adopted, link_error) = match &link {
                     Some(Some(link)) => {
                         let mut remote = remote
@@ -675,6 +676,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
                             .map_err(|_| "The output link protocol is unavailable.")?;
                         match remote.send(&**link, snapshot.clone()) {
                             Ok(protocol::Delivery::Accepted(accepted)) => {
+                                program_video_clocks = accepted.program_video_clocks;
                                 (accepted.snapshot, accepted.native_patch, None)
                             }
                             Ok(protocol::Delivery::Contended(patch)) => return Ok((None, patch)),
@@ -708,6 +710,9 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
                         return Ok((None, adopted));
                     }
                 };
+                if let Some(clocks) = program_video_clocks {
+                    host.align_preview_video(clocks)?;
+                }
                 adopted.extend(std::mem::take(&mut accepted.native_patch));
                 if restore_routing {
                     host.invoke(
