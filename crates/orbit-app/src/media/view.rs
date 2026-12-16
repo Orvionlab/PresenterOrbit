@@ -65,7 +65,8 @@ mod preload;
 pub struct MediaBin {
     loop_dialog: Option<video_loop::LoopDialog>,
     /// The media the delete question is about.
-    delete_dialog: Option<Vec<String>>,
+    delete_dialog: Option<menu::DeleteTargets>,
+    pending_trash: Option<menu::DeleteTargets>,
     pub sidebar_width: f32,
     pub sidebar_collapsed: bool,
     asset_preview_busy: bool,
@@ -175,10 +176,11 @@ pub struct MediaBin {
     rows: Vec<Value>,
     playlist: Playlist,
     selected: String,
+    marquee: Option<orbit_ui::controls::Marquee>,
     graphics_selected: HashSet<String>,
     graphics_anchor: Option<String>,
     graphics_selection_library: String,
-    rename: Option<(String, Entity<InputState>)>,
+    rename: Option<listing::ItemRename>,
     mutation_request: u64,
     busy: bool,
     video_inputs: Entity<super::VideoInputs>,
@@ -324,6 +326,7 @@ impl MediaBin {
         Self {
             loop_dialog: None,
             delete_dialog: None,
+            pending_trash: None,
             asset_preview_busy: false,
             preview_playing: false,
             preview_offset: 0.,
@@ -432,6 +435,7 @@ impl MediaBin {
             playlist: Playlist::default(),
             audio_fade: None,
             selected: String::new(),
+            marquee: None,
             graphics_selected: HashSet::new(),
             graphics_anchor: None,
             graphics_selection_library: String::new(),
@@ -515,6 +519,7 @@ impl MediaBin {
             self.workspace = path;
             self.loop_dialog = None;
             self.delete_dialog = None;
+            self.pending_trash = None;
             self.library.clear();
             self.audio_library.clear();
             self.selected.clear();
@@ -613,6 +618,7 @@ impl MediaBin {
     }
     fn rebuild(&mut self) {
         self.preparation.revision += 1;
+        self.marquee = None;
         self.graphics_press = None;
         self.graphics_drop = None;
         self.card_bounds.borrow_mut().clear();
@@ -633,7 +639,6 @@ impl MediaBin {
             .into_iter()
             .cloned()
             .collect();
-        self.filter_audio_rows();
         if !self.library.is_empty() {
             let backgrounds: Vec<_> = self
                 .runtime_backgrounds()
@@ -646,6 +651,25 @@ impl MediaBin {
                 item
             }));
         }
+        if self.rows.iter().any(|item| item["type"] == "background") {
+            if let Some(order) = self
+                .libraries
+                .iter()
+                .find(|item| item["id"] == self.library)
+                .and_then(|item| item["graphicsOrder"].as_array())
+            {
+                model::sort_by_order(&mut self.rows, order, |item| text(item, "id"));
+            }
+        }
+        self.hide_pending_trash();
+    }
+
+    fn hide_pending_trash(&mut self) {
+        if let Some(targets) = &self.pending_trash {
+            self.rows.retain(|item| !targets.contains(item));
+            self.audio_rows.retain(|item| !targets.contains(item));
+        }
+        self.filter_audio_rows();
         self.filter_rows();
     }
 
@@ -710,6 +734,21 @@ impl MediaBin {
             self.graphics_selected.insert(id.to_string());
         }
         self.graphics_anchor = Some(id.to_string());
+    }
+
+    fn select_area(&mut self, area: gpui::Bounds<gpui::Pixels>) {
+        let cards = self.card_bounds.borrow();
+        self.graphics_selected = cards
+            .iter()
+            .filter(|(_, bounds)| bounds.intersects(&area))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.graphics_anchor = self
+            .visible
+            .iter()
+            .filter_map(|&index| self.rows[index]["id"].as_str())
+            .find(|id| self.graphics_selected.contains(*id))
+            .map(str::to_owned);
     }
 
     fn clear_graphics_selection(&mut self, cx: &mut Context<Self>) {
@@ -839,10 +878,12 @@ impl MediaBin {
         };
         let light = lists.is_some();
         let submitted = lists.clone();
-        let original_media = self
-            .reorder
-            .as_ref()
-            .map_or_else(|| self.media.clone(), |reorder| reorder.media.clone());
+        let original_media =
+            matches!(method, "saveMediaSettings" | "saveWorkspaceContent").then(|| {
+                self.reorder
+                    .as_ref()
+                    .map_or_else(|| self.media.clone(), |reorder| reorder.media.clone())
+            });
         let original_libraries = self
             .reorder
             .as_ref()
@@ -869,7 +910,7 @@ impl MediaBin {
                 lists.or_else(|| (method == "saveWorkspaceContent").then(|| args[0].clone()))
             {
                 for (field, original) in [
-                    ("media", Some(&original_media)),
+                    ("media", original_media.as_ref()),
                     ("mediaLibraries", original_libraries.as_ref()),
                     ("mediaEffectPresets", Some(&original_presets)),
                     ("videoInputs", original_video_inputs.as_ref()),
@@ -958,8 +999,12 @@ impl MediaBin {
                     return;
                 }
                 let pending_thumbnail = thumbnail.then(|| this.pending_thumbnail.take()).flatten();
+                let trash = this.pending_trash.take();
                 match parsed {
                     Ok((response, snapshot)) => {
+                        if let Some(targets) = trash {
+                            this.remove_backgrounds(&targets.backgrounds, cx);
+                        }
                         if let Some((id, Some(image))) = pending_thumbnail {
                             if let Some(details) = this.details.get_mut(&id) {
                                 if let Some(asset) = response["workspace"]["media"]
@@ -1133,6 +1178,9 @@ impl MediaBin {
                         }
                     }
                     Err(error) => {
+                        if trash.is_some() {
+                            this.rebuild();
+                        }
                         if method == motion_background::SAVE {
                             if let Some(editor) = this.motion_editor.as_mut() {
                                 if error != orbit_host::motion_background::SAVE_CANCELLED {
@@ -1520,8 +1568,8 @@ impl MediaBin {
         let height = if self.grid {
             let rows = self.visible.len().div_ceil(self.grid_columns);
             (self.preview_height_for_width(bounds.size.width, cx)
-                + gpui::px(22.)
-                + metrics.space_sm)
+                + metrics.row_height
+                + metrics.space_md)
                 * rows as f32
         } else {
             (metrics.control_height + metrics.space_sm) * self.visible.len() as f32
@@ -1559,10 +1607,18 @@ impl MediaBin {
             .visible
             .iter()
             .map(|&index| &self.rows[index])
-            .filter(|item| matches!(item["type"].as_str(), Some("image" | "video")))
             .filter_map(|item| item["id"].as_str())
             .filter(|id| self.graphics_selected.contains(*id))
             .map(str::to_string)
+            .collect();
+        let files: Arc<[String]> = self
+            .visible
+            .iter()
+            .map(|&index| &self.rows[index])
+            .filter(|item| item["type"] != "background")
+            .filter_map(|item| item["id"].as_str())
+            .filter(|id| self.graphics_selected.contains(*id))
+            .map(str::to_owned)
             .collect();
         range
             .map(|row| {
@@ -1570,18 +1626,18 @@ impl MediaBin {
                 if self.grid {
                     line = line
                         .h(self.tile_preview_height(cx)
-                            + gpui::px(22.)
-                            + cx.theme().metrics.space_sm)
+                            + cx.theme().metrics.row_height
+                            + cx.theme().metrics.space_md)
                         .gap(cx.theme().metrics.space_md)
                         .pl(cx.theme().metrics.space_sm)
                         .pr(cx.theme().metrics.space_sm + scrollbar)
-                        .pt(cx.theme().metrics.space_sm);
+                        .py(cx.theme().metrics.space_snug);
                 } else {
                     line = line.pr(scrollbar);
                 }
                 for index in row * columns..((row + 1) * columns).min(self.visible.len()) {
                     let item = self.rows[self.visible[index]].clone();
-                    line = line.child(self.cell(item, Some(&selection), cx));
+                    line = line.child(self.cell(item, &selection, Some(&files), cx));
                 }
                 if self.grid {
                     // Keep the last row's tiles at column width, as the CSS grid does.
@@ -1606,6 +1662,11 @@ impl MediaBin {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         self.audio_card_bounds.borrow_mut().clear();
+        let selection: Arc<[String]> = self
+            .audio_item_order()
+            .into_iter()
+            .filter(|id| self.audio_item_selection.contains(id))
+            .collect();
         let items: Vec<Value> = range
             .filter_map(|index| {
                 self.audio_visible
@@ -1620,7 +1681,7 @@ impl MediaBin {
                 div()
                     .flex()
                     .w_full()
-                    .child(self.cell(item, None, cx))
+                    .child(self.cell(item, &selection, None, cx))
                     .into_any_element()
             })
             .collect()
@@ -1628,12 +1689,13 @@ impl MediaBin {
     fn cell(
         &mut self,
         item: Value,
-        selection: Option<&Arc<[String]>>,
+        selection: &Arc<[String]>,
+        files: Option<&Arc<[String]>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = *cx.theme();
         self.request_details(&item, cx);
-        let audio = selection.is_none();
+        let audio = files.is_none();
         let grid = self.grid && !audio;
         let id = text(&item, "id").to_string();
         let selected = if audio {
@@ -1658,21 +1720,23 @@ impl MediaBin {
                 .details
                 .get(&id)
                 .is_some_and(|details| details.image.is_some());
-        let pressing = self
+        let dragging = self
             .graphics_press
             .as_ref()
-            .is_some_and(|press| press.id == id);
-        let dragging = pressing
-            && self
-                .graphics_press
-                .as_ref()
-                .is_some_and(|press| press.active);
+            .is_some_and(|press| press.active && press.audio == audio && press.ids.contains(&id));
+        let ids = if selected && !selection.is_empty() {
+            selection.clone()
+        } else {
+            Arc::from([id.clone()])
+        };
         let marker = self
             .graphics_drop
             .as_ref()
             .filter(|(target, _, _)| target == &id)
             .map(|(_, after, _)| *after);
         let drag = tree::AssetDrag {
+            ids: ids.clone(),
+            audio,
             id: id.clone(),
             title: title.clone(),
             workspace: self.workspace.clone(),
@@ -1690,7 +1754,7 @@ impl MediaBin {
                 settings
             }),
             slide_media: if let Some(selection) =
-                selection.filter(|_| matches!(item["type"].as_str(), Some("image" | "video")))
+                files.filter(|_| matches!(item["type"].as_str(), Some("image" | "video")))
             {
                 if selected {
                     selection.clone()
@@ -1776,11 +1840,7 @@ impl MediaBin {
                 .justify_center()
                 .overflow_hidden()
                 .border_1()
-                .border_color(if selected && !on_air {
-                    theme.colors.selected
-                } else {
-                    theme.colors.border
-                })
+                .border_color(theme.colors.border)
                 .bg(theme.colors.border_strong)
                 .when(
                     self.details
@@ -1837,15 +1897,6 @@ impl MediaBin {
                             .inset_0()
                             .border_2()
                             .border_color(theme.colors.live),
-                    )
-                })
-                .when(selected && !on_air, |frame| {
-                    frame.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .border_2()
-                            .border_color(theme.colors.selected),
                     )
                 })
         });
@@ -1953,7 +2004,7 @@ impl MediaBin {
                                     .child(index.to_string()),
                             )
                         })
-                        .child(div().min_w_0().flex_1().truncate().child(title.clone()))
+                        .child(div().min_w_0().flex_1().child(self.item_title(&item, cx)))
                         .when_some(duration.filter(|_| audio), |footer, duration| {
                             footer.child(
                                 div()
@@ -2014,7 +2065,9 @@ impl MediaBin {
             .when(!audio, |row| {
                 row.tab_index(0).on_key_down(cx.listener(
                     move |this, event: &gpui::KeyDownEvent, _, cx| {
-                        if !matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        if this.rename.is_some()
+                            || !matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        {
                             return;
                         }
                         this.audio = false;
@@ -2024,6 +2077,12 @@ impl MediaBin {
                         cx.stop_propagation();
                         cx.notify();
                     },
+                ))
+            })
+            .when(grid && selected, |tile| {
+                tile.child(orbit_ui::controls::thumbnail_selection(
+                    gpui::Pixels::ZERO,
+                    cx,
                 ))
             })
             .when_some(marker, |tile, after| {
@@ -2078,19 +2137,37 @@ impl MediaBin {
             )
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.graphics_begin(press_id.clone(), event.position, false, audio, cx);
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    window.focus(
+                        if audio {
+                            &this.audio_items_focus
+                        } else {
+                            &this.graphics_items_focus
+                        },
+                        cx,
+                    );
+                    this.graphics_begin(press_id.clone(), ids.clone(), event.position, audio, cx);
                 }),
             )
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    window.focus(
+                        if audio {
+                            &this.audio_items_focus
+                        } else {
+                            &this.graphics_items_focus
+                        },
+                        cx,
+                    );
                     this.audition(false, cx);
                     this.preview_position = 0.;
                     this.effect_preview_key = Value::Null;
                     this.audio = audio;
                     if audio {
                         this.audio_item_selection.context(&menu_id);
+                    } else if !this.graphics_selected.contains(&menu_id) {
+                        this.select_graphics(&menu_id, Default::default());
                     }
                     this.select_asset(&menu_id, cx);
                     this.inputs.clear();
@@ -2102,12 +2179,10 @@ impl MediaBin {
                     cx.notify();
                 }),
             )
-            .on_drag(drag, move |drag, position, _, cx| {
-                let _ = drag_owner.update(cx, |this, cx| {
-                    this.graphics_begin(drag.id.clone(), position, true, audio, cx)
-                });
-                let label = if drag.slide_media.len() > 1 {
-                    format!("{} ({})", drag.title, drag.slide_media.len())
+            .on_drag(drag, move |drag, _, _, cx| {
+                let _ = drag_owner.update(cx, |this, cx| this.activate_drag(&drag.id, cx));
+                let label = if drag.ids.len() > 1 {
+                    format!("{} ({})", drag.title, drag.ids.len())
                 } else {
                     drag.title.clone()
                 };
@@ -2204,8 +2279,33 @@ impl Render for MediaBin {
                     this.clear_graphics_selection(cx);
                 }
             }))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.clear_graphics_selection(cx)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.menu_position.is_none() && this.delete_dialog.is_none() {
+                    this.clear_graphics_selection(cx);
+                }
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if !this
+                        .card_bounds
+                        .borrow()
+                        .values()
+                        .any(|b| b.contains(&event.position))
+                    {
+                        window.focus(&this.graphics_items_focus, cx);
+                        this.marquee = Some(orbit_ui::controls::Marquee::new(event.position));
+                        cx.notify();
+                    }
+                }),
+            )
             .child(body)
+            .child(orbit_ui::controls::Marquee::overlay(
+                self.marquee,
+                cx,
+                |view| &mut view.marquee,
+                Self::select_area,
+            ))
             .child(
                 gpui::canvas(
                     move |bounds, _, _| {
@@ -2247,58 +2347,16 @@ impl Render for MediaBin {
             )
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    this.rename = None;
+                    if this.marquee.take().is_some() {
+                        this.clear_graphics_selection(cx);
+                    }
                     this.graphics_cancel(cx);
                     this.menu_position = None;
                     this.library_menu = None;
                     cx.stop_propagation();
                 }
             }));
-        let rename_dialog = self.rename.clone().map(|(target, input)| {
-            let weak = cx.weak_entity();
-            Dialog::new(
-                "media-rename-dialog",
-                t.t("common.newName"),
-                t.t("common.cancel"),
-                move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.rename = None;
-                        cx.notify();
-                    });
-                },
-            )
-            .child(TextInput::new("media-title", &input))
-            .child(
-                ActionButton::new("media-rename", t.t("common.rename"))
-                    .disabled(self.edits_blocked())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let title = input.read(cx).value().to_string();
-                        if title.trim().is_empty() {
-                            return;
-                        }
-                        if this.backgrounds.iter().any(|item| item["id"] == target) {
-                            let mut backgrounds = this.backgrounds.clone();
-                            for item in &mut backgrounds {
-                                if item["id"] == target {
-                                    item["name"] = json!(title.trim());
-                                }
-                            }
-                            this.rename = None;
-                            this.runtime.output.update(cx, |output, cx| {
-                                output.edit_live(|live| live["backgrounds"] = json!(backgrounds));
-                                cx.notify();
-                            });
-                            return;
-                        }
-                        let mut media = this.media.clone();
-                        if let Some(item) = media.iter_mut().find(|item| item["id"] == target) {
-                            item["title"] = json!(title.trim());
-                        }
-                        this.rename = None;
-                        this.mutate("saveMediaSettings", vec![json!(media)], cx);
-                    })),
-            )
-            .into_any_element()
-        });
         let video_inputs = self.library == super::video_inputs::VIDEO_INPUT_LIBRARY;
         if !video_inputs {
             self.stop_video_inspection(cx);
@@ -2519,12 +2577,13 @@ impl Render for MediaBin {
             .text_color(theme.colors.text)
             .text_size(theme.metrics.font_sm)
             .when_some(maintenance, |element, dialog| element.child(dialog))
-            .when_some(rename_dialog, |element, dialog| element.child(dialog))
             .when_some(menu, |element, menu| element.child(menu))
             .when_some(self.motion_menu(cx), |element, menu| element.child(menu))
             .child(content)
             .children(self.render_video_loop_dialog(cx))
-            .children(self.render_delete_dialog(cx))
+            .when(!self.audio, |bin| {
+                bin.children(self.render_delete_dialog(cx))
+            })
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drop_files(paths, cx);
             }))

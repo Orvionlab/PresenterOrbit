@@ -54,28 +54,29 @@ pub fn selection<'a>(
             return items;
         };
         if let Some(order) = library[key].as_array() {
-            let order: HashMap<_, _> = order
-                .iter()
-                .filter_map(Value::as_str)
-                .enumerate()
-                .map(|(index, id)| (id, index))
-                .collect();
-            items.sort_by_key(|item| {
-                order
-                    .get(text(
-                        item,
-                        if key == "itemFiles" {
-                            "assetFile"
-                        } else {
-                            "id"
-                        },
-                    ))
-                    .copied()
-                    .unwrap_or(order.len())
+            sort_by_order(&mut items, order, |item| {
+                text(
+                    item,
+                    if key == "itemFiles" {
+                        "assetFile"
+                    } else {
+                        "id"
+                    },
+                )
             });
         }
     }
     items
+}
+
+pub(super) fn sort_by_order<T>(items: &mut [T], order: &[Value], key: impl Fn(&T) -> &str) {
+    let order: HashMap<_, _> = order
+        .iter()
+        .filter_map(Value::as_str)
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
+    items.sort_by_key(|item| order.get(key(item)).copied().unwrap_or(order.len()));
 }
 
 /// `resolveAudioLibraryId`: the selected audio playlist, else the seeded Default playlist, else the first one.
@@ -213,13 +214,16 @@ pub fn merge_media(
     requested: &[Value],
     current: &[Value],
 ) -> Result<Vec<Value>, String> {
+    let originals: HashMap<_, _> = before.iter().map(|item| (text(item, "id"), item)).collect();
+    let mut kept = HashSet::with_capacity(requested.len());
     let mut result = current.to_vec();
     for next in requested {
         let id = text(next, "id");
         if id.is_empty() {
             return Err("Media id is required.".into());
         }
-        let original = before.iter().find(|item| item["id"] == id);
+        kept.insert(id);
+        let original = originals.get(id).copied();
         if original == Some(next) {
             continue;
         }
@@ -255,33 +259,40 @@ pub fn merge_media(
             }
         }
     }
-    for old in before
-        .iter()
-        .filter(|old| !requested.iter().any(|next| next["id"] == old["id"]))
-    {
-        if current.iter().find(|item| item["id"] == old["id"]) != Some(old) {
+    let removed: HashSet<_> = originals
+        .keys()
+        .copied()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    if !removed.is_empty() {
+        let current_by_id: HashMap<_, _> = current
+            .iter()
+            .map(|item| (text(item, "id"), item))
+            .collect();
+        if removed
+            .iter()
+            .any(|id| current_by_id.get(id) != originals.get(id))
+        {
             return Err("Media changed before deletion.".into());
         }
-        result.retain(|item| item["id"] != old["id"]);
+        result.retain(|item| !removed.contains(text(item, "id")));
     }
-    let old_order: Vec<_> = before
+    let old_order = before
         .iter()
-        .filter(|old| requested.iter().any(|next| next["id"] == old["id"]))
         .map(|item| text(item, "id"))
-        .collect();
-    let requested_order: Vec<_> = requested
+        .filter(|id| kept.contains(id));
+    let requested_order = requested
         .iter()
-        .filter(|next| before.iter().any(|old| next["id"] == old["id"]))
         .map(|item| text(item, "id"))
-        .collect();
-    if old_order != requested_order {
+        .filter(|id| originals.contains_key(id));
+    if !old_order.eq(requested_order.clone()) {
+        let by_id: HashMap<_, _> = result.iter().map(|item| (text(item, "id"), item)).collect();
         let ordered: Vec<_> = requested_order
-            .iter()
-            .filter_map(|id| result.iter().find(|item| item["id"] == *id).cloned())
+            .filter_map(|id| by_id.get(id).copied().cloned())
             .collect();
         let mut ordered = ordered.into_iter();
         for item in &mut result {
-            if requested_order.contains(&text(item, "id")) {
+            if originals.contains_key(text(item, "id")) {
                 if let Some(next) = ordered.next() {
                     *item = next;
                 }
@@ -296,18 +307,22 @@ pub fn reorder_media(
     libraries: &[Value],
     library: &str,
     audio: bool,
-    dragged: &str,
-    target: &str,
-    after: bool,
+    rows: &[Value],
+    dragged: &[String],
+    (target, after): (&str, bool),
 ) -> Option<(Vec<Value>, Vec<Value>)> {
-    let mut items = selection(media, libraries, audio, library);
-    let index = items.iter().position(|item| item["id"] == dragged)?;
-    if dragged == target || !items.iter().any(|item| item["id"] == target) {
+    let ids: HashSet<_> = dragged.iter().map(String::as_str).collect();
+    let moving = |item: &&Value| ids.contains(text(item, "id"));
+    let gap = rows.iter().position(|item| item["id"] == target)? + usize::from(after);
+    let insert = rows[..gap].iter().filter(|item| !moving(item)).count();
+    let (group, mut items): (Vec<_>, Vec<_>) = rows.iter().partition(moving);
+    if group.is_empty() || group.len() != ids.len() {
         return None;
     }
-    let dragged = items.remove(index);
-    let index = items.iter().position(|item| item["id"] == target)?;
-    items.insert(index + usize::from(after), dragged);
+    items.splice(insert..insert, group);
+    if items.iter().copied().eq(rows) {
+        return None;
+    }
     let mut libraries = libraries.to_vec();
     let mut media = media.to_vec();
     if library.is_empty() {

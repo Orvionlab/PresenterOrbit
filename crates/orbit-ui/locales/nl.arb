@@ -2322,8 +2322,9 @@
   "@media.thumbnail.extracting": {
     "description": "Extracting frame…"
   },
-  "media.delete.title": "Geselecteerde media verwijderen?",
-  "media.delete.message": "\"Uit mediabak verwijderen\" haalt de media alleen uit de mediabak. \"Naar prullenbak\" verplaatst ook de bestanden naar de prullenbak, zodat de media overal ontbreekt waar die gebruikt wordt.",
+  "media.delete.title": "Geselecteerde media verwijderen ({count})?",
+  "media.delete.shared": "Andere items in de mediabak gebruiken deze bestanden nog. Alleen de geselecteerde vermeldingen worden verwijderd.",
+  "media.delete.message": "Met ‘Uit mediabak verwijderen’ blijven alle bestanden staan. ‘Naar prullenbak’ verplaatst alleen bestanden die geen ander item in de mediabak meer gebruikt. Gebruik in dia’s wordt niet gecontroleerd.",
   "media.delete.trash": "Naar prullenbak",
   "media.delete.remove": "Uit mediabak verwijderen",
   "media.delete.trashFailed": "De media is verwijderd, maar niet elk bestand kon naar de prullenbak: {error}",

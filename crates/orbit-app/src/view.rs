@@ -816,6 +816,14 @@ impl AppView {
                     {
                         return;
                     }
+                    if matches!(action, "delete" | "duplicate")
+                        && !view.canvas_open
+                        && view
+                            .media
+                            .update(cx, |media, cx| media.edit_focused(action, window, cx))
+                    {
+                        return;
+                    }
                     if view.canvas_open {
                         view.canvas
                             .update(cx, |canvas, cx| canvas.edit_command(action, window, cx));

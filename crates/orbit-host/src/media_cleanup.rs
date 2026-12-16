@@ -131,6 +131,35 @@ fn path_key(path: &Path) -> PathBuf {
     }
 }
 
+/// Only bin entries count here. Workspace media resolve both managed and external
+/// files to sourcePath. Keep the original spelling for the OS trash operation.
+pub fn media_trash_candidates<'a>(media: &'a [Value], selected: &HashSet<&str>) -> Vec<&'a Path> {
+    let is_selected = |item: &Value| item["id"].as_str().is_some_and(|id| selected.contains(id));
+    let mut retained_paths = HashSet::new();
+    let mut retained_assets = HashSet::new();
+    for item in media.iter().filter(|item| !is_selected(item)) {
+        if let Some(path) = item["sourcePath"].as_str() {
+            retained_paths.insert(path_key(Path::new(path)));
+        }
+        if let Some(asset) = item["assetFile"].as_str().filter(|file| !file.is_empty()) {
+            retained_assets.insert(path_key(Path::new(asset)));
+        }
+    }
+    media
+        .iter()
+        .filter(|item| is_selected(item))
+        .filter(|item| {
+            !item["assetFile"]
+                .as_str()
+                .is_some_and(|file| retained_assets.contains(&path_key(Path::new(file))))
+        })
+        .filter_map(|item| item["sourcePath"].as_str())
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .filter(|path| retained_paths.insert(path_key(path)))
+        .collect()
+}
+
 fn file_fingerprint(path: &Path) -> Result<(u64, String), String> {
     let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
     let metadata = file.metadata().map_err(|error| error.to_string())?;

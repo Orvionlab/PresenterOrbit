@@ -26,7 +26,113 @@ fn columns(cells: [AnyElement; 6], cx: &App) -> Div {
     row
 }
 
+pub(super) struct ItemRename {
+    id: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 impl MediaBin {
+    pub(super) fn begin_item_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = if self.audio {
+            &self.audio_rows
+        } else {
+            &self.rows
+        };
+        let Some(item) = rows.iter().find(|item| item["id"] == self.selected) else {
+            return;
+        };
+        let id = self.selected.clone();
+        let input = input_state(text(item, "title").to_owned(), window, cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
+                    || this
+                        .rename
+                        .as_ref()
+                        .is_none_or(|rename| &rename.input != input)
+                {
+                    return;
+                }
+                let Some(rename) = this.rename.take() else {
+                    return;
+                };
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    window.focus(
+                        if this.audio {
+                            &this.audio_items_focus
+                        } else {
+                            &this.graphics_items_focus
+                        },
+                        cx,
+                    );
+                }
+                cx.notify();
+                let title = input.read(cx).value().trim().to_owned();
+                if title.is_empty() {
+                    return;
+                }
+                this.inputs.remove("inspector-action-name");
+                if let Some(index) = this.media.iter().position(|item| item["id"] == rename.id) {
+                    if this.media[index]["title"] != title {
+                        let mut media = this.media.clone();
+                        media[index]["title"] = json!(title);
+                        this.stage_media_edit(Some(media), None, cx);
+                    }
+                } else if this.backgrounds.iter().any(|item| item["id"] == rename.id) {
+                    this.runtime.output.update(cx, |output, cx| {
+                        output.edit_live(|live| {
+                            if let Some(item) =
+                                live["backgrounds"].as_array_mut().and_then(|items| {
+                                    items.iter_mut().find(|item| item["id"] == rename.id)
+                                })
+                            {
+                                item["name"] = json!(title);
+                            }
+                        });
+                        cx.notify();
+                    });
+                }
+            },
+        );
+        self.rename = Some(ItemRename {
+            id,
+            input: input.clone(),
+            _subscription: subscription,
+        });
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+    }
+
+    pub(super) fn item_title(&self, item: &Value, cx: &Context<Self>) -> AnyElement {
+        let Some(rename) = self
+            .rename
+            .as_ref()
+            .filter(|rename| item["id"] == rename.id)
+        else {
+            return div()
+                .truncate()
+                .child(text(item, "title").to_owned())
+                .into_any_element();
+        };
+        crate::settings::rows::blur_on_outside(div().id("media-rename"), &rename.input)
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                TextInput::new("media-title", &rename.input)
+                    .label(cx.global::<Translator>().t("common.rename"))
+                    .inline_rename(),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn filter_rows(&mut self) {
         let words: Vec<_> = self
             .filter_query
@@ -209,10 +315,7 @@ impl MediaBin {
                     .into_any_element(),
                 picture.into_any_element(),
                 div().truncate().child(transition).into_any_element(),
-                div()
-                    .truncate()
-                    .child(text(item, "title").to_string())
-                    .into_any_element(),
+                self.item_title(item, cx),
                 div()
                     .truncate()
                     .text_color(theme.colors.text_muted)

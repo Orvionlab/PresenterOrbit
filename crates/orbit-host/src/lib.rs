@@ -83,6 +83,7 @@ pub mod lyrics;
 mod macro_collections;
 mod macro_image;
 mod media_cleanup;
+pub use media_cleanup::media_trash_candidates;
 mod media_metadata;
 mod media_relink;
 mod media_thumbnail;
@@ -170,6 +171,7 @@ pub use video_input::{
 pub mod web_capture;
 mod workspace;
 pub use workspace::{
+    add_media_assets_to_library,
     export_pro_presenter_workspace as export_pro_presenter_workspace_to,
     export_pro_presenter_workspace_with_settings, import_pro_presenter_workspace_media,
     plan_media_library_move, plan_media_library_mutation, plan_props_mutation,
@@ -3574,7 +3576,7 @@ fn forget_missing_media(state: &AppState, args: &[Value]) -> Result<Value, Strin
     Ok(json!({ "workspace": workspace, "revision": revision }))
 }
 
-/// Removes media from the workspace and moves their files to the operating-system trash.
+/// Remove the requested IDs and trash only files whose last bin entry is removed.
 fn trash_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let ids = argument(args, 1)?;
@@ -3591,25 +3593,32 @@ fn trash_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("No media was selected.".into());
     }
+    let unique: HashSet<_> = ids.iter().copied().collect();
+    if unique.len() != ids.len() {
+        return Err("Duplicate media ids.".into());
+    }
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
     let workspace = workspace::read_workspace(&path)?;
-    let (removed, kept): (Vec<Value>, Vec<Value>) = workspace["media"]
+    let media = workspace["media"]
         .as_array()
-        .ok_or("Workspace media must be an array.")?
+        .ok_or("Workspace media must be an array.")?;
+    let kept: Vec<_> = media
         .iter()
-        .cloned()
-        .partition(|item| item["id"].as_str().is_some_and(|id| ids.contains(&id)));
-    if removed.len() != ids.len() {
+        .filter(|item| !item["id"].as_str().is_some_and(|id| unique.contains(id)))
+        .collect();
+    if media.len() - kept.len() != unique.len() {
         return Err("The media is no longer in this workspace.".into());
     }
+    let files: Vec<_> = media_trash_candidates(media, &unique)
+        .into_iter()
+        .map(Path::to_owned)
+        .collect();
     let patch = json!({ "media": kept });
-    let saved = workspace::save_workspace(&path, &patch)?;
+    let saved = workspace::save_read_workspace(&path, workspace, &patch, &[])?;
     let revision = workspace_io.advance_revision(&path);
-    let failed: Vec<String> = removed
+    let failed: Vec<String> = files
         .iter()
-        .filter_map(|item| item["sourcePath"].as_str())
-        .map(Path::new)
         .filter(|file| file.is_file())
         .filter_map(|file| os_trash::move_to_trash(file).err())
         .collect();

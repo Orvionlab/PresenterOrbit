@@ -219,6 +219,7 @@ pub struct CueView {
     timeline: Option<Entity<Timeline>>,
     continuous: bool,
     selected: Vec<String>,
+    marquee: Option<orbit_ui::controls::Marquee>,
     show_selection: bool,
     selection_item: String,
     selection_entry: String,
@@ -429,6 +430,7 @@ impl CueView {
             timeline: None,
             continuous: false,
             selected: Vec::new(),
+            marquee: None,
             show_selection: false,
             selection_item: String::new(),
             selection_entry: String::new(),
@@ -612,6 +614,7 @@ impl CueView {
             self.anchor = None;
             self.quick_edit = None;
             self.menu = None;
+            self.marquee = None;
             self.press = None;
             self.documents.clear();
             self.rows.clear();
@@ -1070,6 +1073,7 @@ impl CueView {
         if key == "escape" {
             self.suppress_click |= self.press.is_some();
             self.menu = None;
+            self.marquee = None;
             self.press = None;
             self.selected.clear();
             self.anchor = None;
@@ -1154,6 +1158,36 @@ impl CueView {
         }
         cx.stop_propagation();
     }
+    fn select_area(&mut self, area: gpui::Bounds<Pixels>) {
+        let tiles = self.tiles.borrow();
+        let mut hits = tiles
+            .iter()
+            .filter(|(_, bounds)| bounds.intersects(&area))
+            .map(|(&(doc, index, _), _)| (doc, index))
+            .collect::<Vec<_>>();
+        hits.sort_unstable();
+        self.selected.clear();
+        self.anchor = None;
+        self.show_selection = false;
+        let Some(&(doc, first)) = hits.first() else {
+            return;
+        };
+        let item = &self.documents[doc];
+        self.selection_item.clone_from(&item.item.id);
+        self.selection_entry.clone_from(&item.entry);
+        self.anchor = Some(first);
+        let mut seen = std::collections::HashSet::new();
+        for (_, index) in hits.into_iter().take_while(|(d, _)| *d == doc) {
+            if let Some(id) = item.cues[index]["id"]
+                .as_str()
+                .filter(|id| seen.insert(*id))
+            {
+                self.selected.push(id.to_owned());
+            }
+        }
+        self.show_selection = !self.selected.is_empty();
+    }
+
     fn clear_slide_selection(&mut self, cx: &mut Context<Self>) {
         if !self.selected.is_empty() || self.anchor.is_some() {
             self.selected.clear();
@@ -2065,11 +2099,6 @@ impl CueView {
             Pixels::ZERO
         };
         let selection_offset = live_width + announcement_width;
-        let selection_width = if table {
-            thickness
-        } else {
-            metrics.space_snug - selection_offset
-        };
         let live_offset = if table && show_selection {
             thickness
         } else {
@@ -2093,15 +2122,11 @@ impl CueView {
             })
             .when(show_selection, |el| {
                 el.child(
-                    frame(
-                        selection_width,
-                        if table {
-                            Pixels::ZERO
-                        } else {
-                            selection_offset
-                        },
-                    )
-                    .border_color(theme.colors.selected)
+                    (if table {
+                        frame(thickness, Pixels::ZERO).border_color(theme.colors.selected)
+                    } else {
+                        orbit_ui::controls::thumbnail_selection(selection_offset, cx)
+                    })
                     .debug_selector(move || format!("cue-selection-{index}")),
                 )
             })
@@ -2642,6 +2667,7 @@ impl CueView {
                 let id = entry.id.clone();
                 move || format!("cue-playlist-heading-{id}")
             })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("playlist-heading-select")
@@ -4704,7 +4730,30 @@ impl Render for CueView {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
+                    if !view.loading
+                        && view.quick_edit.is_none()
+                        && !view
+                            .tiles
+                            .borrow()
+                            .values()
+                            .any(|b| b.contains(&event.position))
+                    {
+                        view.focus.focus(window, cx);
+                        view.marquee = Some(orbit_ui::controls::Marquee::new(event.position));
+                        cx.notify();
+                    }
+                }),
+            )
             .child(body)
+            .child(orbit_ui::controls::Marquee::overlay(
+                self.marquee,
+                cx,
+                |view| &mut view.marquee,
+                Self::select_area,
+            ))
             .child(
                 gpui::canvas(
                     move |bounds, _, cx| {

@@ -14,7 +14,144 @@ pub(crate) fn reveal_asset(runtime: &Runtime, path: String, cx: &mut gpui::App) 
     .detach();
 }
 
+#[derive(Clone, Default)]
+pub(super) struct DeleteTargets {
+    media: HashSet<String>,
+    can_trash: bool,
+    pub(super) backgrounds: HashSet<String>,
+}
+
+impl DeleteTargets {
+    pub(super) fn contains(&self, item: &Value) -> bool {
+        let id = text(item, "id");
+        self.media.contains(id) || self.backgrounds.contains(id)
+    }
+}
+
+fn copy_title(title: &str, names: &mut HashSet<String>) -> String {
+    let name = crate::collections::model::available_copy_name(title, |candidate| {
+        names.contains(candidate)
+    });
+    names.insert(name.clone());
+    name
+}
+
 impl MediaBin {
+    pub(crate) fn edit_focused(
+        &mut self,
+        action: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.graphics_items_focus.contains_focused(window, cx) {
+            self.audio = false;
+        } else if self.audio_items_focus.contains_focused(window, cx) {
+            self.audio = true;
+        } else {
+            return false;
+        }
+        if self.rename.is_none() && !orbit_ui::controls::text_entry_focused(window) {
+            self.menu_action(action, cx);
+        }
+        true
+    }
+
+    fn selected_items(&self) -> impl Iterator<Item = &Value> {
+        let (rows, visible) = if self.audio {
+            (&self.audio_rows, &self.audio_visible)
+        } else {
+            (&self.rows, &self.visible)
+        };
+        visible.iter().map(|&index| &rows[index]).filter(|item| {
+            let id = text(item, "id");
+            if self.audio {
+                self.audio_item_selection.contains(id)
+                    || self.audio_item_selection.is_empty() && id == self.selected
+            } else {
+                self.graphics_selected.contains(id)
+            }
+        })
+    }
+
+    fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
+        let mut media = Vec::new();
+        let mut backgrounds = Vec::new();
+        let mut names: HashSet<_> = self
+            .media
+            .iter()
+            .map(|item| text(item, "title").trim().to_owned())
+            .collect();
+        let mut background_names: HashSet<_> = self
+            .backgrounds
+            .iter()
+            .map(|item| text(item, "name").trim().to_owned())
+            .collect();
+        for item in self.selected_items() {
+            let mut copy = item.clone();
+            copy["id"] = json!(uuid::Uuid::new_v4().to_string());
+            if item["type"] == "background" {
+                copy["name"] = json!(copy_title(text(item, "name"), &mut background_names));
+                if let Some(object) = copy.as_object_mut() {
+                    object.remove("type");
+                    object.remove("title");
+                }
+                backgrounds.push(copy);
+            } else {
+                copy["title"] = json!(copy_title(text(item, "title"), &mut names));
+                media.push(copy);
+            }
+        }
+        if !backgrounds.is_empty() {
+            let mut combined = self.backgrounds.clone();
+            combined.extend(backgrounds);
+            self.runtime.output.update(cx, |output, cx| {
+                output.edit_live(|live| live["backgrounds"] = json!(combined));
+                cx.notify();
+            });
+        }
+        if !media.is_empty() {
+            let mut combined = self.media.clone();
+            combined.extend(media);
+            self.stage_media_edit(Some(combined), None, cx);
+        }
+    }
+
+    fn request_delete(&mut self, cx: &mut Context<Self>) {
+        let mut targets = DeleteTargets::default();
+        for item in self.selected_items() {
+            let id = text(item, "id").to_owned();
+            if item["type"] == "background" {
+                targets.backgrounds.insert(id);
+            } else {
+                targets.media.insert(id);
+            }
+        }
+        if !targets.media.is_empty() || !targets.backgrounds.is_empty() {
+            if !targets.media.is_empty() {
+                let ids = targets.media.iter().map(String::as_str).collect();
+                targets.can_trash =
+                    !orbit_host::media_trash_candidates(&self.media, &ids).is_empty();
+            }
+            self.menu_position = None;
+            self.delete_dialog = Some(targets);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_backgrounds(&self, ids: &HashSet<String>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.runtime.output.update(cx, |output, cx| {
+            output.edit_live(|live| {
+                if let Some(items) = live["backgrounds"].as_array_mut() {
+                    items.retain(|item| !item["id"].as_str().is_some_and(|id| ids.contains(id)));
+                }
+            });
+            cx.notify();
+        });
+    }
+
     /// Nothing is copied, or the copied media has no playlist to be pasted into.
     pub(super) fn paste_blocked(&self) -> bool {
         self.clipboard.as_ref().is_none_or(|item| {
@@ -24,6 +161,21 @@ impl MediaBin {
     }
     pub(super) fn menu_action(&mut self, action: &str, cx: &mut Context<Self>) {
         self.menu_position = None;
+        if matches!(action, "delete" | "duplicate") {
+            if self.edits_blocked()
+                || self.delete_dialog.is_some()
+                || self.marquee.is_some()
+                || self.workspace.is_empty()
+            {
+                return;
+            }
+            if action == "duplicate" {
+                self.duplicate_selected(cx);
+            } else {
+                self.request_delete(cx);
+            }
+            return;
+        }
         let item = self
             .media
             .iter()
@@ -51,13 +203,9 @@ impl MediaBin {
         {
             let mut backgrounds = self.backgrounds.clone();
             match action {
-                "cut" | "delete" => backgrounds.retain(|item| item["id"] != self.selected),
-                "duplicate" | "paste" => {
-                    let Some(mut source) = (if action == "paste" {
-                        self.clipboard.clone()
-                    } else {
-                        item
-                    }) else {
+                "cut" => backgrounds.retain(|item| item["id"] != self.selected),
+                "paste" => {
+                    let Some(mut source) = self.clipboard.clone() else {
                         return;
                     };
                     source["id"] = json!(uuid::Uuid::new_v4().to_string());
@@ -84,31 +232,9 @@ impl MediaBin {
         }
         let mut media = self.media.clone();
         match action {
-            "cut" | "delete" => {
-                let targets = if self.audio && action == "delete" {
-                    self.audio_item_selection
-                        .targets(&self.selected, &self.audio_item_order())
-                } else {
-                    vec![self.selected.clone()]
-                };
-                if action == "delete" {
-                    self.delete_dialog = Some(targets);
-                    cx.notify();
-                    return;
-                }
-                media.retain(|item| {
-                    !item["id"]
-                        .as_str()
-                        .is_some_and(|id| targets.iter().any(|target| target == id))
-                });
-            }
-            "paste" | "duplicate" => {
-                let source = if action == "paste" {
-                    self.clipboard.clone()
-                } else {
-                    item
-                };
-                let Some(mut source) = source else {
+            "cut" => media.retain(|item| item["id"] != self.selected),
+            "paste" => {
+                let Some(mut source) = self.clipboard.clone() else {
                     return;
                 };
                 source["title"] = json!(crate::collections::model::copy_name(
@@ -136,14 +262,18 @@ impl MediaBin {
     }
 
     /// Removes the items from the media bin only; their files stay where they are.
-    fn remove_media(&mut self, targets: &[String], cx: &mut Context<Self>) {
-        let mut media = self.media.clone();
-        media.retain(|item| {
-            !item["id"]
-                .as_str()
-                .is_some_and(|id| targets.iter().any(|target| target == id))
-        });
-        self.mutate("saveMediaSettings", vec![json!(media)], cx);
+    fn remove_media(&mut self, targets: &DeleteTargets, cx: &mut Context<Self>) {
+        self.remove_backgrounds(&targets.backgrounds, cx);
+        if targets.media.is_empty() {
+            return;
+        }
+        let media = self
+            .media
+            .iter()
+            .filter(|item| !targets.contains(item))
+            .cloned()
+            .collect();
+        self.stage_media_edit(Some(media), None, cx);
     }
 
     pub(super) fn render_delete_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {
@@ -151,11 +281,12 @@ impl MediaBin {
         let owner = cx.weak_entity();
         let t = *cx.global::<Translator>();
         let theme = cx.theme();
-        let trash_targets = targets.clone();
+
+        let count = (targets.media.len() + targets.backgrounds.len()).to_string();
         Some(
             Dialog::new(
                 "media-delete-dialog",
-                t.t("media.delete.title"),
+                t.format("media.delete.title", &[("count", &count)]),
                 t.t("common.close"),
                 move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
@@ -165,7 +296,13 @@ impl MediaBin {
                 },
             )
             .width(gpui::px(460.))
-            .child(div().child(t.t("media.delete.message")))
+            .when(!targets.media.is_empty(), |dialog| {
+                dialog.child(div().child(t.t(if targets.can_trash {
+                    "media.delete.message"
+                } else {
+                    "media.delete.shared"
+                })))
+            })
             .child(
                 div()
                     .mt(theme.metrics.space_md)
@@ -180,20 +317,26 @@ impl MediaBin {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        ActionButton::new("media-delete-trash", t.t("media.delete.trash"))
-                            .variant(ButtonVariant::Danger)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_dialog = None;
-                                this.mutate_saved(
-                                    "trashMedia",
-                                    vec![json!(trash_targets.clone())],
-                                    cx,
-                                );
-                                cx.notify();
-                            })),
-                    )
+                    .when(targets.can_trash, |row| {
+                        row.child(
+                            ActionButton::new("media-delete-trash", t.t("media.delete.trash"))
+                                .variant(ButtonVariant::Danger)
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.busy || this.workspace.is_empty() {
+                                        return;
+                                    }
+                                    let Some(targets) = this.delete_dialog.take() else {
+                                        return;
+                                    };
+                                    let ids = json!(targets.media);
+                                    this.pending_trash = Some(targets);
+                                    this.hide_pending_trash();
+                                    this.mutate_saved("trashMedia", vec![ids], cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         ActionButton::new("media-delete-remove", t.t("media.delete.remove"))
                             .disabled(self.edits_blocked())
@@ -221,17 +364,7 @@ impl MediaBin {
             .disabled(blocked)
             .on_click(move |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    if let Some(item) = this
-                        .media
-                        .iter()
-                        .chain(this.rows.iter())
-                        .find(|item| item["id"] == this.selected)
-                    {
-                        this.rename = Some((
-                            this.selected.clone(),
-                            input_state(text(item, "title").to_string(), window, cx),
-                        ));
-                    }
+                    this.begin_item_rename(window, cx);
                     this.menu_position = None;
                     cx.notify();
                 });
@@ -359,6 +492,7 @@ impl MediaBin {
                     entries: choices,
                 },
                 inspector,
+                file_action("duplicate", "common.duplicate"),
                 rename,
                 delete,
             ]

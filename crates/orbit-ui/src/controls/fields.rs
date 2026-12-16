@@ -269,6 +269,7 @@ pub struct TextInput {
     disabled: bool,
     compact: bool,
     focus_ring: bool,
+    inline_rename: bool,
 }
 
 impl TextInput {
@@ -280,6 +281,7 @@ impl TextInput {
             disabled: false,
             compact: false,
             focus_ring: true,
+            inline_rename: false,
         }
     }
 
@@ -297,6 +299,12 @@ impl TextInput {
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
+    }
+
+    /// Edit a row label without adding horizontal padding or changing the row height.
+    pub fn inline_rename(mut self) -> Self {
+        self.inline_rename = true;
+        self.compact().focus_ring(false)
     }
 
     /// Inline rename fields can retain their caret and neutral border without an outer focus outline.
@@ -325,6 +333,9 @@ impl RenderOnce for TextInput {
             metrics.control_height_compact
         } else {
             metrics.control_height
+        })
+        .when(self.inline_rename, |frame| {
+            frame.h(metrics.row_height).px_0().border_0()
         })
         .child(Input::new(&self.state))
     }

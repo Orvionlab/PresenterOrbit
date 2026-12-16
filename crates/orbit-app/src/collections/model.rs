@@ -520,16 +520,19 @@ pub fn available_title(base: &str, taken: impl Fn(&str) -> bool) -> String {
 
 /// `createCopyName`: the first `<name> <n>` from 1 that is free.
 pub fn copy_name(name: &str, existing: &[&str]) -> String {
+    available_copy_name(name, |candidate| {
+        existing.iter().any(|title| title.trim() == candidate)
+    })
+}
+
+pub fn available_copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     let base = if name.trim().is_empty() {
         "Media"
     } else {
         name.trim()
     };
     let mut index = 1;
-    while existing
-        .iter()
-        .any(|title| title.trim() == format!("{base} {index}"))
-    {
+    while taken(&format!("{base} {index}")) {
         index += 1;
     }
     format!("{base} {index}")

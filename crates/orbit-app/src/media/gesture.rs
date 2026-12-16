@@ -5,7 +5,8 @@ use std::time::Instant;
 const LONG_PRESS: Duration = Duration::from_millis(450);
 
 pub(super) struct GraphicsPress {
-    pub id: String,
+    id: String,
+    pub ids: Arc<[String]>,
     library: String,
     pub audio: bool,
     workspace: String,
@@ -23,27 +24,18 @@ impl MediaBin {
     pub(super) fn graphics_begin(
         &mut self,
         id: String,
+        ids: Arc<[String]>,
         position: Point<Pixels>,
-        active: bool,
         audio: bool,
         cx: &mut Context<Self>,
     ) {
         if (!audio && self.busy && self.reorder.is_none()) || self.workspace.is_empty() {
             return;
         }
-        if active {
-            if let Some(press) = self.graphics_press.as_mut().filter(|press| press.id == id) {
-                if audio || press.started.elapsed() >= LONG_PRESS {
-                    press.active = true;
-                    self.suppress_click = true;
-                    cx.notify();
-                }
-            }
-            return;
-        }
         self.suppress_click = false;
         self.graphics_press = Some(GraphicsPress {
             id,
+            ids,
             library: self.library_for(audio).clone(),
             audio,
             workspace: self.workspace.clone(),
@@ -53,6 +45,16 @@ impl MediaBin {
         });
         cx.notify();
     }
+    pub(super) fn activate_drag(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(press) = self.graphics_press.as_mut().filter(|press| press.id == id) {
+            if press.audio || press.ids.len() > 1 || press.started.elapsed() >= LONG_PRESS {
+                press.active = true;
+                self.suppress_click = true;
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn graphics_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(press) = self.graphics_press.as_mut() else {
             return;
@@ -97,20 +99,13 @@ impl MediaBin {
             &self.card_bounds
         }
         .borrow();
-        let tiles = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item["type"] != "background")
-            .filter_map(|(index, item)| {
-                bounds.get(text(item, "id")).map(|bounds| (index, *bounds))
-            });
+        let tiles = rows.iter().enumerate().filter_map(|(index, item)| {
+            bounds.get(text(item, "id")).map(|bounds| (index, *bounds))
+        });
         let Some(gap) = crate::gap::gap_at(position, tiles, audio || !self.grid) else {
             return;
         };
-        let count = rows
-            .iter()
-            .filter(|item| item["type"] != "background")
-            .count();
+        let count = rows.len();
         let (target, after) = if gap >= count {
             (count - 1, true)
         } else {
@@ -204,9 +199,13 @@ impl MediaBin {
                 &self.libraries,
                 &library,
                 press.audio,
-                &press.id,
-                &target,
-                after,
+                if press.audio {
+                    &self.audio_rows
+                } else {
+                    &self.rows
+                },
+                &press.ids,
+                (&target, after),
             ) {
                 if media != self.media || libraries != self.libraries {
                     self.stage_media_edit(Some(media), Some(libraries), cx);

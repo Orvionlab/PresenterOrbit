@@ -547,6 +547,7 @@ impl MediaBin {
             )
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    this.rename = None;
                     this.graphics_cancel(cx);
                     cx.stop_propagation();
                 }
@@ -573,6 +574,9 @@ impl MediaBin {
                     .child(items)
                     .child(self.audio_filter_control(window, cx)),
             )
+            .when(self.audio, |bin| {
+                bin.children(self.render_delete_dialog(cx))
+            })
             .into_any_element()
     }
 

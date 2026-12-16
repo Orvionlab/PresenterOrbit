@@ -6700,11 +6700,15 @@
   "@media.thumbnail.extracting": {
     "description": "Extracting frame…"
   },
-  "media.delete.title": "Delete the selected media?",
+  "media.delete.title": "Delete selected media ({count})?",
   "@media.delete.title": {
     "description": "Title of the question shown before media is deleted from the media bin."
   },
-  "media.delete.message": "\"Remove from Bin\" removes the media from the media bin only. \"Move to Trash\" also moves the files to the trash, so the media goes missing everywhere it is used.",
+  "media.delete.shared": "Other items in the media bin still use these files. Only the selected entries will be removed.",
+  "@media.delete.shared": {
+    "description": "Explains why files shared with other media bin entries cannot be moved to the trash."
+  },
+  "media.delete.message": "“Remove from Bin” keeps all files. “Move to Trash” only moves files that no other item in the media bin still uses. Slide usage is not checked.",
   "@media.delete.message": {
     "description": "Explains the two ways to delete media from the media bin."
   },

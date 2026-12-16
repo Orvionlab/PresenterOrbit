@@ -53,6 +53,10 @@ Each state has exactly one color and is never reused for another meaning.
 | Success / connected | `colors.success` | indicators only |
 | Disabled | `colors.disabled_text`, reduced opacity | |
 
+In slide and media grids, drag from empty space to select intersecting thumbnails. The translucent marquee stays within its viewport. Selected thumbnails share an outer frame that leaves the live tally visible.
+
+Use `TextInput::inline_rename` for direct editing in a row label. It keeps the row height and small label font, with no horizontal inset.
+
 ## Layout rules
 
 - Separate panels with a 1px border or one background step. Never nest a bordered, padded, shadowed card inside a panel.

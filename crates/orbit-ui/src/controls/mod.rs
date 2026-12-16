@@ -8,6 +8,8 @@ mod color_picker;
 mod color_value;
 mod dialog;
 mod fields;
+mod marquee;
+pub use marquee::{paint_selection_box, thumbnail_selection, Marquee};
 mod menu;
 mod number;
 mod panels;

@@ -19,6 +19,7 @@ pub struct ShowcaseView {
     dutch: bool,
     text: Entity<InputState>,
     compact_text: Entity<InputState>,
+    rename_text: Entity<InputState>,
     disabled_text: Entity<InputState>,
     filter: Entity<InputState>,
     disabled_filter: Entity<InputState>,
@@ -51,6 +52,7 @@ impl ShowcaseView {
             dutch: true,
             text: input_state("Presenter Orbit", window, cx),
             compact_text: input_state("Presenter Orbit", window, cx),
+            rename_text: input_state("Presenter Orbit", window, cx),
             disabled_text: input_state("Presenter Orbit", window, cx),
             filter: orbit_ui::controls::filter_state("", window, cx),
             disabled_filter: orbit_ui::controls::filter_state("", window, cx),
@@ -361,6 +363,13 @@ impl ShowcaseView {
                 )
                 .inline()
                 .label_width(cx.theme().metrics.space_lg * 4.),
+            )
+            .child(
+                Field::new(
+                    "Inline rename",
+                    TextInput::new("text-rename", &self.rename_text).inline_rename(),
+                )
+                .inline(),
             )
             .child(orbit_ui::controls::FilterInput::new("filter", &self.filter))
             .child(
@@ -917,7 +926,30 @@ impl Render for ShowcaseView {
                                 div()
                                     .w(px(420.))
                                     .child(overlay_section)
-                                    .child(progress_section),
+                                    .child(progress_section)
+                                    .child(Self::section(
+                                        "Selection",
+                                        cx,
+                                        div()
+                                            .relative()
+                                            .m(theme.metrics.space_sm)
+                                            .h(theme.metrics.control_height)
+                                            .child(orbit_ui::controls::thumbnail_selection(
+                                                gpui::Pixels::ZERO,
+                                                cx,
+                                            ))
+                                            .child(
+                                                gpui::canvas(
+                                                    |_, _, _| (),
+                                                    |bounds, _, window, cx| {
+                                                        orbit_ui::controls::paint_selection_box(
+                                                            bounds, window, cx,
+                                                        )
+                                                    },
+                                                )
+                                                .size_full(),
+                                            ),
+                                    )),
                             ),
                     ),
             )

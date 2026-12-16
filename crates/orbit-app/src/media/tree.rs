@@ -21,6 +21,8 @@ pub(super) struct LibraryDrag {
 }
 #[derive(Clone)]
 pub(crate) struct AssetDrag {
+    pub(super) ids: Arc<[String]>,
+    pub(super) audio: bool,
     pub(crate) id: String,
     pub(super) title: String,
     pub(crate) workspace: String,
@@ -176,6 +178,83 @@ impl MediaBin {
         };
         scroll.scroll_to_item(next);
         cx.notify();
+    }
+
+    fn add_dragged_assets(&mut self, drag: &AssetDrag, target: &str, cx: &mut Context<Self>) {
+        self.graphics_cancel(cx);
+        if self.workspace.is_empty()
+            || drag.workspace != self.workspace
+            || self.library_for(drag.audio) == target
+        {
+            return;
+        }
+        let backgrounds: std::collections::HashMap<_, _> = self
+            .backgrounds
+            .iter()
+            .map(|item| (text(item, "id"), item))
+            .collect();
+        let mut files = Vec::new();
+        let mut copies = Vec::new();
+        let mut order = Vec::new();
+        for id in drag.ids.iter() {
+            if let Some(item) = backgrounds.get(id.as_str()) {
+                // Generated backgrounds belong to one playlist, unlike shared media files.
+                let mut copy = (*item).clone();
+                let id = format!("background-{}", uuid::Uuid::new_v4());
+                copy["id"] = json!(id);
+                copy["libraryId"] = json!(target);
+                copies.push(copy);
+                order.push(id);
+            } else {
+                files.push(id.as_str());
+                order.push(id.clone());
+            }
+        }
+        let mut libraries = self.libraries.clone();
+        if !files.is_empty() {
+            if let Err(error) =
+                orbit_host::add_media_assets_to_library(&mut libraries, &self.media, target, &files)
+            {
+                self.runtime.status.update(cx, |status, cx| {
+                    status.message = error;
+                    cx.notify();
+                });
+                return;
+            }
+        }
+        if !drag.audio {
+            let Some(library) = libraries
+                .iter_mut()
+                .find(|item| item["id"] == target && item["type"] == "playlist")
+            else {
+                return;
+            };
+            let mut ids: Vec<_> = model::selection(&self.media, &self.libraries, false, target)
+                .into_iter()
+                .map(|item| text(item, "id").to_owned())
+                .collect();
+            ids.extend(
+                self.backgrounds
+                    .iter()
+                    .filter(|item| item["libraryId"] == target)
+                    .map(|item| text(item, "id").to_owned()),
+            );
+            if let Some(previous) = library["graphicsOrder"].as_array() {
+                model::sort_by_order(&mut ids, previous, String::as_str);
+            }
+            let mut seen: HashSet<_> = ids.iter().cloned().collect();
+            ids.extend(order.into_iter().filter(|id| seen.insert(id.clone())));
+            library["graphicsOrder"] = json!(ids);
+        }
+        if !copies.is_empty() {
+            self.backgrounds.extend(copies);
+            self.runtime.output.update(cx, |output, cx| {
+                output.edit_live(|live| live["backgrounds"] = json!(self.backgrounds));
+                cx.notify();
+            });
+        }
+        self.open_media_library(target, drag.audio, cx);
+        self.stage_media_edit(None, Some(libraries), cx);
     }
 
     fn mutate_library(&mut self, mutation: Value, audio: bool, cx: &mut Context<Self>) {
@@ -744,11 +823,9 @@ impl MediaBin {
                     this.move_library(&drag.id, &target, &placement, audio, cx);
                 }))
                 .on_drop::<AssetDrag>(cx.listener(move |this, drag: &AssetDrag, _, cx| {
-                    this.mutate_library(
-                        json!({"type":"addAsset","mediaId":drag.id,"libraryId":add}),
-                        audio,
-                        cx,
-                    )
+                    if drag.audio == audio && !folder {
+                        this.add_dragged_assets(drag, &add, cx);
+                    }
                 }));
             rows_out.push(row.into_any_element());
         }

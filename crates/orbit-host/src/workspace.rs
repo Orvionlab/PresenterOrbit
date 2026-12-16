@@ -8506,7 +8506,7 @@ pub fn plan_media_library_mutation(
             )?;
             let media_id =
                 required_mutation_string(mutation, "mediaId", "Media asset id is required.")?;
-            add_media_asset_to_library(&mut media_libraries, &media, library_id, media_id)?;
+            add_media_assets_to_library(&mut media_libraries, &media, library_id, &[media_id])?;
             selected_library_id = Some(library_id.to_string());
         }
         "delete" | "deleteMany" => {
@@ -8842,21 +8842,29 @@ fn move_media_library_parent(
     Ok(())
 }
 
-fn add_media_asset_to_library(
+pub fn add_media_assets_to_library(
     libraries: &mut [Value],
     media: &[Value],
     library_id: &str,
-    media_id: &str,
+    ids: &[&str],
 ) -> Result<(), String> {
-    let asset_file = media
+    if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
+        return Err("Media asset ids are required.".into());
+    }
+    let by_id: std::collections::HashMap<_, _> = media
         .iter()
-        .find(|item| item.get("id").and_then(Value::as_str) == Some(media_id))
-        .ok_or_else(|| "Media asset was not found.".to_string())?
-        .get("assetFile")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| "Media asset file is required.".to_string())?;
+        .filter_map(|item| Some((item["id"].as_str()?, item)))
+        .collect();
+    let files = ids
+        .iter()
+        .map(|id| {
+            let item = by_id.get(id).ok_or("Media asset was not found.")?;
+            item["assetFile"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or("Media asset file is required.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let library = media_library_object_mut(libraries, library_id)?;
     if library.get("type").and_then(Value::as_str) != Some("playlist") {
         return Err("Media assets can only be added to media playlists.".to_string());
@@ -8866,11 +8874,15 @@ fn add_media_asset_to_library(
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or_else(|| "Media playlist item files must be an array.".to_string())?;
-    if !item_files
+    let mut existing: std::collections::HashSet<_> = item_files
         .iter()
-        .any(|item| item.as_str() == Some(asset_file.as_str()))
-    {
-        item_files.push(json!(asset_file));
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    for file in files {
+        if existing.insert(file.to_owned()) {
+            item_files.push(json!(file));
+        }
     }
     Ok(())
 }
