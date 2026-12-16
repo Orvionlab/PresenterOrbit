@@ -232,8 +232,22 @@ impl MediaBin {
             self.libraries = libraries;
         }
         self.rebuild();
+        self.publish_pending(cx);
         self.flush_reorder(cx);
         cx.notify();
+    }
+
+    /// Gives the rest of the app the lists that are still being saved, so an output can show a new item at once.
+    pub(super) fn publish_pending(&self, cx: &mut Context<Self>) {
+        if self.reorder.is_some() {
+            self.runtime.set_workspace_keys(
+                vec![
+                    ("media".into(), json!(self.media)),
+                    ("mediaLibraries".into(), json!(self.libraries)),
+                ],
+                cx,
+            );
+        }
     }
 
     /// Writes both lists together when a playlist edit changes its entries and its library.

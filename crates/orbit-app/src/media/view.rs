@@ -1099,6 +1099,7 @@ impl MediaBin {
                             this.finish_motion_save(&response, cx);
                         }
                         this.flush_reorder(cx);
+                        this.publish_pending(cx);
                         if method == "relinkMissingMediaFromSearchPaths" {
                             let count = response["relinked"].as_u64().unwrap_or(0);
                             if count > 0 {
@@ -1128,7 +1129,14 @@ impl MediaBin {
                         }
                         if !light {
                             this.flush_reorder(cx);
-                        } else if this.reorder.take().is_some() {
+                        } else if let Some(reorder) = this.reorder.take() {
+                            runtime.set_workspace_keys(
+                                vec![
+                                    ("media".into(), json!(reorder.media)),
+                                    ("mediaLibraries".into(), json!(reorder.libraries)),
+                                ],
+                                cx,
+                            );
                             this.source = Default::default();
                             this.refresh(cx);
                         }
