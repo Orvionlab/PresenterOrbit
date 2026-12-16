@@ -124,6 +124,10 @@ pub struct Transport {
     playback: Value,
     playback_key: Value,
     progress: gpui::Entity<SliderState>,
+    /// The requested position, shown until a playback read that started after the seek finished.
+    seeking: Option<f32>,
+    seeks: u64,
+    settled: u64,
     polling: bool,
     counting: bool,
     countdown: Option<Countdown>,
@@ -155,6 +159,9 @@ impl Transport {
             before_end: 10,
             menu: None,
             progress,
+            seeking: None,
+            seeks: 0,
+            settled: 0,
             layer: "media",
             playback: Value::Null,
             playback_key: Value::Null,
@@ -370,6 +377,8 @@ impl Transport {
         );
         if let Some(position) = position {
             request["position"] = json!(position);
+            self.seeks += 1;
+            self.seeking = Some(position);
         }
         if self.layer == "announcements" {
             request["announcementSelectionId"] =
@@ -388,6 +397,7 @@ impl Transport {
         let remote = host
             .try_state::<crate::output_process::OutputRoute>()
             .is_some();
+        let ticket = self.seeks;
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(
@@ -395,6 +405,7 @@ impl Transport {
                 )
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.settled = this.settled.max(ticket);
                 match outcome {
                     Ok(answer) => this.accept(&answer, remote, cx),
                     Err(error) => this.status = error,
@@ -493,29 +504,32 @@ impl Transport {
             return;
         }
         cx.spawn(async move |this, cx| loop {
-            let Ok(Some((host, layer, key, selection, screens))) = this.update(cx, |this, cx| {
-                let key = this.playback_key(cx)?;
-                let output = this.runtime.output.read(cx);
-                let layer = this.layer;
-                let screens = crate::output::view::screens(output.snapshot.as_deref()?)
-                    .into_iter()
-                    .filter(|(_, config)| {
-                        config["type"] == "audience"
-                            && (layer == "announcements"
-                                || config["contentDestination"] != "announcements")
+            let Ok(Some((host, layer, key, selection, screens, fresh))) =
+                this.update(cx, |this, cx| {
+                    let key = this.playback_key(cx)?;
+                    let output = this.runtime.output.read(cx);
+                    let layer = this.layer;
+                    let screens = crate::output::view::screens(output.snapshot.as_deref()?)
+                        .into_iter()
+                        .filter(|(_, config)| {
+                            config["type"] == "audience"
+                                && (layer == "announcements"
+                                    || config["contentDestination"] != "announcements")
+                        })
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>();
+                    (!screens.is_empty()).then(|| {
+                        (
+                            this.runtime.host.clone(),
+                            layer,
+                            key,
+                            playback_selection(&output.live, layer).clone(),
+                            screens,
+                            (this.settled == this.seeks).then_some(this.seeks),
+                        )
                     })
-                    .map(|(id, _)| id)
-                    .collect::<Vec<_>>();
-                (!screens.is_empty()).then(|| {
-                    (
-                        this.runtime.host.clone(),
-                        layer,
-                        key,
-                        playback_selection(&output.live, layer).clone(),
-                        screens,
-                    )
                 })
-            }) else {
+            else {
                 let _ = this.update(cx, |this, cx| {
                     this.polling = false;
                     this.playback_key = Value::Null;
@@ -553,6 +567,9 @@ impl Transport {
                     Ok(playback) => {
                         this.playback = playback;
                         this.playback_key = key;
+                        if fresh == Some(this.seeks) {
+                            this.seeking = None;
+                        }
                     }
                     Err(error) => {
                         this.playback = Value::Null;
@@ -626,6 +643,7 @@ impl Transport {
         let fraction = end
             .filter(|end| *end > start)
             .map_or(0., |end| ((current - start) / (end - start)).clamp(0., 1.));
+        let fraction = self.seeking.map_or(fraction, f64::from);
         self.progress.update(cx, |progress, cx| {
             progress.set_value(fraction as f32, window, cx)
         });

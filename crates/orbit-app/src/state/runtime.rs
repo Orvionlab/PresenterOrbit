@@ -99,37 +99,46 @@ pub fn control_playback(host: &Host, command: Value) -> Result<Value, String> {
         if superseded() {
             return Ok(json!({"ok": true}));
         }
-        if prepare_seek {
-            let mut prepare = command.clone();
-            prepare["prepareSeek"] = json!(true);
-            let prepared = std::thread::scope(|scope| {
-                let program =
-                    scope.spawn(|| output_call(host, "controlPlayback", vec![prepare.clone()]));
-                let preview = host.invoke("controlPlayback", vec![prepare.clone()]);
-                program
+        let mut prepare = command.clone();
+        prepare["prepareSeek"] = json!(true);
+        return std::thread::scope(|scope| {
+            // The program takes the seek as soon as its own decoder is ready. The local
+            // preview prepares in parallel and only holds back its own clock.
+            let preview = prepare_seek
+                .then(|| scope.spawn(|| host.invoke("controlPlayback", vec![prepare.clone()])));
+            let program = (|| {
+                if prepare_seek {
+                    output_call(host, "controlPlayback", vec![prepare.clone()])?;
+                    // Dragging the transport can issue another seek while FFmpeg prepares this one.
+                    if superseded() {
+                        return Ok(None);
+                    }
+                }
+                output_call(host, "controlPlayback", vec![command.clone()]).map(Some)
+            })();
+            let prepared = preview.map_or(Ok(()), |preview| {
+                preview
                     .join()
-                    .map_err(|_| "Program seek preparation stopped.")??;
-                preview?;
-                Ok::<_, String>(())
+                    .map_err(|_| "Preview seek preparation stopped.".to_string())?
+                    .map(drop)
             });
-            // Dragging the transport can issue another seek while FFmpeg prepares this one.
-            if superseded() {
+            let Some(result) = program? else {
                 return Ok(json!({"ok": true}));
+            };
+            // The live preview renders from the UI host's own playback clock.
+            if result["revision"].is_u64() {
+                host.invoke("controlPlayback", vec![command])?;
+                host.align_preview_video(
+                    result
+                        .get("programVideoClocks")
+                        .ok_or("Missing program video clocks.")?
+                        .clone(),
+                )?;
             }
+            // The program already moved, so the preview clock follows it even when its preparation failed.
             prepared?;
-        }
-        let result = output_call(host, "controlPlayback", vec![command.clone()])?;
-        // The live preview renders from the UI host's own playback clock.
-        if result["revision"].is_u64() {
-            host.invoke("controlPlayback", vec![command])?;
-            host.align_preview_video(
-                result
-                    .get("programVideoClocks")
-                    .ok_or("Missing program video clocks.")?
-                    .clone(),
-            )?;
-        }
-        return Ok(result);
+            Ok(result)
+        });
     }
     output_call(host, "controlPlayback", vec![command])
 }
