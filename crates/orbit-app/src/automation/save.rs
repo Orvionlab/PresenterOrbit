@@ -36,7 +36,14 @@ pub fn optimistic_content<T: 'static>(
             content.pending_slide_transition = Some(transition.clone());
         });
     }
-    merge(runtime, &patch, cx);
+    // The next edit is built from what is shown, so an optimistic edit is shown at once.
+    runtime.content.update(cx, |content, cx| {
+        let workspace = Arc::make_mut(&mut content.workspace);
+        for (key, value) in saved_keys(&patch) {
+            workspace[key.as_str()] = value;
+        }
+        cx.notify();
+    });
     let (host, scope, submitted) = (runtime.host.clone(), path.clone(), patch.clone());
     let answer = runtime.lanes.workspace(&path, move |revision| {
         host.invoke(
@@ -62,7 +69,7 @@ pub fn optimistic_content<T: 'static>(
             if content.workspace_path != path || content.load_generation != generation {
                 return false;
             }
-            runtime.content.update(cx, |content, cx| {
+            let shown = runtime.content.update(cx, |content, _| {
                 let owns_transition = slide_transition
                     .as_ref()
                     .zip(content.pending_slide_transition.as_ref())
@@ -70,18 +77,19 @@ pub fn optimistic_content<T: 'static>(
                 if owns_transition {
                     content.pending_slide_transition = None;
                 }
-                if let Some(canonical) = canonical {
-                    let workspace = Arc::make_mut(&mut content.workspace);
-                    for key in &keys {
-                        if (key != "slideTransition" || owns_transition)
-                            && workspace.get(key) == patch.get(key)
-                        {
-                            workspace[key.as_str()] = canonical[key].clone();
-                        }
-                    }
-                    cx.notify();
-                }
+                canonical.map(|canonical| {
+                    keys.iter()
+                        .filter(|key| {
+                            (*key != "slideTransition" || owns_transition)
+                                && Some(content.workspace_key(key)) == patch.get(key.as_str())
+                        })
+                        .map(|key| (key.clone(), canonical[key].clone()))
+                        .collect::<Vec<_>>()
+                })
             });
+            if let Some(entries) = shown {
+                runtime.set_workspace_keys(entries, cx);
+            }
             true
         });
         if current {
@@ -157,17 +165,15 @@ pub async fn content(runtime: &Runtime, cx: &AsyncApp, patch: Value) -> Result<b
         if runtime.content.read(cx).workspace_path != path {
             return false;
         }
-        merge(runtime, &response["workspace"], cx);
         // The host drops a key that was saved as null, so the answer lacks it; the shown workspace must too.
-        runtime.content.update(cx, |content, cx| {
-            let workspace = std::sync::Arc::make_mut(&mut content.workspace);
-            for key in &keys {
-                if response["workspace"].get(key).is_none() {
-                    workspace[key.as_str()] = Value::Null;
-                }
-            }
-            cx.notify();
-        });
+        let missing = keys
+            .iter()
+            .filter(|key| response["workspace"].get(key.as_str()).is_none())
+            .map(|key| (key.clone(), Value::Null));
+        runtime.set_workspace_keys(
+            saved_keys(&response["workspace"]).chain(missing).collect(),
+            cx,
+        );
         true
     }))
 }
@@ -175,15 +181,16 @@ pub async fn content(runtime: &Runtime, cx: &AsyncApp, patch: Value) -> Result<b
 /// A save answers with the patched top-level keys only. They replace those keys of the shown workspace; the
 /// libraries and presentations are not part of these edits.
 fn merge(runtime: &Runtime, saved: &Value, cx: &mut App) {
-    runtime.content.update(cx, |content, cx| {
-        let workspace = std::sync::Arc::make_mut(&mut content.workspace);
-        for (key, value) in saved.as_object().into_iter().flatten() {
-            if key != "workspacePath" {
-                workspace[key] = value.clone();
-            }
-        }
-        cx.notify();
-    });
+    runtime.set_workspace_keys(saved_keys(saved).collect(), cx);
+}
+
+fn saved_keys(saved: &Value) -> impl Iterator<Item = (String, Value)> + '_ {
+    saved
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| *key != "workspacePath")
+        .map(|(key, value)| (key.clone(), value.clone()))
 }
 
 /// One semantic mutation that answers with the keys it changed (`mutateCountdownTimers`, `mutateProps`,

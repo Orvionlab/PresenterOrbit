@@ -475,11 +475,11 @@ impl SlideCanvas {
                 }
                 match result {
                     Ok(assets) => {
-                        runtime.content.update(cx, |content, cx| {
-                            std::sync::Arc::make_mut(&mut content.workspace)["media"] = assets;
-                            content.items_generation += 1;
-                            cx.notify();
-                        });
+                        runtime.set_workspace_keys_then(
+                            vec![("media".into(), assets)],
+                            |content| content.items_generation += 1,
+                            cx,
+                        );
                         if view.active
                             && view.navigation_id == navigation
                             && view.document.is_some()

@@ -187,6 +187,21 @@ pub fn set_enabled(runtime: &Runtime, screen_id: String, enabled: bool, cx: &mut
     mutate_config(runtime, mutation, cx);
 }
 
+fn acknowledge_screens(workspace: &mut Value, saved: &Value, deleted_screen: Option<&str>) {
+    for key in ["screenConfig", "stageScreenAssignments"] {
+        workspace[key] = saved[key].clone();
+    }
+    if let Some(screen) = deleted_screen {
+        if let Some(looks) = workspace["audienceLooks"].as_array_mut() {
+            for look in looks {
+                if let Some(entries) = look["screenLooks"].as_array_mut() {
+                    entries.retain(|entry| entry["screenId"] != screen);
+                }
+            }
+        }
+    }
+}
+
 pub fn mutate_config(runtime: &Runtime, mutation: Value, cx: &mut App) {
     mutate_config_with(runtime, mutation, None, cx);
 }
@@ -259,11 +274,16 @@ pub fn mutate_config_with(
             Ok(result) => result,
             Err(_) => Err("The screen configuration worker stopped.".into()),
         };
+        let base = cx.update(|cx| runtime.content.read(cx).workspace.clone());
+        let removed = deleted_screen.clone();
         let result = cx
             .background_spawn(async move {
                 let response = response?;
                 let snapshot = crate::collections::model::Snapshot::parse(&response["workspace"])?;
-                Ok::<_, String>((response, snapshot))
+                // Copy the workspace here. On the UI thread a large workspace stalls every preview.
+                let mut workspace = (*base).clone();
+                acknowledge_screens(&mut workspace, &snapshot.raw, removed.as_deref());
+                Ok::<_, String>((response, (base, std::sync::Arc::new(workspace))))
             })
             .await;
         cx.update(|cx| {
@@ -277,7 +297,7 @@ pub fn mutate_config_with(
                 return;
             }
             match result {
-                Ok((response, snapshot)) => {
+                Ok((response, (base, acknowledged))) => {
                     if let Some(settings) = response.get("settings") {
                         crate::settings::persist::apply(&runtime, settings.clone(), cx);
                     }
@@ -287,21 +307,15 @@ pub fn mutate_config_with(
                     });
                     if !newer_pick && !stale {
                         runtime.content.update(cx, |content, cx| {
-                            // A screen acknowledgement must not replace newer edits to presets or other content.
-                            let workspace = std::sync::Arc::make_mut(&mut content.workspace);
-                            for key in ["screenConfig", "stageScreenAssignments"] {
-                                workspace[key] = snapshot.raw[key].clone();
-                            }
-                            if let Some(screen) = &deleted_screen {
-                                if let Some(looks) = workspace["audienceLooks"].as_array_mut() {
-                                    for look in looks {
-                                        if let Some(entries) = look["screenLooks"].as_array_mut() {
-                                            entries.retain(|entry| {
-                                                entry["screenId"] != screen.as_str()
-                                            });
-                                        }
-                                    }
-                                }
+                            if std::sync::Arc::ptr_eq(&content.workspace, &base) {
+                                content.workspace = acknowledged;
+                            } else {
+                                // A screen acknowledgement must not replace newer edits to presets or other content.
+                                acknowledge_screens(
+                                    std::sync::Arc::make_mut(&mut content.workspace),
+                                    &acknowledged,
+                                    deleted_screen.as_deref(),
+                                );
                             }
                             cx.notify();
                         });
@@ -320,6 +334,10 @@ pub fn mutate_config_with(
                         output.device_error = response["runtimeError"].as_str().map(str::to_string);
                         cx.notify();
                     });
+                    // The answer and the replaced workspace are whole workspace trees. Freeing
+                    // them on the UI thread stalls every preview.
+                    cx.background_spawn(async move { drop((response, base)) })
+                        .detach();
                 }
                 Err(error) => {
                     if let Some(revert) = revert {

@@ -1065,22 +1065,22 @@ impl MediaBin {
                         }
                         // Drops the bin's hold on the workspace so the merge below edits it in place.
                         this.source = Arc::new(Value::Null);
-                        runtime.content.update(cx, |content, cx| {
-                            match snapshot {
-                                Some(snapshot) => content.apply_canonical(snapshot),
-                                None => {
-                                    let workspace = Arc::make_mut(&mut content.workspace);
-                                    for (key, value) in
-                                        response["workspace"].as_object().into_iter().flatten()
-                                    {
-                                        if key != "workspacePath" {
-                                            workspace[key] = value.clone();
-                                        }
-                                    }
-                                }
-                            }
-                            cx.notify();
-                        });
+                        match snapshot {
+                            Some(snapshot) => runtime.content.update(cx, |content, cx| {
+                                content.apply_canonical(snapshot);
+                                cx.notify();
+                            }),
+                            None => runtime.set_workspace_keys(
+                                response["workspace"]
+                                    .as_object()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|(key, _)| *key != "workspacePath")
+                                    .map(|(key, value)| (key.clone(), value.clone()))
+                                    .collect(),
+                                cx,
+                            ),
+                        }
                         this.refresh(cx);
                         if method == motion_background::SAVE {
                             this.finish_motion_save(&response, cx);

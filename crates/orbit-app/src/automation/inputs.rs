@@ -214,11 +214,10 @@ pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
             if !payload["bindings"].is_array() {
                 Err("Invalid trigger bindings event.".into())
             } else {
-                runtime.content.update(cx, |content, cx| {
-                    std::sync::Arc::make_mut(&mut content.workspace)["triggerBindings"] =
-                        payload["bindings"].clone();
-                    cx.notify();
-                });
+                runtime.set_workspace_keys(
+                    vec![("triggerBindings".into(), payload["bindings"].clone())],
+                    cx,
+                );
                 Ok(())
             }
         }

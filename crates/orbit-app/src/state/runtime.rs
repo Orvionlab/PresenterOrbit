@@ -372,6 +372,85 @@ impl Runtime {
         self.selection.borrow().preview(path)
     }
 
+    /// Sets top-level workspace keys. Many views share the workspace, so editing it
+    /// copies the whole tree: that copy, and freeing the old tree, run off the UI thread.
+    pub fn set_workspace_keys(&self, entries: Vec<(String, Value)>, cx: &mut App) {
+        self.set_workspace_keys_then(entries, |_| {}, cx);
+    }
+
+    /// Like [`Self::set_workspace_keys`]; `then` runs once the keys are shown.
+    pub fn set_workspace_keys_then(
+        &self,
+        entries: Vec<(String, Value)>,
+        then: impl FnOnce(&mut Content) + 'static,
+        cx: &mut App,
+    ) {
+        let content = self.content.read(cx);
+        let entries = entries
+            .into_iter()
+            .filter(|(key, value)| content.workspace_key(key) != value)
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            return self.content.update(cx, |content, cx| {
+                then(content);
+                cx.notify();
+            });
+        }
+        let (base, token) = self.content.update(cx, |content, _| {
+            content.next_key_edit += 1;
+            for (key, value) in &entries {
+                content
+                    .key_edits
+                    .insert(key.clone(), (content.next_key_edit, value.clone()));
+            }
+            (content.workspace.clone(), content.next_key_edit)
+        });
+        let content = self.content.clone();
+        cx.spawn(async move |cx| {
+            let (base, edited, entries) = cx
+                .background_spawn(async move {
+                    let mut workspace = (*base).clone();
+                    for (key, value) in &entries {
+                        workspace[key.as_str()] = value.clone();
+                    }
+                    (base, std::sync::Arc::new(workspace), entries)
+                })
+                .await;
+            let replaced = cx.update(|cx| {
+                content.update(cx, |content, cx| {
+                    // A newer edit of the same key, made after this one, wins whichever copy finishes first.
+                    let current = entries
+                        .into_iter()
+                        .filter(|(key, _)| {
+                            content.key_edits.get(key).map(|(edit, _)| *edit) == Some(token)
+                        })
+                        .collect::<Vec<_>>();
+                    for (key, _) in &current {
+                        content.key_edits.remove(key);
+                    }
+                    if current.is_empty() {
+                        return None;
+                    }
+                    let replaced = if std::sync::Arc::ptr_eq(&content.workspace, &base) {
+                        Some(std::mem::replace(&mut content.workspace, edited))
+                    } else {
+                        let workspace = std::sync::Arc::make_mut(&mut content.workspace);
+                        for (key, value) in current {
+                            workspace[key.as_str()] = value;
+                        }
+                        None
+                    };
+                    then(content);
+                    cx.notify();
+                    replaced
+                })
+            });
+            cx.background_spawn(async move { drop((base, replaced)) })
+                .detach();
+        })
+        .detach();
+    }
+
     pub fn edit_preview(&self, cx: &mut App, edit: impl FnOnce(&mut crate::output::scene::Output)) {
         let preview = self.output.update(cx, |output, cx| {
             edit(output);

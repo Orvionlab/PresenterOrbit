@@ -43,14 +43,28 @@ pub struct Content {
     pub pending_slide_transition: Option<Arc<Value>>,
     /// Stage assignment saves still running; an earlier answer must not overwrite a newer optimistic pick.
     pub pending_stage_assignments: usize,
+    /// The newest pending off-thread edit of each top-level workspace key, and its value.
+    pub(crate) key_edits: std::collections::HashMap<String, (u64, Value)>,
+    pub(crate) next_key_edit: u64,
     sorted: RefCell<Option<SortedCache>>,
 }
 
 impl Content {
     /// `applyAcceptedCollectionMutationState`: the canonical libraries, presentations, and playlists replace the
     /// optimistic ones. The theme list is not part of a collection mutation response.
+    /// A top-level workspace key as it will be shown once pending edits are applied.
+    pub fn workspace_key(&self, key: &str) -> &Value {
+        self.key_edits
+            .get(key)
+            .map_or(&self.workspace[key], |(_, value)| value)
+    }
+
     pub fn apply_canonical(&mut self, snapshot: Snapshot) {
-        self.workspace = snapshot.raw;
+        let retired = std::mem::replace(&mut self.workspace, snapshot.raw);
+        // Freeing a whole workspace tree on the UI thread stalls every preview.
+        if Arc::strong_count(&retired) == 1 {
+            std::thread::spawn(move || drop(retired));
+        }
         if let Some(transition) = &self.pending_slide_transition {
             Arc::make_mut(&mut self.workspace)["slideTransition"] = (**transition).clone();
         }
