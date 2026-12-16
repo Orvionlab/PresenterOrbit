@@ -433,24 +433,7 @@ impl Snapshot {
                 })
             })
             .collect();
-        let last_used_theme = workspace["lastUsedPresentationThemeId"]
-            .as_str()
-            .and_then(|assignment| {
-                let (theme, slide) = assignment.split_once("::")?;
-                themes
-                    .iter()
-                    .find(|candidate| candidate.id == theme)?
-                    .slides
-                    .iter()
-                    .any(|(id, _)| id == slide)
-                    .then(|| assignment.to_string())
-            })
-            .or_else(|| {
-                themes.iter().find_map(|theme| {
-                    let (slide, _) = theme.slides.first()?;
-                    Some(format!("{}::{slide}", theme.id))
-                })
-            });
+        let last_used_theme = last_used_theme(workspace, &themes);
         Ok(Self {
             raw: raw.clone(),
             workspace_path,
@@ -459,14 +442,41 @@ impl Snapshot {
             playlists,
             themes,
             last_used_theme,
-            recent_themes: workspace["recentPresentationThemeIds"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|id| id.as_str().map(str::to_string))
-                .collect(),
+            recent_themes: recent_themes(workspace),
         })
     }
+}
+
+/// The theme layout new presentations get: the last used one while it exists, otherwise the first.
+pub fn last_used_theme(workspace: &Workspace, themes: &[Theme]) -> Option<String> {
+    workspace["lastUsedPresentationThemeId"]
+        .as_str()
+        .and_then(|assignment| {
+            let (theme, slide) = assignment.split_once("::")?;
+            themes
+                .iter()
+                .find(|candidate| candidate.id == theme)?
+                .slides
+                .iter()
+                .any(|(id, _)| id == slide)
+                .then(|| assignment.to_string())
+        })
+        .or_else(|| {
+            themes.iter().find_map(|theme| {
+                let (slide, _) = theme.slides.first()?;
+                Some(format!("{}::{slide}", theme.id))
+            })
+        })
+}
+
+/// Theme layout assignments, most recently picked first.
+pub fn recent_themes(workspace: &Workspace) -> Vec<String> {
+    workspace["recentPresentationThemeIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect()
 }
 
 // ---- Identity helpers (`collection-identity-utils.ts`) ----

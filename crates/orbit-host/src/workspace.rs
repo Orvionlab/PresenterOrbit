@@ -1040,6 +1040,21 @@ pub struct PresentationLibraryMutationResult {
     pub moved_item_ids: Vec<String>,
 }
 
+/// One saved presentation: its position in the library, its document and the metadata keys saved with it.
+pub struct PresentationRecord {
+    pub index: usize,
+    pub item: Value,
+    pub keys: Map<String, Value>,
+}
+
+/// A `mutateItem` answer: the saved presentation, or `None` when nothing changed.
+#[derive(Default)]
+pub struct PresentationItemMutation {
+    pub record: Option<PresentationRecord>,
+    pub created_slide_id: Option<String>,
+    pub selected_slide_id: Option<String>,
+}
+
 pub struct StageContentMutationResult {
     pub workspace: Value,
     pub changed: bool,
@@ -2775,7 +2790,12 @@ pub fn mutate_presentation_library(
         .and_then(Value::as_str)
         .ok_or_else(|| "Presentation library mutation type is required.".to_string())?;
     if operation == "mutateItem" {
-        return mutate_presentation_item(path, shared_workspace(path)?, mutation);
+        let result = mutate_presentation_item(path, shared_workspace(path)?, mutation)?;
+        let mut answer = unchanged_presentation_library_result(read_workspace(path)?);
+        answer.changed = result.record.is_some();
+        answer.created_slide_id = result.created_slide_id;
+        answer.selected_slide_id = result.selected_slide_id;
+        return Ok(answer);
     }
     let workspace = read_workspace(path)?;
     let document = workspace
@@ -4421,6 +4441,20 @@ fn validate_presentation_item_mutation_keys(
     Ok(())
 }
 
+/// Runs a `mutateItem` mutation and answers only the saved presentation.
+pub fn mutate_presentation_item_record(
+    path: &Path,
+    mutation: &Value,
+) -> Result<PresentationItemMutation, String> {
+    let mutation = mutation
+        .as_object()
+        .ok_or("Presentation library mutation must be an object.")?;
+    if mutation.get("type").and_then(Value::as_str) != Some("mutateItem") {
+        return Err("Only presentation item mutations answer with a record.".into());
+    }
+    mutate_presentation_item(path, shared_workspace(path)?, mutation)
+}
+
 /// Saves one changed presentation, `next_item` at `index` of `workspace`, as a whole-workspace save of the library
 /// (and of `lastUsedPresentationThemeId` when a theme was picked) would, but validates and writes only that record.
 fn save_presentation_item(
@@ -4429,7 +4463,7 @@ fn save_presentation_item(
     index: usize,
     next_item: Value,
     assignment: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<PresentationRecord, String> {
     let folder = workspace_folder(path)?;
     let document = workspace
         .as_object()
@@ -4494,6 +4528,11 @@ fn save_presentation_item(
     map_managed_references(&mut item, Some("library"), &mut |value| {
         resolve_managed_reference(folder, value)
     })?;
+    let record = PresentationRecord {
+        index,
+        item: item.clone(),
+        keys: metadata.clone(),
+    };
     advance_cached_document(path, &stamp, stamp.after_own_commit(path)?, |document| {
         if let Some(slot) = document
             .get_mut("library")
@@ -4505,14 +4544,14 @@ fn save_presentation_item(
             document[key.as_str()] = value;
         }
     });
-    read_workspace(path)
+    Ok(record)
 }
 
 fn mutate_presentation_item(
     path: &Path,
     workspace: Arc<Value>,
     mutation: &Map<String, Value>,
-) -> Result<PresentationLibraryMutationResult, String> {
+) -> Result<PresentationItemMutation, String> {
     let document = workspace
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -4786,9 +4825,7 @@ fn mutate_presentation_item(
                     "Presentation slide content changes must be an array.".to_string()
                 })?;
             if changes.is_empty() {
-                return Ok(unchanged_presentation_library_result(
-                    workspace.as_ref().clone(),
-                ));
+                return Ok(PresentationItemMutation::default());
             }
             let slides = presentation_item_slides(&next_item)?;
             let slide_ids = presentation_slide_ids(&slides)?;
@@ -5047,27 +5084,15 @@ fn mutate_presentation_item(
     let remembers_assignment = !matches!(operation_type, "setSlideTheme" | "setSlidesTheme")
         || document.get("lastUsedPresentationThemeId") == operation.get("assignment");
     if next_item == original_item && remembers_assignment {
-        return Ok(unchanged_presentation_library_result(
-            workspace.as_ref().clone(),
-        ));
+        return Ok(PresentationItemMutation::default());
     }
     let assignment = matches!(operation_type, "setSlideTheme" | "setSlidesTheme")
         .then(|| operation["assignment"].clone());
-    let workspace = save_presentation_item(path, workspace, item_index, next_item, assignment)?;
-    Ok(PresentationLibraryMutationResult {
-        workspace,
-        changed: true,
-        created_library_id: None,
-        created_item_id: None,
-        created_playlist_id: None,
+    let record = save_presentation_item(path, workspace, item_index, next_item, assignment)?;
+    Ok(PresentationItemMutation {
+        record: Some(record),
         created_slide_id,
         selected_slide_id,
-        created_arrangement_id: None,
-        copied_arrangement_id: None,
-        deleted_library_ids: Vec::new(),
-        deleted_item_ids: Vec::new(),
-        copied_item_ids: Vec::new(),
-        moved_item_ids: Vec::new(),
     })
 }
 

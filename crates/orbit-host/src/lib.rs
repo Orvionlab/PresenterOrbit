@@ -3703,6 +3703,38 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
     let mutation = argument(args, 1)?;
+    let records = match args.get(3) {
+        None => false,
+        Some(answer) if answer == "records" => true,
+        Some(_) => {
+            return Err("A library mutation answers with \"records\" or the workspace.".into())
+        }
+    };
+    if records && mutation["type"] == "mutateItem" {
+        let result = workspace::mutate_presentation_item_record(&path, &mutation)?;
+        let revision = if result.record.is_some() {
+            workspace_io.advance_revision(&path)
+        } else {
+            workspace_io.revision(&path)
+        };
+        let mut response = json!({ "revision": revision, "changed": result.record.is_some() });
+        if let Some(record) = result.record {
+            if mutation["operation"]["type"] == "setSlidesTheme"
+                && mutation["operation"].get("expectedSlides").is_some()
+            {
+                response["themeSlides"] = record.item["slides"].clone();
+            }
+            response["record"] = json!({ "index": record.index, "item": record.item });
+            response["keys"] = Value::Object(record.keys);
+        }
+        if let Some(created_slide_id) = result.created_slide_id {
+            response["createdSlideId"] = json!(created_slide_id);
+        }
+        if let Some(selected_slide_id) = result.selected_slide_id {
+            response["selectedSlideId"] = json!(selected_slide_id);
+        }
+        return Ok(response);
+    }
     let result = workspace::mutate_presentation_library(&path, &mutation)?;
     let revision = if result.changed {
         workspace_io.advance_revision(&path)

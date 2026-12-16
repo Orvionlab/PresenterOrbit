@@ -138,6 +138,19 @@ impl Workspace {
         }
     }
 
+    /// Puts `value` in the key's slot and answers the value it held, so the caller can free it elsewhere.
+    pub fn replace(&mut self, key: &str, value: Value) -> Option<Arc<Value>> {
+        let slots = Arc::make_mut(&mut self.slots);
+        let slot = Slot::new(key, value);
+        match slots.iter().position(|current| current.key == slot.key) {
+            Some(index) => Some(std::mem::replace(&mut slots[index], slot).value),
+            None => {
+                slots.push(slot);
+                None
+            }
+        }
+    }
+
     pub fn set(&mut self, key: &str, value: Value) {
         *self.slot_mut(key) = value;
     }

@@ -84,6 +84,48 @@ impl Content {
         }
     }
 
+    /// One presentation the host saved. `library` is the confirmed library with that presentation replaced, built
+    /// from the library of `version`; when the library changed since, this answers `false` and changes nothing.
+    pub fn apply_record(
+        &mut self,
+        version: u64,
+        library: Value,
+        item: crate::collections::model::Item,
+        keys: serde_json::Map<String, Value>,
+    ) -> bool {
+        if self.workspace.version("library") != version {
+            return false;
+        }
+        let retired = self.workspace.replace("library", library);
+        for (key, value) in keys {
+            self.workspace.set(&key, value);
+        }
+        self.workspace.adopt();
+        // Freeing a whole library on the UI thread stalls every preview.
+        if let Some(retired) = retired.filter(|retired| Arc::strong_count(retired) == 1) {
+            std::thread::spawn(move || drop(retired));
+        }
+        self.last_used_theme =
+            crate::collections::model::last_used_theme(&self.workspace, &self.themes);
+        self.recent_themes = crate::collections::model::recent_themes(&self.workspace);
+        self.canonical_items = self.canonical_items.map_item(&item.id, |_| item.clone());
+        for (key, confirmed) in &mut self.confirmed_keys {
+            *confirmed = self.workspace[key.as_str()].clone();
+        }
+        self.show_pending_ops();
+        self.restore_canonical_items();
+        true
+    }
+
+    /// Shows the confirmed presentations again, with the previews still waiting for the host on top.
+    pub fn restore_canonical_items(&mut self) {
+        self.items = self.canonical_items.clone();
+        self.items_generation += 1;
+        for (_, preview, _) in self.content_previews.clone() {
+            preview(self);
+        }
+    }
+
     /// Accept a full document mutation without resetting workspace-scoped output state.
     pub fn apply_document(&mut self, snapshot: Snapshot) {
         self.themes = snapshot.themes.clone();

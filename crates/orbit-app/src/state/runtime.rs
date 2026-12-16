@@ -271,6 +271,26 @@ struct Accepted {
     snapshot: Snapshot,
 }
 
+/// One presentation the host saved, built into the confirmed library of `version` off the UI thread.
+struct SavedRecord {
+    version: u64,
+    library: Value,
+    item: crate::collections::model::Item,
+    keys: serde_json::Map<String, Value>,
+}
+
+/// What a mutation answer changes in the content.
+enum Canonical {
+    Workspace(Snapshot),
+    Record(SavedRecord),
+    Unchanged,
+}
+
+struct Answer {
+    response: Value,
+    canonical: Canonical,
+}
+
 impl Runtime {
     /// Keep an edit visible over earlier workspace snapshots while its write is queued.
     pub fn save_preview(
@@ -422,30 +442,115 @@ impl Runtime {
         *cx.global::<Translator>()
     }
 
-    /// Runs one host call on a lane thread and parses its workspace on a background thread.
+    /// Runs one host call on a lane thread and parses its answer on a background thread. A presentation edit
+    /// answers with the saved presentation only.
     async fn run(
         &self,
         cx: &AsyncApp,
         kind: Kind,
         path: &str,
         mutation: &Value,
-    ) -> Result<Accepted, String> {
+    ) -> Result<Answer, String> {
         #[cfg(test)]
         self.sent
             .borrow_mut()
             .push((kind.method(), mutation.clone()));
         let (host, path_for_call, mutation_for_call) =
             (self.host.clone(), path.to_string(), mutation.clone());
+        let records = kind == Kind::Library && mutation["type"] == "mutateItem";
         let answer = self.lanes.workspace(path, move |revision| {
-            host.invoke(
-                kind.method(),
-                vec![json!(path_for_call), mutation_for_call, json!(revision)],
-            )
+            let mut args = vec![json!(path_for_call), mutation_for_call, json!(revision)];
+            if records {
+                args.push(json!("records"));
+            }
+            host.invoke(kind.method(), args)
         });
-        let response = answer
+        let mut response = answer
             .await
             .map_err(|_| "The workspace queue stopped.".to_string())??;
-        parse_response(cx, response).await
+        if !records {
+            let accepted = parse_response(cx, response).await?;
+            return Ok(Answer {
+                response: accepted.response,
+                canonical: Canonical::Workspace(accepted.snapshot),
+            });
+        }
+        let record = response["record"].take();
+        if record.is_null() {
+            return Ok(Answer {
+                response,
+                canonical: Canonical::Unchanged,
+            });
+        }
+        let (library, version) = cx.update(|cx| {
+            let workspace = &self.content.read(cx).workspace;
+            (workspace.shared("library"), workspace.version("library"))
+        });
+        let keys = response["keys"].take();
+        let saved = cx
+            .background_spawn(async move {
+                let index = record["index"]
+                    .as_u64()
+                    .ok_or("The saved presentation has no position.")?
+                    as usize;
+                let item = record["item"].clone();
+                // shortcut: copies the whole library per edit; a records layer in the UI makes this per record.
+                let mut library = library
+                    .map(|library| (*library).clone())
+                    .unwrap_or(Value::Null);
+                let slot = library
+                    .get_mut(index)
+                    .filter(|slot| slot["id"] == item["id"])
+                    .ok_or("The saved presentation is not where the library has it.")?;
+                *slot = item.clone();
+                let keys = match keys {
+                    Value::Object(keys) => keys,
+                    _ => return Err("The saved presentation has no keys.".to_string()),
+                };
+                Ok::<_, String>(SavedRecord {
+                    version,
+                    library,
+                    item: crate::collections::model::Item::parse(&item)?,
+                    keys,
+                })
+            })
+            .await?;
+        Ok(Answer {
+            response,
+            canonical: Canonical::Record(saved),
+        })
+    }
+
+    /// Shows what the host confirmed. A record built on a library that changed meanwhile reads the workspace instead.
+    async fn apply_answer(&self, cx: &AsyncApp, path: &str, canonical: Canonical) {
+        match canonical {
+            Canonical::Workspace(snapshot) => self.apply_canonical(cx, snapshot),
+            Canonical::Unchanged => cx.update(|cx| {
+                self.content.update(cx, |content, cx| {
+                    content.restore_canonical_items();
+                    cx.notify();
+                })
+            }),
+            Canonical::Record(saved) => {
+                let applied = cx.update(|cx| {
+                    self.content.update(cx, |content, cx| {
+                        cx.notify();
+                        content.apply_record(saved.version, saved.library, saved.item, saved.keys)
+                    })
+                });
+                if !applied {
+                    match self.read_snapshot(cx, path).await {
+                        Ok(snapshot) if self.current_path(cx) == path => {
+                            self.apply_canonical(cx, snapshot)
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            self.set_status(cx, "status.workspace.saveFailed", &[("error", &error)])
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `readWorkspaceSnapshot` outside the queue: it reads, it never activates a workspace.
@@ -643,7 +748,7 @@ impl Runtime {
                     .as_u64()
                     .is_none_or(|revision| revision >= self.lanes.revisions().workspace(&path))
                 {
-                    self.apply_canonical(cx, accepted.snapshot);
+                    self.apply_answer(cx, &path, accepted.canonical).await;
                 }
                 Some(accepted.response)
             }
@@ -682,7 +787,7 @@ impl Runtime {
         kind: Kind,
         path: &str,
         mutation: &Value,
-    ) -> Result<Option<Accepted>, String> {
+    ) -> Result<Option<Answer>, String> {
         match self.run(cx, kind, path, mutation).await {
             Ok(accepted) => Ok(Some(accepted)),
             Err(error) if error.contains(STALE_REVISION) => {
