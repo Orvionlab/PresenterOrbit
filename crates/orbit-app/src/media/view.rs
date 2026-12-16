@@ -523,9 +523,21 @@ impl MediaBin {
             return;
         }
         self.source = source;
+        // A saved list can still be on its way into the workspace. Show it, not the older list.
+        let [pending_media, pending_libraries] = {
+            let content = self.runtime.content.read(cx);
+            ["media", "mediaLibraries"]
+                .map(|key| content.key_edits.get(key).map(|(_, value)| value.clone()))
+        };
         let (Some(media), Some(libraries)) = (
-            self.source["media"].as_array(),
-            self.source["mediaLibraries"].as_array(),
+            pending_media
+                .as_ref()
+                .unwrap_or(&self.source["media"])
+                .as_array(),
+            pending_libraries
+                .as_ref()
+                .unwrap_or(&self.source["mediaLibraries"])
+                .as_array(),
         ) else {
             if !self.workspace.is_empty() {
                 self.runtime.status.update(cx, |status, cx| {
