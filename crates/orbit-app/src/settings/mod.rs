@@ -89,7 +89,8 @@ pub const PANELS: [(&str, &str, &str); 17] = [
     ("updates", "settings", "settings.nav.updates"),
 ];
 
-/// The panel request that opens Video on its Looks section.
+/// Requests for specific Video sections.
+pub const PATTERNS_PANEL: &str = "video/patterns";
 pub const LOOKS_PANEL: &str = "video/looks";
 pub const CLEAR_GROUPS_PANEL: &str = "groups/clear";
 pub const VIDEO_INPUTS_PANEL: &str = "inputs/video";

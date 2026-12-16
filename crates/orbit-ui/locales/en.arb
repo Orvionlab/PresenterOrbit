@@ -7991,12 +7991,24 @@
   "@automation.bindings.test": {
     "description": "Parity authoring and output controls."
   },
+  "testPatterns.opaque": "Choose a fully opaque color for test patterns.",
+  "@testPatterns.opaque": {"description": "Color validation for test patterns."},
+  "testPatterns.help": "Choose a screen to show the pattern immediately. Select None to return to the show.",
+  "@testPatterns.help": {"description": "Test pattern controls. Choose a screen to show the pattern immediately. Select None to return to the show."},
+  "testPatterns.audioDelay": "Audio delay",
+  "@testPatterns.audioDelay": {"description": "Test pattern controls. Audio delay"},
+  "testPatterns.audioHelp": "If the video is late, delay the audio in milliseconds.",
+  "@testPatterns.audioHelp": {"description": "Test pattern controls. If the video is late, delay the audio in milliseconds."},
+  "testPatterns.videoHelp": "If the audio is late, delay the video on the affected outputs in frames.",
+  "@testPatterns.videoHelp": {"description": "Test pattern controls. If the audio is late, delay the video on the affected outputs in frames."},
+  "testPatterns.textRequired": "Enter text for the test pattern.",
+  "@testPatterns.textRequired": {"description": "Test pattern controls. Enter text for the test pattern."},
+  "testPatterns.videoLate": "VIDEO LATE",
+  "testPatterns.audioLate": "AUDIO LATE",
+  "@testPatterns.videoLate": {"description":"Left sync ruler label."},
+  "@testPatterns.audioLate": {"description":"Right sync ruler label."},
   "testPatterns.title": "Test patterns",
   "@testPatterns.title": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.help": "Select an output, choose a pattern and show it. Clear restores the current show content. Pattern settings persist with the screen configuration.",
-  "@testPatterns.help": {
     "description": "Parity authoring and output controls."
   },
   "testPatterns.screen": "Screen",
@@ -8023,20 +8035,8 @@
   "@testPatterns.inverted": {
     "description": "Parity authoring and output controls."
   },
-  "testPatterns.level": "Level (%)",
-  "@testPatterns.level": {
-    "description": "Parity authoring and output controls."
-  },
   "testPatterns.color": "Color",
   "@testPatterns.color": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.show": "Show",
-  "@testPatterns.show": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.clear": "Clear",
-  "@testPatterns.clear": {
     "description": "Parity authoring and output controls."
   },
   "testPatterns.unavailable": "Native screen controls are unavailable.",
@@ -8065,14 +8065,6 @@
   },
   "testPatterns.kind.gray-scale": "Gray scale",
   "@testPatterns.kind.gray-scale": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.kind.black": "Black color",
-  "@testPatterns.kind.black": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.kind.white": "White color",
-  "@testPatterns.kind.white": {
     "description": "Parity authoring and output controls."
   },
   "testPatterns.kind.custom": "Custom color",

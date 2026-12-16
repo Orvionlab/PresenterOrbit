@@ -125,6 +125,14 @@ const SETTINGS: &[(&str, &[&str])] = &[
             "screenSettings.projector.title",
         ],
     ),
+    (
+        super::PATTERNS_PANEL,
+        &[
+            "testPatterns.screen",
+            "testPatterns.kind.color-bars",
+            "testPatterns.identify",
+        ],
+    ),
     (SCREEN_OPTIONS, &["settings.general.bitDepth"]),
     (
         LOOKS_PANEL,
@@ -301,6 +309,7 @@ impl SettingsView {
                 VIDEO_OUTPUTS => "settings.video.outputs",
                 SCREEN_OPTIONS => "settings.screenOptions.title",
                 LOOKS_PANEL => "audienceLooks.title",
+                super::PATTERNS_PANEL => "testPatterns.title",
                 NDI_DISCOVERY => "settings.ndiDiscovery.title",
                 MEDIA_SEARCH_PATHS => "settings.media.searchPaths",
                 _ => panel_key,

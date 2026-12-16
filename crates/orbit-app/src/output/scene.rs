@@ -19,6 +19,9 @@ pub struct Output {
     pub audience_look: Option<super::looks::LiveLook>,
     pub snapshot: Option<Arc<Value>>,
     pub selected_screen: String,
+    /// Calibration is a session overlay. A workspace change or a new process starts with no target.
+    pub pattern_target: String,
+    pub pattern_draft: Option<Value>,
     pub committed_revision: u64,
     pub media_preparation_epoch: u64,
     pub error: Option<String>,
@@ -71,6 +74,8 @@ impl Default for Output {
             announcement_clock_running: false,
             snapshot: None,
             selected_screen: String::new(),
+            pattern_target: String::new(),
+            pattern_draft: None,
             committed_revision: 0,
             media_preparation_epoch: 0,
             error: None,
@@ -204,6 +209,8 @@ struct SceneInput {
     focused_playlist: String,
     focused_index: Option<usize>,
     screen_config_draft: Map<String, Value>,
+    pattern_target: String,
+    pattern_draft: Option<Value>,
     audio_input_overrides: std::collections::HashMap<String, Value>,
 }
 
@@ -416,6 +423,17 @@ impl SceneInput {
                 screens.insert(id, config);
             }
         }
+        for (id, config) in screens.iter_mut() {
+            let selected = !self.pattern_target.is_empty()
+                && (self.pattern_target == "all"
+                    || *id == self.pattern_target
+                    || config["type"] == self.pattern_target);
+            if let Some(pattern) = self.pattern_draft.as_ref().filter(|_| selected) {
+                config["testPattern"] = pattern.clone();
+            } else if let Some(screen) = config.as_object_mut() {
+                screen.remove("testPattern");
+            }
+        }
         let sizes = scene["screenConfig"]
             .as_object()
             .ok_or("Output screen configuration is not an object.")?
@@ -613,6 +631,8 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
         focused: ui.selected_library_item_id.clone(),
         focused_playlist: ui.selected_playlist_id.clone(),
         focused_index: index,
+        pattern_target: output.pattern_target.clone(),
+        pattern_draft: output.pattern_draft.clone(),
         screen_config_draft: output
             .settings_drafts
             .section_patch(&content.workspace_path, "screenConfig"),

@@ -130,7 +130,10 @@ impl SettingsView {
             cx.notify();
         }
         let looks = panel == super::LOOKS_PANEL;
-        if looks {
+        if panel == super::PATTERNS_PANEL {
+            self.video.section = VideoSection::Patterns;
+            cx.notify();
+        } else if looks {
             self.video.section = VideoSection::Looks;
             cx.notify();
         }
@@ -139,7 +142,7 @@ impl SettingsView {
             self.show_clear_groups = clear;
             cx.notify();
         }
-        let panel = initial_panel(if looks {
+        let panel = initial_panel(if looks || panel == super::PATTERNS_PANEL {
             "video"
         } else if clear {
             "groups"
@@ -314,7 +317,9 @@ impl SettingsView {
                     ));
                 }
                 options.push(SegmentedOption::text("looks", t.t("audienceLooks.title")));
+                options.push(SegmentedOption::text("patterns", t.t("testPatterns.title")));
                 let selected = match section {
+                    VideoSection::Patterns => "patterns",
                     VideoSection::Outputs => "outputs",
                     VideoSection::ScreenOptions => "options",
                     VideoSection::Looks => "looks",
@@ -330,6 +335,7 @@ impl SettingsView {
                         view.video.section = match value {
                             "options" => VideoSection::ScreenOptions,
                             "looks" => VideoSection::Looks,
+                            "patterns" => VideoSection::Patterns,
                             _ => VideoSection::Outputs,
                         };
                         cx.notify();
@@ -341,6 +347,9 @@ impl SettingsView {
                     .flex_col()
                     .child(div().flex().p(padding).child(sections));
                 match section {
+                    VideoSection::Patterns => panel
+                        .child(div().p(padding).child(self.patterns_panel(window, cx)))
+                        .into_any_element(),
                     VideoSection::Looks => {
                         let looks = self.looks_panel(window, cx);
                         panel
@@ -444,8 +453,9 @@ impl Render for SettingsView {
         let overlays = self.output_target_overlays(cx);
         if self.standalone.is_some() {
             let body = self.body(window, cx);
-            let capture = self.capture_panel(window, cx);
-            let patterns = self.patterns_panel(window, cx);
+            let capture = (self.video.section != VideoSection::Patterns)
+                .then(|| self.capture_panel(window, cx));
+
             let content = div()
                 .id("screens-content")
                 .flex()
@@ -464,8 +474,7 @@ impl Render for SettingsView {
                         .flex_col()
                         .p(theme.metrics.panel_padding)
                         .gap(theme.metrics.panel_gap)
-                        .child(capture)
-                        .child(patterns)
+                        .children(capture)
                         .into_any_element(),
                 ));
             return scroll_area("screens-scroll", content, window, cx)

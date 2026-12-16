@@ -57,7 +57,7 @@ impl SettingsView {
         );
     }
 
-    fn audio_settings(&self, cx: &gpui::App) -> Value {
+    pub(super) fn audio_settings(&self, cx: &gpui::App) -> Value {
         logic::get_audio_settings(&self.settings(cx))
     }
 
@@ -189,14 +189,14 @@ impl SettingsView {
     }
 
     /// `AudioDelayRow`: a number field with `ms` beside it.
-    fn audio_delay_row(
+    pub(super) fn audio_delay_row(
         &mut self,
         group: &'static str,
         section: &Value,
+        label: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let delay = section["delay"].as_f64().unwrap_or(0.).max(0.);
         let control = self.number_control(
@@ -213,7 +213,7 @@ impl SettingsView {
             },
         );
         setting_row(
-            t.t("settings.audio.delay"),
+            label,
             None,
             div()
                 .flex()
@@ -318,7 +318,13 @@ impl SettingsView {
                 format!("{} (dB)", t.t("settings.audio.level")),
                 cx,
             ));
-            rows.push(self.audio_delay_row(group, &section, window, cx));
+            rows.push(self.audio_delay_row(
+                group,
+                &section,
+                t.t("settings.audio.delay"),
+                window,
+                cx,
+            ));
         }
         let open = self.audio.routing_open == group;
         let grid = open.then(|| self.routing_grid(group, &section["routing"], window, cx));

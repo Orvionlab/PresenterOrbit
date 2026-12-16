@@ -1294,6 +1294,12 @@ impl AppView {
         );
         open(
             &self.commands,
+            "open-patterns",
+            json!({ "kind": "settings", "panel": crate::settings::PATTERNS_PANEL }),
+            view.clone(),
+        );
+        open(
+            &self.commands,
             "open-screens",
             json!({ "kind": "settings", "panel": "video" }),
             view.clone(),
@@ -2194,7 +2200,7 @@ impl AppView {
                     ),
                     command(t.t("appMenu.mediaBin"), "view-media", Some("Ctrl+Shift+V")),
                     MenuEntry::Separator,
-                    command(t.t("testPatterns.title"), "open-screens", None),
+                    command(t.t("testPatterns.title"), "open-patterns", None),
                 ]);
                 let output = self.runtime.output.read(cx);
                 let previews = output
@@ -2232,7 +2238,7 @@ impl AppView {
                 MenuEntry::Separator,
                 command(t.t("screens.configure"), "open-screens", None),
                 command(t.t("capture.settings"), "open-capture", None),
-                command(t.t("testPatterns.title"), "open-screens", None),
+                command(t.t("testPatterns.title"), "open-patterns", None),
             ],
             MenuId::Window => vec![
                 command(t.t("window.restore"), "window-restore", None),

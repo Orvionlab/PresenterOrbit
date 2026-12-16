@@ -3051,12 +3051,16 @@
   "@automation.bindings.test": {
     "description": "Parity authoring and output controls."
   },
+  "testPatterns.opaque": "Kies een volledig dekkende kleur voor testpatronen.",
+  "testPatterns.help": "Kies een scherm om het patroon direct te tonen. Kies Geen om terug te gaan naar de presentatie.",
+  "testPatterns.audioDelay": "Audiovertraging",
+  "testPatterns.audioHelp": "Komt het beeld te laat? Vertraag dan de audio in milliseconden.",
+  "testPatterns.videoHelp": "Komt de audio te laat? Vertraag dan het beeld op de betreffende uitgangen met het gewenste aantal frames.",
+  "testPatterns.textRequired": "Voer tekst in voor het testpatroon.",
+  "testPatterns.videoLate": "BEELD TE LAAT",
+  "testPatterns.audioLate": "AUDIO TE LAAT",
   "testPatterns.title": "Testpatronen",
   "@testPatterns.title": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.help": "Selecteer een output, kies een patroon en toon het. Wissen herstelt de actuele showinhoud. Patrooninstellingen worden bij de schermconfiguratie opgeslagen.",
-  "@testPatterns.help": {
     "description": "Parity authoring and output controls."
   },
   "testPatterns.screen": "Scherm",
@@ -3083,20 +3087,8 @@
   "@testPatterns.inverted": {
     "description": "Parity authoring and output controls."
   },
-  "testPatterns.level": "Niveau (%)",
-  "@testPatterns.level": {
-    "description": "Parity authoring and output controls."
-  },
   "testPatterns.color": "Kleur",
   "@testPatterns.color": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.show": "Tonen",
-  "@testPatterns.show": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.clear": "Wissen",
-  "@testPatterns.clear": {
     "description": "Parity authoring and output controls."
   },
   "testPatterns.unavailable": "Native schermbediening is niet beschikbaar.",
@@ -3125,14 +3117,6 @@
   },
   "testPatterns.kind.gray-scale": "Grijsschaal",
   "@testPatterns.kind.gray-scale": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.kind.black": "Zwart",
-  "@testPatterns.kind.black": {
-    "description": "Parity authoring and output controls."
-  },
-  "testPatterns.kind.white": "Wit",
-  "@testPatterns.kind.white": {
     "description": "Parity authoring and output controls."
   },
   "testPatterns.kind.custom": "Eigen kleur",

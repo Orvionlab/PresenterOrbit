@@ -364,6 +364,7 @@ pub struct NativeAudioRegistry {
     device_key: String,
     tracks: HashMap<String, NativeAudioTrack>,
     ndi_settings_keys: HashMap<String, String>,
+    ndi_beep_next: HashMap<String, Instant>,
     /// Latest canonical payloads are kept only so the NDI ticker can lazily
     /// start a decoder for a source that has no output sink. The map is
     /// cleared with the source and is bounded by active output sources.
@@ -568,6 +569,9 @@ impl NativeAudioRegistry {
         let mut status = NativeAudioStatus::default();
         // The audio/video sync test pattern owns the media layer with its beep.
         let sync_beep = crate::test_pattern::plays_sync_beep(content);
+        if !sync_beep {
+            self.ndi_beep_next.remove(source_id);
+        }
         let media_path = local_media_path(content).filter(|_| !sync_beep);
         let music_path = local_music_path(content);
         let media_requested = !sync_beep
@@ -720,6 +724,7 @@ impl NativeAudioRegistry {
         self.remove_ndi_decoder_source(source_id);
         self.ndi_content.remove(source_id);
         self.ndi_settings_keys.remove(source_id);
+        self.ndi_beep_next.remove(source_id);
         self.music_ended_reported.remove(source_id);
     }
 
@@ -750,6 +755,7 @@ impl NativeAudioRegistry {
     /// lock-free on the audio side, so resetting only advances a generation;
     /// stale blocks are discarded by the ticker without touching audio state.
     pub(crate) fn reset_ndi_audio(&mut self, source_id: &str) {
+        self.ndi_beep_next.remove(source_id);
         for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
             if let Some(track) = self.tracks.get_mut(&track_key(source_id, layer)) {
                 track.ndi_tap.reset();
@@ -942,9 +948,23 @@ impl NativeAudioRegistry {
     fn drain_ndi_audio_at(&mut self, source_id: &str, now: Instant) -> Vec<NativePcmBlock> {
         let media_key = track_key(source_id, PlaybackLayer::Media);
         let music_key = track_key(source_id, PlaybackLayer::Music);
-        self.fill_ndi_pending_for_layer(source_id, PlaybackLayer::Media, now);
+        let sync = self
+            .ndi_content
+            .get(source_id)
+            .is_some_and(crate::test_pattern::plays_sync_beep);
+        if !sync {
+            self.fill_ndi_pending_for_layer(source_id, PlaybackLayer::Media, now);
+        }
         self.fill_ndi_pending_for_layer(source_id, PlaybackLayer::Music, now);
         let mut media = self.take_ndi_pending(&media_key);
+        if sync {
+            // Generate before the NDI bus delay, independently of the main sink and its latency.
+            let next = self
+                .ndi_beep_next
+                .entry(source_id.to_owned())
+                .or_insert(now);
+            SyncBeepSource::fill_pending(next, now, &mut media);
+        }
         let mut music = self.take_ndi_pending(&music_key);
         let content = self.ndi_content.get(source_id);
         for (blocks, field) in [
@@ -1217,8 +1237,7 @@ impl NativeAudioRegistry {
         Ok(duration)
     }
 
-    /// Keep the clock-aligned sync beep in the media slot so main and NDI
-    /// outputs receive it through the same routing, gain and delay.
+    /// The main sink owns only the local beep. NDI samples the same clock independently.
     fn sync_beep(&mut self, source_id: &str, gain: f32, delay: Duration, routing: AudioRouting) {
         let key = track_key(source_id, PlaybackLayer::Media);
         let identity = format!("sync-beep|{}|{}", delay.as_millis(), routing.signature());
@@ -1235,10 +1254,10 @@ impl NativeAudioRegistry {
             return;
         };
         let beep = SyncBeepSource::new(crate::test_pattern::clock_seconds());
-        let (tap_writer, tap_reader) = PcmTap::new_output(2, SyncBeepSource::SAMPLE_RATE);
+        let (_, tap_reader) = PcmTap::new_output(2, SyncBeepSource::SAMPLE_RATE);
         let player = Player::connect_new(sink.mixer());
         player.set_volume(gain);
-        let routed = RoutedSource::new(TappedSource::new(beep, tap_writer), routing);
+        let routed = RoutedSource::new(beep, routing);
         if delay.is_zero() {
             player.append(routed);
         } else {
@@ -2451,7 +2470,7 @@ impl PcmTapWriter {
 }
 
 /// 1 kHz stereo beep during the first part of every second of the shared
-/// test pattern clock, matching the audio/video sync pattern's white flash.
+/// test pattern clock, matching the audio/video sync pattern's green flash.
 struct SyncBeepSource {
     start_seconds: f64,
     frame: u64,
@@ -2460,6 +2479,28 @@ struct SyncBeepSource {
 
 impl SyncBeepSource {
     const SAMPLE_RATE: u32 = 48_000;
+
+    fn fill_pending(next: &mut Instant, now: Instant, pending: &mut VecDeque<NativePcmBlock>) {
+        let duration =
+            Duration::from_secs_f64(NDI_TAP_BLOCK_FRAMES as f64 / f64::from(Self::SAMPLE_RATE));
+        if now.saturating_duration_since(*next) >= duration * NDI_MAX_BLOCKS_PER_DRAIN as u32 {
+            *next = now;
+            pending.clear();
+        }
+        let mut beep = Self::new(crate::test_pattern::clock_seconds_at(*next));
+        while *next <= now && pending.len() < NDI_MAX_PENDING_BLOCKS {
+            pending.push_back(NativePcmBlock {
+                asset_routed: true,
+                preserve_channel_count: true,
+                samples: beep.by_ref().take(NDI_TAP_BLOCK_FRAMES * 2).collect(),
+                sample_rate: Self::SAMPLE_RATE,
+                channels: 2,
+                timestamp: *next,
+                offset_frames: 0,
+            });
+            *next += duration;
+        }
+    }
 
     fn new(start_seconds: f64) -> Self {
         Self {

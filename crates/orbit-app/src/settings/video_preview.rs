@@ -198,10 +198,11 @@ impl SettingsView {
                 .entry(screen_id.to_string())
                 .or_insert_with(|| cx.new(|cx| Preview::new(host, frames, cx)))
                 .clone();
-            let revision = self.runtime.output.read(cx).committed_revision;
-            let id = screen_id.to_string();
+            let output = self.runtime.output.read(cx);
+            let revision = output.committed_revision;
+            let source = Source::output(screen_id, output);
             preview.update(cx, |preview, cx| {
-                preview.set_source(Some(Source::Output(id)), Some(source_size), revision, cx)
+                preview.set_source(Some(source), Some(source_size), revision, cx)
             });
             div().size_full().child(preview).into_any_element()
         } else {

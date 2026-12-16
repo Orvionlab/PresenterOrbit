@@ -497,15 +497,12 @@ impl Render for ScreenCanvas {
             }
         }
         let output = self.runtime.output.read(cx);
-        let source_size = super::view::screen_size(&configs[&self.selected]);
+        let source_size =
+            super::view::screen_size_for_displays(&configs[&self.selected], &output.displays);
         let revision = output.committed_revision;
+        let source = super::preview::Source::output(&self.selected, output);
         self.preview.update(cx, |preview, cx| {
-            preview.set_source(
-                Some(super::preview::Source::Output(self.selected.clone())),
-                Some(source_size),
-                revision,
-                cx,
-            )
+            preview.set_source(Some(source), Some(source_size), revision, cx)
         });
         dialog = dialog.child(
             div()

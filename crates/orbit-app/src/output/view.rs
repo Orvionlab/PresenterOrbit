@@ -175,7 +175,7 @@ impl Render for OutputView {
             .as_ref()
             .map_or_else(Vec::new, |snapshot| screens(snapshot));
         let selected = selected_screen(&entries, &output.selected_screen);
-        let source = selected.map(|(id, _)| Source::Output(id.clone()));
+        let source = selected.map(|(id, _)| Source::output(id, output));
         let size = selected.map(|(_, config)| screen_size_for_displays(config, &output.displays));
         let selected_id = selected.map(|(id, _)| id.clone());
         let revision = output.committed_revision;

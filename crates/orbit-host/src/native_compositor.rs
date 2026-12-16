@@ -228,6 +228,37 @@ pub fn render_stage_layout_still(
     render_scene_still(&stage_preview_content(slide, Value::Null)?, width, height)
 }
 
+pub use crate::test_pattern::anchor_pattern_motion;
+
+/// Render one silent sample without waiting for animated scenes to settle.
+pub fn render_pattern_preview(
+    pattern: &Value,
+    label: &str,
+    width: usize,
+    height: usize,
+    animate: bool,
+) -> Result<NativeFrame, String> {
+    let seconds = if animate {
+        crate::test_pattern::clock_seconds()
+    } else {
+        0.25
+    };
+    let pixels = crate::test_pattern::render(
+        pattern,
+        width,
+        height,
+        seconds,
+        label,
+        &mut NativeRenderRuntime::new_static_preview(),
+    )?;
+    Ok(NativeFrame {
+        width,
+        height,
+        pixels,
+        dynamic_media: animate && crate::test_pattern::is_animated(pattern),
+    })
+}
+
 pub fn render_mask_still(
     slide: &Value,
     width: usize,
@@ -519,6 +550,19 @@ impl NativeLayeredFrame {
 }
 
 impl NativeFrame {
+    /// Average source pixels before the atlas samples thin lines and other high-frequency detail.
+    pub fn preview_thumbnail(self, width: u32, height: u32) -> Result<Self, String> {
+        let source = image::RgbaImage::from_raw(self.width as u32, self.height as u32, self.pixels)
+            .ok_or("Invalid preview frame dimensions.")?;
+        let pixels = image::imageops::thumbnail(&source, width, height).into_raw();
+        Ok(Self {
+            width: width as usize,
+            height: height as usize,
+            pixels,
+            dynamic_media: self.dynamic_media,
+        })
+    }
+
     /// Encode the BGRA framebuffer for transport to a Tauri WebView.
     pub fn encode_png(&self) -> Result<Vec<u8>, String> {
         let mut rgba = self.pixels.clone();
@@ -1211,7 +1255,7 @@ impl NativeCompositor {
                         width,
                         height,
                     }),
-                    dynamic_media: false,
+                    dynamic_media: animated,
                     replace: true,
                 }],
             });
@@ -4271,11 +4315,8 @@ fn contains_media_source(value: &Value) -> bool {
 }
 
 pub fn content_requires_continuous_render(value: &Value) -> bool {
-    if value
-        .get("testPattern")
-        .is_some_and(|pattern| !pattern.is_null())
-    {
-        return false;
+    if let Some(pattern) = value.get("testPattern").filter(|p| !p.is_null()) {
+        return crate::test_pattern::is_animated(pattern);
     }
     value.get("backgroundMotionDesign").is_some()
         || content_has_capture_fill(value)

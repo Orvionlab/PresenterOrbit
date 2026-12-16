@@ -184,6 +184,22 @@ pub fn rebase(
             rebased[key] = value.clone();
         }
     }
+    // Adopt the running show's routing, but never restore a previous controller's calibration.
+    if let Some(screens) = rebased
+        .get_mut("screenConfig")
+        .and_then(Value::as_object_mut)
+    {
+        for (id, screen) in screens {
+            if let Some(pattern) = current["screenConfig"][id].get("testPattern") {
+                screen["testPattern"] = pattern.clone();
+            } else if let Some(screen) = screen.as_object_mut() {
+                screen.remove("testPattern");
+            }
+        }
+        if let Some(config) = native_patch.get_mut("screenConfig") {
+            *config = rebased["screenConfig"].clone();
+        }
+    }
     if rebased["liveItemId"].is_null() {
         for key in ["liveItem", "liveSlide", "livePlaylistEntryId"] {
             rebased[key] = Value::Null;

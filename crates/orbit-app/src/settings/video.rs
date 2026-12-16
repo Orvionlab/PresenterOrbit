@@ -98,6 +98,7 @@ pub enum VideoSection {
     #[default]
     Outputs,
     ScreenOptions,
+    Patterns,
     Looks,
 }
 

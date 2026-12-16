@@ -39,11 +39,18 @@ pub enum Source {
         key: String,
         slide: Arc<Value>,
     },
+    Pattern {
+        key: String,
+        draft: Arc<Value>,
+        label: String,
+        animate: bool,
+    },
     Mask {
         key: String,
         slide: Arc<Value>,
     },
     Output(String),
+    Calibration(String),
     Cue {
         key: String,
         snapshot: Arc<Value>,
@@ -53,6 +60,21 @@ pub enum Source {
         playlist_id: String,
         background: Option<String>,
     },
+}
+
+impl Source {
+    pub fn output(id: &str, output: &super::scene::Output) -> Self {
+        // Use the committed scene so switching calibration on or off also invalidates in-flight frames.
+        if output
+            .snapshot
+            .as_ref()
+            .is_some_and(|scene| scene["screenConfig"][id]["testPattern"].is_object())
+        {
+            Self::Calibration(id.to_owned())
+        } else {
+            Self::Output(id.to_owned())
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -249,7 +271,9 @@ impl Preview {
         {
             return;
         }
-        if matches!((&self.source, &source), (Some(Source::Output(current)), Some(Source::Output(next))) if current == next)
+        if matches!((&self.source, &source),
+            (Some(Source::Output(current)), Some(Source::Output(next)))
+            | (Some(Source::Calibration(current)), Some(Source::Calibration(next))) if current == next)
             && self.source_size == resolution
         {
             // A new scene on the same output can still present its in-flight frame.
@@ -258,6 +282,17 @@ impl Preview {
             self.failures = 0;
             // A still preview may have stopped painting before this scene arrived.
             self.frame.update(cx, |_, cx| cx.notify());
+            self.request(cx);
+            return;
+        }
+        // Keep presenting the in-flight frame during a speed drag. The next tick reads the new phase.
+        if self.dynamic
+            && self.source_size == resolution
+            && matches!((&self.source,&source),
+            (Some(Source::Pattern{draft:old,animate:true,..}),Some(Source::Pattern{draft:new,animate:true,..}))
+            if old["kind"]==new["kind"] && old["speed"]!=new["speed"])
+        {
+            self.source = source;
             self.request(cx);
             return;
         }
@@ -306,6 +341,7 @@ impl Preview {
         let revision = self.revision;
         let cancellation = self.generation.clone();
         let (host, frames, previous) = (self.host.clone(), self.frames.clone(), self.visual);
+        let resolution = self.source_size;
         let started = Instant::now();
         self.busy = true;
         cx.spawn(async move |owner, cx| {
@@ -328,12 +364,12 @@ impl Preview {
                         | Source::MediaSlide { .. }
                         | Source::StageLayout { .. }
                         | Source::Mask { .. } => Some(frames.still_lane.lock().await),
-                        Source::Output(_) => None,
+                        Source::Output(_) | Source::Calibration(_) | Source::Pattern { .. } => None,
                     };
                     if cancellation.load(Ordering::Relaxed) != version {
                         return Ok(None);
                     }
-                    render(&host, &frames, &source, size, previous).map(Some)
+                    render(&host, &frames, &source, size, resolution, previous).map(Some)
                 })
                 .await;
             let _ = owner.update(cx, |view, cx| {
@@ -457,6 +493,8 @@ fn same_cue_image(current: Option<&Source>, next: Option<&Source>) -> bool {
 fn source_id(source: Option<&Source>) -> Option<(u8, &str)> {
     match source? {
         Source::Output(id) => Some((0, id)),
+        Source::Calibration(id) => Some((1, id)),
+        Source::Pattern { key, .. } => Some((7, key)),
         Source::Cue { key, .. } => Some((2, key)),
         Source::Still { key, .. } => Some((3, key)),
         Source::StageLayout { key, .. } => Some((4, key)),
@@ -469,9 +507,18 @@ fn render(
     host: &Host,
     frames: &Frames,
     source: &Source,
-    size: FrameSize,
+    viewport: FrameSize,
+    resolution: Option<FrameSize>,
     previous: Option<u64>,
 ) -> Result<Rendered, String> {
+    // Calibration needs exact source pixels. The program decoder and its preload cache
+    // should target the visible panel directly, avoiding a full-size copy and resize per frame.
+    let size = match source {
+        Source::Pattern { .. } | Source::Calibration(_) => {
+            resolution.ok_or("Missing output resolution.")?
+        }
+        _ => viewport,
+    };
     let cache_key = match source {
         Source::MediaSlide { media, .. } if media["videoInputSlide"].is_object() => None,
         Source::Cue { item, index, .. }
@@ -545,12 +592,24 @@ fn render(
                 size.height as usize,
             )?
         }
+        Source::Pattern {
+            draft,
+            label,
+            animate,
+            ..
+        } => orbit_host::native_compositor::render_pattern_preview(
+            draft,
+            label,
+            size.width as usize,
+            size.height as usize,
+            *animate,
+        )?,
         Source::Mask { slide, .. } => orbit_host::native_compositor::render_mask_still(
             slide,
             size.width as usize,
             size.height as usize,
         )?,
-        Source::Output(id) => {
+        Source::Output(id) | Source::Calibration(id) => {
             let frame = host.render_output_bgra_frame(id, size.width, size.height)?;
             Arc::try_unwrap(frame).unwrap_or_else(|frame| (*frame).clone())
         }
@@ -580,6 +639,14 @@ fn render(
                 background.as_deref(),
             )?
         }
+    };
+    let (frame, size) = if size != viewport {
+        (
+            frame.preview_thumbnail(viewport.width, viewport.height)?,
+            viewport,
+        )
+    } else {
+        (frame, size)
     };
     let mut hasher = DefaultHasher::new();
     frame.width.hash(&mut hasher);
@@ -616,7 +683,10 @@ fn render(
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let program = matches!(self.source, None | Some(Source::Output(_)));
+        let program = matches!(
+            self.source,
+            None | Some(Source::Output(_) | Source::Calibration(_))
+        );
         let transparent = matches!(
             self.source,
             Some(
@@ -707,7 +777,7 @@ impl Render for Preview {
                     && !transparent
                     && !matches!(
                         self.source,
-                        Some(Source::Cue { .. } | Source::StageLayout { .. })
+                        Some(Source::Cue { .. } | Source::StageLayout { .. } | Source::Pattern { .. })
                     )
                     && self.visual.is_none()
                     && !matches!(&self.source, Some(Source::Still { key, .. } | Source::MediaSlide { key, .. }) if key.starts_with("editor-thumb:") || key.starts_with("video-action:"))

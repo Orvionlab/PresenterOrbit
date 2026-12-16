@@ -524,6 +524,9 @@ pub fn expand(configs: &Value) -> Result<Value, String> {
                 return Err("A physical output ID conflicts with an existing screen.".into());
             }
             let mut physical = device.target.config(config, &device.label);
+            if let Some(pattern) = config.get("testPattern").filter(|value| !value.is_null()) {
+                physical["testPattern"] = pattern.clone();
+            }
             physical["canvasView"] = json!({"sourceScreenId": id, "region": layout.region(index)});
             let mut correction = neutral_correction();
             correction.color = Some(device.color);
