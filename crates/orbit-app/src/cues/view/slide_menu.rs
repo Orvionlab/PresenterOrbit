@@ -319,6 +319,26 @@ pub(in crate::cues) fn connected_media<'a>(
         })
 }
 
+/// Whether the slide refers to media that was deleted or whose file is missing.
+pub(super) fn missing_media(workspace: &impl orbit_host::WorkspaceRead, slide: &Value) -> bool {
+    let attached = slide["mediaBackgroundId"].as_str();
+    let actions = slide["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|action| action["type"] == "media" && action["enabled"] != false)
+        .filter_map(|action| action["targetId"].as_str());
+    attached
+        .into_iter()
+        .chain(actions)
+        .filter(|id| !id.is_empty())
+        .any(|id| {
+            media_assets(workspace)
+                .find(|asset| asset["id"] == id || asset["sourceId"] == id)
+                .is_none_or(|asset| asset["missing"] == true)
+        })
+}
+
 fn media_behavior<'a>(
     slide: &'a Value,
     asset: &'a Value,

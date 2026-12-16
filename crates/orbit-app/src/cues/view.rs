@@ -1607,6 +1607,8 @@ impl CueView {
         } else {
             [false; 3]
         };
+        let media_missing =
+            slide_menu::missing_media(&self.runtime.content.read(cx).workspace, &cue);
         let badge = cue_badge(index, t);
         let label = if first_in_group { label } else { String::new() };
         let mut footer = Some(
@@ -1677,7 +1679,8 @@ impl CueView {
                         && (!shortcut.is_empty()
                             || timer.is_some()
                             || media_layers[0]
-                            || media_layers[2]),
+                            || media_layers[2]
+                            || media_missing),
                     |el| el.pt(theme.metrics.row_height),
                 )
                 .child(preview_text::text(
@@ -1938,7 +1941,11 @@ impl CueView {
                 )
             })
             .when(
-                !shortcut.is_empty() || timer.is_some() || media_layers[0] || media_layers[2],
+                !shortcut.is_empty()
+                    || timer.is_some()
+                    || media_layers[0]
+                    || media_layers[2]
+                    || media_missing,
                 |el| {
                     el.child(
                         div()
@@ -1958,6 +1965,24 @@ impl CueView {
                             .flex()
                             .items_center()
                             .gap(theme.metrics.space_2xs)
+                            .when(media_missing, |row| {
+                                row.child(badge(
+                                    "cue-media-missing",
+                                    "cue.mediaMissing.help",
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(theme.metrics.space_2xs)
+                                        .px(theme.metrics.space_2xs)
+                                        .rounded(theme.metrics.radius_sm)
+                                        .bg(theme.colors.panel_bg)
+                                        .text_size(theme.metrics.font_sm)
+                                        .text_color(theme.colors.warning)
+                                        .child(orbit_ui::icon("clear-exclamation"))
+                                        .child(t.t("cue.mediaMissing"))
+                                        .into_any_element(),
+                                ))
+                            })
                             .when(!shortcut.is_empty(), |row| {
                                 row.child(shortcut_badge(&shortcut, cx))
                             })
