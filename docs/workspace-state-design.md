@@ -1,0 +1,278 @@
+# Workspace state design
+
+Status: proposal, 2026-12-16. Nothing in this document is implemented yet.
+
+## Problem
+
+The UI keeps the active workspace as one `Arc<serde_json::Value>` in
+`Content.workspace` (`crates/orbit-app/src/state/slices.rs`). Dozens of views,
+the scene builder, the raster cache and the automation runner hold clones of
+that `Arc`. Any edit therefore deep-copies the whole tree (`Arc::make_mut`),
+and replacing it frees the whole old tree.
+
+Measured in a debug build on a real workspace:
+
+- one `make_mut` after a screen toggle: ~430 ms on the UI thread;
+- dropping the old tree plus the response: ~150–200 ms.
+
+Commit `6babaecc` moved both off the UI thread (`set_workspace_keys`,
+`key_edits`, background drop in `apply_canonical`). The UI no longer stalls,
+but a saved value now appears a little later (up to ~0.4 s in debug), and every
+reader that should show a pending value must call `workspace_key` instead of
+indexing the workspace. That is a rule every future feature must remember.
+
+There are two more problems:
+
+- **No change detection.** Views can tell *that* the workspace changed (a new
+  `Arc`), not *what* changed. The scene builder keys its cache on
+  `Arc::as_ptr(&content.workspace)`, so a timer edit invalidates scene, media
+  and cue work alike.
+- **Whole-list writes.** Several saves send a complete collection
+  (`saveMediaSettings`, `saveMediaLibraries`, array patches through
+  `saveWorkspaceContent`) and the UI reconciles with a three-way merge
+  (`media::model::merge_media`). That works for one operator. With two editors
+  it is the main source of lost updates.
+
+## Goals
+
+1. Any workspace edit costs microseconds on the UI thread, so edits apply
+   synchronously again and the background helper can be removed.
+2. Views can see which top-level key, and later which record, changed.
+3. Edits are expressed as small operations on records with stable IDs, so the
+   same path can later carry edits from other operators.
+
+## Non-goals
+
+- No change to the SQLite format or the workspace schema version.
+- No collaboration protocol in this project. It only has to keep that path open
+  (see "Toward collaboration").
+- No new dependency. `Arc`, `HashMap` and `serde_json` are enough at our data
+  sizes. `im` or `rpds` would only matter for collections with tens of
+  thousands of records.
+
+## What already exists
+
+- **Host storage is already per record.** SQLite has one table per collection,
+  plus `workspace_records`: a UUID, a per-record revision, a position, a content
+  hash and the payload. A `change_log` records create, update and delete
+  operations (`crates/orbit-host/src/workspace_storage.rs`). Unchanged
+  collections are not rewritten.
+- **Many writes are already semantic intents**: `mutateScreenConfig`,
+  `mutateCountdownTimers`, `mutateProps`, `mutateStageContent`,
+  `mutateGroupSettings`, `mutateMediaLibrary`. The host validates and applies
+  them under a revision check.
+- **`Snapshot` derives typed views** (`collections::model::Snapshot`):
+  libraries, `Items` (already an `Arc` list with an index), playlists and
+  themes. The raw tree stays available as `Snapshot.raw`.
+- **Readers.** About 163 sites in 59 files read `workspace[...]` directly.
+  The most read keys are `media` (21), `library` (17), `countdownTimers` (16),
+  `videoInputs` (12) and `macros` (11). Host helpers such as
+  `effective_workspace_screens`, `slide_theme` and `plan_props_mutation` take
+  `&Value`.
+- `serde_json` is built with `preserve_order` (feature unification through
+  `orbit-host`). Object key order matters: group order follows it.
+
+## Target model
+
+### Layer 1: a workspace of shared slots
+
+```rust
+// orbit-app/src/state/workspace.rs
+#[derive(Clone)]
+pub struct Workspace(Arc<Inner>);
+
+struct Inner {
+    path: String,
+    revision: u64,
+    slots: IndexMap<String, Slot>,   // preserves the key order of the host document
+}
+
+#[derive(Clone)]
+struct Slot {
+    value: Arc<Value>,
+    version: u64,                    // bumps when this key changes
+}
+```
+
+- Cloning a `Workspace` is one refcount.
+- Changing one key copies the slot map (about 40 entries of an `Arc` and a
+  `u64`) and swaps one `Arc`. The other keys are shared with the previous
+  version.
+- `impl Index<&str> for Workspace` returns `&Value` (`&Value::Null` for a
+  missing key, like `Value`). Existing `workspace["media"]` reads therefore keep
+  compiling. Only the type of `Content.workspace` and of the few holders
+  (`runner::Facts`, `canvas::raster`, `output::scene`, `theme_picker`) changes.
+- `workspace.version(key)` replaces pointer comparisons. The scene builder and
+  views compare the versions of the keys they actually use.
+- `IndexMap` comes from `serde_json`'s own `preserve_order` map type, so no new
+  dependency is needed. Otherwise a `Vec<(String, Slot)>` is enough for
+  ~40 keys.
+
+The host helpers that take a whole workspace get a small read trait in
+`orbit-host`. The host stays free of UI types:
+
+```rust
+pub trait WorkspaceRead {
+    fn key(&self, key: &str) -> &Value;
+}
+impl WorkspaceRead for Value { fn key(&self, key: &str) -> &Value { &self[key] } }
+```
+
+`effective_workspace_screens`, `effective_workspace_audio_inputs`,
+`slide_theme`, `slide_theme_ref`, `plan_props_mutation` and `ccli_slide` switch
+from `&Value` to `&impl WorkspaceRead`. Their bodies change from
+`workspace["x"]` to `workspace.key("x")`.
+
+### Layer 2: records inside large collections
+
+The collections that are big or edited by more than one person become
+record maps:
+
+| Key | Record ID | Why |
+| --- | --- | --- |
+| `library` (presentations) | item id | largest data; slide edits |
+| `media` | asset id | most-read key; whole-list saves today |
+| `mediaLibraries`, `libraries`, `playlist` | id | tree edits, drag and drop |
+| `themes` | id | heavy, edited apart from content |
+
+```rust
+struct Collection {
+    order: Arc<Vec<Id>>,
+    records: Arc<HashMap<Id, Record>>,   // Record { value: Arc<Value>, revision: u64 }
+    version: u64,
+}
+```
+
+- Changing one record clones the map of `Arc`s: a pointer copy per record,
+  tens of microseconds for thousands of records. No JSON is copied.
+- Readers of these keys move to `workspace.records("media")`, `.get(id)` and
+  `.ordered()`. During the move, `Index` still serves a lazily built array
+  (`OnceLock<Value>`, rebuilt only when that collection changed). Readers keep
+  working, and each migrated reader stops paying for that array.
+- `Snapshot` and `Items` read from the record map directly instead of
+  re-parsing the whole tree.
+
+Small keys (`countdownTimers`, `props`, `macros`, settings-like objects) stay
+layer-1 slots until a reason appears.
+
+### Write path: operations instead of trees
+
+```rust
+pub enum Op {
+    SetKey   { key: String, value: Value },
+    Put      { collection: String, id: Id, value: Value, after: Option<Id> },
+    Patch    { collection: String, id: Id, fields: Map<String, Value>, base: u64 },
+    Remove   { collection: String, id: Id, base: u64 },
+    Move     { collection: String, id: Id, after: Option<Id> },
+}
+```
+
+- The host keeps its semantic intents. It validates them, expands them into
+  `Op`s, commits them in one transaction (which already feeds
+  `workspace_records` and `change_log`) and returns
+  `{ revision, ops }` instead of the whole workspace.
+- The UI applies the returned ops to its `Workspace`. This is the only way
+  confirmed data enters the UI. Full documents are read only on load and on
+  workspace switch.
+- `base` is the record revision the editor saw. A `Patch` or `Remove` against a
+  newer record is a conflict for that record only, not a stale-revision error
+  for the whole workspace.
+
+### Optimistic edits
+
+```rust
+struct Content {
+    confirmed: Workspace,
+    pending: Vec<(Token, Vec<Op>)>,
+    shown: Workspace,                 // confirmed + pending, rebuilt in microseconds
+}
+```
+
+- A local edit pushes ops to `pending` and rebuilds `shown` at once. The host
+  call runs on the workspace lane as today.
+- A response removes its token, applies the confirmed ops to `confirmed` and
+  rebuilds `shown`. A failure drops the token, so the edit visibly rolls back,
+  and reports the error.
+- This replaces `key_edits`, `workspace_key`, `set_workspace_keys(_then)`, the
+  background clone, the retire thread in `apply_canonical`, the media bin's
+  `Reorder` baseline and `merge_media`.
+
+## Toward collaboration
+
+This design does not build collaboration. It makes sure the step after it does
+not need another rewrite:
+
+- **One way in.** Local confirmations and remote edits arrive as the same
+  `Op`s. A remote op is a host event, applied to `confirmed`, after which the
+  pending local ops are re-applied on top. This is the usual "rebase pending
+  on confirmed" model.
+- **Record UUIDs** in `workspace_records` are already stable across machines.
+  Ops on shared workspaces use those UUIDs, not local IDs.
+- **Ordering authority.** The recommendation is a central sequencer: the
+  session host or a server orders ops and assigns revisions. Conflicts are
+  resolved per field with last writer wins, and a rejected `base` makes
+  the editor rebase. This fits presentations, playlists and media, where
+  conflicts are rare and coarse.
+- **Rich text.** When two people must type in the same slide text at once, use
+  a CRDT for that text only. `loro` is already a dependency of `orbit-host`
+  (for ProPresenter 22 parsing), so this adds nothing new.
+- **Out of the workspace.** Live state (takes, timer runs, outputs) and
+  machine settings stay outside the op stream, as today.
+
+## Phases
+
+Each phase ships on its own and keeps `npm run check` and `npm run test:e2e`
+green.
+
+0. **Measure in release.** Time `make_mut`, the response clone and the drop
+   on a large scratch workspace. If the visible delay is one or two frames, the
+   urgency of phase 1 drops, but phases 1–3 are still the way toward
+   collaboration.
+1. **Slot workspace.**
+   - Add `Workspace`, `Index`, `version(key)` and `WorkspaceRead`.
+   - Switch `Content`, `Snapshot.raw`, the scene builder, the raster cache,
+     the runner `Facts` and the theme picker to it.
+   - Make edits synchronous again.
+   - Remove `key_edits`, `workspace_key`, `set_workspace_keys(_then)`, the
+     `acknowledge_screens` fast path in `output/windows.rs` and the retire
+     thread.
+
+   Mostly mechanical. The readers keep their syntax.
+2. **Changed keys only.**
+   - Host responses carry the keys a mutation changed instead of the whole
+     workspace. The host already knows which collections it wrote.
+   - Remove the extra `readWorkspaceSnapshot` after non-light media saves.
+   - The scene builder and views compare key versions.
+3. **Records and ops.**
+   - Introduce `Op` and record collections for `media` and `mediaLibraries`
+     first, then `library`, `playlist` and `themes`.
+   - Convert whole-list saves (`saveMediaSettings`, `saveMediaLibraries`,
+     array patches in `saveWorkspaceContent`, `automation::save::content`) to
+     ops.
+   - Add the `pending`/`confirmed` model.
+4. **Collaboration.** A separate project that builds on the op stream.
+
+## Risks and checks
+
+- **Key order.** The slot map must keep the host document order. Groups and
+  the slide labels depend on it.
+- **`Index` on a missing key** must keep returning `Null`, not panic. A missing
+  required key is still an error where it is parsed (`Snapshot::parse`), not a
+  default.
+- **Hidden whole-tree consumers.** Some code serializes or forwards the full
+  workspace: imports, remote MCP and the output-process scene. Phase 1 must list
+  them and give them an explicit `to_value()` that is clearly expensive, not an
+  implicit conversion.
+- **E2E coverage.** The five workflows already save, reorder and delete media,
+  edit screens and timers. They cover phases 1–3 without new workflows.
+  Collaboration will need its own decision on test scope.
+
+## Open questions
+
+- Should `Workspace` live in `orbit-host`? Then host and UI share the type, and
+  the host can return a `Workspace` without a JSON round trip. That would also
+  remove the `WorkspaceRead` trait.
+- Which collections are big enough on real customer workspaces to justify
+  layer 2 now? Measure the record counts in phase 0.
+- Will the remote MCP and Companion APIs expose ops? That would give external
+  tools the same fine-grained events.
