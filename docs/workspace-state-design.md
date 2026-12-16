@@ -5,9 +5,9 @@ phases are proposals. The implementation differs from the plan below:
 
 - Phase 2 keeps the full host responses. `Snapshot::parse` compares each key with the last adopted
   workspace on the background thread and reuses equal keys with their version, so only changed keys
-  are copied and marked as changed. Host responses with only the changed keys, and dropping the extra
-  `readWorkspaceSnapshot` after non-light media saves, are still open. Both run on the workspace lane,
-  not on the UI thread, and the second needs a check of every media method's response.
+  are copied and marked as changed. Media saves apply their own answer instead of reading the
+  workspace again. Host responses with only the changed keys are still open; they cost lane time,
+  not UI time, and phase 3 replaces them.
 - `Workspace::revision()` is a fingerprint of the key versions, so an answer equal to what is shown
   does not rebuild the output scene. The media bin and theme picker compare the versions of their keys.
 - `WorkspaceRead` is a marker over `Index<&str>`, so the helpers kept their `workspace["key"]` bodies.
@@ -254,7 +254,7 @@ green.
 2. **Changed keys only.**
    - Host responses carry the keys a mutation changed instead of the whole
      workspace. The host already knows which collections it wrote.
-   - Remove the extra `readWorkspaceSnapshot` after non-light media saves.
+   - ~~Remove the extra `readWorkspaceSnapshot` after non-light media saves.~~ Done.
    - The scene builder and views compare key versions.
 3. **Records and ops.**
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
