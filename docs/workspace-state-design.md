@@ -284,8 +284,11 @@ green.
      With the `"records"` answer argument the host answers with only
      `{record: {index, item}, keys}`; the UI swaps that presentation into its
      confirmed library and parses only that item. About 0.3 s instead of 3.7 s
-     on a 130 MB workspace. The UI still copies the whole library array per
-     edit until it keeps records itself.
+     on a 130 MB workspace. Arrangement edits take the same path (about
+     70 ms), unless deleting an arrangement changes playlist entries; then the
+     host answers with the whole workspace. The UI sends `"records"` with every
+     library mutation and reads whichever answer comes back. It still copies
+     the whole library array per edit until it keeps records itself.
    - Still open: `Patch` with a base revision, record maps instead of arrays,
      the other library and playlist intents, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`

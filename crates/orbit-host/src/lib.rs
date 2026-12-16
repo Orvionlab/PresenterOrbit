@@ -3710,14 +3710,18 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
             return Err("A library mutation answers with \"records\" or the workspace.".into())
         }
     };
-    if records && mutation["type"] == "mutateItem" {
+    if records
+        && mutation["type"]
+            .as_str()
+            .is_some_and(workspace::answers_with_record)
+    {
         let result = workspace::mutate_presentation_item_record(&path, &mutation)?;
-        let revision = if result.record.is_some() {
+        let revision = if result.changed() {
             workspace_io.advance_revision(&path)
         } else {
             workspace_io.revision(&path)
         };
-        let mut response = json!({ "revision": revision, "changed": result.record.is_some() });
+        let mut response = json!({ "revision": revision, "changed": result.changed() });
         if let Some(record) = result.record {
             if mutation["operation"]["type"] == "setSlidesTheme"
                 && mutation["operation"].get("expectedSlides").is_some()
@@ -3727,11 +3731,19 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
             response["record"] = json!({ "index": record.index, "item": record.item });
             response["keys"] = Value::Object(record.keys);
         }
-        if let Some(created_slide_id) = result.created_slide_id {
-            response["createdSlideId"] = json!(created_slide_id);
+        if let Some(saved) = result.workspace {
+            response["workspace"] = saved.clone();
+            remote_controls::prime_workspace_cache(&path, revision, saved)?;
         }
-        if let Some(selected_slide_id) = result.selected_slide_id {
-            response["selectedSlideId"] = json!(selected_slide_id);
+        for (field, id) in [
+            ("createdSlideId", result.created_slide_id),
+            ("selectedSlideId", result.selected_slide_id),
+            ("createdArrangementId", result.created_arrangement_id),
+            ("copiedArrangementId", result.copied_arrangement_id),
+        ] {
+            if let Some(id) = id {
+                response[field] = json!(id);
+            }
         }
         return Ok(response);
     }

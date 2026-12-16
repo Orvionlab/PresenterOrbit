@@ -442,8 +442,8 @@ impl Runtime {
         *cx.global::<Translator>()
     }
 
-    /// Runs one host call on a lane thread and parses its answer on a background thread. A presentation edit
-    /// answers with the saved presentation only.
+    /// Runs one host call on a lane thread and parses its answer on a background thread. An edit of one
+    /// presentation answers with the saved presentation only.
     async fn run(
         &self,
         cx: &AsyncApp,
@@ -457,7 +457,7 @@ impl Runtime {
             .push((kind.method(), mutation.clone()));
         let (host, path_for_call, mutation_for_call) =
             (self.host.clone(), path.to_string(), mutation.clone());
-        let records = kind == Kind::Library && mutation["type"] == "mutateItem";
+        let records = kind == Kind::Library;
         let answer = self.lanes.workspace(path, move |revision| {
             let mut args = vec![json!(path_for_call), mutation_for_call, json!(revision)];
             if records {
@@ -468,7 +468,7 @@ impl Runtime {
         let mut response = answer
             .await
             .map_err(|_| "The workspace queue stopped.".to_string())??;
-        if !records {
+        if response.get("workspace").is_some() {
             let accepted = parse_response(cx, response).await?;
             return Ok(Answer {
                 response: accepted.response,

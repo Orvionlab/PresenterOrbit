@@ -1047,12 +1047,58 @@ pub struct PresentationRecord {
     pub keys: Map<String, Value>,
 }
 
-/// A `mutateItem` answer: the saved presentation, or `None` when nothing changed.
+/// The answer of a mutation of one presentation: the saved presentation, or the whole saved workspace when the
+/// change reached beyond it, or neither when nothing changed.
 #[derive(Default)]
 pub struct PresentationItemMutation {
     pub record: Option<PresentationRecord>,
+    pub workspace: Option<Value>,
     pub created_slide_id: Option<String>,
     pub selected_slide_id: Option<String>,
+    pub created_arrangement_id: Option<String>,
+    pub copied_arrangement_id: Option<String>,
+}
+
+impl PresentationItemMutation {
+    pub fn changed(&self) -> bool {
+        self.record.is_some() || self.workspace.is_some()
+    }
+}
+
+const ARRANGEMENT_OPERATIONS: [&str; 10] = [
+    "createArrangement",
+    "duplicateArrangement",
+    "renameArrangement",
+    "moveArrangement",
+    "setSelectedArrangement",
+    "deleteArrangement",
+    "addArrangementSection",
+    "insertArrangementSection",
+    "removeArrangementSection",
+    "moveArrangementSection",
+];
+
+/// Library mutations of one presentation, which can answer with only that presentation.
+pub fn answers_with_record(operation: &str) -> bool {
+    operation == "mutateItem" || ARRANGEMENT_OPERATIONS.contains(&operation)
+}
+
+fn item_mutation_result(
+    path: &Path,
+    result: PresentationItemMutation,
+) -> Result<PresentationLibraryMutationResult, String> {
+    let changed = result.changed();
+    let workspace = match result.workspace {
+        Some(workspace) => workspace,
+        None => read_workspace(path)?,
+    };
+    let mut answer = unchanged_presentation_library_result(workspace);
+    answer.changed = changed;
+    answer.created_slide_id = result.created_slide_id;
+    answer.selected_slide_id = result.selected_slide_id;
+    answer.created_arrangement_id = result.created_arrangement_id;
+    answer.copied_arrangement_id = result.copied_arrangement_id;
+    Ok(answer)
 }
 
 pub struct StageContentMutationResult {
@@ -2789,13 +2835,9 @@ pub fn mutate_presentation_library(
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| "Presentation library mutation type is required.".to_string())?;
-    if operation == "mutateItem" {
-        let result = mutate_presentation_item(path, shared_workspace(path)?, mutation)?;
-        let mut answer = unchanged_presentation_library_result(read_workspace(path)?);
-        answer.changed = result.record.is_some();
-        answer.created_slide_id = result.created_slide_id;
-        answer.selected_slide_id = result.selected_slide_id;
-        return Ok(answer);
+    if answers_with_record(operation) {
+        let result = mutate_presentation_record(path, mutation, operation)?;
+        return item_mutation_result(path, result);
     }
     let workspace = read_workspace(path)?;
     let document = workspace
@@ -3497,18 +3539,6 @@ pub fn mutate_presentation_library(
                 moved_item_ids: Vec::new(),
                 copied_item_ids: Vec::new(),
             });
-        }
-        "createArrangement"
-        | "duplicateArrangement"
-        | "renameArrangement"
-        | "moveArrangement"
-        | "setSelectedArrangement"
-        | "deleteArrangement"
-        | "addArrangementSection"
-        | "insertArrangementSection"
-        | "removeArrangementSection"
-        | "moveArrangementSection" => {
-            return mutate_presentation_arrangement(path, workspace, mutation, operation);
         }
         "delete" => {
             let library_ids = mutation
@@ -4441,7 +4471,7 @@ fn validate_presentation_item_mutation_keys(
     Ok(())
 }
 
-/// Runs a `mutateItem` mutation and answers only the saved presentation.
+/// Runs a mutation of one presentation and answers only the saved presentation where it can.
 pub fn mutate_presentation_item_record(
     path: &Path,
     mutation: &Value,
@@ -4449,10 +4479,25 @@ pub fn mutate_presentation_item_record(
     let mutation = mutation
         .as_object()
         .ok_or("Presentation library mutation must be an object.")?;
-    if mutation.get("type").and_then(Value::as_str) != Some("mutateItem") {
-        return Err("Only presentation item mutations answer with a record.".into());
+    let operation = mutation
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or("Presentation library mutation type is required.")?;
+    mutate_presentation_record(path, mutation, operation)
+}
+
+fn mutate_presentation_record(
+    path: &Path,
+    mutation: &Map<String, Value>,
+    operation: &str,
+) -> Result<PresentationItemMutation, String> {
+    if operation == "mutateItem" {
+        mutate_presentation_item(path, shared_workspace(path)?, mutation)
+    } else if ARRANGEMENT_OPERATIONS.contains(&operation) {
+        mutate_presentation_arrangement(path, shared_workspace(path)?, mutation, operation)
+    } else {
+        Err("Only mutations of one presentation answer with a record.".into())
     }
-    mutate_presentation_item(path, shared_workspace(path)?, mutation)
 }
 
 /// Saves one changed presentation, `next_item` at `index` of `workspace`, as a whole-workspace save of the library
@@ -5093,6 +5138,7 @@ fn mutate_presentation_item(
         record: Some(record),
         created_slide_id,
         selected_slide_id,
+        ..Default::default()
     })
 }
 
@@ -6075,15 +6121,18 @@ fn is_generated_slide_metadata_label(value: &str) -> bool {
 
 fn mutate_presentation_arrangement(
     path: &Path,
-    workspace: Value,
+    workspace: Arc<Value>,
     mutation: &Map<String, Value>,
     operation: &str,
-) -> Result<PresentationLibraryMutationResult, String> {
+) -> Result<PresentationItemMutation, String> {
     validate_presentation_arrangement_mutation_keys(mutation, operation)?;
     let document = workspace
         .as_object()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let mut library = value_array(document, "library")?;
+    let library = document
+        .get("library")
+        .and_then(Value::as_array)
+        .ok_or("Workspace library must be an array.")?;
     let item_id = required_mutation_string(
         mutation,
         "itemId",
@@ -6192,7 +6241,7 @@ fn mutate_presentation_arrangement(
             )?;
             if from_index == to_index || from_index < 0 || from_index as usize >= arrangements.len()
             {
-                return Ok(unchanged_presentation_library_result(workspace));
+                return Ok(PresentationItemMutation::default());
             }
             let moved = arrangements.remove(from_index as usize);
             let insertion_index = to_index.clamp(0, arrangements.len() as i64) as usize;
@@ -6268,7 +6317,9 @@ fn mutate_presentation_arrangement(
                     .collect::<Result<Vec<_>, String>>()?;
                 object.insert("items".to_string(), Value::Array(entries));
             }
-            next_playlists = Some(playlists);
+            if document.get("playlist").and_then(Value::as_array) != Some(&playlists) {
+                next_playlists = Some(playlists);
+            }
         }
         "addArrangementSection"
         | "insertArrangementSection"
@@ -6324,7 +6375,7 @@ fn mutate_presentation_arrangement(
                         "Presentation arrangement section index is required.",
                     )?;
                     if index < 0 || index as usize >= section_ids.len() {
-                        return Ok(unchanged_presentation_library_result(workspace));
+                        return Ok(PresentationItemMutation::default());
                     }
                     section_ids.remove(index as usize);
                 }
@@ -6344,7 +6395,7 @@ fn mutate_presentation_arrangement(
                         || from_index as usize >= section_ids.len()
                         || section_ids[from_index as usize].is_empty()
                     {
-                        return Ok(unchanged_presentation_library_result(workspace));
+                        return Ok(PresentationItemMutation::default());
                     }
                     let moved = section_ids.remove(from_index as usize);
                     let insertion_index = to_index.clamp(0, section_ids.len() as i64) as usize;
@@ -6375,28 +6426,28 @@ fn mutate_presentation_arrangement(
             .insert("arrangements".to_string(), Value::Array(arrangements));
     }
     if next_item == original_item && next_playlists.is_none() {
-        return Ok(unchanged_presentation_library_result(workspace));
+        return Ok(PresentationItemMutation::default());
     }
-    library[item_index] = next_item;
-    let patch = match next_playlists {
-        Some(playlists) => json!({ "library": library, "playlist": playlists }),
-        None => json!({ "library": library }),
+    let (record, workspace) = match next_playlists {
+        // A change that reaches playlist entries saves the whole workspace.
+        Some(playlists) => {
+            let mut library = library.clone();
+            library[item_index] = next_item;
+            let patch = json!({ "library": library, "playlist": playlists });
+            let saved = save_read_workspace(path, workspace.as_ref().clone(), &patch, &[])?;
+            (None, Some(saved))
+        }
+        None => {
+            let record = save_presentation_item(path, workspace, item_index, next_item, None)?;
+            (Some(record), None)
+        }
     };
-    let workspace = save_read_workspace(path, workspace, &patch, &[])?;
-    Ok(PresentationLibraryMutationResult {
+    Ok(PresentationItemMutation {
+        record,
         workspace,
-        changed: true,
-        created_library_id: None,
-        created_item_id: None,
-        created_playlist_id: None,
-        created_slide_id: None,
-        selected_slide_id: None,
         created_arrangement_id,
         copied_arrangement_id,
-        deleted_library_ids: Vec::new(),
-        deleted_item_ids: Vec::new(),
-        copied_item_ids: Vec::new(),
-        moved_item_ids: Vec::new(),
+        ..Default::default()
     })
 }
 
