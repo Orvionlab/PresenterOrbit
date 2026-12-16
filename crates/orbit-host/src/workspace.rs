@@ -9233,6 +9233,86 @@ fn write_workspace_files_with_assets(
     Ok(saved)
 }
 
+/// Applies `edit` to the runtime `media` and `mediaLibraries` lists and stores only the media index, without
+/// reading or rewriting the rest of the workspace. Answers the lists before and after, or `None` when unchanged.
+pub(crate) fn save_media_records(
+    path: &Path,
+    edit: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<Option<(Value, Value)>, String> {
+    let folder = workspace_folder(path)?;
+    let runtime = |index: &Value| -> Result<Value, String> {
+        let (libraries, media) =
+            read_media(folder, &resolve_media_index_paths(folder, index.clone())?)?;
+        let mut records = json!({ "media": media, "mediaLibraries": libraries });
+        resolve_managed_references(folder, &mut records)?;
+        Ok(records)
+    };
+    let mut connection = storage::open(path, true)?;
+    let transaction = storage::begin(&mut connection)?;
+    let existing = storage::media_index(&transaction)?;
+    let before = runtime(&existing)?;
+    let mut after = before.clone();
+    edit(&mut after)?;
+    if after == before {
+        return Ok(None);
+    }
+    let records = after
+        .as_object()
+        .ok_or("Media records must be an object.")?;
+    let previous: HashMap<_, _> = before["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|media| (&media["id"], media))
+        .collect();
+    // Marker actions point into other collections, so the whole workspace is read only when an edited audio
+    // record has markers, or when media a marker may target was removed.
+    let media = records["media"]
+        .as_array()
+        .ok_or("Workspace media must be an array.")?;
+    let markers = |media: &Value| {
+        media["type"] == "audio"
+            && media["markers"]
+                .as_array()
+                .is_some_and(|markers| !markers.is_empty())
+    };
+    let targets_shrank = before["mediaLibraries"] != after["mediaLibraries"]
+        || previous.len() > media.len()
+        || media
+            .iter()
+            .any(|media| !previous.contains_key(&media["id"]));
+    if media.iter().any(|media| {
+        markers(media) && (targets_shrank || previous.get(&media["id"]) != Some(&media))
+    }) {
+        let mut workspace = read_workspace(path)?;
+        workspace["media"] = after["media"].clone();
+        workspace["mediaLibraries"] = after["mediaLibraries"].clone();
+        validate_audio_marker_dependencies(
+            workspace
+                .as_object()
+                .ok_or("Workspace must be an object.")?,
+        )?;
+    }
+    let resolved = resolve_media_index_paths(folder, existing.clone())?;
+    let pending = workspace_target_path(folder, Path::new(WORKSPACE_TRANSACTION_DIRECTORY))?;
+    if pending.exists() {
+        // Only temporary copies are stored here. Published assets are immutable.
+        fs::remove_dir_all(&pending).map_err(|error| error.to_string())?;
+    }
+    fs::create_dir(&pending).map_err(|error| error.to_string())?;
+    let result = (|| {
+        let index =
+            store_media_index_paths(folder, write_media(folder, &pending, records, &resolved)?)?;
+        storage::write_media_index(&transaction, &existing, &index)?;
+        publish_workspace_assets(folder, &pending)?;
+        runtime(&index)
+    })();
+    let _ = fs::remove_dir_all(pending);
+    let saved = result?;
+    storage::commit(transaction)?;
+    Ok(Some((before, saved)))
+}
+
 fn publish_workspace_assets(folder: &Path, staged: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     collect_transaction_files(staged, staged, &mut files)?;

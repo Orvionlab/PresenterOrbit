@@ -238,51 +238,7 @@ pub(super) fn write<'a>(
         .ok_or_else(|| format!("Workspace {field} must be an array."))?;
         let snapshots = record_snapshots(field)
             .and_then(|(before, after)| Some((before.as_array()?, after.as_array()?)));
-        if snapshots.is_some_and(|(before, after)| before == after) {
-            continue;
-        }
-        let mut get = transaction
-            .prepare(&format!("SELECT id, position FROM {table}"))
-            .map_err(error)?;
-        let old_positions = get
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(error)?
-            .collect::<Result<HashMap<_, _>, _>>()
-            .map_err(error)?;
-        let mut ids = HashSet::new();
-        let mut put = transaction
-            .prepare(&format!(
-                "INSERT INTO {table}(id, position, payload) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(id) DO UPDATE SET position = excluded.position, payload = excluded.payload
-                 WHERE position != excluded.position OR payload != excluded.payload"
-            ))
-            .map_err(error)?;
-        for (position, value) in values.iter().enumerate() {
-            let id = value
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| format!("Workspace {field} record requires an ID."))?;
-            if !ids.insert(id) {
-                return Err(format!("Workspace {field} has duplicate ID '{id}'."));
-            }
-            if old_positions.get(id) == Some(&(position as i64))
-                && snapshots
-                    .is_some_and(|(before, after)| before.get(position) == after.get(position))
-            {
-                continue;
-            }
-            put.execute(params![id, position as i64, value.to_string()])
-                .map_err(error)?;
-        }
-        let mut delete = transaction
-            .prepare(&format!("DELETE FROM {table} WHERE id = ?1"))
-            .map_err(error)?;
-        for id in old_positions.keys().filter(|id| !ids.contains(id.as_str())) {
-            delete.execute([id]).map_err(error)?;
-        }
+        write_table(transaction, field, table, values, snapshots)?;
     }
     transaction
         .execute(
@@ -293,6 +249,104 @@ pub(super) fn write<'a>(
         )
         .map_err(error)?;
     Ok(())
+}
+
+fn write_table(
+    tx: &Transaction<'_>,
+    field: &str,
+    table: &str,
+    values: &[Value],
+    snapshots: Option<(&Vec<Value>, &Vec<Value>)>,
+) -> Result<(), String> {
+    if snapshots.is_some_and(|(before, after)| before == after) {
+        return Ok(());
+    }
+    let mut get = tx
+        .prepare(&format!("SELECT id, position FROM {table}"))
+        .map_err(error)?;
+    let old_positions = get
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(error)?
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(error)?;
+    let mut ids = HashSet::new();
+    let mut put = tx
+        .prepare(&format!(
+            "INSERT INTO {table}(id, position, payload) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET position = excluded.position, payload = excluded.payload
+             WHERE position != excluded.position OR payload != excluded.payload"
+        ))
+        .map_err(error)?;
+    for (position, value) in values.iter().enumerate() {
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| format!("Workspace {field} record requires an ID."))?;
+        if !ids.insert(id) {
+            return Err(format!("Workspace {field} has duplicate ID '{id}'."));
+        }
+        if old_positions.get(id) == Some(&(position as i64))
+            && snapshots.is_some_and(|(before, after)| before.get(position) == after.get(position))
+        {
+            continue;
+        }
+        put.execute(params![id, position as i64, value.to_string()])
+            .map_err(error)?;
+    }
+    let mut delete = tx
+        .prepare(&format!("DELETE FROM {table} WHERE id = ?1"))
+        .map_err(error)?;
+    for id in old_positions.keys().filter(|id| !ids.contains(id.as_str())) {
+        delete.execute([id]).map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Writes only the media index: the media table, the index metadata and their record index.
+pub(super) fn write_media_index(
+    tx: &Transaction<'_>,
+    before: &Value,
+    after: &Value,
+) -> Result<(), String> {
+    let records = |index: &Value, key: &str| {
+        index[key]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| format!("Workspace media index {key} must be an array."))
+    };
+    let (media, libraries) = (records(after, "media")?, records(after, "libraries")?);
+    write_table(
+        tx,
+        "media",
+        "media",
+        &media,
+        Some((&records(before, "media")?, &media)),
+    )?;
+    let mut metadata = after
+        .as_object()
+        .cloned()
+        .ok_or("Workspace media index must be an object.")?;
+    metadata.remove("media");
+    tx.execute(
+        "UPDATE workspace_metadata SET payload = json_set(payload, '$.mediaIndex', json(?1)) WHERE id = 1",
+        [Value::Object(metadata).to_string()],
+    )
+    .map_err(error)?;
+    if !ensure_record_index(tx)? {
+        return Err("The workspace record index is missing.".into());
+    }
+    index_field(tx, "media", &media, &Value::Null, true, &Value::Null)?;
+    index_field(
+        tx,
+        "mediaLibraries",
+        &libraries,
+        &Value::Null,
+        true,
+        &Value::Null,
+    )
 }
 
 pub(super) fn media_index(transaction: &Transaction<'_>) -> Result<Value, String> {
@@ -351,46 +405,7 @@ fn index_records<'a>(
     snapshots: &impl Fn(&str) -> Option<(&'a Value, &'a Value)>,
     identities: &Value,
 ) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
-    tx.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS workspace_records (
-            collection TEXT NOT NULL, local_id TEXT NOT NULL, uuid TEXT UNIQUE NOT NULL,
-            revision INTEGER NOT NULL, position INTEGER NOT NULL,
-            content_hash TEXT NOT NULL, payload TEXT CHECK(json_valid(payload) OR payload IS NULL),
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY(collection, local_id)
-        );
-        CREATE TABLE IF NOT EXISTS change_log (
-            sequence INTEGER PRIMARY KEY, uuid TEXT NOT NULL, revision INTEGER NOT NULL,
-            operation TEXT NOT NULL, changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(uuid, revision)
-        );
-        CREATE TRIGGER IF NOT EXISTS record_added AFTER INSERT ON workspace_records BEGIN
-            INSERT INTO change_log(uuid,revision,operation) VALUES(NEW.uuid,NEW.revision,'create');
-        END;
-        CREATE TRIGGER IF NOT EXISTS record_changed AFTER UPDATE ON workspace_records BEGIN
-            INSERT INTO change_log(uuid,revision,operation) VALUES(NEW.uuid,NEW.revision,
-                CASE WHEN NEW.payload IS NULL THEN 'delete' ELSE 'update' END);
-        END;
-    ",
-    )
-    .map_err(error)?;
-    let initialized: bool = tx
-        .query_row("SELECT EXISTS(SELECT 1 FROM change_log)", [], |r| r.get(0))
-        .map_err(error)?;
-    let mut existing = tx
-        .prepare(
-            "SELECT local_id FROM workspace_records WHERE collection=? AND payload IS NOT NULL",
-        )
-        .map_err(error)?;
-    let mut save = tx.prepare("INSERT INTO workspace_records(collection,local_id,uuid,revision,position,content_hash,payload)
-        VALUES(?1,?2,?3,1,?4,?5,?6)
-        ON CONFLICT(collection,local_id) DO UPDATE SET revision=revision+1, position=excluded.position,
-            payload=excluded.payload,content_hash=excluded.content_hash,updated_at=CURRENT_TIMESTAMP
-        WHERE payload IS NULL OR position!=excluded.position OR content_hash!=excluded.content_hash").map_err(error)?;
-    let mut remove = tx.prepare("UPDATE workspace_records SET payload=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE collection=? AND local_id=?").map_err(error)?;
+    let initialized = ensure_record_index(tx)?;
     for field in [
         "libraries",
         "library",
@@ -422,47 +437,101 @@ fn index_records<'a>(
         }
         .as_array()
         .ok_or_else(|| format!("Workspace {field} must be an array."))?;
-        let mut old = existing
-            .query_map([field], |r| r.get::<_, String>(0))
-            .map_err(error)?
-            .collect::<Result<HashSet<_>, _>>()
-            .map_err(error)?;
-        let mut seen = HashSet::new();
-        for (position, value) in values.iter().enumerate() {
-            let id = if field == "propFolders" {
-                value
-            } else {
-                &value["id"]
-            }
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| format!("Missing {field} identity."))?;
-            if !seen.insert(id) {
-                return Err(format!("Duplicate {field} identity '{id}'."));
-            }
-            old.remove(id);
-            let payload = value.to_string();
-            let hash = format!("{:x}", Sha256::digest(payload.as_bytes()));
-            save.execute(params![
-                field,
-                id,
-                match identities.get(record_key(field, id)) {
-                    Some(value) =>
-                        uuid::Uuid::parse_str(value.as_str().ok_or("Invalid record UUID.")?)
-                            .map_err(|e| e.to_string())?,
-                    None if !initialized => initial_uuid(document, field, id)?,
-                    None => uuid::Uuid::new_v4(),
-                }
-                .to_string(),
-                position as i64,
-                hash,
-                payload
-            ])
-            .map_err(error)?;
+        index_field(tx, field, values, identities, initialized, document)?;
+    }
+    Ok(())
+}
+
+/// Creates the record index tables if needed and tells whether the index was already populated.
+fn ensure_record_index(tx: &Transaction<'_>) -> Result<bool, String> {
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS workspace_records (
+            collection TEXT NOT NULL, local_id TEXT NOT NULL, uuid TEXT UNIQUE NOT NULL,
+            revision INTEGER NOT NULL, position INTEGER NOT NULL,
+            content_hash TEXT NOT NULL, payload TEXT CHECK(json_valid(payload) OR payload IS NULL),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(collection, local_id)
+        );
+        CREATE TABLE IF NOT EXISTS change_log (
+            sequence INTEGER PRIMARY KEY, uuid TEXT NOT NULL, revision INTEGER NOT NULL,
+            operation TEXT NOT NULL, changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(uuid, revision)
+        );
+        CREATE TRIGGER IF NOT EXISTS record_added AFTER INSERT ON workspace_records BEGIN
+            INSERT INTO change_log(uuid,revision,operation) VALUES(NEW.uuid,NEW.revision,'create');
+        END;
+        CREATE TRIGGER IF NOT EXISTS record_changed AFTER UPDATE ON workspace_records BEGIN
+            INSERT INTO change_log(uuid,revision,operation) VALUES(NEW.uuid,NEW.revision,
+                CASE WHEN NEW.payload IS NULL THEN 'delete' ELSE 'update' END);
+        END;
+    ",
+    )
+    .map_err(error)?;
+    tx.query_row("SELECT EXISTS(SELECT 1 FROM change_log)", [], |r| r.get(0))
+        .map_err(error)
+}
+
+fn index_field(
+    tx: &Transaction<'_>,
+    field: &str,
+    values: &[Value],
+    identities: &Value,
+    initialized: bool,
+    document: &Value,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let mut existing = tx
+        .prepare(
+            "SELECT local_id FROM workspace_records WHERE collection=? AND payload IS NOT NULL",
+        )
+        .map_err(error)?;
+    let mut save = tx.prepare("INSERT INTO workspace_records(collection,local_id,uuid,revision,position,content_hash,payload)
+        VALUES(?1,?2,?3,1,?4,?5,?6)
+        ON CONFLICT(collection,local_id) DO UPDATE SET revision=revision+1, position=excluded.position,
+            payload=excluded.payload,content_hash=excluded.content_hash,updated_at=CURRENT_TIMESTAMP
+        WHERE payload IS NULL OR position!=excluded.position OR content_hash!=excluded.content_hash").map_err(error)?;
+    let mut remove = tx.prepare("UPDATE workspace_records SET payload=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE collection=? AND local_id=?").map_err(error)?;
+    let mut old = existing
+        .query_map([field], |r| r.get::<_, String>(0))
+        .map_err(error)?
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(error)?;
+    let mut seen = HashSet::new();
+    for (position, value) in values.iter().enumerate() {
+        let id = if field == "propFolders" {
+            value
+        } else {
+            &value["id"]
         }
-        for id in old {
-            remove.execute(params![field, id]).map_err(error)?;
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| format!("Missing {field} identity."))?;
+        if !seen.insert(id) {
+            return Err(format!("Duplicate {field} identity '{id}'."));
         }
+        old.remove(id);
+        let payload = value.to_string();
+        let hash = format!("{:x}", Sha256::digest(payload.as_bytes()));
+        save.execute(params![
+            field,
+            id,
+            match identities.get(record_key(field, id)) {
+                Some(value) => uuid::Uuid::parse_str(value.as_str().ok_or("Invalid record UUID.")?)
+                    .map_err(|e| e.to_string())?,
+                None if !initialized => initial_uuid(document, field, id)?,
+                None => uuid::Uuid::new_v4(),
+            }
+            .to_string(),
+            position as i64,
+            hash,
+            payload
+        ])
+        .map_err(error)?;
+    }
+    for id in old {
+        remove.execute(params![field, id]).map_err(error)?;
     }
     Ok(())
 }

@@ -263,7 +263,11 @@ green.
      `Content` keeps pending ops over confirmed keys (`push_ops`,
      `confirm_ops`, `reject_ops`, `set_confirmed_key`). Every media bin list
      edit is sent as ops; the bin's `Reorder` baseline and its list merging are
-     gone. Still open: `Patch` with a base revision, record maps instead of
+     gone. `applyWorkspaceOps` stores media through `save_media_records`, which
+     reads and writes only the media index (the `media` table, `mediaIndex` in
+     the metadata and their record index) instead of the whole workspace:
+     about 60 ms instead of 5 s on a 130 MB workspace. It reads the whole
+     workspace only to validate audio marker targets. Still open: `Patch` with a base revision, record maps instead of
      arrays, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.
