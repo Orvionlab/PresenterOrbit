@@ -65,12 +65,16 @@ Each state has exactly one color and is never reused for another meaning.
 - Gradients are allowed only where they carry meaning (meters, color and opacity swatches, checkerboards, rulers).
 - Motion is functional only: no decorative transitions.
 
+## Dropdown menus
+
+Use `Select` for values and `ContextMenu` for commands. Both reserve a left column for checks or icons, separated from labels by a vertical rule. Mark the current value with a check, reserving row highlighting for hover and keyboard navigation. Use horizontal separators between logical groups, keeping separators out of keyboard navigation. Put the trigger arrow on the right and attach menus to their trigger bounds. Show a thumbnail next to the name for visual choices.
+
 ## Primitives
 
 | Need | Use |
 | --- | --- |
 | Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft; `.compact()` for toolbars), `IconButton` for icon-only (`.inline()` inside a chip, `.toolbar()` for a larger editing button, `.dropdown()` for a menu trigger), `ToolButton`, `BarButton`, `BrandButton` for the bars |
-| Form field | `Field` with `TextInput`, `Textarea`, `Select` (`.icon_options()` for graphical samples with accessible names, `.checked_options()` for a check beside the current choice), `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
+| Form field | `Field` with `TextInput`, `Textarea`, `Select` (`SelectOption::thumbnail` for 16:9 samples alongside names, `.icon_options()` for graphical samples with accessible names, `SelectOption::separator_before()` for logical groups), `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
 | Name filter | `FilterInput` with `filter_state`, with a funnel icon and localized placeholder; keep its bar outside scrolling item lists |
 | Boolean | `CheckboxField` in forms (`.bare()` for compact grid cells with accessible names), `ToggleSwitch` for immediate on/off (its translated label sits beside the switch and both activate the same handler) |
 | Exclusive choice | `SegmentedControl` |

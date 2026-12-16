@@ -398,6 +398,18 @@ impl ShowcaseView {
                 )
                 .inline(),
             )
+            .child(Select::new(
+                "thumbnail-preview",
+                vec![
+                    SelectOption::new(0, "Presenter Orbit").thumbnail(|_, _, cx| {
+                        div()
+                            .size_full()
+                            .bg(cx.theme().colors.canvas_bg)
+                            .into_any_element()
+                    }),
+                ],
+                0,
+            ))
             .child(
                 Select::new(
                     "stroke-previews",
@@ -509,7 +521,6 @@ impl ShowcaseView {
                 Field::new(
                     "Select",
                     Select::new("select", options.clone(), self.choice)
-                        .checked_options()
                         .label("Select")
                         .on_change(move |value, _, cx| {
                             select_view.update(cx, |this, cx| {

@@ -438,7 +438,6 @@ impl Editor {
         };
         let size = crate::resolution::select("review-size", Some(current), runtime, cx)
             .value_label(self.size(cx).map(crate::resolution::label))
-            .checked_options()
             .scrollbar(8)
             .on_change(move |size, window, cx| {
                 owner

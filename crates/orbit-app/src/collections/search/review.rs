@@ -1285,7 +1285,6 @@ impl SearchView {
             Field::new(
                 t.t(key),
                 Select::new(id, options, value)
-                    .checked_options()
                     .compact()
                     .label(t.t(key))
                     .disabled(r.saving)

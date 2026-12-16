@@ -12,12 +12,16 @@ use crate::{icon, ActiveTheme};
 
 const MAX_MENU_HEIGHT: Pixels = px(320.);
 
+type Thumbnail = Rc<dyn Fn(bool, &mut Window, &mut App) -> gpui::AnyElement>;
+
 #[derive(Clone)]
 pub struct SelectOption<T> {
     pub value: T,
     pub label: SharedString,
     pub disabled: bool,
     preview_icon: Option<SharedString>,
+    thumbnail: Option<Thumbnail>,
+    group_start: bool,
 }
 
 impl<T> SelectOption<T> {
@@ -27,6 +31,8 @@ impl<T> SelectOption<T> {
             label: label.into(),
             disabled: false,
             preview_icon: None,
+            thumbnail: None,
+            group_start: false,
         }
     }
 
@@ -34,6 +40,21 @@ impl<T> SelectOption<T> {
         self.disabled = disabled;
         self
     }
+    /// Start a group without adding a selectable row to the keyboard order.
+    pub fn separator_before(mut self) -> Self {
+        self.group_start = true;
+        self
+    }
+
+    /// Build a wide sample only when visible. The flag distinguishes the trigger from a menu row.
+    pub fn thumbnail(
+        mut self,
+        render: impl Fn(bool, &mut Window, &mut App) -> gpui::AnyElement + 'static,
+    ) -> Self {
+        self.thumbnail = Some(Rc::new(render));
+        self
+    }
+
     /// Show a graphical sample in the trigger and alongside the label in the list.
     pub fn preview_icon(mut self, name: impl Into<SharedString>) -> Self {
         self.preview_icon = Some(name.into());
@@ -64,6 +85,7 @@ pub fn next_enabled(disabled: &[bool], current: usize, forward: bool) -> usize {
 struct SelectState {
     open: bool,
     highlighted: usize,
+    keyboard_navigation: bool,
     scroll: ScrollHandle,
     /// Where the trigger is, so that pressing it while open toggles instead of closing and reopening.
     trigger: Bounds<Pixels>,
@@ -80,7 +102,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     disabled: bool,
     compact: bool,
     icon_options: bool,
-    checks: bool,
+
     max_visible_rows: Option<u16>,
     on_change: Option<Handler<T>>,
 }
@@ -100,7 +122,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             disabled: false,
             compact: false,
             icon_options: false,
-            checks: false,
+
             max_visible_rows: None,
             on_change: None,
         }
@@ -122,11 +144,6 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     }
 
     /// The inspector and toolbar size.
-    pub fn checked_options(mut self) -> Self {
-        self.checks = true;
-        self
-    }
-
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
@@ -170,7 +187,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
         let current_icon = selected.and_then(|index| self.options[index].preview_icon.clone());
         let open = state.read(cx).open;
         let show_scrollbar = self.max_visible_rows.is_some();
-        let highlighted = state.read(cx).highlighted;
+        let highlighted = state
+            .read(cx)
+            .keyboard_navigation
+            .then_some(state.read(cx).highlighted);
         let disabled_flags: Rc<Vec<bool>> =
             Rc::new(self.options.iter().map(|option| option.disabled).collect());
         let values: Rc<Vec<T>> = Rc::new(
@@ -180,7 +200,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 .collect(),
         );
 
-        let height = if self.compact {
+        let thumbnail = selected.and_then(|index| self.options[index].thumbnail.as_ref());
+        let sample_width = theme.metrics.space_lg * 5.;
+        let sample = || {
+            div()
+                .flex_none()
+                .w(sample_width)
+                .h(sample_width * (9. / 16.))
+                .overflow_hidden()
+                .rounded(theme.metrics.radius_xs)
+                .bg(theme.colors.preview_matte_bg)
+        };
+        let height = if thumbnail.is_some() {
+            sample_width * (9. / 16.) + theme.metrics.space_sm
+        } else if self.compact {
             theme.metrics.control_height_compact
         } else {
             theme.metrics.control_height
@@ -202,6 +235,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     press_focus.focus(window, cx);
                     press_state.update(cx, |state, cx| {
                         state.open = !state.open;
+                        state.keyboard_navigation = false;
                         state.highlighted = selected.unwrap_or_default();
                         if state.open && show_scrollbar {
                             state.scroll.scroll_to_item(state.highlighted);
@@ -213,7 +247,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .flex()
             .items_center()
             .justify_between()
-            .gap(theme.metrics.space_xs)
+            .gap(if thumbnail.is_some() {
+                theme.metrics.space_sm
+            } else {
+                theme.metrics.space_xs
+            })
             .w_full()
             .min_w_0()
             .h(height)
@@ -239,6 +277,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .when(trigger_focus.is_focused(window) && !open, |this| {
                 focus_ring(this, cx)
             })
+            .when_some(thumbnail, |row, render| {
+                row.child(sample().child(render(true, window, cx)))
+            })
             .child(div().flex_1().min_w_0().truncate().map(|label| {
                 if let Some(name) = current_icon {
                     label.child(icon(&name).w_full().text_color(theme.colors.text))
@@ -249,79 +290,92 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .child(icon("chevron-down").text_color(theme.colors.text));
 
         let menu = open.then(|| {
-            let rows = self.options.iter().enumerate().map(|(index, option)| {
-                let chosen = Some(index) == selected;
-                let close_state = state.clone();
-                let handler = self.on_change.clone();
-                let value = option.value.clone();
-                let focus = trigger_focus.clone();
-                let label_color = if option.disabled {
-                    theme.colors.disabled_text
-                } else if index == highlighted {
-                    theme.colors.accent_text
-                } else {
-                    theme.colors.text
-                };
-                div()
-                    .id(child_id(&self.id, format!("option-{index}")))
-                    .role(Role::ListBoxOption)
-                    .aria_label(option.label.clone())
-                    .debug_selector(move || format!("select-option-{index}"))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme.metrics.space_sm)
-                    .min_h(theme.metrics.row_height)
-                    .px(theme.metrics.space_sm)
-                    .text_size(theme.metrics.font_sm)
-                    .text_color(label_color)
-                    .when(chosen && !self.checks, |this| {
-                        this.bg(theme.colors.selected)
-                    })
-                    .when(self.checks, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .w(theme.metrics.space_md)
-                                .when(chosen, |slot| {
-                                    slot.child(icon("check").size(theme.metrics.space_md))
-                                }),
-                        )
-                    })
-                    .when(index == highlighted && !option.disabled, |this| {
-                        this.bg(theme.colors.accent_hover)
-                            .text_color(theme.colors.accent_text)
-                    })
-                    .when(!option.disabled, |this| {
-                        this.cursor_pointer()
-                            .hover(|style| {
-                                style
-                                    .bg(theme.colors.accent_hover)
-                                    .text_color(theme.colors.accent_text)
-                            })
-                            .on_click(move |_, window, cx| {
-                                close_state.update(cx, |state, cx| {
-                                    state.open = false;
-                                    cx.notify();
-                                });
-                                focus.focus(window, cx);
-                                if let Some(handler) = &handler {
-                                    handler(value.clone(), window, cx);
-                                }
-                            })
-                    })
-                    .when_some(option.preview_icon.as_ref(), |row, name| {
-                        row.child(
-                            icon(name)
-                                .w(theme.metrics.control_height)
-                                .text_color(label_color)
-                                .debug_selector(move || format!("select-option-icon-{index}")),
-                        )
-                    })
-                    .when(!self.icon_options || option.preview_icon.is_none(), |row| {
-                        row.child(div().child(option.label.clone()))
-                    })
-            });
+            let rows = self
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let chosen = Some(index) == selected;
+                    let close_state = state.clone();
+                    let handler = self.on_change.clone();
+                    let value = option.value.clone();
+                    let focus = trigger_focus.clone();
+                    let label_color = if option.disabled {
+                        theme.colors.disabled_text
+                    } else if Some(index) == highlighted {
+                        theme.colors.accent_text
+                    } else {
+                        theme.colors.text
+                    };
+                    let row = div()
+                        .id(child_id(&self.id, format!("option-{index}")))
+                        .role(Role::ListBoxOption)
+                        .aria_label(option.label.clone())
+                        .debug_selector(move || format!("select-option-{index}"))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .min_h(theme.metrics.control_height_compact)
+                        .pr(theme.metrics.space_sm)
+                        .text_size(theme.metrics.font_sm)
+                        .text_color(label_color)
+                        .child(super::menu::icon_column().when(chosen, |slot| {
+                            slot.child(super::menu::checkmark(label_color))
+                        }))
+                        .when(Some(index) == highlighted && !option.disabled, |this| {
+                            this.bg(theme.colors.accent_hover)
+                                .text_color(theme.colors.accent_text)
+                        })
+                        .when(!option.disabled, |this| {
+                            this.cursor_pointer()
+                                .hover(|style| {
+                                    style
+                                        .bg(theme.colors.accent_hover)
+                                        .text_color(theme.colors.accent_text)
+                                })
+                                .on_click(move |_, window, cx| {
+                                    close_state.update(cx, |state, cx| {
+                                        state.open = false;
+                                        cx.notify();
+                                    });
+                                    focus.focus(window, cx);
+                                    if let Some(handler) = &handler {
+                                        handler(value.clone(), window, cx);
+                                    }
+                                })
+                        })
+                        .when_some(option.thumbnail.as_ref(), |row, render| {
+                            row.gap(theme.metrics.space_xs)
+                                .py(theme.metrics.space_xs)
+                                .child(sample().child(render(false, window, cx)))
+                        })
+                        .when_some(option.preview_icon.as_ref(), |row, name| {
+                            row.child(
+                                icon(name)
+                                    .w(theme.metrics.control_height)
+                                    .text_color(label_color)
+                                    .debug_selector(move || format!("select-option-icon-{index}")),
+                            )
+                        })
+                        .when(!self.icon_options || option.preview_icon.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .when(option.thumbnail.is_some(), |label| {
+                                        label.min_w_0().truncate()
+                                    })
+                                    .child(option.label.clone()),
+                            )
+                        });
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .when(index > 0 && option.group_start, |group| {
+                            group.child(super::menu::group_rule(cx))
+                        })
+                        .child(row)
+                })
+                .collect::<Vec<_>>();
             let close_state = state.clone();
             let edge = px(8.) + window.client_inset().unwrap_or_default();
             let max_height = (window.viewport_size().height - edge * 2.)
@@ -343,14 +397,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     list.track_scroll(&scroll)
                         .pr(theme.metrics.scrollbar_width())
                 })
-                .children(rows.collect::<Vec<_>>());
+                .children(rows);
             deferred(
                 div()
                     .id(child_id(&self.id, "menu"))
                     .role(Role::ListBox)
                     .occlude()
                     .relative()
-                    .min_w(px(120.))
+                    .min_w(if thumbnail.is_some() {
+                        theme.metrics.space_lg * 20.
+                    } else {
+                        theme.metrics.space_lg * 10.
+                    })
                     .border_1()
                     .border_color(theme.colors.border)
                     .bg(theme.colors.popover_bg)
@@ -363,6 +421,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                             }
                         });
                     })
+                    .child(super::menu::column_rule(cx))
                     .child(rows)
                     .when(show_scrollbar, |menu| {
                         menu.child(Scrollbar::vertical("select-menu-scroll", &scroll))
@@ -393,6 +452,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .on_open_change(move |open, _, cx| {
                 toggle_state.update(cx, |state, cx| {
                     state.open = open;
+                    state.keyboard_navigation = false;
                     state.highlighted = selected.unwrap_or_default();
                     if open && show_scrollbar {
                         state.scroll.scroll_to_item(state.highlighted);
@@ -424,6 +484,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .when(self.disabled, |this| this.opacity(0.55))
             .on_action(move |_: &SelectUp, _, cx| {
                 up.update(cx, |state, cx| {
+                    state.keyboard_navigation = true;
                     state.highlighted = next_enabled(&up_flags, state.highlighted, false);
                     if show_scrollbar {
                         state.scroll.scroll_to_item(state.highlighted);
@@ -433,6 +494,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             })
             .on_action(move |_: &SelectDown, _, cx| {
                 down.update(cx, |state, cx| {
+                    state.keyboard_navigation = true;
                     state.highlighted = next_enabled(&down_flags, state.highlighted, true);
                     if show_scrollbar {
                         state.scroll.scroll_to_item(state.highlighted);

@@ -76,7 +76,7 @@ impl MenuItem {
 
     fn marker(&mut self, color: gpui::Rgba) -> Option<AnyElement> {
         if self.checked {
-            return Some(icon("check").text_color(color).into_any_element());
+            return Some(checkmark(color).into_any_element());
         }
         self.icon_element.take().or_else(|| {
             self.icon
@@ -244,7 +244,12 @@ fn row_base(id: ElementId, disabled: bool, cx: &App) -> Button {
         })
 }
 
-fn icon_column() -> gpui::Div {
+pub(super) fn checkmark(color: gpui::Rgba) -> gpui::Svg {
+    // GPUI only paints SVGs with an explicit foreground color.
+    icon("check").text_color(color)
+}
+
+pub(super) fn icon_column() -> gpui::Div {
     div()
         .flex()
         .flex_none()
@@ -252,6 +257,27 @@ fn icon_column() -> gpui::Div {
         .justify_center()
         .w(ICON_COLUMN)
         .pr(ICON_COLUMN - SEPARATOR_OFFSET)
+}
+
+pub(super) fn column_rule(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(SEPARATOR_OFFSET)
+        .w(px(1.))
+        .bg(theme.colors.menu_separator)
+}
+
+pub(super) fn group_rule(cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .h(px(1.))
+        .ml(SEPARATOR_OFFSET)
+        .my(theme.metrics.space_2xs)
+        .bg(theme.colors.menu_separator)
 }
 
 fn row_label(label: SharedString) -> gpui::Div {
@@ -317,15 +343,7 @@ impl RenderOnce for MenuPanel {
             .bg(theme.colors.popover_bg)
             .text_color(theme.colors.text)
             .shadow(theme.shadow_soft())
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(SEPARATOR_OFFSET)
-                    .w(px(1.))
-                    .bg(theme.colors.menu_separator),
-            )
+            .child(column_rule(cx))
             .child(
                 div()
                     .id("menu-rows")
@@ -414,15 +432,8 @@ fn render_entries(
                     .text_color(theme.colors.text_muted)
                     .child(label)
                     .into_any_element(),
-                MenuEntry::Separator => div()
-                    .flex_none()
-                    .h(px(1.))
-                    .ml(SEPARATOR_OFFSET)
-                    .my(theme.metrics.space_2xs)
-                    .bg(theme.colors.menu_separator)
-                    .into_any_element(),
+                MenuEntry::Separator => group_rule(cx).into_any_element(),
                 MenuEntry::Item(mut item) => {
-                    let custom = item.content.is_some();
                     let label = item.label.clone();
                     let (open_path, parent) = (context.open_path.clone(), path.to_vec());
                     let row_text = if item.disabled {
@@ -455,7 +466,6 @@ fn render_entries(
                     };
                     row_base(row_id, item.disabled, cx)
                         .accessibility_label(label.clone())
-                        .when(custom && item.checked, |row| row.bg(theme.colors.selected))
                         .debug_selector(move || format!("menu-item-{label}"))
                         .on_hover(move |hovered, _, cx| {
                             if *hovered {
