@@ -170,15 +170,13 @@ impl ThemePreviews {
         workspace: crate::state::workspace::Workspace,
         cx: &mut Context<Self>,
     ) {
-        let themes = &workspace["themes"];
-        if self
-            .source
-            .as_ref()
-            .is_some_and(|(known_path, known)| *known_path == path && &known["themes"] == themes)
-        {
+        if self.source.as_ref().is_some_and(|(known_path, known)| {
+            *known_path == path && known.version("themes") == workspace.version("themes")
+        }) {
             return;
         }
         let previous = self.source.replace((path.clone(), workspace.clone()));
+        let themes = &workspace["themes"];
         self.loading = None;
         let mut old = std::mem::take(&mut self.images);
         let mut pending = Vec::new();

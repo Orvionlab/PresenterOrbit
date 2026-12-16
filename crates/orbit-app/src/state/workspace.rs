@@ -2,11 +2,14 @@
 //! that key, so an edit never deep-copies the whole workspace.
 
 use serde_json::Value;
+use std::hash::{Hash, Hasher};
 use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
+/// The last workspace the UI adopted. Parsing a host answer reuses its unchanged keys.
+static ADOPTED: Mutex<Option<Workspace>> = Mutex::new(None);
 
 fn next_version() -> u64 {
     NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
@@ -16,13 +19,24 @@ fn next_version() -> u64 {
 struct Slot {
     key: Arc<str>,
     value: Arc<Value>,
+    /// Never repeats: the same version always means the same value.
+    version: u64,
+}
+
+impl Slot {
+    fn new(key: &str, value: Value) -> Self {
+        Self {
+            key: key.into(),
+            value: Arc::new(value),
+            version: next_version(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct Workspace {
     // Host document order; group order depends on object key order.
     slots: Arc<Vec<Slot>>,
-    revision: u64,
 }
 
 impl Workspace {
@@ -34,13 +48,43 @@ impl Workspace {
         Self {
             slots: Arc::new(
                 map.into_iter()
-                    .map(|(key, value)| Slot {
-                        key: key.into(),
-                        value: Arc::new(value),
+                    .map(|(key, value)| Slot::new(&key, value))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Like [`Self::from_value`], but a key equal to the adopted workspace keeps that value and its
+    /// version, so only changed keys are copied and views see only those as changed.
+    pub fn from_value_shared(value: &Value) -> Self {
+        let Some(map) = value.as_object() else {
+            return Self::default();
+        };
+        let adopted = ADOPTED
+            .lock()
+            .ok()
+            .and_then(|adopted| adopted.clone())
+            .unwrap_or_default();
+        Self {
+            slots: Arc::new(
+                map.iter()
+                    .map(|(key, value)| {
+                        adopted
+                            .position(key)
+                            .map(|index| &adopted.slots[index])
+                            .filter(|slot| *slot.value == *value)
+                            .cloned()
+                            .unwrap_or_else(|| Slot::new(key, value.clone()))
                     })
                     .collect(),
             ),
-            revision: next_version(),
+        }
+    }
+
+    /// Makes this the workspace that later host answers share their unchanged keys with.
+    pub fn adopt(&self) {
+        if let Ok(mut adopted) = ADOPTED.lock() {
+            *adopted = Some(self.clone());
         }
     }
 
@@ -62,9 +106,19 @@ impl Workspace {
         self.slots.iter().map(|slot| &*slot.value)
     }
 
-    /// Changes with every edit of any key; never repeats, so it identifies this exact content.
+    /// Changes whenever the key's value changes; 0 for a missing key.
+    pub fn version(&self, key: &str) -> u64 {
+        self.position(key)
+            .map_or(0, |index| self.slots[index].version)
+    }
+
+    /// Identifies the content: equal revisions mean every key has the same value.
     pub fn revision(&self) -> u64 {
-        self.revision
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for slot in self.slots.iter() {
+            (&*slot.key, slot.version).hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// Whether no other workspace shares these slots, so dropping this one frees them.
@@ -78,19 +132,17 @@ impl Workspace {
 
     /// The key's value for editing; inserts `null` for a missing key. Copies only this key when it is shared.
     pub fn slot_mut(&mut self, key: &str) -> &mut Value {
-        self.revision = next_version();
         let slots = Arc::make_mut(&mut self.slots);
         let index = match slots.iter().position(|slot| &*slot.key == key) {
             Some(index) => index,
             None => {
-                slots.push(Slot {
-                    key: key.into(),
-                    value: Arc::new(Value::Null),
-                });
+                slots.push(Slot::new(key, Value::Null));
                 slots.len() - 1
             }
         };
-        Arc::make_mut(&mut slots[index].value)
+        let slot = &mut slots[index];
+        slot.version = next_version();
+        Arc::make_mut(&mut slot.value)
     }
 }
 
@@ -112,7 +164,7 @@ impl IndexMut<&str> for Workspace {
 impl std::fmt::Debug for Workspace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Workspace")
-            .field("revision", &self.revision)
+            .field("revision", &self.revision())
             .field(
                 "keys",
                 &self.slots.iter().map(|slot| &*slot.key).collect::<Vec<_>>(),

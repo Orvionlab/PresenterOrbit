@@ -347,7 +347,7 @@ fn required<'a>(workspace: &'a Workspace, field: &str) -> Result<&'a Vec<Value>,
 impl Snapshot {
     /// Parses the `workspace` of a host response. Missing required fields are an error, not a default.
     pub fn parse(workspace: &Value) -> Result<Self, String> {
-        Self::from_workspace(Workspace::from_value(workspace.clone()))
+        Self::from_workspace(Workspace::from_value_shared(workspace))
     }
 
     /// Parses a workspace and keeps it as `raw` without copying it.

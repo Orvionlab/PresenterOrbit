@@ -522,6 +522,13 @@ impl MediaBin {
         if self.source.revision() == source.revision() {
             return;
         }
+        let lists = |workspace: &crate::state::workspace::Workspace| {
+            (
+                workspace.version("media"),
+                workspace.version("mediaLibraries"),
+            )
+        };
+        let lists_changed = lists(&self.source) != lists(&source);
         self.source = source;
         let (Some(media), Some(libraries)) = (
             self.source["media"].as_array(),
@@ -542,9 +549,7 @@ impl MediaBin {
             cx.notify();
             return;
         };
-        if self.reorder.is_none()
-            && (switched_workspace || &self.media != media || &self.libraries != libraries)
-        {
+        if self.reorder.is_none() && (switched_workspace || lists_changed) {
             self.media = media.clone();
             self.libraries = libraries.clone();
             self.file_unassigned(cx);

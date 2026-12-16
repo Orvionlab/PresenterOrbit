@@ -51,6 +51,7 @@ impl Content {
     /// optimistic ones. The theme list is not part of a collection mutation response.
     pub fn apply_canonical(&mut self, snapshot: Snapshot) {
         let retired = std::mem::replace(&mut self.workspace, snapshot.raw);
+        self.workspace.adopt();
         // Freeing a whole workspace tree on the UI thread stalls every preview.
         if retired.is_unique() {
             std::thread::spawn(move || drop(retired));

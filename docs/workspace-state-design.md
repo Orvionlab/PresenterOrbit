@@ -1,10 +1,15 @@
 # Workspace state design
 
-Status: phase 1 implemented on 2026-12-16 (`crates/orbit-app/src/state/workspace.rs`); later phases are
-proposals. Phase 1 differs from the plan below in three places:
+Status: phases 1 and 2 implemented on 2026-12-16 (`crates/orbit-app/src/state/workspace.rs`); later
+phases are proposals. The implementation differs from the plan below:
 
-- Per-key versions are left for phase 2. `Workspace::revision()` changes with every edit and replaces
-  the pointer comparisons.
+- Phase 2 keeps the full host responses. `Snapshot::parse` compares each key with the last adopted
+  workspace on the background thread and reuses equal keys with their version, so only changed keys
+  are copied and marked as changed. Host responses with only the changed keys, and dropping the extra
+  `readWorkspaceSnapshot` after non-light media saves, are still open. Both run on the workspace lane,
+  not on the UI thread, and the second needs a check of every media method's response.
+- `Workspace::revision()` is a fingerprint of the key versions, so an answer equal to what is shown
+  does not rebuild the output scene. The media bin and theme picker compare the versions of their keys.
 - `WorkspaceRead` is a marker over `Index<&str>`, so the helpers kept their `workspace["key"]` bodies.
   It is implemented for `Value` and `Workspace` only: a `serde_json::Map` panics on a missing key.
 - The slide-edit previews in `orbit_host::authoring` copy the two or three keys they read into a map,
