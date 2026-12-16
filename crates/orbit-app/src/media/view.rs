@@ -2125,15 +2125,22 @@ impl MediaBin {
                 }
                 let modifiers = event.modifiers();
                 this.audio = audio;
-                if audio {
-                    let order = this.audio_item_order();
-                    this.audio_item_selection.select(&order, &id, modifiers);
-                } else {
-                    this.select_graphics(&id, modifiers);
-                }
                 if modifiers.shift || modifiers.control || modifiers.platform {
+                    if audio {
+                        let order = this.audio_item_order();
+                        this.audio_item_selection.select(&order, &id, modifiers);
+                    } else {
+                        this.select_graphics(&id, modifiers);
+                    }
                     cx.notify();
                     return;
+                }
+                // A plain click takes the item live; selecting is for modifier clicks and the context menu.
+                if audio {
+                    this.audio_item_selection.clear();
+                } else {
+                    this.graphics_selected.clear();
+                    this.graphics_anchor = Some(id.clone());
                 }
                 this.inputs.clear();
                 this.transport_rate_slider = None;
