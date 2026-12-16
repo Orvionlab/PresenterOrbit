@@ -31,6 +31,7 @@ pub struct ShowcaseView {
     checked: bool,
     switched: bool,
     choice: usize,
+    choices: Vec<usize>,
     stroke: usize,
     collections: Vec<CollectionOption>,
     collection: String,
@@ -70,6 +71,7 @@ impl ShowcaseView {
             checked: true,
             switched: true,
             choice: 0,
+            choices: vec![0, 1],
             stroke: 0,
             collections: vec![CollectionOption::new("default", "Default Collection"), CollectionOption::new("second", "Second Collection")],
             collection: "default".into(),
@@ -343,6 +345,7 @@ impl ShowcaseView {
         })
         .collect();
         let select_view = cx.entity();
+        let multiple_view = cx.entity();
         div()
             .flex()
             .flex_col()
@@ -528,6 +531,29 @@ impl ShowcaseView {
                                 cx.notify();
                             })
                         }),
+                )
+                .inline(),
+            )
+            .child(
+                Field::new(
+                    "Multiple",
+                    Select::new(
+                        "select-multiple",
+                        options.clone(),
+                        self.choices.first().copied(),
+                    )
+                    .multiple(self.choices.clone())
+                    .value_label(Some(self.choices.len().to_string()))
+                    .on_change(move |value, _, cx| {
+                        multiple_view.update(cx, |this, cx| {
+                            if this.choices.contains(&value) {
+                                this.choices.retain(|id| *id != value);
+                            } else {
+                                this.choices.push(value);
+                            }
+                            cx.notify();
+                        })
+                    }),
                 )
                 .inline(),
             )

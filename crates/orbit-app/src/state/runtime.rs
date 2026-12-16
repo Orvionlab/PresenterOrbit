@@ -359,6 +359,23 @@ impl Runtime {
             .remember(&self.lanes, self.content.read(cx), self.ui.read(cx));
     }
 
+    pub fn preview_preferences(&self, path: &str) -> crate::output::scene::PreviewPreferences {
+        self.selection.borrow().preview(path)
+    }
+
+    pub fn edit_preview(&self, cx: &mut App, edit: impl FnOnce(&mut crate::output::scene::Output)) {
+        let preview = self.output.update(cx, |output, cx| {
+            edit(output);
+            cx.notify();
+            output.preview.clone()
+        });
+        self.selection.borrow_mut().remember_preview(
+            &self.lanes,
+            self.content.read(cx).workspace_path.clone(),
+            preview,
+        );
+    }
+
     pub fn finish_selection_save(&self) {
         self.selection.borrow_mut().finish();
     }

@@ -409,6 +409,7 @@ impl Shared {
         let mut last = None;
         let mut feed = std::sync::Weak::<orbit_host::ProgramMonitor>::new();
         let mut serial = 0;
+        let mut next_standby = Instant::now();
         stream
             .set_write_timeout(Some(HELLO_TIMEOUT))
             .map_err(|error| error.to_string())?;
@@ -427,7 +428,20 @@ impl Shared {
                 active
             } else {
                 let Some(active) = self.host.program_monitor(&request.screen)? else {
-                    write_packet(stream, &[])?;
+                    if let Some(wait) = next_standby.checked_duration_since(Instant::now()) {
+                        std::thread::sleep(wait);
+                    }
+                    let started = Instant::now();
+                    if let Some(pixels) = self.host.standby_video_frame(
+                        &request.screen,
+                        request.width,
+                        request.height,
+                    )? {
+                        next_standby = started + Duration::from_nanos(1_000_000_000 / 60);
+                        write_packet(stream, &pixels)?;
+                    } else {
+                        write_packet(stream, &[])?;
+                    }
                     continue;
                 };
                 serial = 0;
@@ -447,10 +461,9 @@ impl Shared {
                         .is_some_and(|active| Arc::ptr_eq(&active, &source))
                     {
                         feed = std::sync::Weak::new();
-                        write_packet(stream, &[])?;
-                    } else {
-                        write_packet(stream, &[0])?;
                     }
+                    // Keep the last picture until the next request resolves the new route.
+                    write_packet(stream, &[0])?;
                 }
             }
             last = Some(request);

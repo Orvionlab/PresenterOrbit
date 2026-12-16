@@ -116,7 +116,7 @@ fn announce(runtime: &Runtime, document: &Document, index: usize, cx: &mut App) 
             runtime.output.update(cx, |output, cx| {
                 if let Some((id, _)) = output.snapshot.as_ref().and_then(|snapshot| {
                     let screens = crate::output::view::screens(snapshot);
-                    crate::output::view::selected_screen(&screens, &output.selected_screen)
+                    crate::output::view::selected_screen(&screens, output.preview.primary())
                         .filter(|(_, config)| config["type"] != "stage")
                         .cloned()
                 }) {

@@ -119,12 +119,16 @@ impl Selection {
     }
 }
 
+use crate::output::scene::PreviewPreferences;
+
 type Entries = BTreeMap<String, Selection>;
 
 #[derive(Default)]
 pub(crate) struct Store {
     path: Option<PathBuf>,
     entries: Entries,
+    previews: BTreeMap<String, PreviewPreferences>,
+    preview_path: Option<PathBuf>,
     pending: Option<oneshot::Receiver<Result<(), String>>>,
 }
 
@@ -135,15 +139,32 @@ impl Store {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Entries::new()),
             Err(error) => Err(error.to_string()),
         };
+        let preview_path = path.with_file_name("workspace-previews.json");
+        let (previews, preview_path) = match fs::read(&preview_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error.to_string()),
+        }
+        .map(|values| (values, Some(preview_path)))
+        .unwrap_or_else(|error| {
+            eprintln!("Could not read preview preferences: {error}");
+            (BTreeMap::new(), None)
+        });
         match entries {
             Ok(entries) => Self {
                 path: Some(path),
                 entries,
+                previews,
+                preview_path,
                 pending: None,
             },
             Err(error) => {
                 eprintln!("Could not read the workspace selections: {error}");
-                Self::default()
+                Self {
+                    previews,
+                    preview_path,
+                    ..Self::default()
+                }
             }
         }
     }
@@ -176,6 +197,33 @@ impl Store {
         }));
     }
 
+    pub fn preview(&self, workspace: &str) -> PreviewPreferences {
+        self.previews.get(workspace).cloned().unwrap_or_default()
+    }
+
+    pub fn remember_preview(
+        &mut self,
+        lanes: &Lanes,
+        workspace: String,
+        preview: PreviewPreferences,
+    ) {
+        let Some(path) = self.preview_path.clone() else {
+            return;
+        };
+        if workspace.is_empty() || self.previews.get(&workspace) == Some(&preview) {
+            return;
+        }
+        self.previews.insert(workspace, preview);
+        let entries = self.previews.clone();
+        self.pending = Some(lanes.task("\0workspace-selection", move || {
+            let result = save(&path, &entries);
+            if let Err(error) = &result {
+                eprintln!("Could not save preview preferences: {error}");
+            }
+            result
+        }));
+    }
+
     pub fn finish(&mut self) {
         if let Some(save) = self.pending.take() {
             if futures::executor::block_on(save).is_err() {
@@ -185,7 +233,7 @@ impl Store {
     }
 }
 
-fn save(path: &Path, entries: &Entries) -> Result<(), String> {
+fn save(path: &Path, entries: &impl Serialize) -> Result<(), String> {
     let bytes = serde_json::to_vec(entries).map_err(|error| error.to_string())?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));

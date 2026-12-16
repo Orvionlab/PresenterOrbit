@@ -2209,9 +2209,7 @@ impl AppView {
                     .as_ref()
                     .map(|snapshot| crate::output::view::screens(snapshot))
                     .unwrap_or_default();
-                let selected =
-                    crate::output::view::selected_screen(&previews, &output.selected_screen)
-                        .map(|(id, _)| id.clone());
+                let selected = output.preview_selection(&previews);
                 entries.push(MenuEntry::Submenu {
                     label: t.t("appMenu.preview").into(),
                     disabled: previews.is_empty(),
@@ -2220,11 +2218,10 @@ impl AppView {
                         .map(|(id, config)| {
                             let runtime = self.runtime.clone();
                             MenuItem::new(config["label"].as_str().unwrap_or(&id).to_owned())
-                                .checked(selected.as_deref() == Some(id.as_str()))
+                                .checked(selected.contains(&id))
                                 .on_click(move |_, _, cx| {
-                                    runtime.output.update(cx, |output, cx| {
-                                        output.selected_screen = id.clone();
-                                        cx.notify();
+                                    runtime.edit_preview(cx, |output| {
+                                        output.choose_preview(id.clone())
                                     })
                                 })
                                 .into()

@@ -39,9 +39,11 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   before display HDR encoding. NDI retains the BGRA buffer handed to its sender.
   The monitor thread scales the newest picture outside the presentation lock.
   A framed BGRA reply carries one picture, a single zero byte signals an unchanged
-  picture, and an empty packet signals that there is no active output.
-  The UI composes locally for inactive screens and combined canvases without a
-  single physical picture. Mirrored layouts use the first assigned device.
+  picture, and an empty packet requests local composition. A hidden display with
+  a video background uses the output process's program clock and decoder at the
+  configured canvas resolution. It renders at the requested monitor size until
+  the display takes over. The UI composes other inactive screens and combined
+  canvases locally. Mirrored layouts use the first assigned device.
 - The host keeps its `Value`-based dispatcher (`Host::invoke`, `crates/orbit-host/src/host_api.rs`);
   it validates every payload.
 - Native settings responses are normalized before they cross the bridge. The

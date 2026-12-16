@@ -363,6 +363,7 @@ pub struct NativeAudioRegistry {
     sink: Option<MixerDeviceSink>,
     device_key: String,
     tracks: HashMap<String, NativeAudioTrack>,
+    program_owner: Option<String>,
     ndi_settings_keys: HashMap<String, String>,
     ndi_beep_next: HashMap<String, Instant>,
     /// Latest canonical payloads are kept only so the NDI ticker can lazily
@@ -497,6 +498,26 @@ impl NativeAudioRegistry {
         Self::default()
     }
 
+    pub(crate) fn program_owner(&self) -> Option<&str> {
+        self.program_owner.as_deref()
+    }
+
+    pub(crate) fn retain_sources(&mut self, active: &std::collections::HashSet<String>) {
+        let retired = self
+            .ndi_content
+            .keys()
+            .filter(|id| !active.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in retired {
+            self.clear_source(&id);
+        }
+    }
+
+    pub(crate) fn owns_program(&self, id: &str) -> bool {
+        self.program_owner.as_deref() == Some(id)
+    }
+
     /// Synchronize a source with a canonical Rust playback payload.
     pub fn sync_content(
         &mut self,
@@ -504,6 +525,27 @@ impl NativeAudioRegistry {
         content: &Value,
         now: Instant,
     ) -> NativeAudioStatus {
+        // All main screens share a local mix. Other senders still need their
+        // own NDI taps, but must never open another local player for that mix.
+        let mut sender;
+        let content = if crate::is_main_transport_content(content) {
+            let owner = self
+                .program_owner
+                .get_or_insert_with(|| source_id.to_owned());
+            if owner == source_id {
+                content
+            } else {
+                sender = content.clone();
+                sender["audioSettings"] = normalize_audio_settings_value(&content["audioSettings"]);
+                sender["audioSettings"]["main"]["enabled"] = json!(false);
+                &sender
+            }
+        } else {
+            if self.owns_program(source_id) {
+                self.program_owner = None;
+            }
+            content
+        };
         let mut status = self.sync_playback(source_id, content, now);
         self.update_crossfades(source_id, content, now);
         let mut input_content = content.clone();
@@ -716,6 +758,9 @@ impl NativeAudioRegistry {
 
     /// Drop players for a source that no longer has a native output window.
     pub fn clear_source(&mut self, source_id: &str) {
+        if self.owns_program(source_id) {
+            self.program_owner = None;
+        }
         for layer in [PlaybackLayer::Media, PlaybackLayer::Music] {
             self.crossfades.remove(&track_key(source_id, layer));
         }

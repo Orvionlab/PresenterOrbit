@@ -141,9 +141,15 @@ pub struct Config {
     pub events: EventSink,
 }
 
+// The server keeps a frame cursor per socket. Tie it to the preview so a
+// re-opened still screen gets its first frame and never waits on another screen.
+#[derive(Default)]
+pub struct MonitorStream {
+    cached: Option<(std::sync::Weak<Connection>, TcpStream, Instant)>,
+}
+
 struct Connection {
     endpoint: Endpoint,
-    monitor: Mutex<Option<(TcpStream, Instant)>>,
     writer: Mutex<TcpStream>,
     waiters: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
     closed: AtomicBool,
@@ -217,7 +223,6 @@ impl Inner {
                 let reader = stream.try_clone().map_err(|error| error.to_string())?;
                 let connection = Arc::new(Connection {
                     endpoint: endpoint.clone(),
-                    monitor: Mutex::new(None),
                     writer: Mutex::new(stream),
                     waiters: Mutex::new(HashMap::new()),
                     closed: AtomicBool::new(false),
@@ -415,6 +420,7 @@ impl OutputLink {
     /// Empty packets mean no physical source, a single zero means no newer frame.
     pub fn monitor_frame(
         &self,
+        monitor: &mut MonitorStream,
         screen: &str,
         generation: u64,
         width: u32,
@@ -424,9 +430,13 @@ impl OutputLink {
         let Some(connection) = self.inner.state.locked().connection.clone() else {
             return Ok(None);
         };
-        let mut cached = connection.monitor.locked();
-        let mut stream = match cached.take() {
-            Some((stream, last)) if last.elapsed() < Duration::from_secs(3) => stream,
+        let mut stream = match monitor.cached.take() {
+            Some((owner, stream, last))
+                if owner.ptr_eq(&Arc::downgrade(&connection))
+                    && last.elapsed() < Duration::from_secs(3) =>
+            {
+                stream
+            }
             _ => {
                 let endpoint = &connection.endpoint;
                 let address = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
@@ -463,7 +473,7 @@ impl OutputLink {
         if !pixels.is_empty() && pixels != [0] && pixels.len() != expected {
             return Err("Invalid program monitor frame.".into());
         }
-        *cached = Some((stream, Instant::now()));
+        monitor.cached = Some((Arc::downgrade(&connection), stream, Instant::now()));
         Ok((!pixels.is_empty()).then_some(pixels))
     }
 

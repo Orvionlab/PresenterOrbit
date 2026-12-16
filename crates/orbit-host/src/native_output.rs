@@ -497,6 +497,11 @@ impl NativeOutputSurface {
             Err(wgpu::SurfaceError::Timeout) => return Ok(()),
             Err(error) => return Err(surface_error(error)),
         };
+        // Scale the monitor in parallel with encoding and submitting this frame,
+        // but only once the surface has accepted a drawable.
+        if let Some(frame) = submitted {
+            self.monitor.publish(frame.clone());
+        }
         let target = surface_frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -544,9 +549,6 @@ impl NativeOutputSurface {
             hdr.encode(&mut encoder, &target);
         }
         self.gpu.queue.submit([encoder.finish()]);
-        if let Some(frame) = submitted {
-            self.monitor.publish(frame.clone());
-        }
         surface_frame.present();
         Ok(())
     }

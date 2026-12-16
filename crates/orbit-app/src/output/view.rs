@@ -113,8 +113,13 @@ fn monitor_target(id: &str, config: &Value) -> Option<String> {
 
 pub struct OutputView {
     runtime: Runtime,
-    preview: Entity<Preview>,
-    meters: Entity<super::meters::ProgramMeters>,
+    previews: std::collections::HashMap<String, Entity<Preview>>,
+    expanded: Option<String>,
+    expanded_focus: FocusHandle,
+    list_focus: FocusHandle,
+    scroll: gpui::ScrollHandle,
+    meters: Option<Entity<super::meters::ProgramMeters>>,
+    preview_menu: Option<Point<Pixels>>,
     _subscriptions: [Subscription; 2],
     menu: Option<Point<Pixels>>,
     focus: FocusHandle,
@@ -127,16 +132,19 @@ impl OutputView {
         owner: WeakEntity<crate::view::AppView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let preview = cx.new(|cx| Preview::new(runtime.host.clone(), runtime.frames.clone(), cx));
-        let meters = cx.new(|cx| super::meters::ProgramMeters::new(&runtime, cx));
         let subscriptions = [
             cx.observe(&runtime.output, |_, _, cx| cx.notify()),
             cx.observe(&runtime.content, |_, _, cx| cx.notify()),
         ];
         Self {
             runtime,
-            preview,
-            meters,
+            previews: Default::default(),
+            expanded: None,
+            expanded_focus: cx.focus_handle(),
+            list_focus: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            meters: None,
+            preview_menu: None,
             _subscriptions: subscriptions,
             menu: None,
             focus: cx.focus_handle(),
@@ -146,6 +154,86 @@ impl OutputView {
 }
 
 impl OutputView {
+    fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanded = None;
+        self.list_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn enlarged(
+        &self,
+        preview: Entity<Preview>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let viewport = window.viewport_size();
+        let theme = *cx.theme();
+        let close = cx.global::<Translator>().t("common.close");
+        gpui::deferred(
+            gpui::anchored().position(Point::default()).child(
+                div()
+                    .id("expanded-preview")
+                    .relative()
+                    .occlude()
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .track_focus(&self.expanded_focus)
+                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            view.close_preview(window, cx);
+                        }
+                    }))
+                    .child(preview)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(theme.metrics.space_sm)
+                            .right(theme.metrics.space_sm)
+                            .bg(theme.colors.panel_bg)
+                            .rounded(theme.metrics.radius_sm)
+                            .child(
+                                orbit_ui::controls::IconButton::new("close-preview", "x", close)
+                                    .toolbar()
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.close_preview(window, cx)
+                                    })),
+                            ),
+                    ),
+            ),
+        )
+        .into_any_element()
+    }
+
+    fn meter_menu(&self, visible: bool, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let position = self.preview_menu?;
+        let owner = cx.weak_entity();
+        let dismiss = owner.clone();
+        let entry = MenuItem::new(cx.global::<Translator>().t("output.showMeters"))
+            .checked(visible)
+            .on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.runtime
+                        .edit_preview(cx, |output| output.preview.hide_meters = visible);
+                    view.close_meter_menu(window, cx);
+                });
+            });
+        Some(ContextMenu::new(
+            "program-meter-menu",
+            position,
+            vec![entry.into()],
+            move |_, window, cx| {
+                let _ = dismiss.update(cx, |view, cx| view.close_meter_menu(window, cx));
+            },
+        ))
+    }
+
+    fn close_meter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_menu = None;
+        self.list_focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.focus.focus(window, cx);
@@ -185,7 +273,7 @@ impl OutputView {
 }
 
 impl Render for OutputView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let t = *cx.global::<Translator>();
         let output = self.runtime.output.read(cx);
@@ -193,11 +281,23 @@ impl Render for OutputView {
             .snapshot
             .as_ref()
             .map_or_else(Vec::new, |snapshot| screens(snapshot));
-        let selected = selected_screen(&entries, &output.selected_screen);
-        let source = selected.map(|(id, _)| Source::output(id, output));
-        let monitor = selected.and_then(|(id, config)| monitor_target(id, config));
-        let size = selected.map(|(_, config)| screen_size_for_displays(config, &output.displays));
-        let selected_id = selected.map(|(id, _)| id.clone());
+        let ids = output.preview_selection(&entries);
+        let multiple = output.preview.multiple;
+        let show_meters = !output.preview.hide_meters;
+        let selected_id = ids.first().cloned();
+        let pictures = ids
+            .iter()
+            .filter_map(|id| {
+                let (_, config) = entries.iter().find(|(key, _)| key == id)?;
+                Some((
+                    id.clone(),
+                    config["label"].as_str().unwrap_or(id).to_owned(),
+                    Source::output(id, output),
+                    monitor_target(id, config),
+                    screen_size_for_displays(config, &output.displays),
+                ))
+            })
+            .collect::<Vec<_>>();
         let revision = output.committed_revision;
         let error = output
             .link_error
@@ -271,11 +371,105 @@ impl Render for OutputView {
                 ))
             })
             .collect::<Vec<_>>();
-        self.meters
-            .update(cx, |meters, cx| meters.set_layout(&settings, cx));
-        self.preview.update(cx, |view, cx| {
-            view.monitor = monitor;
-            view.set_source(source, size, revision, cx);
+        if show_meters {
+            self.meters
+                .get_or_insert_with(|| {
+                    cx.new(|cx| super::meters::ProgramMeters::new(&self.runtime, cx))
+                })
+                .update(cx, |meters, cx| meters.set_layout(&settings, cx));
+        } else {
+            self.meters = None;
+        }
+        self.previews.retain(|id, _| ids.contains(id));
+        if self.expanded.as_ref().is_some_and(|id| !ids.contains(id)) {
+            self.close_preview(window, cx);
+        }
+        let mut tiles = Vec::new();
+        let mut overlay = None;
+        for (id, label, source, monitor, size) in pictures {
+            let preview = self
+                .previews
+                .entry(id.clone())
+                .or_insert_with(|| {
+                    cx.new(|cx| {
+                        Preview::new(self.runtime.host.clone(), self.runtime.frames.clone(), cx)
+                    })
+                })
+                .clone();
+            preview.update(cx, |view, cx| {
+                view.monitor = monitor;
+                view.set_source(Some(source), Some(size), revision, cx);
+            });
+            let expanded = self.expanded.as_ref() == Some(&id);
+            if expanded {
+                overlay = Some(self.enlarged(preview.clone(), window, cx));
+            }
+            let bounds = preview.read(cx).canvas_bounds.clone();
+            let pointer = bounds.clone();
+            let tile = Button::new(gpui::SharedString::from(format!("preview-{id}")))
+                .accessibility_label(format!("{} · {label}", t.t("output.enlargePreview")))
+                .relative()
+                .w_full()
+                .overflow_hidden()
+                .when(ids.len() > 1, |el| {
+                    el.flex_none()
+                        .aspect_ratio(size.width as f32 / size.height as f32)
+                })
+                .when(ids.len() == 1, |el| el.h_full())
+                .when(!expanded, |el| {
+                    el.child(preview).child(
+                        gpui::canvas(
+                            move |_, window, _| {
+                                window.insert_hitbox(pointer.get(), gpui::HitboxBehavior::Normal)
+                            },
+                            |_, hitbox, window, _| {
+                                window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                })
+                .on_click(
+                    cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                        if !matches!(event, gpui::ClickEvent::Keyboard(_))
+                            && !bounds.get().contains(&event.position())
+                        {
+                            return;
+                        }
+                        view.expanded = Some(id.clone());
+                        view.expanded_focus.focus(window, cx);
+                        cx.notify();
+                    }),
+                );
+            tiles.push(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .when(ids.len() == 1, |el| el.h_full())
+                    .when(ids.len() > 1, |el| {
+                        el.child(
+                            div()
+                                .h(theme.metrics.row_height)
+                                .px(theme.metrics.space_xs)
+                                .text_size(theme.metrics.font_sm)
+                                .text_color(theme.colors.text)
+                                .truncate()
+                                .child(label),
+                        )
+                    })
+                    .child(tile),
+            );
+        }
+        let toggle = self.runtime.clone();
+        let checked = ids.clone();
+        let summary = (ids.len() > 1).then(|| {
+            entries
+                .iter()
+                .filter(|(id, _)| ids.contains(id))
+                .map(|(id, config)| config["label"].as_str().unwrap_or(id))
+                .collect::<Vec<_>>()
+                .join(", ")
         });
         let runtime = self.runtime.clone();
         let settings_host = self.runtime.host.clone();
@@ -390,12 +584,36 @@ impl Render for OutputView {
                     .child(
                         div()
                             .debug_selector(|| "program-preview".into())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                                    view.preview_menu = Some(event.position);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            )
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .relative()
-                            .child(self.preview.clone())
-                            .child(self.meters.clone()),
+                            .bg(theme.colors.canvas_bg)
+                            .child(
+                                div()
+                                    .id("preview-list")
+                                    .track_focus(&self.list_focus)
+                                    .size_full()
+                                    .when(ids.len() > 1, |list| {
+                                        list.overflow_y_scroll().track_scroll(&self.scroll)
+                                    })
+                                    .children(tiles),
+                            )
+                            .when(ids.len() > 1, |el| {
+                                el.child(orbit_ui::controls::Scrollbar::vertical(
+                                    "preview-scroll",
+                                    &self.scroll,
+                                ))
+                            })
+                            .children(self.meters.clone()),
                     )
                     .children(clear_rail)
                     .child(crate::cues::layer_rail(&self.runtime, cx)),
@@ -426,16 +644,35 @@ impl Render for OutputView {
                             .child(
                                 div().flex_1().min_w_0().child(
                                     Select::new("preview-screen", options, selected_id)
+                                        .when(multiple, |select| select.multiple(checked))
+                                        .value_label(summary)
+                                        .scrollbar(8)
                                         .compact()
                                         .disabled(entries.is_empty())
                                         .label(t.t("output.previewScreen"))
                                         .on_change(move |id, _, cx| {
-                                            runtime.output.update(cx, |output, cx| {
-                                                output.selected_screen = id;
-                                                cx.notify();
+                                            runtime.edit_preview(cx, |output| {
+                                                output.choose_preview(id)
                                             })
                                         }),
                                 ),
+                            )
+                            .child(
+                                orbit_ui::controls::IconButton::new(
+                                    "preview-multiple",
+                                    "layout-grid",
+                                    t.t("output.multiplePreviews"),
+                                )
+                                .selected(multiple)
+                                .disabled(entries.is_empty())
+                                .on_click(move |_, _, cx| {
+                                    toggle.edit_preview(cx, |output| {
+                                        if !multiple && output.preview.screens.is_empty() {
+                                            output.preview.screens = ids.clone();
+                                        }
+                                        output.preview.multiple = !multiple;
+                                    })
+                                }),
                             )
                             .child(
                                 orbit_ui::controls::IconButton::new(
@@ -483,6 +720,8 @@ impl Render for OutputView {
                     ),
             )
             .when_some(menu, |el, menu| el.child(menu))
+            .children(self.meter_menu(show_meters, cx))
+            .children(overlay)
     }
 }
 

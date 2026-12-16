@@ -334,7 +334,7 @@ impl SettingsView {
             .into_iter()
             .filter(|(id, _)| ids.is_empty() || ids.contains(id))
             .collect::<Vec<_>>();
-        let selected = crate::output::view::selected_screen(&candidates, &output.selected_screen);
+        let selected = crate::output::view::selected_screen(&candidates, output.preview.primary());
         let label = selected
             .map(|(id, config)| config["label"].as_str().unwrap_or(id).to_owned())
             .unwrap_or_default();

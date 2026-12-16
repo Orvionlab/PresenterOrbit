@@ -97,6 +97,7 @@ pub struct Select<T: Clone + PartialEq + 'static> {
     id: ElementId,
     options: Vec<SelectOption<T>>,
     value: Option<T>,
+    multiple: Option<Vec<T>>,
     label: Option<SharedString>,
     value_label: Option<SharedString>,
     disabled: bool,
@@ -117,6 +118,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             id: id.into(),
             options,
             value: value.into(),
+            multiple: None,
             label: None,
             value_label: None,
             disabled: false,
@@ -126,6 +128,12 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             max_visible_rows: None,
             on_change: None,
         }
+    }
+
+    /// Keep the list open and report each toggled value to the owner.
+    pub fn multiple(mut self, checked: Vec<T>) -> Self {
+        self.multiple = Some(checked);
+        self
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -289,13 +297,19 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             }))
             .child(icon("chevron-down").text_color(theme.colors.text));
 
+        let multiple = self.multiple.is_some();
         let menu = open.then(|| {
             let rows = self
                 .options
                 .iter()
                 .enumerate()
                 .map(|(index, option)| {
-                    let chosen = Some(index) == selected;
+                    let chosen = self
+                        .multiple
+                        .as_ref()
+                        .map_or(Some(index) == selected, |values| {
+                            values.contains(&option.value)
+                        });
                     let close_state = state.clone();
                     let handler = self.on_change.clone();
                     let value = option.value.clone();
@@ -335,7 +349,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                                 })
                                 .on_click(move |_, window, cx| {
                                     close_state.update(cx, |state, cx| {
-                                        state.open = false;
+                                        state.open = multiple;
                                         cx.notify();
                                     });
                                     focus.focus(window, cx);
@@ -463,7 +477,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .on_confirm(move |window, cx| {
                 let index = confirm_state.read(cx).highlighted;
                 confirm_state.update(cx, |state, cx| {
-                    state.open = false;
+                    state.open = multiple;
                     cx.notify();
                 });
                 confirm_focus.focus(window, cx);

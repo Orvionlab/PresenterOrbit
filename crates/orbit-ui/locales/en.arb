@@ -2793,6 +2793,18 @@
   "@output.audioMeters": {
     "description": "User-facing audio meters text in the output interface."
   },
+  "output.multiplePreviews": "Show multiple previews",
+  "@output.multiplePreviews": {
+    "description": "Toggle multi-screen selection in the program preview."
+  },
+  "output.enlargePreview": "Enlarge preview",
+  "@output.enlargePreview": {
+    "description": "Show the selected preview across the app window."
+  },
+  "output.showMeters": "Show audio meters",
+  "@output.showMeters": {
+    "description": "Toggle the main audio level meters over the program preview."
+  },
   "output.previewScreen": "Preview output screen",
   "@output.previewScreen": {
     "description": "User-facing preview screen text in the output interface."

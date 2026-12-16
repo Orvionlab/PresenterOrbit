@@ -6498,7 +6498,7 @@ fn update_ndi_output(state: &AppState, screen_id: Value, content: Value) -> Resu
     let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
     let mut outputs = serde_json::Map::new();
     outputs.insert(screen_id.to_string(), content);
-    let active = std::iter::once(screen_id.to_string()).collect();
+    let active = active_native_audio_source_ids(state)?;
     synchronize_native_audio_outputs(state, &mut outputs, &active, std::time::Instant::now())?;
     state
         .ndi
@@ -6882,18 +6882,36 @@ fn active_native_audio_source_ids_with(
                 .cloned(),
         );
     }
-    if ids.is_empty() && state.idle_program_audio.load(Ordering::Relaxed) {
-        // The controller's preview is no output here, but its program content is on air. Every screen holds the
-        // same program, so one source plays it: one per screen is a chorus of out-of-phase copies.
-        let stored = state
-            .output_content
+    if state.idle_program_audio.load(Ordering::Relaxed) {
+        // Window visibility changes routing, not playback. Keep the same decoder,
+        // mixer and clock while the source still belongs to the program.
+        let owner = state
+            .native_audio
             .lock()
-            .map_err(|_| "Output state is unavailable.".to_string())?
-            .iter()
-            .filter(|(_, content)| is_main_transport_content(content))
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        ids.extend(stored.iter().chain(idle_candidates).min().cloned());
+            .map_err(|_| "Native audio state is unavailable.".to_string())?
+            .program_owner()
+            .map(str::to_owned);
+        let program = if idle_candidates.is_empty() {
+            let stored = state
+                .output_content
+                .lock()
+                .map_err(|_| "Output state is unavailable.".to_string())?;
+            owner
+                .filter(|id| stored.get(id).is_some_and(is_main_transport_content))
+                .or_else(|| {
+                    stored
+                        .iter()
+                        .filter(|(_, content)| is_main_transport_content(content))
+                        .map(|(id, _)| id)
+                        .min()
+                        .cloned()
+                })
+        } else {
+            owner
+                .filter(|id| idle_candidates.contains(id))
+                .or_else(|| idle_candidates.iter().min().cloned())
+        };
+        ids.extend(program);
     }
     Ok(ids)
 }
@@ -6915,6 +6933,7 @@ fn synchronize_native_audio_outputs(
         .native_audio
         .lock()
         .map_err(|_| "Native audio state is unavailable.".to_string())?;
+    native_audio.retain_sources(active_source_ids);
     let mut durations = Vec::new();
     for (source_id, content) in outputs.iter_mut() {
         let (announcement, _) = native_audio::idle_layer_durations(&content["announcementOverlay"]);
@@ -7010,7 +7029,7 @@ fn synchronize_native_audio_source_locked(state: &AppState, source_id: &str) -> 
         .insert(source_id.to_string(), content.clone());
     let mut outputs = serde_json::Map::new();
     outputs.insert(source_id.to_string(), content);
-    let active = std::iter::once(source_id.to_string()).collect();
+    let active = active_native_audio_source_ids(state)?;
     synchronize_native_audio_outputs(state, &mut outputs, &active, now)?;
     if let Some(content) = outputs.remove(source_id) {
         state
@@ -7023,14 +7042,34 @@ fn synchronize_native_audio_source_locked(state: &AppState, source_id: &str) -> 
 }
 
 fn clear_native_audio_source(state: &AppState, source_id: &str) -> Result<(), String> {
-    if active_native_audio_source_ids(state)?.contains(source_id) {
+    let active = active_native_audio_source_ids(state)?;
+    if active.contains(source_id) {
         return Ok(());
     }
-    state
-        .native_audio
-        .lock()
-        .map_err(|_| "Native audio state is unavailable.".to_string())?
-        .clear_source(source_id);
+    let removed_owner = {
+        let mut audio = state
+            .native_audio
+            .lock()
+            .map_err(|_| "Native audio state is unavailable.".to_string())?;
+        let owner = audio.owns_program(source_id);
+        audio.clear_source(source_id);
+        owner
+    };
+    if removed_owner {
+        let next = {
+            let content = state
+                .output_content
+                .lock()
+                .map_err(|_| "Output state is unavailable.".to_string())?;
+            active
+                .iter()
+                .filter(|id| content.get(*id).is_some_and(is_main_transport_content))
+                .min()
+        };
+        if let Some(id) = next {
+            synchronize_native_audio_source_locked(state, id)?;
+        }
+    }
     Ok(())
 }
 
@@ -7492,6 +7531,14 @@ fn synchronize_display_outputs_inner(
                     .get_mut(&screen_id)
                 {
                     output.active = false;
+                }
+                if let Some(surface) = state
+                    .native_output_surfaces
+                    .lock()
+                    .map_err(|_| "Native output surface state is unavailable.".to_string())?
+                    .get_mut(&window_label)
+                {
+                    std::mem::take(&mut surface.monitor).disconnect();
                 }
                 clear_native_audio_source(state, &screen_id)?;
                 continue;
@@ -8030,7 +8077,7 @@ fn present_native_output_for_generation(
             .native_compositor
             .lock()
             .map_err(|_| "Native compositor is unavailable.".to_string())?;
-        compositor.set_video_max_size(Some(video_decode_size));
+        compositor.set_program_video_size(video_decode_size);
         compositor.try_render_layered_for(
             &output.source_screen_id,
             &content,

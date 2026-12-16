@@ -8,6 +8,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use gpui::{div, prelude::*, Context, Entity, Render, RenderImage, Subscription, Window};
 use orbit_host::{native_compositor::NativeFrame, Host};
 use orbit_ui::controls::EmptyState;
@@ -15,6 +16,7 @@ use orbit_ui::{bgra_image, ActiveTheme, FrameSize, FrameView, Presented, Transla
 use serde_json::Value;
 
 use crate::collections::model::Item;
+use crate::locked::Locked;
 use crate::startup::first_page::{self, Asset};
 
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -143,7 +145,6 @@ enum Delivery {
     Cancelled,
     Offline,
     Local(Rendered, Instant),
-    Monitor(Option<Arc<RenderImage>>),
 }
 
 struct Rendered {
@@ -169,6 +170,8 @@ pub struct Preview {
     failures: usize,
     dynamic: bool,
     pub(super) monitor: Option<String>,
+    monitor_stream: Option<Arc<Mutex<crate::output_process::client::MonitorStream>>>,
+    pub(super) canvas_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pending_sample: Option<Instant>,
     paint_delay: Duration,
     _frame_subscription: Subscription,
@@ -259,6 +262,8 @@ impl Preview {
             failures: 0,
             dynamic: false,
             monitor: None,
+            monitor_stream: None,
+            canvas_bounds: Default::default(),
             pending_sample: None,
             paint_delay: Duration::ZERO,
             _frame_subscription: subscription,
@@ -363,8 +368,15 @@ impl Preview {
         let revision = self.revision;
         let cancellation = self.generation.clone();
         let (host, frames, previous) = (self.host.clone(), self.frames.clone(), self.visual);
-        let monitor = self.monitor.clone();
-        let probe_only = monitor.is_some()
+        let monitor = self.monitor.clone().map(|id| {
+            let stream = self
+                .monitor_stream
+                .get_or_insert_with(Default::default)
+                .clone();
+            (id, stream)
+        });
+        let monitored_screen = self.monitor.clone();
+        let mut probe_only = monitor.is_some()
             && self.ready
             && !self.dynamic
             && !self.needs_frame()
@@ -372,62 +384,113 @@ impl Preview {
         let paint_delay = self.paint_delay;
         let started = Instant::now();
         self.busy = true;
-        cx.spawn(async move |owner, cx| {
-            let rendered = cx
-                .background_spawn(async move {
-                    let _still_guard = match &source {
-                        Source::Cue { index, .. } => {
-                            let available =
-                                frames.cue_lanes.iter().find_map(|lane| lane.try_lock());
-                            Some(match available {
-                                Some(lane) => lane,
-                                None => {
-                                    frames.cue_lanes[index % frames.cue_lanes.len()]
-                                        .lock()
-                                        .await
-                                }
-                            })
+        // Transfer the next picture while GPUI paints. A delayed window consumes
+        // only the newest frame, never a queue of frames at catch-up speed.
+        let (mut wake, mut updates) = futures::channel::mpsc::channel(0);
+        let latest = Arc::new(Mutex::new(None));
+        let incoming = latest.clone();
+        let executor = cx.background_executor().clone();
+        let request = cx.background_spawn(async move {
+            let _still_guard = match &source {
+                Source::Cue { index, .. } => {
+                    let available = frames.cue_lanes.iter().find_map(|lane| lane.try_lock());
+                    Some(match available {
+                        Some(lane) => lane,
+                        None => {
+                            frames.cue_lanes[index % frames.cue_lanes.len()]
+                                .lock()
+                                .await
                         }
-                        Source::Still { .. }
-                        | Source::MediaSlide { .. }
-                        | Source::StageLayout { .. }
-                        | Source::Mask { .. } => Some(frames.still_lane.lock().await),
-                        Source::Output(_) | Source::Calibration(_) | Source::Pattern { .. } => None,
-                    };
-                    if cancellation.load(Ordering::Relaxed) != version {
+                    })
+                }
+                Source::Still { .. }
+                | Source::MediaSlide { .. }
+                | Source::StageLayout { .. }
+                | Source::Mask { .. } => Some(frames.still_lane.lock().await),
+                Source::Output(_) | Source::Calibration(_) | Source::Pattern { .. } => None,
+            };
+            if cancellation.load(Ordering::Relaxed) != version {
+                return Ok(Delivery::Cancelled);
+            }
+            if let Some(((id, stream), link)) = monitor.as_ref().zip(
+                host.try_state::<crate::output_process::OutputRoute>()
+                    .and_then(|route| route.0.get()),
+            ) {
+                loop {
+                    if cancellation.load(Ordering::Relaxed) != version || wake.is_closed() {
                         return Ok(Delivery::Cancelled);
                     }
-                    if let Some((id, link)) = monitor.as_deref().zip(
-                        host.try_state::<crate::output_process::OutputRoute>()
-                            .and_then(|route| route.0.get()),
-                    ) {
-                        if let Some(pixels) =
-                            link.monitor_frame(id, version, size.width, size.height)?
-                        {
-                            let frame = if pixels == [0] {
-                                None
-                            } else {
-                                Some(bgra_image(size, pixels)?)
-                            };
-                            return Ok(Delivery::Monitor(frame));
-                        }
+                    let (link, stream, id) = (link.clone(), stream.clone(), id.clone());
+                    let pixels = executor
+                        .spawn(async move {
+                            link.monitor_frame(
+                                &mut stream.locked(),
+                                &id,
+                                version,
+                                size.width,
+                                size.height,
+                            )
+                        })
+                        .await?;
+                    let Some(pixels) = pixels else { break };
+                    probe_only = false;
+                    if pixels != [0] {
+                        *incoming.locked() = Some(bgra_image(size, pixels)?);
                     }
-                    if probe_only {
-                        return Ok(Delivery::Offline);
+                    if wake
+                        .try_send(())
+                        .is_err_and(|error| error.is_disconnected())
+                    {
+                        return Ok(Delivery::Cancelled);
                     }
-                    let sampled = Instant::now();
-                    render(
-                        &host,
-                        &frames,
-                        &source,
-                        size,
-                        resolution,
-                        previous,
-                        paint_delay,
-                    )
-                    .map(|frame| Delivery::Local(frame, sampled))
-                })
-                .await;
+                }
+            }
+            if probe_only {
+                return Ok(Delivery::Offline);
+            }
+            let sampled = Instant::now();
+            render(
+                &host,
+                &frames,
+                &source,
+                size,
+                resolution,
+                previous,
+                paint_delay,
+            )
+            .map(|frame| Delivery::Local(frame, sampled))
+        });
+        cx.spawn(async move |owner, cx| {
+            while updates.next().await.is_some() {
+                let keep = owner.update(cx, |view, cx| {
+                    if view.generation.load(Ordering::Relaxed) != version
+                        || view.monitor != monitored_screen
+                        || !view.frame.read(cx).is_visible()
+                    {
+                        return false;
+                    }
+                    view.pending_sample = None;
+                    view.dynamic = true;
+                    view.failures = 0;
+                    view.visual = None;
+                    if view.error.take().is_some() {
+                        cx.notify();
+                    }
+                    if let Some(image) = latest.locked().take() {
+                        view.rendered_revision = Some(view.revision);
+                        view.frame
+                            .update(cx, |frame, cx| frame.set_image(image, cx));
+                    } else {
+                        view.frame.update(cx, |_, cx| cx.notify());
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    updates.close();
+                    break;
+                }
+            }
+            let rendered = request.await;
             let _ = owner.update(cx, |view, cx| {
                 view.busy = false;
                 if view.generation.load(Ordering::Relaxed) != version {
@@ -436,25 +499,7 @@ impl Preview {
                 }
                 let changed = view.revision != revision;
                 match rendered {
-                    Ok(Delivery::Monitor(image)) => {
-                        view.pending_sample = None;
-                        view.dynamic = true;
-                        view.failures = 0;
-                        view.visual = None;
-                        view.error = None;
-                        if let Some(image) = image {
-                            view.rendered_revision = Some(revision);
-                            view.frame
-                                .update(cx, |frame, cx| frame.set_image(image, cx));
-                            cx.notify();
-                        } else {
-                            // Refresh visibility on the idle heartbeat so the next take wakes this view.
-                            view.frame.update(cx, |_, cx| cx.notify());
-                        }
-                        if !changed {
-                            view.request(cx);
-                        }
-                    }
+                    Ok(Delivery::Local(_, _)) if changed && monitored_screen.is_some() => {}
                     Ok(Delivery::Local(rendered, sampled)) => {
                         view.pending_sample = (rendered.dynamic
                             && !changed
@@ -478,7 +523,13 @@ impl Preview {
                         }
                     }
                     Ok(Delivery::Offline) => {}
-                    Ok(Delivery::Cancelled) => {}
+                    Ok(Delivery::Cancelled) => {
+                        view.monitor_stream = None;
+                        view.frame.update(cx, |_, cx| cx.notify());
+                        if !changed {
+                            view.request(cx);
+                        }
+                    }
                     Err(_) if changed => {}
                     Err(error) => {
                         view.failures += 1;
@@ -803,6 +854,7 @@ impl Render for Preview {
             )
         );
         let screen_size = self.source_size;
+        let canvas_bounds = self.canvas_bounds.clone();
         let asset = Asset::Preview(cx.entity_id());
         let ready = self.source.is_none() || self.ready || self.failures >= 3;
         div()
@@ -831,6 +883,7 @@ impl Render for Preview {
                             );
                             bounds.origin += ((bounds.size - size) / 2.).into();
                             bounds.size = size;
+                            canvas_bounds.set(bounds);
                             Some(bounds)
                         },
                         |_, bounds, window, _| {

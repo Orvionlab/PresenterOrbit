@@ -630,6 +630,7 @@ struct VideoDecoder {
     latest_position: Option<f64>,
     clock_revision: u64,
     loop_base: Option<u64>,
+    last_sample: Option<(Instant, f64)>,
     selection_id: Option<Value>,
     last_used_frame: u64,
     cancellation: Arc<AtomicBool>,
@@ -677,6 +678,7 @@ const REVERSE_VIDEO_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 
 const MAX_ACTIVE_VIDEO_DECODERS: usize = 4;
 const VIDEO_BUFFER_FRAMES: usize = 3;
+const STANDBY_BUFFER_SECONDS: f64 = 1.0;
 const MAX_ACTIVE_IMAGE_ASSETS: usize = 64;
 pub(crate) const MAX_ANIMATED_IMAGE_FRAMES: usize = 512;
 const IMAGE_CACHE_TARGET_BYTES: usize = 256 * 1024 * 1024;
@@ -1230,7 +1232,15 @@ impl NativeRenderRuntime {
             return Err("Native video decoder timed out before its first frame.".to_string());
         }
         let restart = self.video_decoders.get(key).is_some_and(|decoder| {
-            decoder.clock_revision != clock_revision
+            let missed_playback = outgoing_elapsed.is_none()
+                && rate > 0.
+                && status == "playing"
+                && decoder.last_sample.is_some_and(|(at, position)| {
+                    now.duration_since(at).as_secs_f64() > STANDBY_BUFFER_SECONDS
+                        && (current_time - position).abs() > STANDBY_BUFFER_SECONDS
+                });
+            missed_playback
+                || decoder.clock_revision != clock_revision
                 || decoder.selection_id != selection_id
                 || decoder.hardware_disabled != hardware_disabled
         });
@@ -1308,7 +1318,7 @@ impl NativeRenderRuntime {
             let prepared_seek = playback_state
                 .and_then(|state| state.get("seekStart"))
                 .and_then(json_number)
-                .filter(|_| rate > 0.0)
+                .filter(|start| rate > 0.0 && current_time - start <= STANDBY_BUFFER_SECONDS)
                 .and_then(|start| {
                     take_prepared_seek(
                         path,
@@ -1328,6 +1338,7 @@ impl NativeRenderRuntime {
                 playback_state
                     .and_then(|state| state.get("inSeconds"))
                     .and_then(json_number)
+                    .filter(|start| current_time - start <= STANDBY_BUFFER_SECONDS)
                     .map(|start| {
                         media_preload::video(
                             path,
@@ -1361,14 +1372,11 @@ impl NativeRenderRuntime {
             } else {
                 spawn_video_decoder(
                     path.to_path_buf(),
-                    // Seeking the input before starting an FFmpeg loop can reset timestamps at its seam.
-                    if loop_base.is_some() {
-                        0.0
-                    } else {
-                        prepared
-                            .first()
-                            .map_or(current_time, |frame| frame.position)
-                    },
+                    // Join a running loop at the transport position. Decoding the
+                    // entire elapsed part of the loop would replay it at decoder speed.
+                    prepared
+                        .first()
+                        .map_or(current_time, |frame| frame.position),
                     loop_input,
                     clock_revision,
                     self.video_frame_revision,
@@ -1411,6 +1419,7 @@ impl NativeRenderRuntime {
         let frame_received = {
             let decoder = self.video_decoders.get_mut(key).expect("decoder inserted");
             decoder.last_used_frame = self.video_frame_revision;
+            decoder.last_sample = Some((now, current_time));
             if let Some(control) = &decoder.reverse_control {
                 if let Ok(mut target) = control.target_seconds.lock() {
                     if target.to_bits() != current_time.to_bits() {
@@ -4254,8 +4263,6 @@ fn prepare_video_frames(
     standby: Option<media_preload::StandbyOptions>,
     max_size: Option<(u32, u32)>,
 ) -> Result<PreparedVideo, String> {
-    const STANDBY_BUFFER_SECONDS: f64 = 1.0;
-
     let mut decoder = spawn_video_decoder(
         path.to_owned(),
         start_time,
@@ -4528,6 +4535,7 @@ fn spawn_video_decoder(
         latest_position: None,
         clock_revision,
         loop_base: None,
+        last_sample: None,
         selection_id: None,
         last_used_frame,
         cancellation,
@@ -4601,6 +4609,7 @@ fn spawn_reverse_video_decoder(
         latest_position: None,
         clock_revision,
         loop_base: None,
+        last_sample: None,
         selection_id: None,
         last_used_frame,
         cancellation,

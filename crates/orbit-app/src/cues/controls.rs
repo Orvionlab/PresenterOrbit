@@ -12,7 +12,7 @@ pub fn layer_rail(runtime: &Runtime, cx: &mut App) -> AnyElement {
     let screen = output.snapshot.as_ref().and_then(|snapshot| {
         crate::output::view::selected_screen(
             &crate::output::view::screens(snapshot),
-            &output.selected_screen,
+            output.preview.primary(),
         )
         .cloned()
     });

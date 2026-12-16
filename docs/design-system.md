@@ -67,7 +67,7 @@ Each state has exactly one color and is never reused for another meaning.
 
 ## Dropdown menus
 
-Use `Select` for values and `ContextMenu` for commands. Both reserve a left column for checks or icons, separated from labels by a vertical rule. Mark the current value with a check, reserving row highlighting for hover and keyboard navigation. Use horizontal separators between logical groups, keeping separators out of keyboard navigation. Put the trigger arrow on the right and attach menus to their trigger bounds. Show a thumbnail next to the name for visual choices.
+Use `Select` for values and `ContextMenu` for commands. For multiple choices, `Select::multiple` keeps the menu open and sends each toggled value to the owner, which supplies the checked values and trigger label. Both reserve a left column for checks or icons, separated from labels by a vertical rule. Mark the current value with a check, reserving row highlighting for hover and keyboard navigation. Use horizontal separators between logical groups, keeping separators out of keyboard navigation. Put the trigger arrow on the right and attach menus to their trigger bounds. Show a thumbnail next to the name for visual choices.
 
 ## Primitives
 

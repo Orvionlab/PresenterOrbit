@@ -11,6 +11,25 @@ use crate::state::runtime::Runtime;
 
 type SyncKey = (usize, u64, u64, String, String, Option<usize>);
 
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PreviewPreferences {
+    pub single: String,
+    pub multiple: bool,
+    pub screens: Vec<String>,
+    pub hide_meters: bool,
+}
+
+impl PreviewPreferences {
+    pub fn primary(&self) -> &str {
+        if self.multiple {
+            if let Some(first) = self.screens.first() {
+                return first;
+            }
+        }
+        &self.single
+    }
+}
+
 pub struct Output {
     pub settings: Arc<Value>,
     pub(crate) settings_drafts: crate::settings::drafts::Drafts,
@@ -18,7 +37,7 @@ pub struct Output {
     pub(crate) announcement_clock_running: bool,
     pub audience_look: Option<super::looks::LiveLook>,
     pub snapshot: Option<Arc<Value>>,
-    pub selected_screen: String,
+    pub preview: PreviewPreferences,
     /// Calibration is a session overlay. A workspace change or a new process starts with no target.
     pub pattern_target: String,
     pub pattern_draft: Option<Value>,
@@ -73,7 +92,7 @@ impl Default for Output {
             })),
             announcement_clock_running: false,
             snapshot: None,
-            selected_screen: String::new(),
+            preview: PreviewPreferences::default(),
             pattern_target: String::new(),
             pattern_draft: None,
             committed_revision: 0,
@@ -106,6 +125,36 @@ pub fn is_takeover(live: &Value, patch: &Map<String, Value>) -> bool {
 }
 
 impl Output {
+    pub fn preview_selection(&self, entries: &[(String, Value)]) -> Vec<String> {
+        if self.preview.multiple && !self.preview.screens.is_empty() {
+            return self.preview.screens.clone();
+        }
+        super::view::selected_screen(entries, &self.preview.single)
+            .map(|(id, _)| id.clone())
+            .into_iter()
+            .collect()
+    }
+
+    pub fn choose_preview(&mut self, id: String) {
+        if !self.preview.multiple {
+            self.preview.single = id;
+            return;
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let mut ids = self.preview_selection(&super::view::screens(snapshot));
+        if ids.contains(&id) {
+            if ids.len() == 1 {
+                return;
+            }
+            ids.retain(|key| key != &id);
+        } else {
+            ids.push(id);
+        }
+        self.preview.screens = ids;
+    }
+
     pub fn invalidate_scene(&mut self) {
         self.generation += 1;
     }
@@ -594,6 +643,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
             output.device_error = device_error;
             output.link_error = link_error;
             output.startup_applied = startup_applied;
+            output.preview = runtime.preview_preferences(&path);
             output.workspace_path = path;
             output.workspace_load = load;
             if replacing_workspace {
@@ -762,6 +812,10 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
                                 output.routing_started |= restore_routing;
                                 if accepted.revision >= output.committed_revision {
                                     output.committed_revision = accepted.revision;
+                                    output
+                                        .preview
+                                        .screens
+                                        .retain(|id| snapshot["screenConfig"].get(id).is_some());
                                     output.snapshot = Some(snapshot);
                                 }
                                 output.error = link_error;

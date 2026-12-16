@@ -944,6 +944,17 @@ impl NativeCompositor {
             .map(|frame| frame.flatten())
     }
 
+    // Program and standby renders share a transport. A change of display
+    // geometry must not discard the active decoder or reset its loop clock.
+    pub(crate) fn set_program_video_size(&mut self, size: (u32, u32)) {
+        self.renderer
+            .set_preview_video_max_size(size, std::time::Duration::ZERO);
+    }
+
+    pub(crate) fn first_frame_pending(&self) -> bool {
+        self.renderer.first_frame_pending()
+    }
+
     pub fn set_video_max_size(&mut self, size: Option<(u32, u32)>) {
         self.renderer.set_video_max_size(size);
     }
