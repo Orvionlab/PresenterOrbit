@@ -153,7 +153,11 @@ pub fn unique_import_title(title: &str, taken: impl Fn(&str) -> bool) -> String 
 }
 
 /// Id of the destination-library presentation whose title matches, ignoring case.
-pub fn same_title(workspace: &Value, library_id: &str, title: &str) -> Option<String> {
+pub fn same_title(
+    workspace: &impl crate::WorkspaceRead,
+    library_id: &str,
+    title: &str,
+) -> Option<String> {
     let library = workspace["libraries"]
         .as_array()?
         .iter()

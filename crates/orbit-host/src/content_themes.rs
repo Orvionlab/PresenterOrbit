@@ -7,9 +7,12 @@ pub fn layout(document: &Map<String, Value>, assignment: &str) -> Option<Value> 
 }
 
 pub fn layout_ref<'a>(document: &'a Map<String, Value>, assignment: &str) -> Option<&'a Value> {
+    layout_in(document.get("themes")?, assignment)
+}
+
+pub fn layout_in<'a>(themes: &'a Value, assignment: &str) -> Option<&'a Value> {
     let (theme_id, slide_id) = assignment.split_once("::")?;
-    document
-        .get("themes")?
+    themes
         .as_array()?
         .iter()
         .find(|theme| theme["id"].as_str() == Some(theme_id))?
@@ -46,13 +49,21 @@ pub fn assign(
     slide: &mut Value,
     assignment: &str,
 ) -> Result<(), String> {
-    let snapshot = layout(document, assignment).ok_or_else(|| {
+    assign_with(
+        document.get("themes").unwrap_or(&Value::Null),
+        slide,
+        assignment,
+    )
+}
+
+pub fn assign_with(themes: &Value, slide: &mut Value, assignment: &str) -> Result<(), String> {
+    let snapshot = layout_in(themes, assignment).cloned().ok_or_else(|| {
         format!(
             "Presentation theme '{assignment}' was not found. Choose an available theme layout."
         )
     })?;
     let theme_id = assignment.split_once("::").unwrap().0;
-    let theme = document["themes"]
+    let theme = themes
         .as_array()
         .unwrap()
         .iter()

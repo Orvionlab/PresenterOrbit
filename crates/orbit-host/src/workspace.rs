@@ -1530,7 +1530,7 @@ pub fn mutate_props(path: &Path, mutation: &Value) -> Result<PropsMutationResult
 
 /// Validates and prepares prop edits without storage, so the UI can display the exact pending result.
 pub fn plan_props_mutation(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     mutation: &Value,
 ) -> Result<PropsMutationResult, String> {
     let mutation = mutation
@@ -1541,12 +1541,9 @@ pub fn plan_props_mutation(
         .and_then(Value::as_str)
         .ok_or_else(|| "Props mutation type is required.".to_string())?;
     validate_props_mutation_keys(mutation, operation)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let mut props = value_array(document, "props")?;
+    let mut props = workspace_array(workspace, "props")?;
     let original_props = props.clone();
-    let mut prop_folders = value_array(document, "propFolders")?
+    let mut prop_folders = workspace_array(workspace, "propFolders")?
         .into_iter()
         .map(|folder| {
             folder
@@ -1579,7 +1576,7 @@ pub fn plan_props_mutation(
             created_prop_id = Some(id);
         }
         "addMedia" => {
-            created_prop_id = add_prop_media(document, mutation, &mut props, &prop_folders)?;
+            created_prop_id = add_prop_media(workspace, mutation, &mut props, &prop_folders)?;
         }
         "createFolder" => {
             let base_title = required_mutation_string(
@@ -2325,15 +2322,14 @@ fn optional_mutation_string(
 }
 
 fn add_prop_media(
-    workspace: &Map<String, Value>,
+    workspace: &impl crate::WorkspaceRead,
     mutation: &Map<String, Value>,
     props: &mut Vec<Value>,
     folders: &[String],
 ) -> Result<Option<String>, String> {
     let media_id = required_mutation_string(mutation, "mediaId", "Prop media id is required.")?;
-    let asset = workspace
-        .get("media")
-        .and_then(Value::as_array)
+    let asset = workspace["media"]
+        .as_array()
         .and_then(|media| {
             media.iter().find(|asset| {
                 asset["id"] == media_id && matches!(asset["type"].as_str(), Some("image" | "video"))
@@ -3621,7 +3617,7 @@ struct PreparedPresentation {
 }
 
 fn prepare_creation(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     mutation: &Map<String, Value>,
 ) -> Result<PreparedPresentation, String> {
     let mut draft = mutation.clone();
@@ -3646,7 +3642,7 @@ fn prepare_creation(
 }
 
 pub fn preview_presentation_creation(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     mutation: &Value,
 ) -> Result<(Value, Option<Value>), String> {
     let draft = mutation
@@ -3683,7 +3679,7 @@ pub fn preview_presentation_creation(
 }
 
 fn prepare_presentation_document(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     mutation: &Map<String, Value>,
     duplicate: Option<crate::workspace_import::Duplicate>,
 ) -> Result<PreparedPresentation, String> {
@@ -3716,14 +3712,11 @@ fn prepare_presentation_document(
         return Err(format!("Unsupported presentation creation field '{key}'."));
     }
 
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let mut libraries = value_array(document, "libraries")?;
+    let mut libraries = workspace_array(workspace, "libraries")?;
     let library_items = workspace["library"]
         .as_array()
         .ok_or("Missing presentation library.")?;
-    let mut playlists = value_array(document, "playlist")?;
+    let mut playlists = workspace_array(workspace, "playlist")?;
     let library_id = required_mutation_string(
         mutation,
         "libraryId",
@@ -3806,9 +3799,9 @@ fn prepare_presentation_document(
     };
     let theme_assignment = mutation
         .get("presentationThemeId")
-        .or_else(|| document.get("lastUsedPresentationThemeId"))
+        .or_else(|| Some(&workspace["lastUsedPresentationThemeId"]))
         .and_then(Value::as_str)
-        .filter(|id| known_presentation_theme_assignment(document, id))
+        .filter(|id| known_presentation_theme_assignment(&workspace["themes"], id))
         .ok_or("Presentation creation requires an available theme layout.")?
         .to_string();
 
@@ -3921,7 +3914,7 @@ fn prepare_presentation_document(
         }
     }
     for slide in &mut slides {
-        content_themes::assign(document, slide, &theme_assignment)?;
+        content_themes::assign_with(&workspace["themes"], slide, &theme_assignment)?;
     }
     let mut item = Map::new();
     item.insert("id".to_string(), json!(&item_id));
@@ -5809,7 +5802,12 @@ fn presentation_theme_assignment_mutation(
     match mutation.get("assignment") {
         Some(Value::String(value)) if value == "inherit" => Ok(None),
         Some(Value::Null) => Ok(Some(Value::Null)),
-        Some(Value::String(value)) if known_presentation_theme_assignment(document, value) => {
+        Some(Value::String(value))
+            if known_presentation_theme_assignment(
+                document.get("themes").unwrap_or(&Value::Null),
+                value,
+            ) =>
+        {
             Ok(Some(Value::String(value.clone())))
         }
         Some(_) => Err(
@@ -5847,25 +5845,22 @@ fn mutation_index(mutation: &Map<String, Value>, key: &str, message: &str) -> Re
         .ok_or_else(|| message.to_string())
 }
 
-fn known_presentation_theme_assignment(document: &Map<String, Value>, assignment: &str) -> bool {
+fn known_presentation_theme_assignment(themes: &Value, assignment: &str) -> bool {
     let Some((theme_id, slide_id)) = assignment.split_once("::") else {
         return false;
     };
     if theme_id.is_empty() || slide_id.is_empty() {
         return false;
     }
-    value_array(document, "themes")
-        .unwrap_or_default()
-        .iter()
-        .any(|theme| {
-            theme.get("id").and_then(Value::as_str) == Some(theme_id)
-                && theme
-                    .get("slides")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .any(|slide| slide.get("id").and_then(Value::as_str) == Some(slide_id))
-        })
+    themes.as_array().into_iter().flatten().any(|theme| {
+        theme.get("id").and_then(Value::as_str) == Some(theme_id)
+            && theme
+                .get("slides")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|slide| slide.get("id").and_then(Value::as_str) == Some(slide_id))
+    })
 }
 
 fn is_generated_slide_metadata_label(value: &str) -> bool {
@@ -9775,6 +9770,10 @@ fn store_media_background_settings(
         settings.insert(path.to_string_lossy().to_string(), value);
     }
     Ok(())
+}
+
+fn workspace_array(workspace: &impl crate::WorkspaceRead, key: &str) -> Result<Vec<Value>, String> {
+    Ok(workspace[key].as_array().cloned().unwrap_or_default())
 }
 
 fn value_array(document: &Map<String, Value>, key: &str) -> Result<Vec<Value>, String> {

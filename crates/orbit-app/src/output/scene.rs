@@ -9,7 +9,7 @@ use super::protocol::{self, Protocol, Snapshot};
 use crate::collections::model::{Items, Library, Playlist, ThemeAssignment};
 use crate::state::runtime::Runtime;
 
-type SyncKey = (usize, u64, u64, String, String, Option<usize>);
+type SyncKey = (u64, u64, u64, String, String, Option<usize>);
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PreviewPreferences {
@@ -247,7 +247,7 @@ fn native_patch(payload: &Value) -> Result<(u64, &Map<String, Value>), String> {
 }
 
 struct SceneInput {
-    workspace: Arc<Value>,
+    workspace: crate::state::workspace::Workspace,
     settings: Arc<Value>,
     live: Arc<Value>,
     displays: Arc<Value>,
@@ -278,10 +278,9 @@ fn assignment(value: &mut Value, theme: &ThemeAssignment) {
 
 impl SceneInput {
     fn snapshot(self) -> Result<Snapshot, String> {
-        let themes = if self.live.get("themes").is_some() {
-            self.live.clone()
-        } else {
-            self.workspace.clone()
+        let themes = match self.live.get("themes") {
+            Some(themes) => Some(Arc::new(themes.clone())),
+            None => self.workspace.shared("themes"),
         };
         let mut scene: Map<String, Value> = self
             .live
@@ -660,7 +659,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
     }
     let index = ui.selected_documents.first().and_then(|entry| entry.index);
     let key = (
-        Arc::as_ptr(&content.workspace) as usize,
+        content.workspace.revision(),
         content.items_generation,
         output.generation,
         ui.selected_library_item_id.clone(),
@@ -719,10 +718,10 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
                 let mut snapshot = input.snapshot()?;
                 crate::state::text_files::overlay(Arc::make_mut(&mut snapshot.state), &files);
                 if files.as_array().is_some_and(|entries| !entries.is_empty()) {
-                    if let Some(themes) = snapshot.theme_source.get("themes") {
-                        let mut themes = themes.clone();
+                    if let Some(themes) = &snapshot.theme_source {
+                        let mut themes = (**themes).clone();
                         crate::state::text_files::overlay(&mut themes, &files);
-                        snapshot.theme_source = Arc::new(json!({"themes":themes}));
+                        snapshot.theme_source = Some(Arc::new(themes));
                     }
                 }
                 let mut protocol = protocol

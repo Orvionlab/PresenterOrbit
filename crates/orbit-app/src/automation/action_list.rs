@@ -115,7 +115,7 @@ fn destination(form: &mut Form, path: &str, chosen: &str) {
 pub fn specs(
     path: &str,
     action: &Value,
-    source: &Value,
+    source: &impl orbit_host::WorkspaceRead,
     excluded_macro: &str,
     t: Translator,
 ) -> Vec<Spec> {
@@ -497,7 +497,7 @@ pub fn render<T: 'static>(
     form: &mut Form,
     id: &str,
     prefix: &str,
-    source: &Value,
+    source: &impl orbit_host::WorkspaceRead,
     excluded_macro: &str,
     owner: fn(&mut T) -> &mut Form,
     window: &mut Window,

@@ -18,7 +18,7 @@ pub struct Raster {
 struct Request {
     slide: Arc<Value>,
     context: Option<Arc<Value>>,
-    workspace: Arc<Value>,
+    workspace: crate::state::workspace::Workspace,
     size: FrameSize,
     active: Option<(usize, bool)>,
     kind: CanvasRenderKind,
@@ -72,7 +72,7 @@ impl Worker {
         &self,
         slide: Arc<Value>,
         context: Option<Arc<Value>>,
-        workspace: Arc<Value>,
+        workspace: crate::state::workspace::Workspace,
         size: FrameSize,
         active: Option<(usize, bool)>,
         kind: CanvasRenderKind,

@@ -82,7 +82,7 @@ pub fn theme_slide_options(themes: &Value) -> Vec<(String, String)> {
 
 pub fn effective_stage_layout<'a>(
     config: &Value,
-    workspace: &'a Value,
+    workspace: &'a impl orbit_host::WorkspaceRead,
     screen_id: &str,
 ) -> Option<&'a Value> {
     orbit_host::resolve_stage_layout(

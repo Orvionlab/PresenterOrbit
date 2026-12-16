@@ -29,7 +29,7 @@ pub struct Library<'a> {
 }
 
 impl<'a> Library<'a> {
-    pub fn of(workspace: &'a Value) -> Self {
+    pub fn of(workspace: &'a impl orbit_host::WorkspaceRead) -> Self {
         let list = |key: &str| workspace[key].as_array().map(Vec::as_slice).unwrap_or(&[]);
         Self {
             macros: list("macros"),

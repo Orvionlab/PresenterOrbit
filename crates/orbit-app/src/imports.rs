@@ -34,7 +34,11 @@ pub struct Imports {
 fn form(this: &mut Imports) -> &mut Form {
     &mut this.form
 }
-pub fn request(workspace: &Value, draft: &Value, method: &str) -> Result<Vec<Value>, String> {
+pub fn request(
+    workspace: &impl orbit_host::WorkspaceRead,
+    draft: &Value,
+    method: &str,
+) -> Result<Vec<Value>, String> {
     let key = if method == "exportPresentationBundle" {
         "itemId"
     } else {
@@ -112,7 +116,10 @@ pub fn imported_item(answer: &Value, draft: &Value, method: &str) -> Result<(), 
     }
     Ok(())
 }
-fn text_mutation(workspace: &Value, draft: &Value) -> Result<Value, String> {
+fn text_mutation(
+    workspace: &impl orbit_host::WorkspaceRead,
+    draft: &Value,
+) -> Result<Value, String> {
     if draft["title"].as_str().is_none_or(|s| s.trim().is_empty()) {
         return Err("newPresentation.nameRequired".into());
     }

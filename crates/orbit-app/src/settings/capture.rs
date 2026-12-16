@@ -39,7 +39,7 @@ pub fn new_draft(screen: &str, id: &str, title: &str) -> Value {
     })
 }
 
-pub fn presets(workspace: &Value) -> Vec<Value> {
+pub fn presets(workspace: &impl orbit_host::WorkspaceRead) -> Vec<Value> {
     workspace["recordingPresets"]
         .as_array()
         .cloned()

@@ -1,6 +1,9 @@
 //! Native cue identities mapped to Network Link's authored indexes.
 use serde_json::{json, Value};
-pub fn cue(workspace: &Value, live: &Value) -> Result<Option<Value>, String> {
+pub fn cue(
+    workspace: &impl orbit_host::WorkspaceRead,
+    live: &Value,
+) -> Result<Option<Value>, String> {
     let mut items = workspace["library"].as_array().into_iter().flatten();
     let Some(item) = items.find(|i| i["id"] == live["liveItemId"]) else {
         return Ok(None);

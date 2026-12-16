@@ -827,23 +827,18 @@ impl SlideCanvas {
             return;
         }
         if let Some(target) = target {
-            // A just-saved asset can still be on its way into the workspace.
             let content = self.runtime.content.read(cx);
             // Slide actions can reference an input before its camera or NDI source is configured.
             let valid = match kind {
-                "video-input" => content
-                    .workspace_key("videoInputs")
+                "video-input" => content.workspace["videoInputs"]
                     .as_array()
                     .is_some_and(|inputs| inputs.iter().any(|entry| entry["id"] == target)),
-                "media" => content
-                    .workspace_key("media")
-                    .as_array()
-                    .is_some_and(|assets| {
-                        assets.iter().any(|entry| {
-                            entry["id"] == target
-                                && matches!(entry["type"].as_str(), Some("image" | "video"))
-                        })
-                    }),
+                "media" => content.workspace["media"].as_array().is_some_and(|assets| {
+                    assets.iter().any(|entry| {
+                        entry["id"] == target
+                            && matches!(entry["type"].as_str(), Some("image" | "video"))
+                    })
+                }),
                 _ => false,
             };
             if !valid {

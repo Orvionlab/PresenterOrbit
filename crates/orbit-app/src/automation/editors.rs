@@ -118,7 +118,7 @@ pub fn message_value_spec(name: &str, t: Translator) -> Spec {
 pub fn message_token_specs(
     index: usize,
     tokens: &[Value],
-    workspace: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
     t: Translator,
 ) -> Vec<Spec> {
     let token = &tokens[index];

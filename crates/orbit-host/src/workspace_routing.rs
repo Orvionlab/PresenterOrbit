@@ -65,7 +65,7 @@ pub(crate) fn workspace_id(workspace: &Value) -> Result<&str, String> {
         .ok_or_else(|| "Workspace ID is missing or invalid.".to_string())
 }
 
-fn local<'a>(workspace: &Value, settings: &'a Value) -> &'a Value {
+fn local<'a>(workspace: &impl crate::WorkspaceRead, settings: &'a Value) -> &'a Value {
     workspace["id"]
         .as_str()
         .map_or(&Value::Null, |id| &settings[ROUTING][id])
@@ -246,7 +246,10 @@ pub(crate) fn split_audio_inputs(inputs: &Value) -> Result<(Value, Value), Strin
 }
 
 /// Overlay logical show configuration on the screen definitions and destinations of this computer.
-pub fn effective_workspace_screens(workspace: &Value, settings: &Value) -> Value {
+pub fn effective_workspace_screens(
+    workspace: &impl crate::WorkspaceRead,
+    settings: &Value,
+) -> Value {
     let machine = crate::settings::normalize_screen_config_value(&settings["screenConfig"]);
     let mut screens = machine.as_object().cloned().unwrap_or_default();
     let Ok((portable, _)) = split_screens(&workspace["screenConfig"]) else {
@@ -335,7 +338,10 @@ pub(crate) fn update_machine_screens(
     ))
 }
 
-pub fn effective_workspace_audio_inputs(workspace: &Value, settings: &Value) -> Value {
+pub fn effective_workspace_audio_inputs(
+    workspace: &impl crate::WorkspaceRead,
+    settings: &Value,
+) -> Value {
     let mut inputs = workspace["audioInputs"].clone();
     let bindings = &local(workspace, settings)["audioInputs"];
     if let Some(inputs) = inputs.as_array_mut() {

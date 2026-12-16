@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::state::workspace::Workspace;
 use serde_json::{json, Map, Value};
 
 /// An explicit theme assignment of a library or playlist. A missing `presentationThemeId` inherits, `null` is
@@ -326,7 +327,7 @@ pub struct Theme {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     /// Full canonical authoring data for the output scene builder and native stills.
-    pub raw: Arc<Value>,
+    pub raw: Workspace,
     pub workspace_path: String,
     pub libraries: Vec<Library>,
     pub items: Items,
@@ -337,7 +338,7 @@ pub struct Snapshot {
     pub recent_themes: Vec<String>,
 }
 
-fn required<'a>(workspace: &'a Value, field: &str) -> Result<&'a Vec<Value>, String> {
+fn required<'a>(workspace: &'a Workspace, field: &str) -> Result<&'a Vec<Value>, String> {
     workspace[field]
         .as_array()
         .ok_or_else(|| format!("The workspace has no valid '{field}' field."))
@@ -346,6 +347,12 @@ fn required<'a>(workspace: &'a Value, field: &str) -> Result<&'a Vec<Value>, Str
 impl Snapshot {
     /// Parses the `workspace` of a host response. Missing required fields are an error, not a default.
     pub fn parse(workspace: &Value) -> Result<Self, String> {
+        Self::from_workspace(Workspace::from_value(workspace.clone()))
+    }
+
+    /// Parses a workspace and keeps it as `raw` without copying it.
+    pub fn from_workspace(raw: Workspace) -> Result<Self, String> {
+        let workspace = &raw;
         let workspace_path = workspace["workspacePath"]
             .as_str()
             .ok_or("The workspace has no valid 'workspacePath' field.")?
@@ -445,7 +452,7 @@ impl Snapshot {
                 })
             });
         Ok(Self {
-            raw: Arc::new(workspace.clone()),
+            raw: raw.clone(),
             workspace_path,
             libraries,
             items,

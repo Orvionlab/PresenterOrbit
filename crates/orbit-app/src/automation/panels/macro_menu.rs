@@ -52,7 +52,11 @@ fn target_name(entry: &Value) -> &str {
         .unwrap_or("")
 }
 
-fn action_name(action: &Value, workspace: &Value, t: Translator) -> String {
+fn action_name(
+    action: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
+    t: Translator,
+) -> String {
     if let Some(title) = action["title"].as_str().filter(|title| !title.is_empty()) {
         return title.to_string();
     }
@@ -401,7 +405,7 @@ impl Panels {
         &mut self,
         mode: MacroEditor,
         draft: &Value,
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -466,7 +470,7 @@ impl Panels {
 
     pub(super) fn render_macro_menu(
         &self,
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         cx: &Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let (id, position) = self.macro_menu.as_ref()?;
@@ -695,7 +699,7 @@ impl Panels {
     fn macro_action_entries(
         &self,
         id: &str,
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         cx: &Context<Self>,
     ) -> [MenuEntry; 2] {
         let owner = cx.weak_entity();

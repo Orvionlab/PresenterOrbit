@@ -290,7 +290,7 @@ impl SlideMedia {
     }
 }
 
-fn media_assets(workspace: &Value) -> impl Iterator<Item = &Value> {
+fn media_assets(workspace: &impl orbit_host::WorkspaceRead) -> impl Iterator<Item = &Value> {
     workspace["media"]
         .as_array()
         .into_iter()
@@ -299,7 +299,7 @@ fn media_assets(workspace: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(in crate::cues) fn connected_media<'a>(
-    workspace: &'a Value,
+    workspace: &'a impl orbit_host::WorkspaceRead,
     slide: &'a Value,
 ) -> impl Iterator<Item = (&'a Value, Option<&'a Value>)> {
     let attached = slide["mediaBackgroundId"].as_str().map(|id| (id, None));
@@ -337,7 +337,10 @@ fn media_behavior<'a>(
         .unwrap_or("foreground")
 }
 
-pub(super) fn connected_visual_layers(workspace: &Value, slide: &Value) -> [bool; 3] {
+pub(super) fn connected_visual_layers(
+    workspace: &impl orbit_host::WorkspaceRead,
+    slide: &Value,
+) -> [bool; 3] {
     let mut layers = [false; 3];
     layers[2] = slide["actions"].as_array().is_some_and(|actions| {
         actions

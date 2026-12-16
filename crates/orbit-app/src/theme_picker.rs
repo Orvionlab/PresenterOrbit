@@ -46,7 +46,7 @@ pub fn known_recents(recents: &[String], themes: &[Theme]) -> Vec<String> {
         .collect()
 }
 
-fn recents(workspace: &serde_json::Value, themes: &[Theme]) -> Vec<String> {
+fn recents(workspace: &impl orbit_host::WorkspaceRead, themes: &[Theme]) -> Vec<String> {
     let ids = workspace["recentPresentationThemeIds"]
         .as_array()
         .into_iter()
@@ -56,7 +56,10 @@ fn recents(workspace: &serde_json::Value, themes: &[Theme]) -> Vec<String> {
     known_recents(&ids, themes)
 }
 
-pub fn default_message_assignment(workspace: &Value, themes: &[Theme]) -> String {
+pub fn default_message_assignment(
+    workspace: &impl orbit_host::WorkspaceRead,
+    themes: &[Theme],
+) -> String {
     let assignment_for = |theme: &Theme| {
         theme
             .slides
@@ -138,7 +141,7 @@ type PreviewKey = (String, String);
 
 #[derive(Default)]
 pub struct ThemePreviews {
-    source: Option<(String, Arc<Value>)>,
+    source: Option<(String, crate::state::workspace::Workspace)>,
     images: HashMap<PreviewKey, Arc<gpui::RenderImage>>,
     loading: Option<gpui::Task<()>>,
 }
@@ -161,7 +164,12 @@ impl ThemePreviews {
         Self::default()
     }
 
-    fn refresh(&mut self, path: String, workspace: Arc<Value>, cx: &mut Context<Self>) {
+    fn refresh(
+        &mut self,
+        path: String,
+        workspace: crate::state::workspace::Workspace,
+        cx: &mut Context<Self>,
+    ) {
         let themes = &workspace["themes"];
         if self
             .source

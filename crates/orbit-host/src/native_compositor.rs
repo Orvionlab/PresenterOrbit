@@ -80,7 +80,7 @@ pub use native_fill_playback::slide_fill_media;
 
 /// Resolve the visual media for a still without executing the slide's actions.
 pub fn slide_preview_media(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     slide: &Value,
     live_id: Option<&str>,
 ) -> Option<Value> {
@@ -91,7 +91,11 @@ pub fn slide_preview_media(
     fields
 }
 
-fn preview_video_input(workspace: &Value, slide: &Value, live_id: Option<&str>) -> Option<Value> {
+fn preview_video_input(
+    workspace: &impl crate::WorkspaceRead,
+    slide: &Value,
+    live_id: Option<&str>,
+) -> Option<Value> {
     let dimension = |key: &str| {
         slide[key]
             .as_f64()
@@ -108,7 +112,7 @@ fn preview_video_input(workspace: &Value, slide: &Value, live_id: Option<&str>) 
 }
 
 pub(crate) fn preview_video_input_at(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     slide: &Value,
     live_id: Option<&str>,
     width: u32,
@@ -149,7 +153,7 @@ pub(crate) fn preview_video_input_at(
     Some(input_slide)
 }
 
-pub(crate) fn preview_asset(workspace: &Value, slide: &Value) -> Option<Value> {
+pub(crate) fn preview_asset(workspace: &impl crate::WorkspaceRead, slide: &Value) -> Option<Value> {
     let lookup = |id: &str| {
         workspace["media"].as_array()?.iter().find(|asset| {
             (asset["id"] == id || asset["sourceId"] == id)
@@ -735,7 +739,7 @@ impl NativeCompositor {
         &mut self,
         slide: &Value,
         snapshot: Option<&Value>,
-        workspace: &Value,
+        workspace: &impl crate::WorkspaceRead,
         (width, height): (usize, usize),
         active: Option<(usize, bool)>,
         kind: CanvasRenderKind,

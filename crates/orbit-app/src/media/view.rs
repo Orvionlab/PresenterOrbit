@@ -167,7 +167,7 @@ pub struct MediaBin {
     workspace: String,
     /// The workspace and search paths the last automatic relink ran for.
     relink_key: Option<String>,
-    source: Arc<Value>,
+    source: crate::state::workspace::Workspace,
     media: Vec<Value>,
     libraries: Vec<Value>,
     rows: Vec<Value>,
@@ -422,7 +422,7 @@ impl MediaBin {
             audio_filter_query: String::new(),
             workspace: String::new(),
             relink_key: None,
-            source: Arc::new(Value::Null),
+            source: Default::default(),
             media: vec![],
             libraries: vec![],
             rows: vec![],
@@ -519,25 +519,13 @@ impl MediaBin {
             self.playlist = model::Playlist::default();
             self.audition(false, cx);
         }
-        if Arc::ptr_eq(&self.source, &source) {
+        if self.source.revision() == source.revision() {
             return;
         }
         self.source = source;
-        // A saved list can still be on its way into the workspace. Show it, not the older list.
-        let [pending_media, pending_libraries] = {
-            let content = self.runtime.content.read(cx);
-            ["media", "mediaLibraries"]
-                .map(|key| content.key_edits.get(key).map(|(_, value)| value.clone()))
-        };
         let (Some(media), Some(libraries)) = (
-            pending_media
-                .as_ref()
-                .unwrap_or(&self.source["media"])
-                .as_array(),
-            pending_libraries
-                .as_ref()
-                .unwrap_or(&self.source["mediaLibraries"])
-                .as_array(),
+            self.source["media"].as_array(),
+            self.source["mediaLibraries"].as_array(),
         ) else {
             if !self.workspace.is_empty() {
                 self.runtime.status.update(cx, |status, cx| {
@@ -1075,8 +1063,8 @@ impl MediaBin {
                         {
                             *this.library_for_mut(request_audio) = id.to_string();
                         }
-                        // Drops the bin's hold on the workspace so the merge below edits it in place.
-                        this.source = Arc::new(Value::Null);
+                        // Forces the refresh below to re-read the lists.
+                        this.source = Default::default();
                         match snapshot {
                             Some(snapshot) => runtime.content.update(cx, |content, cx| {
                                 content.apply_canonical(snapshot);
@@ -1128,7 +1116,7 @@ impl MediaBin {
                         if !light {
                             this.flush_reorder(cx);
                         } else if this.reorder.take().is_some() {
-                            this.source = Arc::new(Value::Null);
+                            this.source = Default::default();
                             this.refresh(cx);
                         }
                         if owner == this.selected {

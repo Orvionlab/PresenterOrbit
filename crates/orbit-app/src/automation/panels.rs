@@ -277,7 +277,7 @@ impl Panels {
         crate::automation::run_operator(&self.runtime, actions, cx);
     }
 
-    fn workspace(&self, cx: &Context<Self>) -> std::sync::Arc<Value> {
+    fn workspace(&self, cx: &Context<Self>) -> crate::state::workspace::Workspace {
         self.runtime.content.read(cx).workspace.clone()
     }
 
@@ -689,7 +689,7 @@ impl Panels {
                         if current.unwrap_or(&Value::Null) != &original {
                             return Err("automation.macros.stale".into());
                         }
-                        let mut workspace = (*facts.workspace).clone();
+                        let mut workspace = facts.workspace.clone();
                         let ensured =
                             macros::ensure_default(&Library::of(&workspace), true, &new_id);
                         if let Some(change) = &ensured {
@@ -702,7 +702,7 @@ impl Panels {
                                 json!([macros::active_collection(&collections, &selected)]);
                         }
                         let facts = super::runner::Facts {
-                            workspace: std::sync::Arc::new(workspace.clone()),
+                            workspace: workspace.clone(),
                             ..facts
                         };
                         if let Some(error) = validate::macro_error(&facts, settings, &draft) {

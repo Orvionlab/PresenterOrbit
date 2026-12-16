@@ -31,7 +31,10 @@ fn report(runtime: &Runtime, request: &Value, result: Result<(), String>, cx: &m
     })
     .detach();
 }
-pub fn action(workspace: &Value, request: &Value) -> Result<Value, String> {
+pub fn action(
+    workspace: &impl orbit_host::WorkspaceRead,
+    request: &Value,
+) -> Result<Value, String> {
     let command = request["command"]
         .as_str()
         .ok_or("Unsupported remote command.")?;
@@ -196,9 +199,12 @@ fn dispatch(runtime: &Runtime, request: &Value, cx: &mut App) {
         Err(error) => report(runtime, request, Err(error), cx),
     }
 }
-pub fn macro_plan(workspace: &Value, id: &str) -> Result<Vec<(f64, Value)>, String> {
+pub fn macro_plan(
+    workspace: &impl orbit_host::WorkspaceRead,
+    id: &str,
+) -> Result<Vec<(f64, Value)>, String> {
     fn expand(
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         actions: &[Value],
         base: f64,
         depth: u32,

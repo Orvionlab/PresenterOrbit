@@ -26,7 +26,7 @@ pub const TYPES: [&str; 7] = [
 
 /// `bindingTargetOptions`: the ids and titles a binding of this type can target.
 pub fn target_options(
-    workspace: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
     group_settings: &Value,
     binding_type: &str,
 ) -> Vec<(String, String)> {
@@ -140,7 +140,7 @@ pub fn target_options(
 
 /// `bindingValidationError`: a translation key.
 pub fn validation_error(
-    workspace: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
     group_settings: &Value,
     key_mappings: &Value,
     binding: &Value,
@@ -223,8 +223,11 @@ pub struct Triggers {
 }
 
 impl SettingsView {
-    fn trigger_context(&self, cx: &gpui::App) -> (Value, Value, Value) {
-        let workspace = (*self.runtime.content.read(cx).workspace).clone();
+    fn trigger_context(
+        &self,
+        cx: &gpui::App,
+    ) -> (crate::state::workspace::Workspace, Value, Value) {
+        let workspace = self.runtime.content.read(cx).workspace.clone();
         let settings = self.settings(cx);
         let groups = workspace["groupSettings"].clone();
         (workspace, groups, settings["keyMappings"].clone())

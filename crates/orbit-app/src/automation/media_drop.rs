@@ -20,7 +20,7 @@ pub(super) enum Target {
 pub(super) fn asset<'a>(
     drag: &AssetDrag,
     path: &str,
-    workspace: &'a Value,
+    workspace: &'a impl orbit_host::WorkspaceRead,
     allow_audio: bool,
 ) -> Option<&'a Value> {
     if path.is_empty() || drag.workspace != path {

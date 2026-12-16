@@ -342,7 +342,7 @@ impl PropsPanel {
             .into_any_element()
     }
 
-    fn workspace(&self, cx: &Context<Self>) -> std::sync::Arc<Value> {
+    fn workspace(&self, cx: &Context<Self>) -> crate::state::workspace::Workspace {
         self.runtime.content.read(cx).workspace.clone()
     }
 

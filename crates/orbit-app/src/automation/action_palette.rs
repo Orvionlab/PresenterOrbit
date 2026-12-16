@@ -56,7 +56,7 @@ impl Choice {
         self,
         path: &str,
         action: &Value,
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         excluded: &str,
         t: Translator,
     ) -> Vec<Spec> {
@@ -76,7 +76,7 @@ impl Choice {
     }
 }
 
-fn media_options(workspace: &Value, kind: Media) -> Vec<(String, String)> {
+fn media_options(workspace: &impl orbit_host::WorkspaceRead, kind: Media) -> Vec<(String, String)> {
     let assets = workspace["media"]
         .as_array()
         .map(Vec::as_slice)

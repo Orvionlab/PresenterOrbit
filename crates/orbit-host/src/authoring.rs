@@ -162,8 +162,16 @@ pub fn preview_slide_shortcut(item: &mut Value, operation: &Value) -> Result<(),
     )
 }
 
+/// The few keys a slide edit preview reads, copied out of the workspace.
+fn document(workspace: &impl crate::WorkspaceRead, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter(|key| !workspace[**key].is_null())
+        .map(|key| (key.to_string(), workspace[*key].clone()))
+        .collect()
+}
+
 pub fn preview_context_slide_edit(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     item: &mut Value,
     operation: &Value,
 ) -> Result<(), String> {
@@ -173,9 +181,7 @@ pub fn preview_context_slide_edit(
     match operation.get("type").and_then(Value::as_str) {
         Some("setSlideTimer") => apply_slide_timer(item, operation),
         Some("setSlidesTheme") => crate::workspace::apply_presentation_slide_theme(
-            workspace
-                .as_object()
-                .ok_or("Workspace must be an object.")?,
+            &document(workspace, &["themes", "lastUsedPresentationThemeId"]),
             item,
             operation,
         ),
@@ -193,14 +199,12 @@ pub fn preview_context_slide_edit(
 }
 
 pub fn preview_blank_slide(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     item: &mut Value,
     operation: &Value,
 ) -> Result<(), String> {
     crate::workspace::insert_blank_slide(
-        workspace
-            .as_object()
-            .ok_or("Workspace must be an object.")?,
+        &document(workspace, &["themes", "lastUsedPresentationThemeId"]),
         item,
         operation
             .as_object()
@@ -211,14 +215,12 @@ pub fn preview_blank_slide(
 
 /// Applies the media mutation to a draft using the same validation and slide assembly as saving.
 pub fn preview_media_edit(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     item: &mut Value,
     operation: &Value,
 ) -> Result<(), String> {
     crate::workspace::apply_presentation_media_edit(
-        workspace
-            .as_object()
-            .ok_or("Workspace must be an object.")?,
+        &document(workspace, &["media"]),
         item,
         operation
             .as_object()
@@ -271,12 +273,18 @@ pub fn default_capture_status_colors() -> Value {
     json!({"idle":"#000000","recording":"#00aa00","finalizing":"#ffaa00","error":"#ff0000"})
 }
 
-pub fn slide_theme(workspace: &Value, slide: &Value) -> Option<Value> {
+pub fn slide_theme(workspace: &impl crate::WorkspaceRead, slide: &Value) -> Option<Value> {
     slide_theme_ref(workspace, slide).cloned()
 }
 
-pub fn slide_theme_ref<'a>(workspace: &'a Value, slide: &'a Value) -> Option<&'a Value> {
-    slide_theme_from_document(workspace.as_object()?, slide)
+pub fn slide_theme_ref<'a>(
+    workspace: &'a impl crate::WorkspaceRead,
+    slide: &'a Value,
+) -> Option<&'a Value> {
+    slide.get("presentationThemeSnapshot").or_else(|| {
+        let assignment = slide["presentationThemeId"].as_str()?;
+        crate::workspace::content_themes::layout_in(&workspace["themes"], assignment)
+    })
 }
 
 pub(crate) fn slide_theme_from_document<'a>(

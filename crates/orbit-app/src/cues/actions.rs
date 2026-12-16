@@ -874,7 +874,7 @@ fn preview_slide_edit(
     runtime: &Runtime,
     item_id: &str,
     operation: Value,
-    apply: fn(&Value, &mut Value, &Value) -> Result<(), String>,
+    apply: fn(&crate::state::workspace::Workspace, &mut Value, &Value) -> Result<(), String>,
     cx: &mut App,
 ) -> gpui::Task<bool> {
     let id = item_id.to_string();

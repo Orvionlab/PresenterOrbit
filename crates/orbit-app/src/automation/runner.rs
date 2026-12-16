@@ -16,7 +16,7 @@ pub const MAX_DEPTH: u32 = 8;
 /// The workspace content an action reads.
 #[derive(Clone)]
 pub struct Facts {
-    pub workspace: std::sync::Arc<Value>,
+    pub workspace: crate::state::workspace::Workspace,
     pub items: Items,
     pub libraries: Vec<crate::collections::model::Library>,
     pub workspace_path: String,

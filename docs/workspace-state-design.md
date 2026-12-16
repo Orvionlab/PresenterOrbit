@@ -1,6 +1,14 @@
 # Workspace state design
 
-Status: proposal, 2026-12-16. Nothing in this document is implemented yet.
+Status: phase 1 implemented on 2026-12-16 (`crates/orbit-app/src/state/workspace.rs`); later phases are
+proposals. Phase 1 differs from the plan below in three places:
+
+- Per-key versions are left for phase 2. `Workspace::revision()` changes with every edit and replaces
+  the pointer comparisons.
+- `WorkspaceRead` is a marker over `Index<&str>`, so the helpers kept their `workspace["key"]` bodies.
+  It is implemented for `Value` and `Workspace` only: a `serde_json::Map` panics on a missing key.
+- The slide-edit previews in `orbit_host::authoring` copy the two or three keys they read into a map,
+  because the host functions they call still take a `Map`.
 
 ## Problem
 

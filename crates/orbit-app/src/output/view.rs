@@ -725,7 +725,9 @@ impl Render for OutputView {
     }
 }
 
-fn preview_clear_groups(workspace: &Value) -> impl Iterator<Item = &Value> {
+fn preview_clear_groups(
+    workspace: &impl orbit_host::WorkspaceRead,
+) -> impl Iterator<Item = &Value> {
     let groups = workspace["clearGroups"]
         .as_array()
         .map(Vec::as_slice)

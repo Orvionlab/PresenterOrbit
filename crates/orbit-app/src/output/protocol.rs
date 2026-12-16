@@ -88,14 +88,15 @@ impl Target for crate::output_process::client::OutputLink {
 #[derive(Clone)]
 pub struct Snapshot {
     pub state: Arc<Value>,
-    pub theme_source: Arc<Value>,
+    /// The theme catalog array, shared with the workspace while it is unchanged.
+    pub theme_source: Option<Arc<Value>>,
 }
 
 impl Snapshot {
     pub fn materialize(&self) -> Value {
         let mut value = (*self.state).clone();
-        if let Some(themes) = self.theme_source.get("themes") {
-            value["themes"] = themes.clone();
+        if let Some(themes) = &self.theme_source {
+            value["themes"] = (**themes).clone();
         }
         value
     }
@@ -106,16 +107,14 @@ impl Snapshot {
             .and_then(|value| value.remove("themes"));
         Self {
             state: Arc::new(value),
-            theme_source: Arc::new(
-                themes.map_or_else(|| json!({}), |themes| json!({"themes": themes})),
-            ),
+            theme_source: themes.map(Arc::new),
         }
     }
 
     fn merge_patch(&mut self, patch: &Map<String, Value>) {
         let mut patch = patch.clone();
         if let Some(themes) = patch.remove("themes") {
-            self.theme_source = Arc::new(json!({"themes":themes}));
+            self.theme_source = Some(Arc::new(themes));
         }
         merge_patch(Arc::make_mut(&mut self.state), &patch);
     }
@@ -218,11 +217,13 @@ fn changed(accepted: &Snapshot, snapshot: &Snapshot) -> Map<String, Value> {
         .filter(|(key, value)| accepted.state.get(*key) != Some(*value))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    if !Arc::ptr_eq(&accepted.theme_source, &snapshot.theme_source)
-        && accepted.theme_source.get("themes") != snapshot.theme_source.get("themes")
-    {
-        if let Some(themes) = snapshot.theme_source.get("themes") {
-            patch.insert("themes".into(), themes.clone());
+    if let Some(themes) = &snapshot.theme_source {
+        let unchanged = accepted
+            .theme_source
+            .as_ref()
+            .is_some_and(|accepted| Arc::ptr_eq(accepted, themes) || accepted == themes);
+        if !unchanged {
+            patch.insert("themes".into(), (**themes).clone());
         }
     }
     patch

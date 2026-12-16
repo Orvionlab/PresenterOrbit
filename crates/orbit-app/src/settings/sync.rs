@@ -322,14 +322,14 @@ pub fn accept(runtime: &Runtime, event: &Value, cx: &mut gpui::App) -> Result<()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let mut merged = (*workspace).clone();
+    let mut merged = workspace.clone();
     for key in scopes.iter().flat_map(|scope| scope_keys(scope)) {
         if !event["workspace"][key].is_array() {
             return Err("Synchronized workspace content is invalid.".into());
         }
-        merged[key] = event["workspace"][key].clone();
+        merged.set(key, event["workspace"][key].clone());
     }
-    let snapshot = Snapshot::parse(&merged)?;
+    let snapshot = Snapshot::from_workspace(merged)?;
     cx.default_global::<Seen>()
         .0
         .insert(path.to_string(), revision);

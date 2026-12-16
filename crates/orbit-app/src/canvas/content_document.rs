@@ -215,9 +215,9 @@ impl CanvasDocument for ContentDocument {
     }
 }
 
-fn ccli_slide(workspace: &Value) -> Value {
-    workspace
-        .get("ccliTemplate")
+fn ccli_slide(workspace: &impl orbit_host::WorkspaceRead) -> Value {
+    Some(&workspace["ccliTemplate"])
+        .filter(|template| !template.is_null())
         .cloned()
         .unwrap_or_else(orbit_host::ccli_template::default_slide)
 }

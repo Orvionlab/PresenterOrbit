@@ -39,7 +39,7 @@ pub enum Mode {
 }
 
 /// The default transition of a kind; `Null` is a cut.
-pub fn current(workspace: &Value, kind: Kind) -> Value {
+pub fn current(workspace: &impl orbit_host::WorkspaceRead, kind: Kind) -> Value {
     match kind {
         Kind::Slide => workspace["slideTransition"].clone(),
         Kind::Media => workspace["layerTransitions"]["background"].clone(),
@@ -72,7 +72,7 @@ pub fn fade(seconds: f64) -> Value {
 }
 
 /// The `saveWorkspaceContent` patch that makes `transition` (`Null` for a cut) the default of `kind`.
-pub fn patch(workspace: &Value, kind: Kind, transition: Value) -> Value {
+pub fn patch(workspace: &impl orbit_host::WorkspaceRead, kind: Kind, transition: Value) -> Value {
     match kind {
         Kind::Slide => json!({"slideTransition": transition}),
         Kind::Media => layer_patch(workspace, &["background"], transition),
@@ -81,7 +81,11 @@ pub fn patch(workspace: &Value, kind: Kind, transition: Value) -> Value {
     }
 }
 
-fn layer_patch(workspace: &Value, keys: &[&str], transition: Value) -> Value {
+fn layer_patch(
+    workspace: &impl orbit_host::WorkspaceRead,
+    keys: &[&str],
+    transition: Value,
+) -> Value {
     let mut layers: Map<String, Value> = workspace["layerTransitions"]
         .as_object()
         .cloned()
@@ -105,7 +109,7 @@ struct Effect {
 }
 
 /// The recently picked effect ids of a workspace, newest first.
-pub fn recents(workspace: &Value) -> Vec<String> {
+pub fn recents(workspace: &impl orbit_host::WorkspaceRead) -> Vec<String> {
     workspace["recentTransitionEffectIds"]
         .as_array()
         .into_iter()

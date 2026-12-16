@@ -18,6 +18,11 @@ pub use window::{
 pub use workspace::new_transition_preset;
 pub use workspace::preview_mask_collection;
 
+/// A workspace read by top-level key: a JSON document or the UI's shared workspace, which is never copied whole.
+pub trait WorkspaceRead: for<'a> std::ops::Index<&'a str, Output = Value> {}
+
+impl WorkspaceRead for Value {}
+
 use std::{
     collections::{HashMap, HashSet},
     fs,

@@ -37,13 +37,7 @@ pub fn optimistic_content<T: 'static>(
         });
     }
     // The next edit is built from what is shown, so an optimistic edit is shown at once.
-    runtime.content.update(cx, |content, cx| {
-        let workspace = Arc::make_mut(&mut content.workspace);
-        for (key, value) in saved_keys(&patch) {
-            workspace[key.as_str()] = value;
-        }
-        cx.notify();
-    });
+    runtime.set_workspace_keys(saved_keys(&patch).collect(), cx);
     let (host, scope, submitted) = (runtime.host.clone(), path.clone(), patch.clone());
     let answer = runtime.lanes.workspace(&path, move |revision| {
         host.invoke(
@@ -58,9 +52,14 @@ pub fn optimistic_content<T: 'static>(
             .map_err(|_| "The workspace queue stopped.".to_string())
             .and_then(|response| response);
         let (canonical, outcome) = match result {
-            Ok(response) => (Some(response["workspace"].clone()), Ok(())),
+            Ok(mut response) => (
+                Some(crate::state::workspace::Workspace::from_value(
+                    response["workspace"].take(),
+                )),
+                Ok(()),
+            ),
             Err(error) => match runtime.read_snapshot(cx, &path).await {
-                Ok(snapshot) => (Some(snapshot.raw.as_ref().clone()), Err(error)),
+                Ok(snapshot) => (Some(snapshot.raw), Err(error)),
                 Err(refresh) => (None, Err(format!("{error}; {refresh}"))),
             },
         };
@@ -81,7 +80,7 @@ pub fn optimistic_content<T: 'static>(
                     keys.iter()
                         .filter(|key| {
                             (*key != "slideTransition" || owns_transition)
-                                && Some(content.workspace_key(key)) == patch.get(key.as_str())
+                                && Some(&content.workspace[key.as_str()]) == patch.get(key.as_str())
                         })
                         .map(|key| (key.clone(), canonical[key].clone()))
                         .collect::<Vec<_>>()

@@ -199,8 +199,10 @@ pub(crate) fn validate_workspace_command(
     // The revision-keyed cache avoids re-parsing the whole workspace for every remote trigger.
     let workspace = cached_workspace(&path, workspace_io.revision(&path))?;
     if payload["command"] == "audioInput" {
-        let inputs =
-            crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
+        let inputs = crate::effective_workspace_audio_inputs(
+            workspace.as_ref(),
+            &crate::read_settings(app)?,
+        );
         return validate_target(&json!({"audioInputs": inputs}), payload);
     }
     validate_target(&workspace, payload)

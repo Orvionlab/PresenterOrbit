@@ -51,7 +51,11 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 /// `actionTargetOptions`: the entries an action of `kind` may target.
-pub fn target_options(workspace: &Value, kind: &str, excluded_macro: &str) -> Vec<Value> {
+pub fn target_options(
+    workspace: &impl orbit_host::WorkspaceRead,
+    kind: &str,
+    excluded_macro: &str,
+) -> Vec<Value> {
     let list = |key: &str| -> Vec<Value> { workspace[key].as_array().cloned().unwrap_or_default() };
     let keep = |key: &str, test: fn(&Value) -> bool| -> Vec<Value> {
         list(key).into_iter().filter(test).collect()
@@ -308,7 +312,11 @@ pub fn canonical_shortcut(value: &str) -> String {
 
 /// `macroShortcutValidationError`. `settings` supplies the key mappings; the group keys and trigger bindings
 /// come from the workspace, with the group settings of the settings as the fallback the settings panel uses.
-pub fn shortcut_error(workspace: &Value, settings: &Value, entry: &Value) -> Option<String> {
+pub fn shortcut_error(
+    workspace: &impl orbit_host::WorkspaceRead,
+    settings: &Value,
+    entry: &Value,
+) -> Option<String> {
     let hotkey = text(entry, "hotkey");
     if hotkey.is_empty() {
         return None;
@@ -408,7 +416,10 @@ pub fn macro_error(facts: &Facts, settings: &Value, entry: &Value) -> Option<Str
 }
 
 /// `messageValidationError`.
-pub fn message_error(workspace: &Value, message: &Value) -> Option<String> {
+pub fn message_error(
+    workspace: &impl orbit_host::WorkspaceRead,
+    message: &Value,
+) -> Option<String> {
     if text(message, "title").trim().is_empty() {
         return Some("automation.messages.required".into());
     }
@@ -450,7 +461,11 @@ pub fn message_error(workspace: &Value, message: &Value) -> Option<String> {
     token_error(workspace, message, tokens)
 }
 
-fn token_error(workspace: &Value, message: &Value, tokens: &[Value]) -> Option<String> {
+fn token_error(
+    workspace: &impl orbit_host::WorkspaceRead,
+    message: &Value,
+    tokens: &[Value],
+) -> Option<String> {
     let invalid = || Some("automation.messages.tokensInvalid".to_string());
     let ids: std::collections::HashSet<_> =
         tokens.iter().map(|token| token["id"].to_string()).collect();

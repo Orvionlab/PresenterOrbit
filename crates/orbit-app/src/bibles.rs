@@ -59,7 +59,11 @@ pub fn passage(draft: &Value) -> Result<Value, String> {
     }
     Ok(request)
 }
-pub fn presentation(workspace: &Value, draft: &Value, loaded: &Value) -> Result<Value, String> {
+pub fn presentation(
+    workspace: &impl orbit_host::WorkspaceRead,
+    draft: &Value,
+    loaded: &Value,
+) -> Result<Value, String> {
     let invalid = || "bible.invalidRange".to_string();
     if loaded.is_null()
         || draft["translationIds"] != loaded["translationIds"]

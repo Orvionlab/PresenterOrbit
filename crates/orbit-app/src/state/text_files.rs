@@ -90,7 +90,9 @@ pub fn start(runtime: &Runtime, cx: &mut App) {
             let request = cx
                 .background_spawn(async move {
                     let mut paths_set = BTreeSet::new();
-                    paths(&document, &mut paths_set);
+                    for value in document.values() {
+                        paths(value, &mut paths_set);
+                    }
                     paths(&live, &mut paths_set);
                     paths(&preview, &mut paths_set);
                     (workspace, paths_set.into_iter().collect::<Vec<_>>())

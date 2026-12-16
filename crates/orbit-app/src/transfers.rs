@@ -22,7 +22,7 @@ pub struct Transfers {
 fn form(this: &mut Transfers) -> &mut Form {
     &mut this.form
 }
-pub fn handout(workspace: &Value, draft: &Value) -> Result<Value, String> {
+pub fn handout(workspace: &impl orbit_host::WorkspaceRead, draft: &Value) -> Result<Value, String> {
     let mut request = draft.clone();
     let kind = text(draft, "targetType");
     let id = text(draft, "targetId");
@@ -67,7 +67,10 @@ pub fn handout(workspace: &Value, draft: &Value) -> Result<Value, String> {
     };
     Ok(request)
 }
-pub fn presentation_export(workspace: &Value, draft: &Value) -> Result<Value, String> {
+pub fn presentation_export(
+    workspace: &impl orbit_host::WorkspaceRead,
+    draft: &Value,
+) -> Result<Value, String> {
     let item = entries(&workspace["library"])
         .into_iter()
         .find(|v| v["id"] == draft["itemId"])

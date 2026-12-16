@@ -618,7 +618,7 @@ impl Render for Timeline {
         let t = Runtime::translator(cx);
         let theme = *cx.theme();
         let gap = theme.metrics.space_xs;
-        let source = (*self.runtime.content.read(cx).workspace).clone();
+        let source = self.runtime.content.read(cx).workspace.clone();
         let transport = self.runtime.output.read(cx).live["timelineTransport"].clone();
         let active = transport["itemId"] == self.item["id"];
         let recording = active && transport["mode"] == "recording";

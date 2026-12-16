@@ -25,7 +25,7 @@ pub(super) fn action_index(entry: &Value, id: &Value) -> Option<usize> {
 pub(super) fn entries(
     id: &str,
     action: &Value,
-    workspace: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
     cx: &Context<Panels>,
 ) -> Option<[MenuEntry; 2]> {
     let action_id = action["id"].as_str()?.to_owned();

@@ -255,7 +255,7 @@ impl MediaBin {
             self.mutate_saved("saveMediaLibraries", vec![libraries], cx);
         } else {
             self.reorder = None;
-            self.source = Arc::new(Value::Null);
+            self.source = Default::default();
             self.refresh(cx);
         }
     }

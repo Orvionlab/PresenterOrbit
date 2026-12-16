@@ -92,7 +92,11 @@ pub fn command(runtime: &Runtime, name: &str, cx: &mut App) -> Result<(), String
     }
     Ok(())
 }
-pub fn binding_action(workspace: &Value, selected: &str, binding: &Value) -> Result<Value, String> {
+pub fn binding_action(
+    workspace: &impl orbit_host::WorkspaceRead,
+    selected: &str,
+    binding: &Value,
+) -> Result<Value, String> {
     let kind = binding["type"]
         .as_str()
         .ok_or("The binding target or input is invalid.")?;
@@ -172,7 +176,7 @@ pub(super) fn run_binding(runtime: &Runtime, binding: &Value, cx: &mut App) -> R
     Ok(())
 }
 pub fn dispatch_note(
-    workspace: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
     note: &Value,
     mut run: impl FnMut(&Value) -> Result<(), String>,
 ) -> Result<(), String> {

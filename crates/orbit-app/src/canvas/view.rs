@@ -869,7 +869,7 @@ impl SlideCanvas {
             .map(|editor| editor.text.clone());
         let workspace = &self.runtime.content.read(cx).workspace;
         let preview_workspace = if let Some(pending) = self.pending_media() {
-            Arc::new(
+            crate::state::workspace::Workspace::from_value(
                 serde_json::json!({"media":[pending.asset],"videoInputs":workspace["videoInputs"]}),
             )
         } else {

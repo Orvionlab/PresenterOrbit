@@ -51,11 +51,7 @@ fn with_assignment(assignments: &Value, screen_id: &str, layout_id: &str) -> Val
 
 /// Shows the layout at once in the row and the stage output, then saves it; a rejected save restores the old list.
 fn assign_layout(runtime: &Runtime, screen_id: &str, layout_id: &str, cx: &mut gpui::App) {
-    let previous = runtime
-        .content
-        .read(cx)
-        .workspace_key("stageScreenAssignments")
-        .clone();
+    let previous = runtime.content.read(cx).workspace["stageScreenAssignments"].clone();
     let next = with_assignment(&previous, screen_id, layout_id);
     let set = |value: Value| {
         let runtime = runtime.clone();

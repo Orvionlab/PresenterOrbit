@@ -1840,7 +1840,11 @@ impl SlideCanvas {
     }
 }
 
-fn store_editor_slide(root: &mut Value, edited: &Value, workspace: &Value) -> Result<(), String> {
+fn store_editor_slide(
+    root: &mut Value,
+    edited: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
+) -> Result<(), String> {
     let raw = root["slides"]
         .as_array_mut()
         .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == edited["id"]))

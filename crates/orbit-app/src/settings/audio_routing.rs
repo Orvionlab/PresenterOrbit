@@ -234,9 +234,9 @@ pub fn accept_change(runtime: &Runtime, event: &Value, cx: &mut gpui::App) -> Re
     }
     let retained = retain_overrides(&previous, inputs, &state.overrides);
     state.overrides = retained;
-    let mut merged = (*workspace).clone();
-    merged["audioInputs"] = Value::Array(inputs.clone());
-    let snapshot = Snapshot::parse(&merged)?;
+    let mut merged = workspace.clone();
+    merged.set("audioInputs", Value::Array(inputs.clone()));
+    let snapshot = Snapshot::from_workspace(merged)?;
     runtime.content.update(cx, |content, cx| {
         content.apply_canonical(snapshot);
         cx.notify();

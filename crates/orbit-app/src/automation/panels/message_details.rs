@@ -120,7 +120,7 @@ impl Panels {
     pub(super) fn message_details(
         &mut self,
         mut body: gpui::Stateful<gpui::Div>,
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -390,7 +390,7 @@ impl Panels {
 
     pub(super) fn message_tokens_menu(
         &self,
-        workspace: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
         cx: &Context<Self>,
     ) -> Option<ContextMenu> {
         let point = self.message_token_menu?;

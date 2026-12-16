@@ -214,7 +214,7 @@ impl Conflicts {
 /// Conflicts in question order: libraries, presentations of those libraries, then macro, prop
 /// and theme collections and top-level playlists. Names are compared without case.
 pub fn conflicts(
-    workspace: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
     libraries: &[Choice],
     categories: &[Choice],
     collections: &Value,
