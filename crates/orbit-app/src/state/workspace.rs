@@ -126,6 +126,18 @@ impl Workspace {
         Arc::strong_count(&self.slots) == 1
     }
 
+    /// Takes `key` exactly as `other` has it, version included.
+    pub fn keep(&mut self, other: &Workspace, key: &str) {
+        let Some(slot) = other.position(key).map(|index| other.slots[index].clone()) else {
+            return;
+        };
+        let slots = Arc::make_mut(&mut self.slots);
+        match slots.iter().position(|current| current.key == slot.key) {
+            Some(index) => slots[index] = slot,
+            None => slots.push(slot),
+        }
+    }
+
     pub fn set(&mut self, key: &str, value: Value) {
         *self.slot_mut(key) = value;
     }

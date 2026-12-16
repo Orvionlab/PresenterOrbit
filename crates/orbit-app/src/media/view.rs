@@ -916,9 +916,6 @@ impl MediaBin {
             // Thumbnail writes already return the new media list.
             if thumbnail {
                 response["workspace"] = json!({"media":response["workspace"]["media"].take()});
-            } else if !light {
-                let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(expected)])?;
-                response["workspace"] = snapshot["workspace"].clone();
             }
             Ok(response)
         });
@@ -930,13 +927,20 @@ impl MediaBin {
             let parsed = cx
                 .background_spawn(async move {
                     result.and_then(|response| {
-                        let snapshot = if light || thumbnail {
-                            None
-                        } else {
-                            Some(crate::collections::model::Snapshot::parse(
-                                &response["workspace"],
-                            )?)
-                        };
+                        // These answer with the whole saved workspace; the others with only their keys.
+                        let whole = matches!(
+                            method,
+                            "saveMediaLibrary"
+                                | "mutateMediaLibrary"
+                                | "forgetMissingMedia"
+                                | "relinkMissingMedia"
+                                | "relinkMissingMediaFromSearchPaths"
+                        ) && response["workspace"].is_object();
+                        let snapshot = whole
+                            .then(|| {
+                                crate::collections::model::Snapshot::parse(&response["workspace"])
+                            })
+                            .transpose()?;
                         Ok((response, snapshot))
                     })
                 })
@@ -1071,7 +1075,11 @@ impl MediaBin {
                         // Forces the refresh below to re-read the lists.
                         this.source = Default::default();
                         match snapshot {
-                            Some(snapshot) => runtime.content.update(cx, |content, cx| {
+                            Some(mut snapshot) => runtime.content.update(cx, |content, cx| {
+                                // A saved workspace holds the portable routing; the UI shows this computer's.
+                                for key in ["screenConfig", "audioInputs"] {
+                                    snapshot.raw.keep(&content.workspace, key);
+                                }
                                 content.apply_canonical(snapshot);
                                 cx.notify();
                             }),
