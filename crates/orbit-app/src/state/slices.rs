@@ -1,8 +1,10 @@
 //! The state slices of `runtime-state-slices.ts` that the collection panels need. Each is one `Entity`, so a change
 //! only notifies the views that observe that slice.
 
+use orbit_host::workspace_ops::{self, Op};
 use serde_json::Value;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -44,6 +46,11 @@ pub struct Content {
     /// Stage assignment saves still running; an earlier answer must not overwrite a newer optimistic pick.
     pub pending_stage_assignments: usize,
     sorted: RefCell<Option<SortedCache>>,
+    /// Record operations sent to the host and not answered yet, oldest first. `workspace` shows them.
+    pending_ops: Vec<(u64, Vec<Op>)>,
+    /// The confirmed value of each key that pending operations change.
+    confirmed_keys: HashMap<String, Value>,
+    next_ops_token: u64,
 }
 
 impl Content {
@@ -68,6 +75,10 @@ impl Content {
         self.items_generation += 1;
         self.playlists = snapshot.playlists;
         self.workspace_path = snapshot.workspace_path;
+        for (key, confirmed) in &mut self.confirmed_keys {
+            *confirmed = self.workspace[key.as_str()].clone();
+        }
+        self.show_pending_ops();
         for (_, preview, _) in self.content_previews.clone() {
             preview(self);
         }
@@ -85,7 +96,87 @@ impl Content {
         self.theme_revision = 0;
         self.content_previews.clear();
         self.pending_slide_transition = None;
+        self.pending_ops.clear();
+        self.confirmed_keys.clear();
         self.apply_document(snapshot);
+    }
+
+    /// Shows `ops` at once and keeps them until the host answers with the returned token.
+    pub fn push_ops(&mut self, ops: Vec<Op>) -> Result<u64, String> {
+        for op in &ops {
+            let key = op.collection();
+            if !self.confirmed_keys.contains_key(key) {
+                self.confirmed_keys
+                    .insert(key.into(), self.workspace[key].clone());
+            }
+        }
+        let applied = ops
+            .iter()
+            .try_for_each(|op| workspace_ops::apply(self.workspace.slot_mut(op.collection()), op));
+        if applied.is_err() {
+            self.show_pending_ops();
+            return applied.map(|_| 0);
+        }
+        self.next_ops_token += 1;
+        self.pending_ops.push((self.next_ops_token, ops));
+        Ok(self.next_ops_token)
+    }
+
+    /// The host saved the operations of `token`; `confirmed` is what it changed.
+    pub fn confirm_ops(&mut self, token: u64, confirmed: &[Op]) -> Result<(), String> {
+        if !self.take_ops(token) {
+            return Ok(());
+        }
+        let applied = confirmed.iter().try_for_each(|op| {
+            match self.confirmed_keys.get_mut(op.collection()) {
+                Some(value) => workspace_ops::apply(value, op),
+                None => workspace_ops::apply(self.workspace.slot_mut(op.collection()), op),
+            }
+        });
+        self.show_pending_ops();
+        applied
+    }
+
+    /// The host refused the operations of `token`, so they are no longer shown.
+    pub fn reject_ops(&mut self, token: u64) {
+        if self.take_ops(token) {
+            self.show_pending_ops();
+        }
+    }
+
+    fn take_ops(&mut self, token: u64) -> bool {
+        let before = self.pending_ops.len();
+        self.pending_ops.retain(|(pending, _)| *pending != token);
+        self.pending_ops.len() != before
+    }
+
+    /// A confirmed value from the host. A key with pending operations keeps showing them on top.
+    pub fn set_confirmed_key(&mut self, key: &str, value: Value) {
+        if let Some(confirmed) = self.confirmed_keys.get_mut(key) {
+            *confirmed = value;
+            self.show_pending_ops();
+        } else if self.workspace[key] != value {
+            self.workspace.set(key, value);
+        }
+    }
+
+    /// Shows every confirmed key with the pending operations applied on top.
+    // shortcut: copies each changed collection whole; record maps (layer 2) make this per record.
+    fn show_pending_ops(&mut self) {
+        for (key, confirmed) in &self.confirmed_keys {
+            let mut shown = confirmed.clone();
+            let ops = self.pending_ops.iter().flat_map(|(_, ops)| ops);
+            // An operation that does not apply to the confirmed value was refused by the host too.
+            for op in ops.filter(|op| op.collection() == key) {
+                let _ = workspace_ops::apply(&mut shown, op);
+            }
+            if self.workspace[key.as_str()] != shown {
+                self.workspace.set(key, shown);
+            }
+        }
+        if self.pending_ops.is_empty() {
+            self.confirmed_keys.clear();
+        }
     }
 
     pub fn preview_content(&mut self, preview: ContentPreview, edits_presentation: bool) -> u64 {

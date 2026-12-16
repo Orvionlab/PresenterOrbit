@@ -257,6 +257,14 @@ green.
    - ~~Remove the extra `readWorkspaceSnapshot` after non-light media saves.~~ Done.
    - The scene builder and views compare key versions.
 3. **Records and ops.**
+   - Started. `orbit_host::workspace_ops` has `Op` (`Put` of a whole record and
+     `Remove`), `apply` and `diff`. The host method `applyWorkspaceOps`
+     applies ops to the current workspace and answers with the confirmed ops.
+     `Content` keeps pending ops over confirmed keys (`push_ops`,
+     `confirm_ops`, `reject_ops`, `set_confirmed_key`). Every media bin list
+     edit is sent as ops; the bin's `Reorder` baseline and its list merging are
+     gone. Still open: `Patch` with a base revision, record maps instead of
+     arrays, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.
    - Convert whole-list saves (`saveMediaSettings`, `saveMediaLibraries`,

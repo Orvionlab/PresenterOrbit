@@ -1,5 +1,6 @@
 use super::*;
 use gpui::{Pixels, Point, ScrollStrategy};
+use orbit_host::workspace_ops;
 use std::time::Instant;
 
 const LONG_PRESS: Duration = Duration::from_millis(450);
@@ -14,11 +15,6 @@ pub(super) struct GraphicsPress {
     pub active: bool,
     pub position: Point<Pixels>,
 }
-/// The host-confirmed lists while optimistic reorders are on screen, the baseline their saves merge against.
-pub(super) struct Reorder {
-    pub media: Vec<Value>,
-    pub libraries: Vec<Value>,
-}
 impl MediaBin {
     /// Audio reorders start with the native drag; graphics retain their hold gesture.
     pub(super) fn graphics_begin(
@@ -29,7 +25,7 @@ impl MediaBin {
         audio: bool,
         cx: &mut Context<Self>,
     ) {
-        if (!audio && self.busy && self.reorder.is_none()) || self.workspace.is_empty() {
+        if (!audio && self.busy) || self.workspace.is_empty() {
             return;
         }
         self.suppress_click = false;
@@ -214,16 +210,44 @@ impl MediaBin {
         }
         cx.notify();
     }
+    /// Shows the edited lists at once and saves the change as record operations.
     pub(super) fn stage_media_edit(
         &mut self,
         media: Option<Vec<Value>>,
         libraries: Option<Vec<Value>>,
         cx: &mut Context<Self>,
     ) {
-        self.reorder.get_or_insert_with(|| Reorder {
-            media: self.media.clone(),
-            libraries: self.libraries.clone(),
+        let edits = [
+            ("media", &self.media, media.as_ref()),
+            ("mediaLibraries", &self.libraries, libraries.as_ref()),
+        ];
+        let ops = edits
+            .into_iter()
+            .filter_map(|(collection, before, after)| {
+                Some(workspace_ops::diff(collection, before, after?))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|ops| ops.concat());
+        let runtime = self.runtime.clone();
+        let token = ops.and_then(|ops| {
+            if ops.is_empty() {
+                return Ok(None);
+            }
+            let token = runtime.content.update(cx, |content, cx| {
+                let token = content.push_ops(ops.clone());
+                cx.notify();
+                token
+            })?;
+            Ok(Some((token, ops)))
         });
+        let (token, ops) = match token {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return,
+            Err(error) => {
+                self.media_edit_failed(error, cx);
+                return;
+            }
+        };
         if let Some(media) = media {
             self.media = media;
         }
@@ -231,45 +255,53 @@ impl MediaBin {
             self.libraries = libraries;
         }
         self.rebuild();
-        self.publish_pending(cx);
-        self.flush_reorder(cx);
         cx.notify();
+        let (host, path) = (runtime.host.clone(), self.workspace.clone());
+        let answer = runtime.lanes.workspace(&path.clone(), move |_| {
+            host.invoke("applyWorkspaceOps", vec![json!(path), json!(ops)])
+        });
+        cx.spawn(async move |this, cx| {
+            let confirmed = answer
+                .await
+                .map_err(|_| "The workspace queue stopped.".to_string())
+                .and_then(|value| value)
+                .and_then(|mut response| {
+                    serde_json::from_value::<Vec<workspace_ops::Op>>(response["ops"].take())
+                        .map_err(|error| format!("Invalid confirmed operations: {error}"))
+                });
+            let _ = this.update(cx, |this, cx| {
+                let outcome = runtime.content.update(cx, |content, cx| {
+                    let outcome = match confirmed {
+                        Ok(confirmed) => content.confirm_ops(token, &confirmed),
+                        Err(error) => {
+                            content.reject_ops(token);
+                            Err(error)
+                        }
+                    };
+                    cx.notify();
+                    outcome
+                });
+                if let Err(error) = outcome {
+                    this.media_edit_failed(error, cx);
+                }
+            });
+        })
+        .detach();
     }
 
-    /// Gives the rest of the app the lists that are still being saved, so an output can show a new item at once.
-    pub(super) fn publish_pending(&self, cx: &mut Context<Self>) {
-        if self.reorder.is_some() {
-            self.runtime.set_workspace_keys(
-                vec![
-                    ("media".into(), json!(self.media)),
-                    ("mediaLibraries".into(), json!(self.libraries)),
-                ],
-                cx,
-            );
+    /// Reports a media edit that is not saved; the lists show what the host has.
+    fn media_edit_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        if self.marker_draft.is_some() {
+            self.marker_baseline = self.runtime.content.read(cx).workspace["media"]
+                .as_array()
+                .and_then(|media| media.iter().find(|item| item["id"] == self.selected))
+                .map(|item| item.get("markers").cloned().unwrap_or_else(|| json!([])));
         }
-    }
-
-    /// Writes both lists together when a playlist edit changes its entries and its library.
-    pub(super) fn flush_reorder(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(base) = self.reorder.as_ref() else {
-            return;
-        };
-        if self.media != base.media && self.libraries != base.libraries {
-            let patch = json!({"media": self.media, "mediaLibraries": self.libraries});
-            self.mutate_saved("saveWorkspaceContent", vec![patch], cx);
-        } else if self.media != base.media {
-            let media = json!(self.media);
-            self.mutate_saved("saveMediaSettings", vec![media], cx);
-        } else if self.libraries != base.libraries {
-            let libraries = json!(self.libraries);
-            self.mutate_saved("saveMediaLibraries", vec![libraries], cx);
-        } else {
-            self.reorder = None;
-            self.source = Default::default();
-            self.refresh(cx);
-        }
+        self.source = Default::default();
+        self.refresh(cx);
+        self.runtime.status.update(cx, |status, cx| {
+            status.message = error;
+            cx.notify();
+        });
     }
 }

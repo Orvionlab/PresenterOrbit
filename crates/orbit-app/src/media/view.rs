@@ -75,8 +75,6 @@ pub struct MediaBin {
     preview_epoch: std::time::Instant,
     backgrounds: Vec<Value>,
     graphics_press: Option<gesture::GraphicsPress>,
-    /// Set from the first optimistic reorder until the host has answered the last one.
-    reorder: Option<gesture::Reorder>,
     suppress_click: bool,
     card_bounds: std::rc::Rc<
         std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>,
@@ -333,7 +331,6 @@ impl MediaBin {
             preview_epoch: std::time::Instant::now(),
             backgrounds: vec![],
             graphics_press: None,
-            reorder: None,
             suppress_click: false,
             audio_card_bounds: Default::default(),
             audio_grid_bounds: Default::default(),
@@ -481,7 +478,6 @@ impl MediaBin {
             self.clear_macro_inspector();
             self.mutation_request += 1;
             self.busy = false;
-            self.reorder = None;
             self.routing_open = false;
             self.routing_sliders.clear();
             self.inputs.clear();
@@ -558,7 +554,7 @@ impl MediaBin {
             cx.notify();
             return;
         };
-        if self.reorder.is_none() && (switched_workspace || lists_changed) {
+        if switched_workspace || lists_changed {
             self.media = media.clone();
             self.libraries = libraries.clone();
             self.file_unassigned(cx);
@@ -801,7 +797,7 @@ impl MediaBin {
     }
 
     pub(super) fn edits_blocked(&self) -> bool {
-        !self.audio && self.busy && self.reorder.is_none() && self.pending_thumbnail.is_none()
+        !self.audio && self.busy && self.pending_thumbnail.is_none()
     }
 
     // The workspace lane owns revisions. Parse and merge the partial media response off the UI thread.
@@ -825,10 +821,7 @@ impl MediaBin {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let previous_libraries = self.reorder.as_ref().map_or_else(
-            || self.libraries.clone(),
-            |reorder| reorder.libraries.clone(),
-        );
+        let previous_libraries = self.libraries.clone();
         self.busy = true;
         let thumbnail = matches!(method, "setVideoThumbnail" | "resetVideoThumbnail");
         let captured = if method == "setVideoThumbnail" {
@@ -868,26 +861,8 @@ impl MediaBin {
         });
         let (runtime, path) = (self.runtime.clone(), self.workspace.clone());
         let (host, expected) = (runtime.host.clone(), path.clone());
-        let lists = match method {
-            "saveMediaSettings" => Some(json!({"media": args[0]})),
-            "saveMediaLibraries" => Some(json!({"mediaLibraries": args[0]})),
-            "saveWorkspaceContent" if args[0].get("mediaLibraries").is_some() => {
-                Some(args[0].clone())
-            }
-            _ => None,
-        };
-        let light = lists.is_some();
-        let submitted = lists.clone();
-        let original_media =
-            matches!(method, "saveMediaSettings" | "saveWorkspaceContent").then(|| {
-                self.reorder
-                    .as_ref()
-                    .map_or_else(|| self.media.clone(), |reorder| reorder.media.clone())
-            });
-        let original_libraries = self
-            .reorder
-            .as_ref()
-            .map(|reorder| reorder.libraries.clone());
+        let original_media = (method == "saveWorkspaceContent").then(|| self.media.clone());
+        let original_libraries = Some(self.libraries.clone());
         let original_presets = self.source["mediaEffectPresets"]
             .as_array()
             .cloned()
@@ -906,9 +881,7 @@ impl MediaBin {
             let revision = snapshot["revision"]
                 .as_u64()
                 .ok_or("Workspace revision is required.")?;
-            if let Some(mut patch) =
-                lists.or_else(|| (method == "saveWorkspaceContent").then(|| args[0].clone()))
-            {
+            if let Some(mut patch) = (method == "saveWorkspaceContent").then(|| args[0].clone()) {
                 for (field, original) in [
                     ("media", original_media.as_ref()),
                     ("mediaLibraries", original_libraries.as_ref()),
@@ -927,11 +900,7 @@ impl MediaBin {
                         )?);
                     }
                 }
-                args[0] = match method {
-                    "saveMediaSettings" => patch["media"].take(),
-                    "saveMediaLibraries" => patch["mediaLibraries"].take(),
-                    _ => patch,
-                };
+                args[0] = patch;
             }
             args.insert(0, json!(expected));
             args.push(json!(revision));
@@ -1027,7 +996,7 @@ impl MediaBin {
                         }
                         if let Some(libraries) = response["workspace"]["mediaLibraries"]
                             .as_array()
-                            .filter(|_| method == "mutateMediaLibrary" || light)
+                            .filter(|_| method == "mutateMediaLibrary")
                         {
                             let removed: Vec<_> = previous_libraries
                                 .iter()
@@ -1056,45 +1025,6 @@ impl MediaBin {
                                         .edit_live(|live| live["backgrounds"] = json!(backgrounds));
                                     cx.notify();
                                 });
-                            }
-                        }
-                        if let Some(reorder) = this.reorder.as_mut() {
-                            let mut changed = false;
-                            let merged = [
-                                ("media", &mut reorder.media, &mut this.media),
-                                (
-                                    "mediaLibraries",
-                                    &mut reorder.libraries,
-                                    &mut this.libraries,
-                                ),
-                            ]
-                            .into_iter()
-                            .try_for_each(
-                                |(field, baseline, local)| {
-                                    let sent =
-                                        submitted.as_ref().and_then(|patch| patch.get(field));
-                                    if let Some(accepted) = response["workspace"][field].as_array()
-                                    {
-                                        let before =
-                                            sent.and_then(Value::as_array).unwrap_or(baseline);
-                                        let rebased = model::merge_media(before, local, accepted)?;
-                                        changed |= *local != rebased;
-                                        *local = rebased;
-                                        baseline.clone_from(accepted);
-                                    } else if sent.is_some() {
-                                        return Err("The media save returned no collection.".into());
-                                    }
-                                    Ok(())
-                                },
-                            );
-                            if let Err(error) = merged {
-                                this.reorder = None;
-                                runtime.status.update(cx, |status, cx| {
-                                    status.message = error;
-                                    cx.notify();
-                                });
-                            } else if changed {
-                                this.rebuild();
                             }
                         }
                         if owner == this.selected
@@ -1147,8 +1077,6 @@ impl MediaBin {
                         if method == motion_background::SAVE {
                             this.finish_motion_save(&response, cx);
                         }
-                        this.flush_reorder(cx);
-                        this.publish_pending(cx);
                         if method == "relinkMissingMediaFromSearchPaths" {
                             let count = response["relinked"].as_u64().unwrap_or(0);
                             if count > 0 {
@@ -1187,19 +1115,6 @@ impl MediaBin {
                                     editor.error.clone_from(&error);
                                 }
                             }
-                        }
-                        if !light {
-                            this.flush_reorder(cx);
-                        } else if let Some(reorder) = this.reorder.take() {
-                            runtime.set_workspace_keys(
-                                vec![
-                                    ("media".into(), json!(reorder.media)),
-                                    ("mediaLibraries".into(), json!(reorder.libraries)),
-                                ],
-                                cx,
-                            );
-                            this.source = Default::default();
-                            this.refresh(cx);
                         }
                         if owner == this.selected {
                             if markers_save {
@@ -1397,7 +1312,6 @@ impl MediaBin {
                         this.drop_files(&ExternalPaths(paths.into()), cx);
                     }
                 }
-                this.flush_reorder(cx);
                 cx.notify();
             })
             .ok();

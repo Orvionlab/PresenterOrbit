@@ -386,9 +386,7 @@ impl Runtime {
     ) {
         self.content.update(cx, |content, cx| {
             for (key, value) in entries {
-                if content.workspace[key.as_str()] != value {
-                    content.workspace.set(&key, value);
-                }
+                content.set_confirmed_key(&key, value);
             }
             then(content);
             cx.notify();

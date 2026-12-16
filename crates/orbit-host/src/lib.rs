@@ -43,6 +43,7 @@ mod general_settings_options;
 pub mod ndi_find_options;
 mod os_trash;
 mod sample_content;
+pub mod workspace_ops;
 pub use sample_content::initialize as initialize_sample_content;
 const DEFAULT_WORKSPACE_NAME: &str = "Default";
 mod app_state;
@@ -509,6 +510,7 @@ fn bridge_invoke_inner(
             )),
         "forgetMissingMedia" => forget_missing_media(state, &args),
         "trashMedia" => trash_media(state, &args),
+        "applyWorkspaceOps" => apply_workspace_ops(state, &args),
         "saveMediaState" => save_media_state(state, &args),
         "mutateMediaLibrary" => mutate_media_library(state, &args),
         "mutatePresentationLibrary" => mutate_presentation_library(state, &args),
@@ -3574,6 +3576,47 @@ fn forget_missing_media(state: &AppState, args: &[Value]) -> Result<Value, Strin
     let workspace = media_relink::forget(&path, &argument(args, 1)?)?;
     let revision = workspace_io.advance_revision(&path);
     Ok(json!({ "workspace": workspace, "revision": revision }))
+}
+
+/// Applies record operations to the current workspace, whatever its revision: each operation replaces or
+/// removes whole records, so edits from other requests in between are kept. Answers with the operations that
+/// turn the previous workspace into the saved one, which include the host's normalization.
+fn apply_workspace_ops(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let ops = workspace_ops::parse(argument(args, 1)?)?;
+    let mut workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_active(&path)?;
+    let workspace = workspace::read_workspace(&path)?;
+    let mut patch = serde_json::Map::new();
+    for op in &ops {
+        let collection = op.collection();
+        if !patch.contains_key(collection) {
+            patch.insert(collection.into(), workspace[collection].clone());
+        }
+        workspace_ops::apply(&mut patch[collection], op)?;
+    }
+    patch.retain(|key, value| workspace[key.as_str()] != *value);
+    if patch.is_empty() {
+        return Ok(json!({ "revision": workspace_io.revision(&path), "ops": [] }));
+    }
+    let saved = workspace::save_workspace(&path, &Value::Object(patch))?;
+    let revision = workspace_io.advance_revision(&path);
+    let mut confirmed = Vec::new();
+    for collection in workspace_ops::COLLECTIONS {
+        let records = |document: &Value| {
+            document[collection]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| format!("Workspace {collection} must be an array."))
+        };
+        confirmed.extend(workspace_ops::diff(
+            collection,
+            &records(&workspace)?,
+            &records(&saved)?,
+        )?);
+    }
+    remote_controls::prime_workspace_cache(&path, revision, saved)?;
+    Ok(json!({ "revision": revision, "ops": confirmed }))
 }
 
 /// Remove the requested IDs and trash only files whose last bin entry is removed.
