@@ -267,7 +267,16 @@ green.
      reads and writes only the media index (the `media` table, `mediaIndex` in
      the metadata and their record index) instead of the whole workspace:
      about 60 ms instead of 5 s on a 130 MB workspace. It reads the whole
-     workspace only to validate audio marker targets. Still open: `Patch` with a base revision, record maps instead of
+     workspace only to validate audio marker targets.
+   - Whole-workspace saves (every library and playlist intent) validate object
+     links only on changed records and no longer re-read and re-resolve the
+     saved document: the changed records are resolved from their stored form.
+     `read_workspace` keeps the last read or saved document in memory, keyed by
+     the database file and SQLite's file change counter, so an edit does not
+     read the workspace again. On a 130 MB workspace a presentation edit went
+     from about 7 s to 3.7 s in release. What remains is mostly whole-document
+     copies (the read copy, `previous`, the patch, the stored form, the cache
+     and the response), which only record maps in the host remove. Still open: `Patch` with a base revision, record maps instead of
      arrays, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.

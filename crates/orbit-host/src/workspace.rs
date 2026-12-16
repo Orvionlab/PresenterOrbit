@@ -5,8 +5,9 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        OnceLock,
+        Arc, Mutex, OnceLock,
     },
+    time::SystemTime,
 };
 
 #[cfg(windows)]
@@ -267,7 +268,82 @@ fn default_graphics_playlist() -> Value {
 }
 
 pub fn read_workspace(path: &Path) -> Result<Value, String> {
-    read_workspace_from(path, path)
+    let stamp = DatabaseStamp::read(path)?;
+    if let Some(document) = cached_document(path, &stamp) {
+        return Ok(document.as_ref().clone());
+    }
+    let document = read_workspace_from(path, path)?;
+    remember_document(path, stamp, Arc::new(document.clone()));
+    Ok(document)
+}
+
+/// The last workspace document read or saved, by database file, so an edit does not read and resolve the whole
+/// workspace again. The stamp includes SQLite's file change counter, which every commit raises in rollback
+/// journal mode, so a write by anyone else makes the entry stale.
+static DOCUMENT_CACHE: Mutex<Option<(PathBuf, DatabaseStamp, Arc<Value>)>> = Mutex::new(None);
+
+#[derive(Clone, PartialEq)]
+struct DatabaseStamp {
+    counter: u32,
+    length: u64,
+    modified: SystemTime,
+}
+
+impl DatabaseStamp {
+    fn read(path: &Path) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|error| error.to_string())?;
+        let mut header = [0; 28];
+        file.read_exact(&mut header)
+            .map_err(|error| error.to_string())?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        Ok(Self {
+            counter: u32::from_be_bytes([header[24], header[25], header[26], header[27]]),
+            length: metadata.len(),
+            modified: metadata.modified().map_err(|error| error.to_string())?,
+        })
+    }
+
+    /// The stamp after a commit that started at `self`, when no other commit came in between.
+    fn after_own_commit(&self, path: &Path) -> Result<Option<Self>, String> {
+        let after = Self::read(path)?;
+        Ok((after.counter == self.counter.wrapping_add(1)).then_some(after))
+    }
+}
+
+fn cached_document(path: &Path, stamp: &DatabaseStamp) -> Option<Arc<Value>> {
+    DOCUMENT_CACHE
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|(cached, cached_stamp, _)| cached == path && cached_stamp == stamp)
+        .map(|(_, _, document)| document.clone())
+}
+
+fn remember_document(path: &Path, stamp: DatabaseStamp, document: Arc<Value>) {
+    if let Ok(mut cache) = DOCUMENT_CACHE.lock() {
+        *cache = Some((path.to_path_buf(), stamp, document));
+    }
+}
+
+/// Moves the cached document from `before` to the commit that followed it, with `update` applied, or forgets it.
+fn advance_cached_document(
+    path: &Path,
+    before: &DatabaseStamp,
+    after: Option<DatabaseStamp>,
+    update: impl FnOnce(&mut Value),
+) {
+    let Ok(mut cache) = DOCUMENT_CACHE.lock() else {
+        return;
+    };
+    match (cache.take(), after) {
+        (Some((cached, stamp, mut document)), Some(after))
+            if cached == path && stamp == *before =>
+        {
+            update(Arc::make_mut(&mut document));
+            *cache = Some((cached, after, document));
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn export_snapshot(path: &Path) -> Result<(Value, HashMap<String, String>), String> {
@@ -789,7 +865,7 @@ pub(crate) fn save_read_workspace_with_routing(
     }
     write_workspace_files_with_assets(
         path,
-        &workspace,
+        workspace,
         additional_assets,
         &previous,
         routing_token,
@@ -9066,7 +9142,7 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
     content_themes::refresh(&previous, &mut workspace)?;
-    write_workspace_files_with_assets(path, &workspace, &[], &previous, None, &Value::Null)
+    write_workspace_files_with_assets(path, workspace, &[], &previous, None, &Value::Null)
         .map(|_| ())
 }
 
@@ -9155,16 +9231,23 @@ pub fn save_named_collection(
 
 fn write_workspace_files_with_assets(
     path: &Path,
-    workspace: &Value,
+    workspace: Value,
     additional_assets: &[SyncWorkspaceAsset],
     previous: &Value,
     routing_token: Option<&str>,
     identities: &Value,
 ) -> Result<Value, String> {
-    crate::native_compositor::validate_object_links(workspace)?;
-    crate::native_compositor::validate_stage_preview_fields(workspace)?;
-    crate::macro_collections::validate_orders(workspace)?;
+    let changed = changed_records(previous, &workspace)?;
+    for (key, index) in &changed {
+        let value = &workspace[key.as_str()];
+        crate::native_compositor::validate_object_links(
+            index.map_or(value, |index| &value[index]),
+        )?;
+    }
+    crate::native_compositor::validate_stage_preview_fields(&workspace)?;
+    crate::macro_collections::validate_orders(&workspace)?;
     let folder = workspace_folder(path)?;
+    let stamp = DatabaseStamp::read(path)?;
     let mut connection = storage::open(path, true)?;
     let transaction = storage::begin(&mut connection)?;
     let pending = workspace_target_path(folder, Path::new(WORKSPACE_TRANSACTION_DIRECTORY))?;
@@ -9175,7 +9258,7 @@ fn write_workspace_files_with_assets(
     fs::create_dir(&pending).map_err(|error| error.to_string())?;
     let result = (|| {
         stage_additional_workspace_assets(&pending, additional_assets)?;
-        validate_staged_workspace_charts(folder, &pending, workspace, additional_assets)?;
+        validate_staged_workspace_charts(folder, &pending, &workspace, additional_assets)?;
         let mut persisted = workspace
             .as_object()
             .cloned()
@@ -9225,12 +9308,105 @@ fn write_workspace_files_with_assets(
             )?;
         }
         publish_workspace_assets(folder, &pending)?;
-        resolve_workspace(path, persisted)
+        if !media_unchanged {
+            return resolve_workspace(path, persisted);
+        }
+        resolve_changed_records(folder, workspace, &persisted, changed)
     })();
     let _ = fs::remove_dir_all(pending);
     let saved = result?;
     storage::commit(transaction)?;
+    match stamp.after_own_commit(path)? {
+        Some(after) => remember_document(path, after, Arc::new(saved.clone())),
+        None => advance_cached_document(path, &stamp, None, |_| {}),
+    }
     Ok(saved)
+}
+
+/// The top-level values that differ from `previous`, and for record arrays only the records that differ, by
+/// key and record index. Unchanged records were validated and resolved when they were written.
+fn changed_records(
+    previous: &Value,
+    workspace: &Value,
+) -> Result<Vec<(String, Option<usize>)>, String> {
+    let document = workspace
+        .as_object()
+        .ok_or("Workspace must be an object.")?;
+    let mut changed = Vec::new();
+    for (key, value) in document {
+        let before = &previous[key.as_str()];
+        if before == value {
+            continue;
+        }
+        match (before.as_array(), value.as_array()) {
+            (Some(before), Some(records))
+                if records.iter().all(|record| record["id"].is_string()) =>
+            {
+                let before: HashMap<_, _> = before
+                    .iter()
+                    .map(|record| (&record["id"], record))
+                    .collect();
+                changed.extend(
+                    records
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, record)| before.get(&record["id"]) != Some(record))
+                        .map(|(index, _)| (key.clone(), Some(index))),
+                );
+            }
+            _ => changed.push((key.clone(), None)),
+        }
+    }
+    Ok(changed)
+}
+
+/// What `resolve_workspace` would answer for a saved workspace whose media index did not change: the runtime
+/// document with the stored form of each changed record resolved again.
+fn resolve_changed_records(
+    folder: &Path,
+    mut workspace: Value,
+    persisted: &Value,
+    changed: Vec<(String, Option<usize>)>,
+) -> Result<Value, String> {
+    for (key, index) in changed {
+        let Some(stored) = persisted.get(&key) else {
+            continue;
+        };
+        let target = match index {
+            Some(index) => &mut workspace[key.as_str()][index],
+            None => &mut workspace[key.as_str()],
+        };
+        *target = match index {
+            Some(index) => stored[index].clone(),
+            None => stored.clone(),
+        };
+        map_managed_references(target, Some(&key), &mut |value| {
+            resolve_managed_reference(folder, value)
+        })?;
+        match (key.as_str(), index) {
+            ("themes", Some(_)) => normalize_propresentation_theme_opacity(target),
+            ("themes", None) => target
+                .as_array_mut()
+                .ok_or("Workspace themes must be an array.")?
+                .iter_mut()
+                .for_each(normalize_propresentation_theme_opacity),
+            ("stageLayouts" | "masks", Some(_)) => {
+                normalize_imported_canvas_documents(std::slice::from_mut(target))?
+            }
+            ("stageLayouts" | "masks", None) => normalize_imported_canvas_documents(
+                target
+                    .as_array_mut()
+                    .ok_or("Workspace canvas documents must be an array.")?,
+            )?,
+            _ => {}
+        }
+    }
+    validate_manifest(
+        workspace
+            .as_object()
+            .ok_or("Workspace must be an object.")?,
+    )?;
+    Ok(workspace)
 }
 
 /// Applies `edit` to the runtime `media` and `mediaLibraries` lists and stores only the media index, without
@@ -9247,6 +9423,7 @@ pub(crate) fn save_media_records(
         resolve_managed_references(folder, &mut records)?;
         Ok(records)
     };
+    let stamp = DatabaseStamp::read(path)?;
     let mut connection = storage::open(path, true)?;
     let transaction = storage::begin(&mut connection)?;
     let existing = storage::media_index(&transaction)?;
@@ -9310,6 +9487,10 @@ pub(crate) fn save_media_records(
     let _ = fs::remove_dir_all(pending);
     let saved = result?;
     storage::commit(transaction)?;
+    advance_cached_document(path, &stamp, stamp.after_own_commit(path)?, |document| {
+        document["media"] = saved["media"].clone();
+        document["mediaLibraries"] = saved["mediaLibraries"].clone();
+    });
     Ok(Some((before, saved)))
 }
 
