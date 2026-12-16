@@ -3599,20 +3599,21 @@ fn apply_workspace_ops(state: &AppState, args: &[Value]) -> Result<Value, String
     if patch.is_empty() {
         return Ok(json!({ "revision": workspace_io.revision(&path), "ops": [] }));
     }
-    let saved = workspace::save_workspace(&path, &Value::Object(patch))?;
+    let before = workspace_ops::COLLECTIONS.map(|collection| workspace[collection].clone());
+    let saved = workspace::save_read_workspace(&path, workspace, &Value::Object(patch), &[])?;
     let revision = workspace_io.advance_revision(&path);
     let mut confirmed = Vec::new();
-    for collection in workspace_ops::COLLECTIONS {
-        let records = |document: &Value| {
-            document[collection]
+    for (collection, before) in workspace_ops::COLLECTIONS.into_iter().zip(&before) {
+        let records = |value: &Value| {
+            value
                 .as_array()
                 .cloned()
                 .ok_or_else(|| format!("Workspace {collection} must be an array."))
         };
         confirmed.extend(workspace_ops::diff(
             collection,
-            &records(&workspace)?,
-            &records(&saved)?,
+            &records(before)?,
+            &records(&saved[collection])?,
         )?);
     }
     remote_controls::prime_workspace_cache(&path, revision, saved)?;
