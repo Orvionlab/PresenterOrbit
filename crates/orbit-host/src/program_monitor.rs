@@ -49,6 +49,10 @@ impl ProgramMonitor {
         self.changed.notify_all();
     }
 
+    pub fn presented(&self) -> bool {
+        self.latest.lock().is_ok_and(|slot| slot.1.is_some())
+    }
+
     pub fn next(
         &self,
         after: u64,

@@ -23,6 +23,9 @@ const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
 // Sample faster than a 30 fps source so timer and presentation jitter do not skip source frames.
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+// A stalled UI thread paints nothing either. Only a preview unpainted for this
+// long is hidden; a shorter stall must not tear down and reconnect the stream.
+const MONITOR_HIDDEN_AFTER: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub enum Source {
@@ -465,7 +468,7 @@ impl Preview {
                 let keep = owner.update(cx, |view, cx| {
                     if view.generation.load(Ordering::Relaxed) != version
                         || view.monitor != monitored_screen
-                        || !view.frame.read(cx).is_visible()
+                        || !view.frame.read(cx).painted_within(MONITOR_HIDDEN_AFTER)
                     {
                         return false;
                     }

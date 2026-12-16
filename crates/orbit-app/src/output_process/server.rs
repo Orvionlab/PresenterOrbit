@@ -427,7 +427,13 @@ impl Shared {
             let source = if let Some(active) = feed.upgrade() {
                 active
             } else {
-                let Some(active) = self.host.program_monitor(&request.screen)? else {
+                // A surface that has not presented yet (window creation, display mode
+                // switch) would freeze the preview. Keep the standby picture moving.
+                let Some(active) = self
+                    .host
+                    .program_monitor(&request.screen)?
+                    .filter(|monitor| monitor.presented())
+                else {
                     if let Some(wait) = next_standby.checked_duration_since(Instant::now()) {
                         std::thread::sleep(wait);
                     }

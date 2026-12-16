@@ -124,8 +124,12 @@ impl FrameView {
     }
 
     pub fn is_visible(&self) -> bool {
+        self.painted_within(Duration::from_millis(200))
+    }
+
+    pub fn painted_within(&self, interval: Duration) -> bool {
         self.last_visible
-            .is_some_and(|time| time.elapsed() < Duration::from_millis(200))
+            .is_some_and(|time| time.elapsed() < interval)
     }
 
     /// Canvas gesture planes may stretch independently along each slide axis.
