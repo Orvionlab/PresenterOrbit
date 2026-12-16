@@ -51,12 +51,15 @@ pub struct Content {
     /// The confirmed value of each key that pending operations change.
     confirmed_keys: HashMap<String, Value>,
     next_ops_token: u64,
+    /// Counts changes of the confirmed workspace, so an answer built on an older one is not applied.
+    pub confirmed_generation: u64,
 }
 
 impl Content {
     /// `applyAcceptedCollectionMutationState`: the canonical libraries, presentations, and playlists replace the
     /// optimistic ones. The theme list is not part of a collection mutation response.
     pub fn apply_canonical(&mut self, snapshot: Snapshot) {
+        self.confirmed_generation += 1;
         let retired = std::mem::replace(&mut self.workspace, snapshot.raw);
         self.workspace.adopt();
         // Freeing a whole workspace tree on the UI thread stalls every preview.
@@ -96,6 +99,7 @@ impl Content {
         if self.workspace.version("library") != version {
             return false;
         }
+        self.confirmed_generation += 1;
         let retired = self.workspace.replace("library", library);
         for (key, value) in keys {
             self.workspace.set(&key, value);
@@ -166,6 +170,7 @@ impl Content {
 
     /// The host saved the operations of `token`; `confirmed` is what it changed.
     pub fn confirm_ops(&mut self, token: u64, confirmed: &[Op]) -> Result<(), String> {
+        self.confirmed_generation += 1;
         if !self.take_ops(token) {
             return Ok(());
         }
@@ -194,6 +199,7 @@ impl Content {
 
     /// A confirmed value from the host. A key with pending operations keeps showing them on top.
     pub fn set_confirmed_key(&mut self, key: &str, value: Value) {
+        self.confirmed_generation += 1;
         if let Some(confirmed) = self.confirmed_keys.get_mut(key) {
             *confirmed = value;
             self.show_pending_ops();
@@ -239,6 +245,20 @@ impl Content {
         self.content_previews
             .iter()
             .any(|(_, _, edits_presentation)| *edits_presentation)
+    }
+
+    /// The workspace as the host confirmed it: what is shown without the pending operations.
+    pub fn confirmed_workspace(&self) -> super::workspace::Workspace {
+        let mut workspace = self.workspace.clone();
+        for (key, confirmed) in &self.confirmed_keys {
+            workspace.replace(key, confirmed.clone());
+        }
+        workspace
+    }
+
+    /// The presentations as the host confirmed them.
+    pub fn committed_items(&self) -> crate::collections::model::Items {
+        self.canonical_items.clone()
     }
 
     pub fn committed_item(&self, id: &str) -> Option<&crate::collections::model::Item> {

@@ -352,6 +352,14 @@ impl Snapshot {
 
     /// Parses a workspace and keeps it as `raw` without copying it.
     pub fn from_workspace(raw: Workspace) -> Result<Self, String> {
+        Self::from_workspace_reusing(raw, |_| None)
+    }
+
+    /// Like [`Self::from_workspace`], but takes the presentations `reuse` gives by id instead of parsing them.
+    pub fn from_workspace_reusing(
+        raw: Workspace,
+        reuse: impl Fn(&str) -> Option<Item>,
+    ) -> Result<Self, String> {
         let workspace = &raw;
         let workspace_path = workspace["workspacePath"]
             .as_str()
@@ -383,7 +391,10 @@ impl Snapshot {
         let items = Items::new(
             required(workspace, "library")?
                 .iter()
-                .map(Item::parse)
+                .map(|value| match value["id"].as_str().and_then(&reuse) {
+                    Some(item) => Ok(item),
+                    None => Item::parse(value),
+                })
                 .collect::<Result<Vec<_>, _>>()?,
         );
         let playlists = required(workspace, "playlist")?

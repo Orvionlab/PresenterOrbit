@@ -283,6 +283,11 @@ struct SavedRecord {
 enum Canonical {
     Workspace(Snapshot),
     Record(SavedRecord),
+    /// The confirmed workspace of `generation` with the keys the host changed.
+    Keys {
+        generation: u64,
+        snapshot: Snapshot,
+    },
     Unchanged,
 }
 
@@ -457,13 +462,16 @@ impl Runtime {
             .push((kind.method(), mutation.clone()));
         let (host, path_for_call, mutation_for_call) =
             (self.host.clone(), path.to_string(), mutation.clone());
-        let records = kind == Kind::Library;
         let answer = self.lanes.workspace(path, move |revision| {
-            let mut args = vec![json!(path_for_call), mutation_for_call, json!(revision)];
-            if records {
-                args.push(json!("records"));
-            }
-            host.invoke(kind.method(), args)
+            host.invoke(
+                kind.method(),
+                vec![
+                    json!(path_for_call),
+                    mutation_for_call,
+                    json!(revision),
+                    json!("records"),
+                ],
+            )
         });
         let mut response = answer
             .await
@@ -473,6 +481,27 @@ impl Runtime {
             return Ok(Answer {
                 response: accepted.response,
                 canonical: Canonical::Workspace(accepted.snapshot),
+            });
+        }
+        if response.get("keys").is_some() {
+            let (keys, library) = (response["keys"].take(), response["library"].take());
+            let (base, items, generation) = cx.update(|cx| {
+                let content = self.content.read(cx);
+                (
+                    content.confirmed_workspace(),
+                    content.committed_items(),
+                    content.confirmed_generation,
+                )
+            });
+            let snapshot = cx
+                .background_spawn(async move { changed_snapshot(base, items, keys, library) })
+                .await?;
+            return Ok(Answer {
+                response,
+                canonical: Canonical::Keys {
+                    generation,
+                    snapshot,
+                },
             });
         }
         let record = response["record"].take();
@@ -525,6 +554,17 @@ impl Runtime {
     async fn apply_answer(&self, cx: &AsyncApp, path: &str, canonical: Canonical) {
         match canonical {
             Canonical::Workspace(snapshot) => self.apply_canonical(cx, snapshot),
+            Canonical::Keys {
+                generation,
+                snapshot,
+            } => {
+                let current = cx.update(|cx| self.content.read(cx).confirmed_generation);
+                if current == generation {
+                    self.apply_canonical(cx, snapshot);
+                } else {
+                    self.refresh_after_answer(cx, path).await;
+                }
+            }
             Canonical::Unchanged => cx.update(|cx| {
                 self.content.update(cx, |content, cx| {
                     content.restore_canonical_items();
@@ -539,17 +579,18 @@ impl Runtime {
                     })
                 });
                 if !applied {
-                    match self.read_snapshot(cx, path).await {
-                        Ok(snapshot) if self.current_path(cx) == path => {
-                            self.apply_canonical(cx, snapshot)
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            self.set_status(cx, "status.workspace.saveFailed", &[("error", &error)])
-                        }
-                    }
+                    self.refresh_after_answer(cx, path).await;
                 }
             }
+        }
+    }
+
+    /// Reads the workspace when an answer was built on content that changed meanwhile.
+    async fn refresh_after_answer(&self, cx: &AsyncApp, path: &str) {
+        match self.read_snapshot(cx, path).await {
+            Ok(snapshot) if self.current_path(cx) == path => self.apply_canonical(cx, snapshot),
+            Ok(_) => {}
+            Err(error) => self.set_status(cx, "status.workspace.saveFailed", &[("error", &error)]),
         }
     }
 
@@ -804,6 +845,64 @@ impl Runtime {
             Err(error) => Err(error),
         }
     }
+}
+
+/// The confirmed workspace `base` with the changed `keys` and the library answer (`order` and `put`), parsing only
+/// the presentations that changed.
+fn changed_snapshot(
+    mut base: super::workspace::Workspace,
+    items: crate::collections::model::Items,
+    keys: Value,
+    library: Value,
+) -> Result<Snapshot, String> {
+    let Value::Object(keys) = keys else {
+        return Err("The saved keys are not an object.".into());
+    };
+    for (key, value) in keys {
+        base.replace(&key, value);
+    }
+    let mut changed = std::collections::HashSet::new();
+    if !library.is_null() {
+        let put: std::collections::HashMap<&str, &Value> = library["put"]
+            .as_array()
+            .ok_or("The saved presentations are not a list.")?
+            .iter()
+            .map(|item| {
+                Ok((
+                    item["id"]
+                        .as_str()
+                        .ok_or("A saved presentation has no id.")?,
+                    item,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        let current: std::collections::HashMap<&str, &Value> = base["library"]
+            .as_array()
+            .ok_or("The workspace library is not a list.")?
+            .iter()
+            .filter_map(|item| Some((item["id"].as_str()?, item)))
+            .collect();
+        // shortcut: copies the unchanged presentations too; a records layer in the UI makes this per record.
+        let next = library["order"]
+            .as_array()
+            .ok_or("The saved library order is not a list.")?
+            .iter()
+            .map(|id| {
+                let id = id.as_str().ok_or("A saved library id is not text.")?;
+                put.get(id)
+                    .or_else(|| current.get(id))
+                    .map(|item| (*item).clone())
+                    .ok_or_else(|| format!("The saved library lost presentation '{id}'."))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        changed.extend(put.keys().map(|id| id.to_string()));
+        base.replace("library", Value::Array(next));
+    }
+    Snapshot::from_workspace_reusing(base, |id| {
+        (!changed.contains(id))
+            .then(|| items.get(id).cloned())
+            .flatten()
+    })
 }
 
 async fn parse_response(cx: &AsyncApp, mut response: Value) -> Result<Accepted, String> {

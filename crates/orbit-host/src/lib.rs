@@ -3698,18 +3698,92 @@ fn mutate_media_library(state: &AppState, args: &[Value]) -> Result<Value, Strin
     Ok(response)
 }
 
+/// Whether a collection mutation asked to be answered with the records it changed instead of the workspace.
+fn records_answer(args: &[Value]) -> Result<bool, String> {
+    match args.get(3) {
+        None => Ok(false),
+        Some(answer) if answer == "records" => Ok(true),
+        Some(_) => Err("A collection mutation answers with \"records\" or the workspace.".into()),
+    }
+}
+
+/// Puts what a collection mutation saved into its answer. Asked for records (`before` is the workspace before the
+/// mutation), a change answers with the top-level `keys` it changed, the library as its `order` and the
+/// presentations it `put`, and no change answers with nothing. Otherwise, or when a key was removed, it answers
+/// with the whole `workspace`.
+fn answer_workspace(
+    response: &mut Value,
+    before: Option<Arc<Value>>,
+    changed: bool,
+    saved: &Value,
+) {
+    let diff = match (&before, changed) {
+        (Some(_), false) => None,
+        (Some(before), true) => changed_keys(before, saved),
+        (None, _) => None,
+    };
+    match diff {
+        Some((keys, library)) => {
+            response["keys"] = Value::Object(keys);
+            if let Some(library) = library {
+                response["library"] = library;
+            }
+        }
+        None if before.is_some() && !changed => {}
+        None => response["workspace"] = saved.clone(),
+    }
+    // The workspace before the mutation is no longer cached: free it off the caller's path.
+    if let Some(before) = before.filter(|before| Arc::strong_count(before) == 1) {
+        std::thread::spawn(move || drop(before));
+    }
+}
+
+fn changed_keys(
+    before: &Value,
+    after: &Value,
+) -> Option<(serde_json::Map<String, Value>, Option<Value>)> {
+    let (before, after) = (before.as_object()?, after.as_object()?);
+    if before.keys().any(|key| !after.contains_key(key)) {
+        return None;
+    }
+    let mut keys = serde_json::Map::new();
+    let mut library = None;
+    for (key, value) in after {
+        if before.get(key) == Some(value) {
+            continue;
+        }
+        if key != "library" {
+            keys.insert(key.clone(), value.clone());
+            continue;
+        }
+        let previous: HashMap<&str, &Value> = before
+            .get(key)?
+            .as_array()?
+            .iter()
+            .map(|item| Some((item["id"].as_str()?, item)))
+            .collect::<Option<_>>()?;
+        let items = value.as_array()?;
+        library = Some(json!({
+            "order": items.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
+            "put": items
+                .iter()
+                .filter(|item| {
+                    item["id"]
+                        .as_str()
+                        .is_none_or(|id| previous.get(id) != Some(item))
+                })
+                .collect::<Vec<_>>(),
+        }));
+    }
+    Some((keys, library))
+}
+
 fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
     let mutation = argument(args, 1)?;
-    let records = match args.get(3) {
-        None => false,
-        Some(answer) if answer == "records" => true,
-        Some(_) => {
-            return Err("A library mutation answers with \"records\" or the workspace.".into())
-        }
-    };
+    let records = records_answer(args)?;
     if records
         && mutation["type"]
             .as_str()
@@ -3747,6 +3821,9 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         }
         return Ok(response);
     }
+    let before = records
+        .then(|| workspace::shared_workspace(&path))
+        .transpose()?;
     let result = workspace::mutate_presentation_library(&path, &mutation)?;
     let revision = if result.changed {
         workspace_io.advance_revision(&path)
@@ -3754,10 +3831,10 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         workspace_io.revision(&path)
     };
     let mut response = json!({
-        "workspace": result.workspace,
         "revision": revision,
         "changed": result.changed,
     });
+    answer_workspace(&mut response, before, result.changed, &result.workspace);
     if result.changed
         && mutation["operation"]["type"] == "setSlidesTheme"
         && mutation["operation"].get("expectedSlides").is_some()
@@ -3814,6 +3891,9 @@ fn mutate_presentation_playlist(state: &AppState, args: &[Value]) -> Result<Valu
     let path = active_workspace(state, argument(args, 0)?)?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
+    let before = records_answer(args)?
+        .then(|| workspace::shared_workspace(&path))
+        .transpose()?;
     let result = workspace::mutate_presentation_playlist(&path, &argument(args, 1)?)?;
     let revision = if result.changed {
         workspace_io.advance_revision(&path)
@@ -3821,10 +3901,10 @@ fn mutate_presentation_playlist(state: &AppState, args: &[Value]) -> Result<Valu
         workspace_io.revision(&path)
     };
     let mut response = json!({
-        "workspace": result.workspace,
         "revision": revision,
         "changed": result.changed,
     });
+    answer_workspace(&mut response, before, result.changed, &result.workspace);
     if result.changed {
         remote_controls::prime_workspace_cache(&path, revision, result.workspace)?;
     }

@@ -272,7 +272,7 @@ pub fn read_workspace(path: &Path) -> Result<Value, String> {
 }
 
 /// The current workspace document without copying it. Hold it only while reading.
-fn shared_workspace(path: &Path) -> Result<Arc<Value>, String> {
+pub(crate) fn shared_workspace(path: &Path) -> Result<Arc<Value>, String> {
     let stamp = DatabaseStamp::read(path)?;
     if let Some(document) = cached_document(path, &stamp) {
         return Ok(document);

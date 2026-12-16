@@ -297,6 +297,14 @@ green.
      to 1.0 s, deleting a presentation from 5.2 s to 3.5 s. A deletion still
      rewrites every following row, because SQLite rewrites a whole row to
      change its position.
+   - Library and playlist mutations sent with `"records"` answer with the
+     top-level `keys` the save changed instead of the whole workspace, with
+     the library as its `order` and the presentations it `put`. The UI applies
+     them to its confirmed workspace off the UI thread and parses only the
+     presentations that changed; an answer built on a confirmed workspace that
+     changed meanwhile reads the workspace instead. Answering with the whole
+     workspace remains for callers that do not ask for records and for saves
+     that remove a key.
    - Still open: `Patch` with a base revision, record maps instead of arrays,
      the other library and playlist intents, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
