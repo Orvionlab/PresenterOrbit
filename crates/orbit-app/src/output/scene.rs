@@ -248,6 +248,8 @@ fn native_patch(payload: &Value) -> Result<(u64, &Map<String, Value>), String> {
 
 struct SceneInput {
     workspace: crate::state::workspace::Workspace,
+    /// The last scene the outputs accepted.
+    previous: Option<Arc<Value>>,
     settings: Arc<Value>,
     live: Arc<Value>,
     displays: Arc<Value>,
@@ -307,6 +309,27 @@ impl SceneInput {
             if !scene.contains_key(key) {
                 if let Some(value) = self.workspace.get(key) {
                     scene.insert(key.into(), value.clone());
+                }
+            }
+        }
+        // Media deleted while on air stays on air until it is cleared or replaced.
+        let on_air: Vec<String> = ["backgroundId", "audioId"]
+            .into_iter()
+            .filter_map(|field| scene.get(field)?.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if let (Some(previous), Some(Value::Array(media))) =
+            (self.previous.as_deref(), scene.get_mut("media"))
+        {
+            for id in on_air {
+                if !media.iter().any(|asset| asset["id"] == id.as_str()) {
+                    if let Some(asset) = previous["media"]
+                        .as_array()
+                        .and_then(|assets| assets.iter().find(|asset| asset["id"] == id.as_str()))
+                    {
+                        media.push(asset.clone());
+                    }
                 }
             }
         }
@@ -671,6 +694,7 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
     }
     let input = SceneInput {
         workspace: content.workspace.clone(),
+        previous: output.snapshot.clone(),
         settings: output.settings.clone(),
         live: output.live.clone(),
         displays: output.displays.clone(),
