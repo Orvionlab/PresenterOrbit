@@ -349,6 +349,61 @@ pub(super) fn write_media_index(
     )
 }
 
+const SAVE_RECORD: &str = "INSERT INTO workspace_records(collection,local_id,uuid,revision,position,content_hash,payload)
+        VALUES(?1,?2,?3,1,?4,?5,?6)
+        ON CONFLICT(collection,local_id) DO UPDATE SET revision=revision+1, position=excluded.position,
+            payload=excluded.payload,content_hash=excluded.content_hash,updated_at=CURRENT_TIMESTAMP
+        WHERE payload IS NULL OR position!=excluded.position OR content_hash!=excluded.content_hash";
+
+/// Writes one presentation in its current position, the changed metadata keys and its record index entry.
+pub(super) fn write_presentation(
+    tx: &Transaction<'_>,
+    position: usize,
+    stored: &Value,
+    metadata: &Map<String, Value>,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let id = stored["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Workspace library record requires an ID.")?;
+    let payload = stored.to_string();
+    let written = tx
+        .execute(
+            "UPDATE presentations SET payload = ?2 WHERE id = ?1 AND position = ?3",
+            params![id, payload, position as i64],
+        )
+        .map_err(error)?;
+    if written != 1 {
+        return Err(format!(
+            "Presentation '{id}' is not stored at position {position}."
+        ));
+    }
+    for (key, value) in metadata {
+        tx.execute(
+            "UPDATE workspace_metadata SET payload = json_set(payload, ?1, json(?2)) WHERE id = 1",
+            params![format!("$.\"{key}\""), value.to_string()],
+        )
+        .map_err(error)?;
+    }
+    if !ensure_record_index(tx)? {
+        return Err("The workspace record index is missing.".into());
+    }
+    tx.execute(
+        SAVE_RECORD,
+        params![
+            "library",
+            id,
+            uuid::Uuid::new_v4().to_string(),
+            position as i64,
+            format!("{:x}", Sha256::digest(payload.as_bytes())),
+            payload
+        ],
+    )
+    .map_err(error)?;
+    Ok(())
+}
+
 pub(super) fn media_index(transaction: &Transaction<'_>) -> Result<Value, String> {
     let payload: String = transaction
         .query_row(
@@ -487,11 +542,7 @@ fn index_field(
             "SELECT local_id FROM workspace_records WHERE collection=? AND payload IS NOT NULL",
         )
         .map_err(error)?;
-    let mut save = tx.prepare("INSERT INTO workspace_records(collection,local_id,uuid,revision,position,content_hash,payload)
-        VALUES(?1,?2,?3,1,?4,?5,?6)
-        ON CONFLICT(collection,local_id) DO UPDATE SET revision=revision+1, position=excluded.position,
-            payload=excluded.payload,content_hash=excluded.content_hash,updated_at=CURRENT_TIMESTAMP
-        WHERE payload IS NULL OR position!=excluded.position OR content_hash!=excluded.content_hash").map_err(error)?;
+    let mut save = tx.prepare(SAVE_RECORD).map_err(error)?;
     let mut remove = tx.prepare("UPDATE workspace_records SET payload=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE collection=? AND local_id=?").map_err(error)?;
     let mut old = existing
         .query_map([field], |r| r.get::<_, String>(0))
