@@ -146,10 +146,11 @@ const UTILITY_PANELS: [(&str, &str); 6] = [
     ("props", "utilityPanels.props"),
     ("macros", "automation.macros.title"),
 ];
-const TRANSPORT_TABS: [(&str, &str); 3] = [
+const TRANSPORT_TABS: [(&str, &str); 4] = [
     ("media", "cue.destination.presentation"),
     ("announcements", "output.layer.announcement"),
     ("music", "media.audio"),
+    ("computer", "transport.computer"),
 ];
 
 /// The width of a divider's hit area, and how far it reaches past the edge it sits on.
@@ -3411,6 +3412,7 @@ fn tab_list(
             let tab = TabItem::new(*value, t.t(key));
             match (id, *value) {
                 ("transport-tabs", "media") => tab.icon("notes"),
+                ("transport-tabs", "computer") => tab.icon("computer"),
                 ("transport-tabs", "announcements") => tab.icon("speakerphone"),
                 ("transport-tabs", "music") | ("utility-tabs", "audio") => tab.icon("music"),
                 ("utility-tabs", "props") => tab.icon("stack-front"),

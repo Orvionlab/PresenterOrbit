@@ -2805,6 +2805,24 @@
   "@output.resizePreview": {
     "description": "User-facing resize preview text in the output interface."
   },
+  "transport.computer": "Computer audio",
+  "@transport.computer": {"description": "Computer audio tab. Computer audio"},
+  "transport.previousTrack": "Previous track",
+  "@transport.previousTrack": {"description": "Computer audio tab. Previous track"},
+  "transport.nextTrack": "Next track",
+  "@transport.nextTrack": {"description": "Computer audio tab. Next track"},
+  "transport.computerIdle": "No active player",
+  "@transport.computerIdle": {"description": "Computer audio tab. No active player"},
+  "transport.computerLoading": "Looking for a player…",
+  "@transport.computerLoading": {"description": "Computer audio tab. Looking for a player…"},
+  "transport.computerError": "Cannot read the media player",
+  "@transport.computerError": {"description": "Computer audio tab. Cannot read the media player"},
+  "transport.computerPermission": "Allow access in Privacy & Security → Automation",
+  "@transport.computerPermission": {"description": "Computer audio tab. Allow access in Privacy & Security → Automation"},
+  "transport.computerMissing": "Install playerctl to show computer audio",
+  "@transport.computerMissing": {"description": "Computer audio tab. Install playerctl to show computer audio"},
+  "transport.computerRejected": "Player declined the command",
+  "@transport.computerRejected": {"description": "Computer audio tab. Player declined the command"},
   "transport.play": "Play",
   "@transport.play": {
     "description": "User-facing play text in the transport interface."

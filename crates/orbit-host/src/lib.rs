@@ -33,6 +33,7 @@ use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, Messag
 use serde_json::{json, Value};
 
 pub mod clear_groups;
+pub mod computer_music;
 mod general_settings_options;
 pub mod ndi_find_options;
 mod os_trash;

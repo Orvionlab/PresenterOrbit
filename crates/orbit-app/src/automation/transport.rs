@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::state::runtime::{output_call, Runtime};
 
 use super::announcements;
+mod computer;
 
 /// `PlaybackCommand` for a transport button: `toggle`, `play`, `pause`, `forward`, or `backward`.
 pub fn command(layer: &str, action: &str) -> Value {
@@ -113,6 +114,7 @@ enum TransportMenu {
 const END_OFFSETS: [u32; 9] = [0, 5, 10, 15, 20, 25, 30, 60, 90];
 
 pub struct Transport {
+    computer: Option<Entity<computer::Player>>,
     runtime: Runtime,
     media: Entity<crate::media::MediaBin>,
     before_end: u32,
@@ -147,6 +149,7 @@ impl Transport {
         })
         .detach();
         Self {
+            computer: None,
             runtime,
             media,
             before_end: 10,
@@ -163,6 +166,9 @@ impl Transport {
     }
 
     fn playback_key(&self, cx: &gpui::App) -> Option<Value> {
+        if self.layer == "computer" {
+            return None;
+        }
         let live = &self.runtime.output.read(cx).live;
         let content = self.runtime.content.read(cx);
         let asset = on_air(live, &content.workspace["media"], self.layer)?;
@@ -565,6 +571,20 @@ impl Transport {
 
 impl Render for Transport {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.layer == "computer" {
+            return self
+                .computer
+                .get_or_insert_with(|| cx.new(computer::Player::new))
+                .clone()
+                .into_any_element();
+        }
+        self.computer = None;
+        self.render_orbit(window, cx).into_any_element()
+    }
+}
+
+impl Transport {
+    fn render_orbit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t: Translator = Runtime::translator(cx);
         let layer = self.layer;
         let live = self.runtime.output.read(cx).live.clone();

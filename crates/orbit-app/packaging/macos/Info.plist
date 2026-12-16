@@ -25,7 +25,7 @@
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Presenter Orbit controls Keynote and PowerPoint when you trigger external presentation cues.</string>
+  <string>Presenter Orbit controls Keynote and PowerPoint for presentation cues and reads and controls Spotify and Music in the computer audio tab.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
