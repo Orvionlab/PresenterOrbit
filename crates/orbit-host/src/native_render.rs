@@ -211,6 +211,7 @@ pub struct NativeRenderRuntime {
     pub(crate) camera_preview: Option<crate::CameraPreview>,
     video_error: Arc<Mutex<Option<String>>>,
     video_max_size: Option<(u32, u32)>,
+    preview_paint_delay: Duration,
     image_assets: HashMap<PathBuf, NativeImageAsset>,
     scroll_buffer: Vec<u8>,
     pub(crate) stage_preview_frames: HashMap<String, Arc<crate::native_compositor::NativeFrame>>,
@@ -762,6 +763,7 @@ impl NativeRenderRuntime {
             camera_preview: None,
             video_error: Arc::new(Mutex::new(video_error)),
             video_max_size,
+            preview_paint_delay: Duration::ZERO,
             image_assets: HashMap::new(),
             scroll_buffer: Vec::new(),
             stage_preview_frames: HashMap::new(),
@@ -789,7 +791,8 @@ impl NativeRenderRuntime {
         self.loop_video_decoders.clear();
     }
 
-    pub(crate) fn set_preview_video_max_size(&mut self, size: (u32, u32)) {
+    pub(crate) fn set_preview_video_max_size(&mut self, size: (u32, u32), paint_delay: Duration) {
+        self.preview_paint_delay = paint_delay;
         // The compositor can scale the active frames during a resize. New decoders use the new size.
         self.video_max_size = Some(size);
     }
@@ -1635,10 +1638,30 @@ impl NativeRenderRuntime {
                 }
             }
         }
-        Ok(self
-            .video_decoders
-            .get(key)
-            .and_then(|decoder| decoder.latest.clone()))
+        let Some(decoder) = self.video_decoders.get(key) else {
+            return Ok(None);
+        };
+        // Peek without consuming the frame. Markers, pause, trim and end-of-media
+        // continue to follow the real transport position above.
+        if !self.preview_paint_delay.is_zero()
+            && matches!(key, VideoDecoderKey::Media(_))
+            && status == "playing"
+            && rate > 0.
+            && outgoing_elapsed.is_none()
+        {
+            if let Some(target) = forward_target {
+                let due = target + self.preview_paint_delay.as_secs_f64() * rate;
+                let next = decoder.prepared.front().or(decoder.next_frame.as_ref());
+                if let Some(frame) = next.filter(|frame| {
+                    frame.position > target
+                        && frame.position <= due
+                        && !video_crossed_trim_boundary(frame.position, playback_state, rate)
+                }) {
+                    return Ok(Some(frame.image.clone()));
+                }
+            }
+        }
+        Ok(decoder.latest.clone())
     }
 
     fn playback_key(path: &Path, clock: &Map<String, Value>) -> VideoDecoderKey {

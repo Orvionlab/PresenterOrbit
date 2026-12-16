@@ -643,12 +643,14 @@ impl Host {
         source_screen_id: &str,
         width: u32,
         height: u32,
+        paint_delay: std::time::Duration,
     ) -> Result<Arc<native_compositor::NativeFrame>, String> {
         render_native_output_bgra_frame_impl(
             self.state::<AppState>(),
             source_screen_id,
             width,
             height,
+            paint_delay,
         )
     }
 

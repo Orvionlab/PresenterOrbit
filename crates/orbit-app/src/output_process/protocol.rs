@@ -1,5 +1,5 @@
 //! The messages between the UI process and the output process, and the endpoint file that lets a UI find a
-//! running output process. Every message is one length-framed JSON document.
+//! running output process. Control messages use framed JSON. Monitor replies use framed BGRA.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -68,6 +68,11 @@ pub const EVENTS_FORWARDED: &[&str] = &[
     rename_all_fields = "camelCase"
 )]
 pub enum ToOutput {
+    Monitor {
+        version: u32,
+        token: String,
+        controller_pid: u32,
+    },
     Hello {
         version: u32,
         token: String,
@@ -113,6 +118,15 @@ pub enum FromOutput {
         payload: Value,
     },
     Pong,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorRequest {
+    pub screen: String,
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub fn write_message(writer: &mut impl Write, message: &impl Serialize) -> Result<(), String> {

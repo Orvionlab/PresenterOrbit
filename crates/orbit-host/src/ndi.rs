@@ -419,6 +419,7 @@ pub(crate) fn shared_runtime() -> Result<Arc<NdiRuntime>, String> {
 
 #[derive(Debug)]
 struct NdiOutput {
+    monitor: Arc<crate::ProgramMonitor>,
     config: NdiConfig,
     sender: *mut c_void,
     pixels: Vec<u8>,
@@ -936,6 +937,7 @@ impl NdiService {
         })?;
         let sender = runtime.create_sender(&normalized.name)?;
         let mut output = NdiOutput {
+            monitor: Default::default(),
             pixels: vec![0; normalized.width * normalized.height * 4],
             config: normalized,
             sender,
@@ -1009,6 +1011,10 @@ impl NdiService {
             self.stop_output(&id);
         }
         self.key_fill_pair_states.clear();
+    }
+
+    pub(crate) fn monitor(&self, id: &str) -> Option<Arc<crate::ProgramMonitor>> {
+        self.outputs.get(id).map(|output| output.monitor.clone())
     }
 
     pub(crate) fn active_output_ids(&self) -> Vec<String> {
@@ -1661,6 +1667,12 @@ fn send_frame_with_runtime(runtime: &NdiRuntime, output: &NdiOutput) -> Result<(
         timestamp: output.timestamp,
     };
     unsafe { (runtime.send_video_v2)(output.sender, &frame) };
+    output.monitor.publish_pixels(
+        output.config.width,
+        output.config.height,
+        pixels,
+        output.dynamic_media,
+    );
     Ok(())
 }
 

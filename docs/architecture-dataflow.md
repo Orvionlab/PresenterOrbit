@@ -34,6 +34,14 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
 - UI state is a set of GPUI entities (`orbit-app/src/state/`); a change re-renders only the
   views that observe that entity.
 - Host calls block, so the UI calls them from `cx.background_spawn` and drops stale results.
+- The program monitor uses a separate authenticated loopback connection to the output
+  process. Each active surface retains the latest submitted layers after video delay,
+  before display HDR encoding. NDI retains the BGRA buffer handed to its sender.
+  The monitor thread scales the newest picture outside the presentation lock.
+  A framed BGRA reply carries one picture, a single zero byte signals an unchanged
+  picture, and an empty packet signals that there is no active output.
+  The UI composes locally for inactive screens and combined canvases without a
+  single physical picture. Mirrored layouts use the first assigned device.
 - The host keeps its `Value`-based dispatcher (`Host::invoke`, `crates/orbit-host/src/host_api.rs`);
   it validates every payload.
 - Native settings responses are normalized before they cross the bridge. The

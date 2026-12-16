@@ -95,6 +95,8 @@ mod native_media_effects;
 mod native_messages;
 pub use native_messages::{clock_date_pattern, clock_time_pattern, valid_message_timer};
 mod native_output;
+mod program_monitor;
+pub use program_monitor::ProgramMonitor;
 mod native_props;
 mod native_render;
 mod native_soundtrack;
@@ -6264,6 +6266,7 @@ fn render_native_output_bgra_frame_impl(
     source_screen_id: &str,
     width: u32,
     height: u32,
+    paint_delay: std::time::Duration,
 ) -> Result<Arc<native_compositor::NativeFrame>, String> {
     validate_native_frame_request(source_screen_id, width, height)?;
     if state
@@ -6311,11 +6314,12 @@ fn render_native_output_bgra_frame_impl(
                 .native_preview_compositor
                 .lock()
                 .map_err(|_| "Native preview compositor is unavailable.".to_string())?
-                .try_render_preview_for(
+                .try_render_timed_preview_for(
                     source_screen_id,
                     &content,
                     width as usize,
                     height as usize,
+                    paint_delay,
                 )?,
         ),
     };

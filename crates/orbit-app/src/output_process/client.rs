@@ -142,6 +142,8 @@ pub struct Config {
 }
 
 struct Connection {
+    endpoint: Endpoint,
+    monitor: Mutex<Option<(TcpStream, Instant)>>,
     writer: Mutex<TcpStream>,
     waiters: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
     closed: AtomicBool,
@@ -214,6 +216,8 @@ impl Inner {
                 let _ = stream.set_read_timeout(None);
                 let reader = stream.try_clone().map_err(|error| error.to_string())?;
                 let connection = Arc::new(Connection {
+                    endpoint: endpoint.clone(),
+                    monitor: Mutex::new(None),
                     writer: Mutex::new(stream),
                     waiters: Mutex::new(HashMap::new()),
                     closed: AtomicBool::new(false),
@@ -405,6 +409,62 @@ impl OutputLink {
             .connection
             .as_ref()
             .is_some_and(|connection| !connection.closed.load(Ordering::Acquire))
+    }
+
+    /// Separate from the control socket so a slow panel cannot hold up a take.
+    /// Empty packets mean no physical source, a single zero means no newer frame.
+    pub fn monitor_frame(
+        &self,
+        screen: &str,
+        generation: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<Vec<u8>>, String> {
+        use crate::native_outputs::framing::read_packet;
+        let Some(connection) = self.inner.state.locked().connection.clone() else {
+            return Ok(None);
+        };
+        let mut cached = connection.monitor.locked();
+        let mut stream = match cached.take() {
+            Some((stream, last)) if last.elapsed() < Duration::from_secs(3) => stream,
+            _ => {
+                let endpoint = &connection.endpoint;
+                let address = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
+                let timeout = Duration::from_secs(1);
+                let mut stream =
+                    TcpStream::connect_timeout(&address, timeout).map_err(|e| e.to_string())?;
+                stream
+                    .set_nodelay(true)
+                    .and_then(|_| stream.set_read_timeout(Some(timeout)))
+                    .and_then(|_| stream.set_write_timeout(Some(timeout)))
+                    .map_err(|e| e.to_string())?;
+                write_message(
+                    &mut stream,
+                    &ToOutput::Monitor {
+                        version: VERSION,
+                        token: endpoint.token.clone(),
+                        controller_pid: std::process::id(),
+                    },
+                )?;
+                stream
+            }
+        };
+        write_message(
+            &mut stream,
+            &super::protocol::MonitorRequest {
+                screen: screen.to_owned(),
+                generation,
+                width,
+                height,
+            },
+        )?;
+        let expected = width as usize * height as usize * 4;
+        let pixels = read_packet(&mut stream, expected)?;
+        if !pixels.is_empty() && pixels != [0] && pixels.len() != expected {
+            return Err("Invalid program monitor frame.".into());
+        }
+        *cached = Some((stream, Instant::now()));
+        Ok((!pixels.is_empty()).then_some(pixels))
     }
 
     /// One host call on the output process. Blocks until it answers.

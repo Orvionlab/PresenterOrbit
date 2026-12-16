@@ -139,6 +139,13 @@ pub struct Frames {
     cue_lanes: Arc<[futures::lock::Mutex<()>; 2]>,
 }
 
+enum Delivery {
+    Cancelled,
+    Offline,
+    Local(Rendered, Instant),
+    Monitor(Option<Arc<RenderImage>>),
+}
+
 struct Rendered {
     image: Option<Arc<RenderImage>>,
     visual: u64,
@@ -161,6 +168,9 @@ pub struct Preview {
     error: Option<String>,
     failures: usize,
     dynamic: bool,
+    pub(super) monitor: Option<String>,
+    pending_sample: Option<Instant>,
+    paint_delay: Duration,
     _frame_subscription: Subscription,
 }
 
@@ -203,7 +213,7 @@ impl Preview {
                         view.size = Some(size);
                         // Visibility can expire during a slow render. A painted still does not need
                         // another frame merely because its next paint arrives after that interval.
-                        if resized || view.needs_frame() || view.dynamic {
+                        if resized || view.needs_frame() || view.dynamic || view.monitor.is_some() {
                             view.start_request(cx);
                         }
                     });
@@ -213,6 +223,12 @@ impl Preview {
         });
         let generation = Arc::new(AtomicU64::new(0));
         let subscription = cx.subscribe(&frame, |view, _, _: &Presented, cx| {
+            if let Some(sample) = view.pending_sample.take() {
+                // Smooth the render-to-paint interval. A stalled UI must never push the
+                // preview more than one refresh ahead of the actual playback clock.
+                let elapsed = sample.elapsed().min(FRAME_INTERVAL);
+                view.paint_delay = (view.paint_delay * 7 + elapsed) / 8;
+            }
             if !view.ready {
                 view.ready = true;
                 first_page::changed(Asset::Preview(cx.entity_id()), true, cx);
@@ -242,6 +258,9 @@ impl Preview {
             error: None,
             failures: 0,
             dynamic: false,
+            monitor: None,
+            pending_sample: None,
+            paint_delay: Duration::ZERO,
             _frame_subscription: subscription,
         }
     }
@@ -299,6 +318,8 @@ impl Preview {
         if self.source.is_none() || source.is_none() {
             self.visual = None;
         }
+        self.pending_sample = None;
+        self.paint_delay = Duration::ZERO;
         self.source = source;
         self.source_size = resolution;
         self.revision = revision;
@@ -337,11 +358,18 @@ impl Preview {
         let (Some(source), Some(size)) = (self.source.clone(), self.size) else {
             return;
         };
+        let resolution = self.source_size;
         let version = self.generation.load(Ordering::Relaxed);
         let revision = self.revision;
         let cancellation = self.generation.clone();
         let (host, frames, previous) = (self.host.clone(), self.frames.clone(), self.visual);
-        let resolution = self.source_size;
+        let monitor = self.monitor.clone();
+        let probe_only = monitor.is_some()
+            && self.ready
+            && !self.dynamic
+            && !self.needs_frame()
+            && self.error.is_none();
+        let paint_delay = self.paint_delay;
         let started = Instant::now();
         self.busy = true;
         cx.spawn(async move |owner, cx| {
@@ -367,9 +395,37 @@ impl Preview {
                         Source::Output(_) | Source::Calibration(_) | Source::Pattern { .. } => None,
                     };
                     if cancellation.load(Ordering::Relaxed) != version {
-                        return Ok(None);
+                        return Ok(Delivery::Cancelled);
                     }
-                    render(&host, &frames, &source, size, resolution, previous).map(Some)
+                    if let Some((id, link)) = monitor.as_deref().zip(
+                        host.try_state::<crate::output_process::OutputRoute>()
+                            .and_then(|route| route.0.get()),
+                    ) {
+                        if let Some(pixels) =
+                            link.monitor_frame(id, version, size.width, size.height)?
+                        {
+                            let frame = if pixels == [0] {
+                                None
+                            } else {
+                                Some(bgra_image(size, pixels)?)
+                            };
+                            return Ok(Delivery::Monitor(frame));
+                        }
+                    }
+                    if probe_only {
+                        return Ok(Delivery::Offline);
+                    }
+                    let sampled = Instant::now();
+                    render(
+                        &host,
+                        &frames,
+                        &source,
+                        size,
+                        resolution,
+                        previous,
+                        paint_delay,
+                    )
+                    .map(|frame| Delivery::Local(frame, sampled))
                 })
                 .await;
             let _ = owner.update(cx, |view, cx| {
@@ -380,7 +436,30 @@ impl Preview {
                 }
                 let changed = view.revision != revision;
                 match rendered {
-                    Ok(Some(rendered)) => {
+                    Ok(Delivery::Monitor(image)) => {
+                        view.pending_sample = None;
+                        view.dynamic = true;
+                        view.failures = 0;
+                        view.visual = None;
+                        view.error = None;
+                        if let Some(image) = image {
+                            view.rendered_revision = Some(revision);
+                            view.frame
+                                .update(cx, |frame, cx| frame.set_image(image, cx));
+                            cx.notify();
+                        } else {
+                            // Refresh visibility on the idle heartbeat so the next take wakes this view.
+                            view.frame.update(cx, |_, cx| cx.notify());
+                        }
+                        if !changed {
+                            view.request(cx);
+                        }
+                    }
+                    Ok(Delivery::Local(rendered, sampled)) => {
+                        view.pending_sample = (rendered.dynamic
+                            && !changed
+                            && matches!(view.source, Some(Source::Output(_))))
+                        .then_some(sampled);
                         view.rendered_revision = Some(revision);
                         view.visual = Some(rendered.visual);
                         view.dynamic = rendered.dynamic;
@@ -398,7 +477,8 @@ impl Preview {
                             view.schedule(started + FRAME_INTERVAL, version, revision, cx);
                         }
                     }
-                    Ok(None) => {}
+                    Ok(Delivery::Offline) => {}
+                    Ok(Delivery::Cancelled) => {}
                     Err(_) if changed => {}
                     Err(error) => {
                         view.failures += 1;
@@ -424,6 +504,17 @@ impl Preview {
                 }
                 if changed {
                     view.request(cx);
+                } else if view.monitor.is_some()
+                    && !view.dynamic
+                    && view.error.is_none()
+                    && view
+                        .host
+                        .try_state::<crate::output_process::OutputRoute>()
+                        .is_some()
+                {
+                    // A display window can open while the local scene is still. Poll only
+                    // for the handoff, without repeatedly composing that scene.
+                    view.schedule(started + Duration::from_millis(150), version, revision, cx);
                 }
             });
         })
@@ -432,6 +523,11 @@ impl Preview {
 
     fn schedule(&self, deadline: Instant, version: u64, revision: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |owner, cx| {
+            if deadline.saturating_duration_since(Instant::now()) > FRAME_INTERVAL {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+            }
             // Short waits limit timer rounding on Windows.
             while Instant::now() < deadline {
                 cx.background_executor()
@@ -443,8 +539,16 @@ impl Preview {
             }
             let _ = owner.update(cx, |view, cx| {
                 if view.generation.load(Ordering::Relaxed) == version && view.revision == revision {
-                    view.frame.update(cx, |_, cx| cx.notify());
-                    view.request(cx);
+                    // A visible frame repaints on delivery. Invalidating it now can present the old
+                    // bitmap again while the next video frame is being composed.
+                    if view.frame.read(cx).is_visible() {
+                        if view.monitor.is_some() && !view.dynamic {
+                            view.frame.update(cx, |_, cx| cx.notify());
+                        }
+                        view.start_request(cx);
+                    } else {
+                        view.frame.update(cx, |_, cx| cx.notify());
+                    }
                 }
             });
         })
@@ -510,6 +614,7 @@ fn render(
     viewport: FrameSize,
     resolution: Option<FrameSize>,
     previous: Option<u64>,
+    paint_delay: Duration,
 ) -> Result<Rendered, String> {
     // Calibration needs exact source pixels. The program decoder and its preload cache
     // should target the visible panel directly, avoiding a full-size copy and resize per frame.
@@ -610,7 +715,7 @@ fn render(
             size.height as usize,
         )?,
         Source::Output(id) | Source::Calibration(id) => {
-            let frame = host.render_output_bgra_frame(id, size.width, size.height)?;
+            let frame = host.render_output_bgra_frame(id, size.width, size.height, paint_delay)?;
             Arc::try_unwrap(frame).unwrap_or_else(|frame| (*frame).clone())
         }
         Source::Cue {

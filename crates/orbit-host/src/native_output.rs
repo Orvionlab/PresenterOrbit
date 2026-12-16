@@ -68,6 +68,7 @@ pub struct NativeOutputSurface {
     replace_layer_pipeline: wgpu::RenderPipeline,
     layer_sampler: wgpu::Sampler,
     layer_textures: Vec<LayerTexture>,
+    pub(crate) monitor: Arc<crate::ProgramMonitor>,
     dynamic_media: bool,
     suspended: bool,
     video_delay: crate::output_delay::OutputDelay,
@@ -233,6 +234,7 @@ impl NativeOutputSurface {
             replace_layer_pipeline,
             layer_sampler,
             layer_textures: Vec::new(),
+            monitor: Default::default(),
             dynamic_media: false,
             suspended: false,
             video_delay: Default::default(),
@@ -464,7 +466,7 @@ impl NativeOutputSurface {
             });
         }
         self.layer_textures = textures;
-        self.present_uploaded_layers()
+        self.present_uploaded_layers(Some(frame))
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -479,10 +481,13 @@ impl NativeOutputSurface {
         if self.suspended {
             return Ok(());
         }
-        self.present_uploaded_layers()
+        self.present_uploaded_layers(None)
     }
 
-    fn present_uploaded_layers(&mut self) -> Result<(), String> {
+    fn present_uploaded_layers(
+        &mut self,
+        submitted: Option<&NativeLayeredFrame>,
+    ) -> Result<(), String> {
         let surface_frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -539,6 +544,9 @@ impl NativeOutputSurface {
             hdr.encode(&mut encoder, &target);
         }
         self.gpu.queue.submit([encoder.finish()]);
+        if let Some(frame) = submitted {
+            self.monitor.publish(frame.clone());
+        }
         surface_frame.present();
         Ok(())
     }

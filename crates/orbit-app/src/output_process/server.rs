@@ -403,12 +403,74 @@ impl Shared {
         orbit_host::start_output_host(&self.host, bit_depth)
     }
 
+    fn monitor(&self, stream: &mut TcpStream, controller_pid: u32) -> Result<(), String> {
+        use super::protocol::MonitorRequest;
+        use crate::native_outputs::framing::write_packet;
+        let mut last = None;
+        let mut feed = std::sync::Weak::<orbit_host::ProgramMonitor>::new();
+        let mut serial = 0;
+        stream
+            .set_write_timeout(Some(HELLO_TIMEOUT))
+            .map_err(|error| error.to_string())?;
+        loop {
+            let request: MonitorRequest = read_message(stream)?;
+            if self.control.locked().controller != Some(controller_pid)
+                || request.screen.trim().is_empty()
+                || request.screen.len() > 4096
+            {
+                return Err("Invalid program monitor request.".into());
+            }
+            if last.as_ref() != Some(&request) {
+                feed = std::sync::Weak::new();
+            }
+            let source = if let Some(active) = feed.upgrade() {
+                active
+            } else {
+                let Some(active) = self.host.program_monitor(&request.screen)? else {
+                    write_packet(stream, &[])?;
+                    continue;
+                };
+                serial = 0;
+                feed = Arc::downgrade(&active);
+                active
+            };
+            match source.next(serial, request.width, request.height)? {
+                Some((number, pixels)) => {
+                    serial = number;
+                    write_packet(stream, &pixels)?;
+                }
+                None => {
+                    // Recheck routing when a surface stops presenting, including hidden windows.
+                    if !self
+                        .host
+                        .program_monitor(&request.screen)?
+                        .is_some_and(|active| Arc::ptr_eq(&active, &source))
+                    {
+                        feed = std::sync::Weak::new();
+                        write_packet(stream, &[])?;
+                    } else {
+                        write_packet(stream, &[0])?;
+                    }
+                }
+            }
+            last = Some(request);
+        }
+    }
+
     fn serve(&self, mut stream: TcpStream) {
         // An accepted socket inherits the listener's non-blocking mode on Windows.
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
         let controller_pid = match read_message::<ToOutput>(&mut stream) {
+            Ok(ToOutput::Monitor {
+                version,
+                token,
+                controller_pid,
+            }) if version == VERSION && token == self.token => {
+                let _ = self.monitor(&mut stream, controller_pid);
+                return;
+            }
             Ok(ToOutput::Hello {
                 version,
                 token,
@@ -504,7 +566,7 @@ impl Shared {
                         shutdown = true;
                         break;
                     }
-                    ToOutput::Hello { .. } => FromOutput::Reject {
+                    ToOutput::Hello { .. } | ToOutput::Monitor { .. } => FromOutput::Reject {
                         reason: "The controller already said hello.".into(),
                     },
                 };

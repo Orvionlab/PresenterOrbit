@@ -920,8 +920,26 @@ impl NativeCompositor {
         width: usize,
         height: usize,
     ) -> Result<NativeFrame, String> {
+        self.try_render_timed_preview_for(
+            namespace,
+            content,
+            width,
+            height,
+            std::time::Duration::ZERO,
+        )
+    }
+
+    /// The program monitor can sample a queued frame due by its next paint.
+    pub fn try_render_timed_preview_for(
+        &mut self,
+        namespace: &str,
+        content: &Value,
+        width: usize,
+        height: usize,
+        paint_delay: std::time::Duration,
+    ) -> Result<NativeFrame, String> {
         self.renderer
-            .set_preview_video_max_size((width as u32, height as u32));
+            .set_preview_video_max_size((width as u32, height as u32), paint_delay);
         self.try_render_layered_for(namespace, content, width, height)
             .map(|frame| frame.flatten())
     }
@@ -7181,7 +7199,14 @@ fn stroke_dash_visible_at(
     (distance % (dash + gap)) < dash
 }
 
-fn blend_pixel(pixels: &mut [u8], width: usize, x: usize, y: usize, source: [u8; 4], opacity: f32) {
+pub(crate) fn blend_pixel(
+    pixels: &mut [u8],
+    width: usize,
+    x: usize,
+    y: usize,
+    source: [u8; 4],
+    opacity: f32,
+) {
     let offset = (y * width + x) * 4;
     let source_alpha = source[3] as f32 / 255.0 * opacity.clamp(0.0, 1.0);
     if source_alpha >= 0.999 {

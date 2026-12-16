@@ -92,6 +92,25 @@ pub fn screen_size_for_displays(config: &Value, displays: &Value) -> FrameSize {
     screen_size(config)
 }
 
+// Grouped screens have no single physical picture of the entire canvas.
+fn monitor_target(id: &str, config: &Value) -> Option<String> {
+    let layout = &config["outputLayout"];
+    if layout.is_null() {
+        return Some(id.to_owned());
+    }
+    if !matches!(layout["mode"].as_str(), Some("single" | "mirror")) {
+        return None;
+    }
+    let device = layout["outputs"]
+        .as_array()?
+        .iter()
+        .find(|item| item["target"]["kind"] != "placeholder")?;
+    Some(orbit_host::output_layout::physical_id(
+        id,
+        device["id"].as_str()?,
+    ))
+}
+
 pub struct OutputView {
     runtime: Runtime,
     preview: Entity<Preview>,
@@ -176,6 +195,7 @@ impl Render for OutputView {
             .map_or_else(Vec::new, |snapshot| screens(snapshot));
         let selected = selected_screen(&entries, &output.selected_screen);
         let source = selected.map(|(id, _)| Source::output(id, output));
+        let monitor = selected.and_then(|(id, config)| monitor_target(id, config));
         let size = selected.map(|(_, config)| screen_size_for_displays(config, &output.displays));
         let selected_id = selected.map(|(id, _)| id.clone());
         let revision = output.committed_revision;
@@ -253,8 +273,10 @@ impl Render for OutputView {
             .collect::<Vec<_>>();
         self.meters
             .update(cx, |meters, cx| meters.set_layout(&settings, cx));
-        self.preview
-            .update(cx, |view, cx| view.set_source(source, size, revision, cx));
+        self.preview.update(cx, |view, cx| {
+            view.monitor = monitor;
+            view.set_source(source, size, revision, cx);
+        });
         let runtime = self.runtime.clone();
         let settings_host = self.runtime.host.clone();
         let settings_owner = self.owner.clone();
