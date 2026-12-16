@@ -103,6 +103,7 @@ pub enum VideoSection {
 
 #[derive(Default)]
 pub struct Video {
+    pub(super) frames: crate::output::preview::Frames,
     pub(super) target_menu: Option<super::video_targets::TargetMenu>,
     pub(super) target_format: Option<super::video_targets::TargetFormat>,
     /// The sub-section shown; the default is the screen outputs.

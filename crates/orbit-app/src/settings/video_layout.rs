@@ -128,8 +128,10 @@ impl SettingsView {
             .gap(theme.metrics.space_sm)
             .child(
                 div()
-                    .flex_none()
-                    .w(theme.metrics.space_lg * 5.)
+                    .when(slider, |label| {
+                        label.flex_none().w(theme.metrics.space_lg * 5.)
+                    })
+                    .when(!slider, |label| label.flex_1().min_w_0())
                     .text_size(theme.metrics.font_sm)
                     .child(spec.label.clone()),
             );
@@ -176,6 +178,7 @@ impl SettingsView {
         }
         row.child(
             div()
+                .flex_none()
                 .w(theme.metrics.space_lg * 4.)
                 .debug_selector(move || number_selector)
                 .child(control),
@@ -498,13 +501,18 @@ impl SettingsView {
         }
         if target.kind != "display" {
             let owner = id.to_string();
-            details = details.child(self.text_field(
-                &format!("output-name-{prefix}"),
-                t.t("screenLayout.name"),
+            let name = self.text_control(
+                &format!("output-name-{id}-{prefix}"),
                 &target.name,
                 window,
                 cx,
                 move |view, value, cx| {
+                    if value.trim().is_empty() {
+                        view.video.layout_error =
+                            Some(cx.global::<Translator>().t("screenTargets.invalidName"));
+                        cx.notify();
+                        return;
+                    }
                     view.edit_layout(
                         &owner,
                         |layout| {
@@ -519,33 +527,71 @@ impl SettingsView {
                         cx,
                     )
                 },
-            ));
-        }
-        if target.kind != "display" {
-            let kind = if target.kind == "ndi" {
-                super::video_targets::TargetKind::Ndi
+            );
+            let label_width = theme.metrics.space_lg * 5.;
+            details = details.child(
+                Field::new(t.t("screenLayout.name"), name)
+                    .inline()
+                    .label_width(label_width),
+            );
+            let size = if target.kind == "placeholder" {
+                let mut row = div().flex().gap(theme.metrics.space_sm);
+                for (axis, value) in [("width", target.width), ("height", target.height)] {
+                    let selection = selection.clone();
+                    let control = self.number_control(
+                        &format!("output-{id}-{prefix}-{axis}"),
+                        &value.to_string(),
+                        (16., 8192.),
+                        1.,
+                        window,
+                        cx,
+                        move |view, text, cx| {
+                            view.set_placeholder_dimension(&selection, axis == "width", &text, cx)
+                        },
+                    );
+                    row = row.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(theme.metrics.space_2xs)
+                            .child(control)
+                            .child(
+                                div()
+                                    .text_center()
+                                    .text_color(theme.colors.text_muted)
+                                    .text_size(theme.metrics.font_sm)
+                                    .child(t.t(&format!("capture.{axis}"))),
+                            ),
+                    );
+                }
+                row.into_any_element()
             } else {
-                super::video_targets::TargetKind::Placeholder
+                ActionButton::new(
+                    SharedString::from(format!("output-size-{prefix}")),
+                    format!(
+                        "{} × {} · {} fps",
+                        target.width, target.height, target.frame_rate
+                    ),
+                )
+                .variant(ButtonVariant::Secondary)
+                .compact()
+                .icon("edit")
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_target_format(
+                        selection.clone(),
+                        super::video_targets::TargetKind::Ndi,
+                        window,
+                        cx,
+                    )
+                }))
+                .into_any_element()
             };
             details = details.child(
-                Field::new(
-                    t.t("screenLayout.size"),
-                    ActionButton::new(
-                        SharedString::from(format!("output-size-{prefix}")),
-                        format!(
-                            "{} × {} · {} fps",
-                            target.width, target.height, target.frame_rate
-                        ),
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .compact()
-                    .icon("edit")
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_target_format(selection.clone(), kind, window, cx)
-                    })),
-                )
-                .inline()
-                .label_width(theme.metrics.space_lg * 5.),
+                Field::new(t.t("screenLayout.size"), size)
+                    .inline()
+                    .label_width(label_width),
             );
         }
         if target.kind == "placeholder" {
@@ -1230,6 +1276,12 @@ impl SettingsView {
                 ),
             )
         };
+        let device = &layout.outputs[self.video.selected_output.min(layout.outputs.len() - 1)];
+        let placeholder =
+            self.video.selected_blend.is_none() && device.target.kind == "placeholder";
+        if placeholder {
+            self.video.output_tab = "hardware".into();
+        }
         let tabs = if self.video.selected_blend.is_some() {
             vec![TabItem::new(
                 "blend".to_string(),
@@ -1264,7 +1316,7 @@ impl SettingsView {
             .ok();
         });
         let calibration = self.output_calibration(id, &layout, window, cx);
-        let device = &layout.outputs[self.video.selected_output.min(layout.outputs.len() - 1)];
+
         let device_title = self
             .video
             .selected_blend
@@ -1301,24 +1353,36 @@ impl SettingsView {
                     .p(theme.metrics.panel_padding)
                     .gap(theme.metrics.space_sm)
                     .child(div().text_size(theme.metrics.font_sm).child(device_title))
-                    .child(
-                        div().flex().justify_center().child(
-                            div()
-                                .w(theme.metrics.space_lg * 22.)
-                                .debug_selector(|| "output-device-tabs".into())
-                                .child(tabs),
-                        ),
-                    )
+                    .when(!placeholder, |panel| {
+                        panel.child(
+                            div().flex().justify_center().child(
+                                div()
+                                    .w(theme.metrics.space_lg * 22.)
+                                    .debug_selector(|| "output-device-tabs".into())
+                                    .child(tabs),
+                            ),
+                        )
+                    })
                     .child(
                         div()
                             .border_1()
                             .border_color(theme.colors.border)
                             .p(theme.metrics.panel_padding)
-                            .min_h(theme.metrics.space_lg * 16.)
+                            .when(!placeholder, |area| {
+                                area.min_h(theme.metrics.space_lg * 16.)
+                            })
                             .child(calibration),
-                    ),
+                    )
+                    .when(config["type"] == "stage", |panel| {
+                        panel.child(
+                            div()
+                                .mt(theme.metrics.space_sm)
+                                .w_full()
+                                .max_w(theme.metrics.space_lg * 23.)
+                                .child(stage),
+                        )
+                    }),
             )
-            .when(config["type"] == "stage", |view| view.child(stage))
             .children(
                 self.video
                     .layout_error

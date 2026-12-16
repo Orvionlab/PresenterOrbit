@@ -99,6 +99,27 @@ pub struct StagePanel {
     message: Option<(Entity<TextareaState>, Subscription)>,
 }
 
+pub(crate) fn stage_source(layout: &Value, workspace_path: &str) -> Option<(Source, FrameSize)> {
+    let slide = layout["slide"].clone();
+    let size = FrameSize {
+        width: slide["width"].as_f64().filter(|w| *w >= 1.)?.ceil() as u32,
+        height: slide["height"].as_f64().filter(|h| *h >= 1.)?.ceil() as u32,
+    };
+    // The key carries the layout's content, so an edited layout never shows a stale bitmap.
+    let mut hasher = DefaultHasher::new();
+    slide.to_string().hash(&mut hasher);
+    let source = Source::StageLayout {
+        key: format!(
+            "stage-layout:{}:{}:{:x}",
+            workspace_path,
+            layout["id"].as_str()?,
+            hasher.finish()
+        ),
+        slide: Arc::new(slide),
+    };
+    Some((source, size))
+}
+
 fn title_form(panel: &mut StagePanel) -> &mut Form {
     &mut panel.form
 }
@@ -430,23 +451,7 @@ impl StagePanel {
         if cfg!(test) {
             return None;
         }
-        let slide = layout["slide"].clone();
-        let size = FrameSize {
-            width: slide["width"].as_f64().filter(|w| *w >= 1.)?.ceil() as u32,
-            height: slide["height"].as_f64().filter(|h| *h >= 1.)?.ceil() as u32,
-        };
-        // The key carries the layout's content, so an edited layout never shows a stale bitmap.
-        let mut hasher = DefaultHasher::new();
-        slide.to_string().hash(&mut hasher);
-        let source = Source::StageLayout {
-            key: format!(
-                "stage-layout:{}:{}:{:x}",
-                self.runtime.content.read(cx).workspace_path,
-                layout["id"].as_str()?,
-                hasher.finish()
-            ),
-            slide: Arc::new(slide),
-        };
+        let (source, size) = stage_source(layout, &self.runtime.content.read(cx).workspace_path)?;
         let (host, frames) = (self.runtime.host.clone(), self.frames.clone());
         let preview = self
             .previews

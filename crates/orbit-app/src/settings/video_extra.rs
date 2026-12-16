@@ -2,8 +2,10 @@
 //! (`VideoOutputDetails.tsx`, `VideoOutputSettingsBodies.tsx`, `screen-output-utils.ts`).
 
 use super::ui::Field;
+use crate::output::preview::{Preview, Source};
 use gpui::{prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::controls::{Select, SelectOption};
+use orbit_ui::FrameSize;
 use orbit_ui::Translator;
 use serde_json::{json, Map, Value};
 
@@ -96,6 +98,30 @@ pub fn effective_stage_layout<'a>(
 }
 
 impl SettingsView {
+    pub(super) fn video_sample(
+        &self,
+        id: String,
+        source: Source,
+        size: FrameSize,
+    ) -> impl Fn(bool, &mut Window, &mut gpui::App) -> AnyElement + 'static {
+        let host = self.runtime.host.clone();
+        let frames = self.video.frames.clone();
+        move |trigger, window, cx| {
+            if cfg!(test) {
+                return gpui::div().into_any_element();
+            }
+            let preview = window.use_keyed_state(
+                SharedString::from(format!("video-sample-{id}-{trigger}")),
+                cx,
+                |_, cx| Preview::new(host.clone(), frames.clone(), cx),
+            );
+            preview.update(cx, |preview, cx| {
+                preview.set_source(Some(source.clone()), Some(size), 0, cx)
+            });
+            preview.into_any_element()
+        }
+    }
+
     pub(super) fn video_extra_fields(
         &mut self,
         id: &str,
@@ -173,10 +199,18 @@ impl SettingsView {
                 .filter(|layout| layout["slide"].is_object())
                 .filter_map(|layout| {
                     let id = layout["id"].as_str().filter(|id| !id.is_empty())?;
-                    Some(SelectOption::new(
-                        id.to_string(),
-                        layout["title"].as_str().unwrap_or("").to_string(),
-                    ))
+                    let option =
+                        SelectOption::new(id.to_string(), layout["title"].as_str()?.to_string());
+                    let path = &self.runtime.content.read(cx).workspace_path;
+                    let sample = crate::automation::stage::stage_source(layout, path);
+                    Some(match sample {
+                        Some((source, size)) => option.thumbnail(self.video_sample(
+                            format!("stage-{screen}-{id}"),
+                            source,
+                            size,
+                        )),
+                        None => option,
+                    })
                 })
                 .collect();
             body = body.child(Field::new(
@@ -186,6 +220,7 @@ impl SettingsView {
                     options,
                     selected.to_string(),
                 )
+                .scrollbar(14)
                 .on_change(move |value, _, cx| {
                     let screen = screen.clone();
                     weak.update(cx, |view, cx| {

@@ -1,7 +1,6 @@
 //! Output destinations, monitor topology previews, and virtual output format selection.
 use gpui::{
-    div, point, prelude::*, relative, AnyElement, Bounds, Context, Entity, Pixels, Point,
-    SharedString, Window,
+    div, prelude::*, relative, AnyElement, Bounds, Context, Entity, Pixels, SharedString, Window,
 };
 use orbit_host::output_layout::{DeviceTarget, OutputLayout};
 use orbit_ui::controls::{
@@ -25,7 +24,7 @@ pub(super) struct TargetSelection {
 #[derive(Clone)]
 pub(super) struct TargetMenu {
     pub selection: TargetSelection,
-    pub position: Point<Pixels>,
+    pub bounds: Bounds<Pixels>,
 }
 
 #[derive(Clone, Copy)]
@@ -179,17 +178,15 @@ impl SettingsView {
                 ActionButton::new(SharedString::from(id), title)
                     .variant(ButtonVariant::Secondary)
                     .compact()
-                    .icon("chevron-down")
-                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
-                        let position = bounds.get().map_or_else(
-                            || event.position(),
-                            |bounds| point(bounds.left(), bounds.bottom()),
-                        );
-                        view.video.target_menu = Some(TargetMenu {
-                            selection: selection.clone(),
-                            position,
-                        });
-                        cx.notify();
+                    .menu_trigger()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(bounds) = bounds.get() {
+                            view.video.target_menu = Some(TargetMenu {
+                                selection: selection.clone(),
+                                bounds,
+                            });
+                            cx.notify();
+                        }
                     })),
             )
             .w_full()
@@ -232,6 +229,47 @@ impl SettingsView {
                 if selection.key { " Key" } else { "" }
             ),
         }
+    }
+
+    pub(super) fn set_placeholder_dimension(
+        &mut self,
+        selection: &TargetSelection,
+        width: bool,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let t = *cx.global::<Translator>();
+        let result = (|| {
+            let value = text
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|v| (16..=8192).contains(v))
+                .ok_or_else(|| t.t("screenTargets.invalidDimension"))?;
+            let layout = self.target_layout(selection, cx)?;
+            let device = &layout.outputs[selection.index];
+            let target = if selection.key {
+                device.alpha.as_ref().map(|alpha| &alpha.target)
+            } else {
+                Some(&device.target)
+            }
+            .filter(|target| target.kind == "placeholder" && !target.name.is_empty())
+            .ok_or_else(|| t.t("screenTargets.unavailable"))?;
+            let size = if width {
+                (value, target.height, target.frame_rate)
+            } else {
+                (target.width, value, target.frame_rate)
+            };
+            self.apply_target_format(
+                selection,
+                TargetKind::Placeholder,
+                target.name.clone(),
+                size,
+                cx,
+            )
+        })();
+        self.video.layout_error = result.err();
+        cx.notify();
     }
 
     fn apply_target_format(
@@ -320,6 +358,20 @@ impl SettingsView {
         } else {
             target.name.clone()
         };
+        if matches!(kind, TargetKind::Placeholder) {
+            self.video.target_menu = None;
+            if let Err(error) = self.apply_target_format(
+                &selection,
+                kind,
+                name,
+                (target.width, target.height, target.frame_rate),
+                cx,
+            ) {
+                self.video.layout_error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
         let draft = TargetFormat {
             selection,
             kind,
@@ -531,6 +583,9 @@ impl SettingsView {
             ("NDI", TargetKind::Ndi),
             ("screenTargets.placeholder", TargetKind::Placeholder),
         ] {
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
             entries.push(MenuEntry::Header(if heading == "NDI" {
                 "NDI".into()
             } else {
@@ -583,7 +638,7 @@ impl SettingsView {
         let weak = cx.weak_entity();
         ContextMenu::new(
             "output-destination-menu",
-            menu.position,
+            menu.bounds.bottom_left(),
             entries,
             move |_, _, cx| {
                 weak.update(cx, |view, cx| {
@@ -593,6 +648,7 @@ impl SettingsView {
                 .ok();
             },
         )
+        .attached_to(menu.bounds)
         .width(theme.metrics.space_lg * 25.)
         .submenu_width(theme.metrics.space_lg * 12.)
     }

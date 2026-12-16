@@ -5628,6 +5628,7 @@
   "screenTargets.customSize": "Eigen formaat…",
   "screenTargets.preset": "Formaat",
   "screenTargets.unavailable": "Deze uitvoer is niet meer beschikbaar.",
+  "screenTargets.invalidDimension": "Voer een geheel getal tussen 16 en 8192 pixels in.",
   "screenTargets.invalidName": "Voer een uitvoernaam in.",
   "screenTargets.invalidSize": "Voer afmetingen van 16 tot 8192 pixels en een beeldsnelheid van 1 tot 120 in.",
   "output.freeze": "Freeze",

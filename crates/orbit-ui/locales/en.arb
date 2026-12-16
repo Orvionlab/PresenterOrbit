@@ -12250,6 +12250,8 @@
   "@screenTargets.unavailable": {
     "description": "Output destination chooser: unavailable"
   },
+  "screenTargets.invalidDimension": "Enter a whole number between 16 and 8192 pixels.",
+  "@screenTargets.invalidDimension": {"description": "Invalid placeholder width or height."},
   "screenTargets.invalidName": "Enter an output name.",
   "@screenTargets.invalidName": {
     "description": "Output destination chooser: invalidName"
