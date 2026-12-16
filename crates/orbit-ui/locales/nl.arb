@@ -2322,6 +2322,13 @@
   "@media.thumbnail.extracting": {
     "description": "Extracting frame…"
   },
+  "media.delete.title": "Geselecteerde media verwijderen?",
+  "media.delete.message": "\"Uit mediabak verwijderen\" haalt de media alleen uit de mediabak. \"Naar prullenbak\" verplaatst ook de bestanden naar de prullenbak, zodat de media overal ontbreekt waar die gebruikt wordt.",
+  "media.delete.trash": "Naar prullenbak",
+  "media.delete.remove": "Uit mediabak verwijderen",
+  "media.delete.trashFailed": "De media is verwijderd, maar niet elk bestand kon naar de prullenbak: {error}",
+  "cue.mediaMissing": "Media ontbreekt",
+  "cue.mediaMissing.help": "De media van deze dia ontbreekt. Kies nieuwe media.",
   "media.thumbnail.invalidTime": "Voer een eindige, niet-negatieve tijd in seconden in.",
   "@media.thumbnail.invalidTime": {
     "description": "Enter a finite, non-negative time in seconds."

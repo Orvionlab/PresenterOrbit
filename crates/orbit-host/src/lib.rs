@@ -506,6 +506,7 @@ fn bridge_invoke_inner(
                 |path| json!({"canceled":false,"path":path}),
             )),
         "forgetMissingMedia" => forget_missing_media(state, &args),
+        "trashMedia" => trash_media(state, &args),
         "saveMediaState" => save_media_state(state, &args),
         "mutateMediaLibrary" => mutate_media_library(state, &args),
         "mutatePresentationLibrary" => mutate_presentation_library(state, &args),
@@ -3571,6 +3572,52 @@ fn forget_missing_media(state: &AppState, args: &[Value]) -> Result<Value, Strin
     let workspace = media_relink::forget(&path, &argument(args, 1)?)?;
     let revision = workspace_io.advance_revision(&path);
     Ok(json!({ "workspace": workspace, "revision": revision }))
+}
+
+/// Removes media from the workspace and moves their files to the operating-system trash.
+fn trash_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let ids = argument(args, 1)?;
+    let ids = ids
+        .as_array()
+        .ok_or("Media ids must be an array.")?
+        .iter()
+        .map(|id| {
+            id.as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("Media ids must be strings.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Err("No media was selected.".into());
+    }
+    let mut workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
+    let workspace = workspace::read_workspace(&path)?;
+    let (removed, kept): (Vec<Value>, Vec<Value>) = workspace["media"]
+        .as_array()
+        .ok_or("Workspace media must be an array.")?
+        .iter()
+        .cloned()
+        .partition(|item| item["id"].as_str().is_some_and(|id| ids.contains(&id)));
+    if removed.len() != ids.len() {
+        return Err("The media is no longer in this workspace.".into());
+    }
+    let patch = json!({ "media": kept });
+    let saved = workspace::save_workspace(&path, &patch)?;
+    let revision = workspace_io.advance_revision(&path);
+    let failed: Vec<String> = removed
+        .iter()
+        .filter_map(|item| item["sourcePath"].as_str())
+        .map(Path::new)
+        .filter(|file| file.is_file())
+        .filter_map(|file| os_trash::move_to_trash(file).err())
+        .collect();
+    let mut response = saved_patch_response(&path, saved, &patch, revision)?;
+    if !failed.is_empty() {
+        response["trashError"] = json!(failed.join(" "));
+    }
+    Ok(response)
 }
 
 fn save_media_state(state: &AppState, args: &[Value]) -> Result<Value, String> {

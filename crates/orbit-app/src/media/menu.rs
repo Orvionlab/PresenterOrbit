@@ -91,6 +91,11 @@ impl MediaBin {
                 } else {
                     vec![self.selected.clone()]
                 };
+                if action == "delete" {
+                    self.delete_dialog = Some(targets);
+                    cx.notify();
+                    return;
+                }
                 media.retain(|item| {
                     !item["id"]
                         .as_str()
@@ -128,6 +133,78 @@ impl MediaBin {
             _ => return,
         }
         self.mutate("saveMediaSettings", vec![json!(media)], cx);
+    }
+
+    /// Removes the items from the media bin only; their files stay where they are.
+    fn remove_media(&mut self, targets: &[String], cx: &mut Context<Self>) {
+        let mut media = self.media.clone();
+        media.retain(|item| {
+            !item["id"]
+                .as_str()
+                .is_some_and(|id| targets.iter().any(|target| target == id))
+        });
+        self.mutate("saveMediaSettings", vec![json!(media)], cx);
+    }
+
+    pub(super) fn render_delete_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {
+        let targets = self.delete_dialog.clone()?;
+        let owner = cx.weak_entity();
+        let t = *cx.global::<Translator>();
+        let theme = cx.theme();
+        let trash_targets = targets.clone();
+        Some(
+            Dialog::new(
+                "media-delete-dialog",
+                t.t("media.delete.title"),
+                t.t("common.close"),
+                move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.delete_dialog = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .width(gpui::px(460.))
+            .child(div().child(t.t("media.delete.message")))
+            .child(
+                div()
+                    .mt(theme.metrics.space_md)
+                    .flex()
+                    .justify_end()
+                    .gap(theme.metrics.space_xs)
+                    .child(
+                        ActionButton::new("media-delete-cancel", t.t("common.cancel"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.delete_dialog = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ActionButton::new("media-delete-trash", t.t("media.delete.trash"))
+                            .variant(ButtonVariant::Danger)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delete_dialog = None;
+                                this.mutate_saved(
+                                    "trashMedia",
+                                    vec![json!(trash_targets.clone())],
+                                    cx,
+                                );
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ActionButton::new("media-delete-remove", t.t("media.delete.remove"))
+                            .disabled(self.edits_blocked())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delete_dialog = None;
+                                this.remove_media(&targets, cx);
+                                cx.notify();
+                            })),
+                    ),
+            ),
+        )
     }
 
     pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {

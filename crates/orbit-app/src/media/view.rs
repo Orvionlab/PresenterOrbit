@@ -64,6 +64,8 @@ mod preload;
 
 pub struct MediaBin {
     loop_dialog: Option<video_loop::LoopDialog>,
+    /// The media the delete question is about.
+    delete_dialog: Option<Vec<String>>,
     pub sidebar_width: f32,
     pub sidebar_collapsed: bool,
     asset_preview_busy: bool,
@@ -321,6 +323,7 @@ impl MediaBin {
         });
         Self {
             loop_dialog: None,
+            delete_dialog: None,
             asset_preview_busy: false,
             preview_playing: false,
             preview_offset: 0.,
@@ -511,6 +514,7 @@ impl MediaBin {
             self.preparation.hovered.clear();
             self.workspace = path;
             self.loop_dialog = None;
+            self.delete_dialog = None;
             self.library.clear();
             self.audio_library.clear();
             self.selected.clear();
@@ -1112,6 +1116,15 @@ impl MediaBin {
                                     cx.notify();
                                 });
                             }
+                        }
+                        if let Some(error) = response["trashError"].as_str() {
+                            let message = cx
+                                .global::<Translator>()
+                                .format("media.delete.trashFailed", &[("error", error)]);
+                            runtime.status.update(cx, |status, cx| {
+                                status.message = message;
+                                cx.notify();
+                            });
                         }
                         if method == "cleanUnusedMedia" {
                             this.maintenance = Some((true, response.clone()));
@@ -2511,6 +2524,7 @@ impl Render for MediaBin {
             .when_some(self.motion_menu(cx), |element, menu| element.child(menu))
             .child(content)
             .children(self.render_video_loop_dialog(cx))
+            .children(self.render_delete_dialog(cx))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drop_files(paths, cx);
             }))

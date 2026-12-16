@@ -6700,6 +6700,34 @@
   "@media.thumbnail.extracting": {
     "description": "Extracting frame…"
   },
+  "media.delete.title": "Delete the selected media?",
+  "@media.delete.title": {
+    "description": "Title of the question shown before media is deleted from the media bin."
+  },
+  "media.delete.message": "\"Remove from Bin\" removes the media from the media bin only. \"Move to Trash\" also moves the files to the trash, so the media goes missing everywhere it is used.",
+  "@media.delete.message": {
+    "description": "Explains the two ways to delete media from the media bin."
+  },
+  "media.delete.trash": "Move to Trash",
+  "@media.delete.trash": {
+    "description": "Button that deletes media and moves its files to the operating-system trash."
+  },
+  "media.delete.remove": "Remove from Bin",
+  "@media.delete.remove": {
+    "description": "Button that removes media from the media bin and keeps its files."
+  },
+  "media.delete.trashFailed": "The media was removed, but not every file could be moved to the trash: {error}",
+  "@media.delete.trashFailed": {
+    "description": "Status after deleting media when moving a file to the trash failed."
+  },
+  "cue.mediaMissing": "Media missing",
+  "@cue.mediaMissing": {
+    "description": "Badge on a slide whose media was deleted or whose file is missing."
+  },
+  "cue.mediaMissing.help": "The media of this slide is missing. Choose new media.",
+  "@cue.mediaMissing.help": {
+    "description": "Tooltip of the badge on a slide whose media is missing."
+  },
   "media.thumbnail.invalidTime": "Enter a finite, non-negative time in seconds.",
   "@media.thumbnail.invalidTime": {
     "description": "Enter a finite, non-negative time in seconds."
