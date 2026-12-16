@@ -766,7 +766,8 @@ pub(crate) fn save_read_workspace_with_routing(
     routing_token: Option<&str>,
     identities: &Value,
 ) -> Result<Value, String> {
-    let previous = workspace.clone();
+    // The stored workspace, which the caller has just read: kept in memory, so it needs no copy.
+    let previous = shared_workspace(path)?;
     let patch = patch
         .as_object()
         .ok_or_else(|| "Workspace content must be an object.".to_string())?;
@@ -872,7 +873,7 @@ pub(crate) fn save_read_workspace_with_routing(
         path,
         workspace,
         additional_assets,
-        &previous,
+        previous.as_ref(),
         routing_token,
         identities,
     )
@@ -9431,15 +9432,32 @@ fn write_workspace_files_with_assets(
     let result = (|| {
         stage_additional_workspace_assets(&pending, additional_assets)?;
         validate_staged_workspace_charts(folder, &pending, &workspace, additional_assets)?;
-        let mut persisted = workspace
+        let document = workspace
             .as_object()
-            .cloned()
             .ok_or("Workspace must be an object.")?;
-        validate_library_membership(&persisted)?;
+        validate_library_membership(document)?;
         let existing = storage::media_index(&transaction)?;
         let media_unchanged = ["media", "mediaLibraries"]
             .iter()
-            .all(|key| previous.get(key) == persisted.get(*key));
+            .all(|key| previous.get(key) == document.get(*key));
+        let index_ready = storage::record_index_ready(&transaction)?;
+        let mut persisted: Map<String, Value> = document
+            .iter()
+            .map(|(key, value)| {
+                // Storage skips a table whose runtime records did not change, so it needs no stored form.
+                // Compare whole lists: a removed record changes the list but no remaining record.
+                let skipped = media_unchanged
+                    && index_ready
+                    && storage::is_record_table(key)
+                    && previous.get(key) == Some(value);
+                let value = if skipped {
+                    Value::Array(Vec::new())
+                } else {
+                    value.clone()
+                };
+                (key.clone(), value)
+            })
+            .collect();
         let media_index = if media_unchanged {
             existing.clone()
         } else {

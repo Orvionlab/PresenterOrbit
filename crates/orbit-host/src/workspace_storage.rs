@@ -271,6 +271,10 @@ fn write_table(
         .map_err(error)?
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(error)?;
+    let unchanged = Unchanged::new(snapshots);
+    let mut move_row = tx
+        .prepare(&format!("UPDATE {table} SET position = ?2 WHERE id = ?1"))
+        .map_err(error)?;
     let mut ids = HashSet::new();
     let mut put = tx
         .prepare(&format!(
@@ -288,10 +292,15 @@ fn write_table(
         if !ids.insert(id) {
             return Err(format!("Workspace {field} has duplicate ID '{id}'."));
         }
-        if old_positions.get(id) == Some(&(position as i64))
-            && snapshots.is_some_and(|(before, after)| before.get(position) == after.get(position))
-        {
-            continue;
+        if let Some(&stored) = old_positions.get(id) {
+            if unchanged.at(id, position) {
+                if stored != position as i64 {
+                    move_row
+                        .execute(params![id, position as i64])
+                        .map_err(error)?;
+                }
+                continue;
+            }
         }
         put.execute(params![id, position as i64, value.to_string()])
             .map_err(error)?;
@@ -338,7 +347,7 @@ pub(super) fn write_media_index(
     if !ensure_record_index(tx)? {
         return Err("The workspace record index is missing.".into());
     }
-    index_field(tx, "media", &media, &Value::Null, true, &Value::Null)?;
+    index_field(tx, "media", &media, &Value::Null, true, &Value::Null, None)?;
     index_field(
         tx,
         "mediaLibraries",
@@ -346,7 +355,39 @@ pub(super) fn write_media_index(
         &Value::Null,
         true,
         &Value::Null,
+        None,
     )
+}
+
+/// The records of a collection whose runtime value is the same before and after a save, by id.
+struct Unchanged<'a> {
+    before: HashMap<&'a str, &'a Value>,
+    after: &'a [Value],
+}
+
+impl<'a> Unchanged<'a> {
+    fn new(snapshots: Option<(&'a Vec<Value>, &'a Vec<Value>)>) -> Self {
+        let Some((before, after)) = snapshots else {
+            return Self {
+                before: HashMap::new(),
+                after: &[],
+            };
+        };
+        Self {
+            before: before
+                .iter()
+                .filter_map(|record| Some((record["id"].as_str()?, record)))
+                .collect(),
+            after,
+        }
+    }
+
+    /// Whether the record `id` saved at `position` did not change. Its stored form is then unchanged too.
+    fn at(&self, id: &str, position: usize) -> bool {
+        self.after
+            .get(position)
+            .is_some_and(|after| after["id"] == id && self.before.get(id) == Some(&after))
+    }
 }
 
 const SAVE_RECORD: &str = "INSERT INTO workspace_records(collection,local_id,uuid,revision,position,content_hash,payload)
@@ -492,9 +533,33 @@ fn index_records<'a>(
         }
         .as_array()
         .ok_or_else(|| format!("Workspace {field} must be an array."))?;
-        index_field(tx, field, values, identities, initialized, document)?;
+        let snapshots = snapshots(field)
+            .filter(|_| field != "mediaLibraries")
+            .and_then(|(before, after)| Some((before.as_array()?, after.as_array()?)));
+        index_field(
+            tx,
+            field,
+            values,
+            identities,
+            initialized,
+            document,
+            snapshots,
+        )?;
     }
     Ok(())
+}
+
+/// Whether `field` is stored in its own table rather than in the metadata payload.
+pub(super) fn is_record_table(field: &str) -> bool {
+    field != "media"
+        && COLLECTIONS
+            .iter()
+            .any(|(collection, _)| *collection == field)
+}
+
+/// Whether the record index exists and is populated, so a save indexes only changed collections.
+pub(super) fn record_index_ready(tx: &Transaction<'_>) -> Result<bool, String> {
+    ensure_record_index(tx)
 }
 
 /// Creates the record index tables if needed and tells whether the index was already populated.
@@ -535,6 +600,7 @@ fn index_field(
     identities: &Value,
     initialized: bool,
     document: &Value,
+    snapshots: Option<(&Vec<Value>, &Vec<Value>)>,
 ) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     let mut existing = tx
@@ -544,6 +610,14 @@ fn index_field(
         .map_err(error)?;
     let mut save = tx.prepare(SAVE_RECORD).map_err(error)?;
     let mut remove = tx.prepare("UPDATE workspace_records SET payload=NULL,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE collection=? AND local_id=?").map_err(error)?;
+    // What SAVE_RECORD does for a record whose payload did not change, without serializing and hashing it.
+    let mut move_record = tx
+        .prepare(
+            "UPDATE workspace_records SET revision=revision+1,position=?3,updated_at=CURRENT_TIMESTAMP
+             WHERE collection=?1 AND local_id=?2 AND payload IS NOT NULL AND position!=?3",
+        )
+        .map_err(error)?;
+    let unchanged = Unchanged::new(snapshots.filter(|_| initialized));
     let mut old = existing
         .query_map([field], |r| r.get::<_, String>(0))
         .map_err(error)?
@@ -562,7 +636,12 @@ fn index_field(
         if !seen.insert(id) {
             return Err(format!("Duplicate {field} identity '{id}'."));
         }
-        old.remove(id);
+        if old.remove(id) && unchanged.at(id, position) {
+            move_record
+                .execute(params![field, id, position as i64])
+                .map_err(error)?;
+            continue;
+        }
         let payload = value.to_string();
         let hash = format!("{:x}", Sha256::digest(payload.as_bytes()));
         save.execute(params![

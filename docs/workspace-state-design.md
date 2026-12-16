@@ -289,6 +289,14 @@ green.
      host answers with the whole workspace. The UI sends `"records"` with every
      library mutation and reads whichever answer comes back. It still copies
      the whole library array per edit until it keeps records itself.
+   - Whole-workspace saves take the stored document from memory as their
+     `previous` instead of copying it, build no stored form for record tables
+     whose records did not change, and write only changed rows and record
+     index entries: a record that only moved gets a position update instead
+     of being serialized and hashed again. Renaming a library went from 2.0 s
+     to 1.0 s, deleting a presentation from 5.2 s to 3.5 s. A deletion still
+     rewrites every following row, because SQLite rewrites a whole row to
+     change its position.
    - Still open: `Patch` with a base revision, record maps instead of arrays,
      the other library and playlist intents, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
