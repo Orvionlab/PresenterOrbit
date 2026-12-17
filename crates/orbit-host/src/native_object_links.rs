@@ -45,7 +45,12 @@ pub(super) fn validate(slide: &Map<String, Value>) -> Result<(), String> {
         if layer.get("fillType").and_then(Value::as_str) == Some("capture-status-color") {
             capture_colors(layer)?;
         }
-        let style = merged_text_style(slide, layer);
+        // The merged text style without copying it: a layer field overrides the slide field.
+        let style_field = |field: &str| {
+            [layer, slide]
+                .into_iter()
+                .find_map(|owner| owner.get("textStyle")?.as_object()?.get(field))
+        };
         let mut links = Vec::new();
         if matches!(
             layer.get("fillType").and_then(Value::as_str),
@@ -63,15 +68,15 @@ pub(super) fn validate(slide: &Map<String, Value>) -> Result<(), String> {
         if layer.get("fillType").and_then(Value::as_str) == Some("slide-object") {
             links.push(layer.get("fillObjectId").and_then(Value::as_str));
         }
-        if style.get("linkedTextEnabled").and_then(Value::as_bool) != Some(false)
-            && style.get("linkedTextSource").and_then(Value::as_str) == Some("Object")
+        if style_field("linkedTextEnabled").and_then(Value::as_bool) != Some(false)
+            && style_field("linkedTextSource").and_then(Value::as_str) == Some("Object")
         {
-            if style.get("lineTransform").and_then(Value::as_str)
+            if style_field("lineTransform").and_then(Value::as_str)
                 == Some("Unsupported object text transform")
             {
                 return Err("Unsupported object text transform.".into());
             }
-            links.push(style.get("linkedTextObjectId").and_then(Value::as_str));
+            links.push(style_field("linkedTextObjectId").and_then(Value::as_str));
         }
         let mut depth = 1;
         for link in links {
