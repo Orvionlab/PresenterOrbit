@@ -1598,7 +1598,10 @@ impl SlideCanvas {
         let answer = runtime.lanes.workspace(&path, move |revision| {
             let mut mutation = operation.mutation;
             if operation.method == "mutateStageContent" && mutation["type"] == "replaceLayout" {
-                let latest = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
+                let latest = host.invoke(
+                    "readWorkspaceKeys",
+                    vec![json!(scope), json!(["stageLayouts"]), Value::Null],
+                )?;
                 let mut layout = latest["workspace"]["stageLayouts"]
                     .as_array()
                     .and_then(|layouts| {
@@ -1611,16 +1614,12 @@ impl SlideCanvas {
                 layout["title"] = mutation["layout"]["title"].clone();
                 mutation["layout"] = layout;
             }
-            let mut result = host.invoke(
-                operation.method,
-                vec![json!(scope), mutation, json!(revision)],
-            )?;
-            revisions.remember(&scope, &result);
-            if matches!(operation.method, "mutateProps" | "mutateStageContent") {
-                // These mutations return saved sections; the document loader needs a complete snapshot.
-                let canonical = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-                result["workspace"] = canonical["workspace"].clone();
+            let mut args = vec![json!(scope), mutation, json!(revision)];
+            if operation.method == "mutatePresentationLibrary" {
+                args.push(json!("records"));
             }
+            let result = host.invoke(operation.method, args)?;
+            revisions.remember(&scope, &result);
             let selected = match operation.created {
                 Some(key) => Some(
                     result[key]
@@ -1644,16 +1643,17 @@ impl SlideCanvas {
                 .await
                 .map_err(|_| "The document operation worker stopped.".to_string())
                 .and_then(|result| result);
-            let result = cx
-                .background_spawn(async move {
-                    let result = result?;
-                    Ok::<_, String>((
-                        crate::collections::model::Snapshot::parse(&result["workspace"])?,
-                        result["editorCreatedId"].as_str().map(str::to_string),
-                        result["editorSelectedSlide"].as_str().map(str::to_string),
-                    ))
-                })
-                .await;
+            let result = match result {
+                Ok(result) => {
+                    let created = result["editorCreatedId"].as_str().map(str::to_string);
+                    let selected = result["editorSelectedSlide"].as_str().map(str::to_string);
+                    runtime
+                        .answered_snapshot(cx, &path, result)
+                        .await
+                        .map(|snapshot| (snapshot, created, selected))
+                }
+                Err(error) => Err(error),
+            };
             view.update(cx, |view, cx| {
                 if nonce != view.save_id || runtime.content.read(cx).workspace_path != path {
                     return;

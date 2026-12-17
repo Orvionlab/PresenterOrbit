@@ -160,25 +160,23 @@ impl Charts {
                 let scope = path.clone();
                 let expected = item.clone();
                 let answer = runtime.lanes.workspace(&path, move |revision| {
-                    let current = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-                    if !entries(&current["workspace"]["library"]).contains(&expected) {
+                    let current = host.invoke(
+                        "readWorkspaceKeys",
+                        vec![json!(scope), json!([]), expected["id"].clone()],
+                    )?;
+                    if current["item"] != expected {
                         return Err("chordChart.stale".into());
                     }
                     host.invoke(
                         "mutatePresentationLibrary",
-                        vec![json!(scope), request, json!(revision)],
+                        vec![json!(scope), request, json!(revision), json!("records")],
                     )
                 });
                 match answer.await {
                     Err(_) => Err("chordChart.saveFailed".into()),
                     Ok(Err(e)) => Err(e),
                     Ok(Ok(v)) => {
-                        let workspace = v["workspace"].clone();
-                        let snapshot = cx
-                            .background_spawn(async move {
-                                crate::collections::model::Snapshot::parse(&workspace)
-                            })
-                            .await;
+                        let snapshot = runtime.answered_snapshot(cx, &path, v.clone()).await;
                         match snapshot {
                             Err(e) => Err(e),
                             Ok(snapshot) => {

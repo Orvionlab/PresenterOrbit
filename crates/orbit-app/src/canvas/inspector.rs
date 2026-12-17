@@ -3256,12 +3256,10 @@ impl SlideCanvas {
                 .await
                 .map_err(|_| "The theme delete worker stopped.".to_string())
                 .and_then(|r| r);
-            let result = cx
-                .background_spawn(async move {
-                    let result = result?;
-                    ThemeDocument::parse_snapshot(&result)
-                })
-                .await;
+            let result = match result {
+                Ok(result) => ThemeDocument::answered(&runtime, &path, result, cx).await,
+                Err(error) => Err(error),
+            };
             view.update(cx, |view, cx| {
                 if view.save_id != nonce || runtime.content.read(cx).workspace_path != path {
                     return;

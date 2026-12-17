@@ -146,10 +146,12 @@ pub fn save(
         let answer = runtime
             .lanes
             .workspace(&workspace, move |revision| {
-                let current = host.invoke("readWorkspaceSnapshot", vec![json!(path)])?;
-                let current = current["workspace"]["library"]
-                    .as_array()
-                    .and_then(|items| items.iter().find(|item| item["id"] == target))
+                let current = host.invoke(
+                    "readWorkspaceKeys",
+                    vec![json!(path), json!([]), json!(target)],
+                )?;
+                let current = Some(&current["item"])
+                    .filter(|item| !item.is_null())
                     .ok_or("songMetadata.stale")?;
                 if current["ccli"] != original_ccli {
                     return Err("songMetadata.stale".into());

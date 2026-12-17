@@ -877,7 +877,19 @@ impl MediaBin {
             .map(|editor| editor.save_progress.clone());
         let answer = runtime.lanes.workspace(&path, move |_revision| {
             let mut args = args;
-            let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(expected)])?;
+            let snapshot = host.invoke(
+                "readWorkspaceKeys",
+                vec![
+                    json!(expected),
+                    json!([
+                        "media",
+                        "mediaLibraries",
+                        "mediaEffectPresets",
+                        "videoInputs"
+                    ]),
+                    Value::Null,
+                ],
+            )?;
             let revision = snapshot["revision"]
                 .as_u64()
                 .ok_or("Workspace revision is required.")?;

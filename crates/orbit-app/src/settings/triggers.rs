@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use super::groups::normalize_group_settings;
 use super::ui::{action_row, heading, muted, stack};
 use super::view::SettingsView;
-use crate::collections::model::Snapshot;
 use crate::keys::PRESENTATION_MENU_ITEMS;
 
 pub const TYPES: [&str; 7] = [
@@ -254,16 +253,14 @@ impl SettingsView {
         self.triggers.error = None;
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |revision| {
-            let saved = host.invoke(
+            host.invoke(
                 "saveWorkspaceContent",
                 vec![
                     json!(scope),
                     json!({"triggerBindings": list}),
                     json!(revision),
                 ],
-            )?;
-            let fresh = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            Ok(json!({"workspace": fresh["workspace"], "revision": saved["revision"]}))
+            )
         });
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
@@ -272,10 +269,7 @@ impl SettingsView {
                 .map_err(|_| "The workspace queue stopped.".to_string())
                 .and_then(|r| r);
             let parsed = match result {
-                Ok(done) => {
-                    cx.background_spawn(async move { Snapshot::parse(&done["workspace"]) })
-                        .await
-                }
+                Ok(done) => runtime.answered_snapshot(cx, &path, done).await,
                 Err(error) => Err(error),
             };
             view.update(cx, |view, cx| {

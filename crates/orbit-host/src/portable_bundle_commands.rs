@@ -51,7 +51,7 @@ pub(super) fn external_selection(
         .filter(|s| !s.is_empty())
         .ok_or("Missing presentation title.")?
         .to_owned();
-    let workspace = workspace::read_workspace(path)?;
+    let workspace = workspace::shared_workspace(path)?;
     let (id, title, reuse) = match (same_title(&workspace, library, &title), choice) {
         (Some(_), None) => {
             *PENDING_EXTERNAL.lock().map_err(|_| "Import lock failed.")? =
@@ -178,7 +178,7 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
             None if extension == "pptx" => vec![workspace::pptx_title(&source).to_string()],
             None => workspace::pro_presenter_archive_titles(&source)?,
         };
-        let current = workspace::read_workspace(&path)?;
+        let current = workspace::shared_workspace(&path)?;
         let duplicates = titles
             .into_iter()
             .filter(|title| same_title(&current, &library_id, title).is_some())

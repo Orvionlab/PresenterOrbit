@@ -370,9 +370,18 @@ green.
      replacing the lists. Capture presets answer with the presets and media
      relinking, forgetting and thumbnails with the media; those edits read only
      the media. A ticker save went from about 0.95 s plus a second whole read
-     in the UI to 0.05 s. Still whole: routing saves, the answers of mask
-     mutations and theme deletes, and the duplicate checks and payloads of
-     bundle, PowerPoint and archive imports.
+     in the UI to 0.05 s.
+   - Mask mutations and theme deletes answer with the keys they changed too.
+     Views that write and then read the workspace (the canvas editors for
+     themes, slides, masks, props, stage layouts and the CCLI template,
+     transition favorites, chord charts, song metadata, triggers, media
+     edits) read only the keys and the one presentation they check
+     (`readWorkspaceKeys`, 26 ms instead of 265 ms for the whole workspace)
+     and apply the answer to the confirmed workspace
+     (`Runtime::answered_snapshot`) instead of reading the whole workspace
+     again. Still whole: routing saves (screen configuration, audio and video
+     inputs), bundle export, the bundle, PowerPoint and archive import saves,
+     and the full read after a revision conflict.
    - Still open: `Patch` with a base revision, record maps for the other
      collections, theme and media records in the UI, and the other library
      and playlist intents.

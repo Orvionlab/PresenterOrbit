@@ -593,6 +593,53 @@ impl Runtime {
         }
     }
 
+    /// The workspace a write answer leaves, for views that apply it themselves: its whole `workspace`, or the confirmed
+    /// workspace with what the answer carries (`keys` and `library`, or some `workspace` keys). Read again when the
+    /// confirmed workspace changes while this is built.
+    pub async fn answered_snapshot(
+        &self,
+        cx: &AsyncApp,
+        path: &str,
+        mut response: Value,
+    ) -> Result<Snapshot, String> {
+        if response["workspace"]["library"].is_array() {
+            return parse_response(cx, response)
+                .await
+                .map(|accepted| accepted.snapshot);
+        }
+        let (mut keys, library) = match response.get("keys") {
+            Some(_) if response.get("record").is_some() => (
+                response["keys"].take(),
+                json!({ "put": [response["record"]["item"].take()] }),
+            ),
+            Some(_) => (response["keys"].take(), response["library"].take()),
+            None if response["workspace"].is_object() => {
+                (response["workspace"].take(), Value::Null)
+            }
+            None => (json!({}), Value::Null),
+        };
+        // The host spells the path its own way; the view keeps the one it opened.
+        if let Some(keys) = keys.as_object_mut() {
+            keys.remove("workspacePath");
+        }
+        let (base, items, generation) = cx.update(|cx| {
+            let content = self.content.read(cx);
+            (
+                content.confirmed_workspace(),
+                content.committed_items(),
+                content.confirmed_generation,
+            )
+        });
+        let snapshot = cx
+            .background_spawn(async move { changed_snapshot(base, items, keys, library) })
+            .await?;
+        if cx.update(|cx| self.content.read(cx).confirmed_generation) == generation {
+            Ok(snapshot)
+        } else {
+            self.read_snapshot(cx, path).await
+        }
+    }
+
     /// Shows a write answer that carries only the `keys` and `library` the host changed: applied to the confirmed
     /// workspace, or the workspace read again when that changed while the answer was built.
     pub async fn apply_changed_keys(
@@ -928,9 +975,18 @@ fn changed_snapshot(
             .filter_map(|record| Some((record["id"].as_str()?, record)))
             .collect();
         changed.extend(put.keys().cloned());
-        let next = library["order"]
-            .as_array()
-            .ok_or("The saved library order is not a list.")?
+        // A record answer keeps the order.
+        let order = match library["order"].take() {
+            Value::Null => base
+                .presentations()
+                .ok_or("The workspace library is not a list.")?
+                .iter()
+                .map(|record| record["id"].clone())
+                .collect(),
+            Value::Array(order) => order,
+            _ => return Err("The saved library order is not a list.".into()),
+        };
+        let next = order
             .iter()
             .map(|id| {
                 let id = id.as_str().ok_or("A saved library id is not text.")?;

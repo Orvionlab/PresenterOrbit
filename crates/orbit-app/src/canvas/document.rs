@@ -1,5 +1,5 @@
 use crate::state::runtime::Runtime;
-use gpui::{App, AppContext, Task};
+use gpui::{App, Task};
 use serde_json::{json, Value};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -181,7 +181,10 @@ impl ThemeDocument {
         let theme_id = theme_id.to_string();
         let revisions = runtime.lanes.revisions().clone();
         let answer = runtime.lanes.workspace(&workspace, move |revision| {
-            let current = host.invoke("readWorkspaceSnapshot", vec![json!(path)])?;
+            let current = host.invoke(
+                "readWorkspaceKeys",
+                vec![json!(path), json!(["themes"]), Value::Null],
+            )?;
             let themes = current["workspace"]["themes"]
                 .as_array()
                 .ok_or("The workspace has no theme list.")?;
@@ -189,15 +192,13 @@ impl ThemeDocument {
             let theme = edit(current_theme, themes)?;
             let saved = host.invoke("saveTheme", vec![json!(path), theme, json!(revision)])?;
             revisions.remember(&path, &saved);
-            host.invoke("readWorkspaceSnapshot", vec![json!(path)])
+            Ok(saved)
         });
         cx.spawn(async move |cx| {
             let response = answer
                 .await
                 .map_err(|_| "The canvas save worker stopped.".to_string())??;
-            let (revision, snapshot) = cx
-                .background_spawn(async move { Self::parse_snapshot(&response) })
-                .await?;
+            let (revision, snapshot) = Self::answered(&runtime, &workspace, response, cx).await?;
             cx.update(|cx| {
                 let content = runtime.content.read(cx);
                 if content.workspace_path != workspace || content.load_generation != generation {
@@ -222,7 +223,10 @@ impl ThemeDocument {
         let host = runtime.host.clone();
         let revisions = runtime.lanes.revisions().clone();
         let answer = runtime.lanes.workspace(&workspace, move |revision| {
-            let current = host.invoke("readWorkspaceSnapshot", vec![json!(path)])?;
+            let current = host.invoke(
+                "readWorkspaceKeys",
+                vec![json!(path), json!(["themes"]), Value::Null],
+            )?;
             let mut themes = current["workspace"]["themes"]
                 .as_array()
                 .cloned()
@@ -233,15 +237,13 @@ impl ThemeDocument {
                 vec![json!(path), json!({"themes":themes}), json!(revision)],
             )?;
             revisions.remember(&path, &saved);
-            host.invoke("readWorkspaceSnapshot", vec![json!(path)])
+            Ok(saved)
         });
         cx.spawn(async move |cx| {
             let response = answer
                 .await
                 .map_err(|_| "The theme order save worker stopped.")??;
-            let (revision, snapshot) = cx
-                .background_spawn(async move { Self::parse_snapshot(&response) })
-                .await?;
+            let (revision, snapshot) = Self::answered(&runtime, &workspace, response, cx).await?;
             cx.update(|cx| {
                 let content = runtime.content.read(cx);
                 if content.workspace_path == workspace && content.load_generation == generation {
@@ -252,15 +254,19 @@ impl ThemeDocument {
         })
     }
 
-    pub fn parse_snapshot(
-        response: &Value,
+    /// The revision and workspace a theme write answers with.
+    pub async fn answered(
+        runtime: &Runtime,
+        path: &str,
+        response: Value,
+        cx: &gpui::AsyncApp,
     ) -> Result<(u64, crate::collections::model::Snapshot), String> {
         let revision = response["revision"]
             .as_u64()
             .ok_or("The theme save returned no workspace revision.")?;
         Ok((
             revision,
-            crate::collections::model::Snapshot::parse(&response["workspace"])?,
+            runtime.answered_snapshot(cx, path, response).await?,
         ))
     }
 

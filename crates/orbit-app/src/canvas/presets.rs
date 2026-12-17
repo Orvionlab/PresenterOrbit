@@ -153,7 +153,14 @@ impl SlideCanvas {
         let host = self.runtime.host.clone();
         let revisions = self.runtime.lanes.revisions().clone();
         let answer = self.runtime.lanes.workspace(&path, move |_| {
-            let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
+            let snapshot = host.invoke(
+                "readWorkspaceKeys",
+                vec![
+                    json!(scope),
+                    json!(["transitionPresets"]),
+                    serde_json::Value::Null,
+                ],
+            )?;
             revisions.remember(&scope, &snapshot);
             let revision = snapshot["revision"]
                 .as_u64()
@@ -190,12 +197,10 @@ impl SlideCanvas {
                 .await
                 .map_err(|_| "The transition favorite worker stopped.".to_string())
                 .and_then(|result| result);
-            let parsed = cx
-                .background_spawn(async move {
-                    let result = result?;
-                    crate::collections::model::Snapshot::parse(&result["workspace"])
-                })
-                .await;
+            let parsed = match result {
+                Ok(result) => runtime.answered_snapshot(cx, &path, result).await,
+                Err(error) => Err(error),
+            };
             view.update(cx, |view, cx| {
                 if nonce != view.save_id || runtime.content.read(cx).workspace_path != path {
                     return;

@@ -393,6 +393,7 @@ fn bridge_invoke_inner(
         "getOutputOptions" => get_output_options(app, state),
         "loadWorkspace" => load_workspace(app, state, argument(&args, 0)?),
         "readWorkspaceSnapshot" => read_workspace_snapshot(app, state, argument(&args, 0)?),
+        "readWorkspaceKeys" => read_workspace_keys(state, &args),
         "backup" => backup::command(app, &args),
         "workspacePackage" => workspace_sync_commands::package(app, state, &args, &mut |_| {}),
         "selectSyncRepository" => workspace_sync_commands::select_repository(),
@@ -2400,6 +2401,42 @@ fn read_workspace_snapshot(
     workspace_snapshot(app, state, &path, None)
 }
 
+/// Reads the named top-level keys of the active workspace and, when `itemId` names one, that presentation, without
+/// copying the rest. The presentations are read one at a time: `library` is refused.
+fn read_workspace_keys(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let keys = argument(args, 1)?;
+    let keys = keys
+        .as_array()
+        .ok_or("Workspace keys must be a list.")?
+        .iter()
+        .map(|key| {
+            key.as_str()
+                .filter(|key| !key.is_empty() && *key != "library")
+                .ok_or("A workspace key must be a name other than library.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let item_id = match argument(args, 2)? {
+        Value::Null => None,
+        Value::String(id) if !id.is_empty() => Some(id),
+        _ => return Err("The presentation id must be a non-empty string or null.".into()),
+    };
+    let mut workspace_io = lock_workspace_io(state)?;
+    let workspace = workspace::shared_workspace(&path)?;
+    let item = item_id.and_then(|id| {
+        workspace
+            .presentations()
+            .iter()
+            .find(|item| item["id"] == id.as_str())
+            .map(|item| (**item).clone())
+    });
+    Ok(json!({
+        "revision": workspace_io.revision(&path),
+        "workspace": workspace_keys_response(&workspace, &keys),
+        "item": item,
+    }))
+}
+
 /// Reuse a committed workspace only while its revision is still current.
 fn workspace_snapshot(
     app: &Host,
@@ -3249,16 +3286,18 @@ fn delete_workspace_theme(state: &AppState, args: &[Value]) -> Result<Value, Str
         Value::String(id) if !id.is_empty() => Some(id.as_str()),
         _ => return Err("Theme layout id must be a non-empty string or null.".into()),
     };
-    let workspace = workspace::delete_theme(&path, theme_id, slide_id)?;
-    Ok(
-        json!({ "workspace": workspace.to_value(), "revision": workspace_io.advance_revision(&path) }),
-    )
+    let before = workspace::shared_workspace(&path)?;
+    let saved = workspace::delete_theme(&path, theme_id, slide_id)?;
+    let mut response = json!({ "revision": workspace_io.advance_revision(&path) });
+    answer_workspace(&mut response, Some(before), true, &saved);
+    Ok(response)
 }
 
 fn mutate_masks(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
+    let before = workspace::shared_workspace(&path)?;
     let result = workspace::mutate_masks(&path, &argument(args, 1)?)?;
     let revision = if result.changed {
         workspace_io.advance_revision(&path)
@@ -3267,9 +3306,14 @@ fn mutate_masks(state: &AppState, args: &[Value]) -> Result<Value, String> {
     };
     let mut response = json!({
         "changed": result.changed,
-        "workspace": result.workspace.to_value(),
         "revision": revision,
     });
+    answer_workspace(
+        &mut response,
+        Some(before),
+        result.changed,
+        &result.workspace,
+    );
     if let Some(created_mask_id) = result.created_mask_id {
         response["createdMaskId"] = json!(created_mask_id);
     }

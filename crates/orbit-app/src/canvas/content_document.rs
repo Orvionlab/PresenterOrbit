@@ -1,6 +1,6 @@
 use super::document::{CanvasDocument, ThemeDocument};
 use crate::state::runtime::Runtime;
-use gpui::{App, AppContext, Task};
+use gpui::{App, Task};
 use serde_json::{json, Value};
 use std::{rc::Rc, sync::Arc};
 
@@ -162,13 +162,22 @@ impl CanvasDocument for ContentDocument {
         let revisions = runtime.lanes.revisions().clone();
         crate::state::text_files::overlay(&mut edited, &runtime.text_files.read(cx).entries);
         let answer=runtime.lanes.workspace(&path,move|revision|{
-            let current=host.invoke("readWorkspaceSnapshot",vec![json!(scope)])?;
+            let (keys, item) = match kind {
+                DocumentKind::Slide => (json!(["themes"]), json!(id)),
+                _ => (json!([kind.collection()]), Value::Null),
+            };
+            let current=host.invoke("readWorkspaceKeys",vec![json!(scope),keys,item])?;
             let ccli;
             let source = if kind == DocumentKind::Ccli {
                 ccli = ccli_slide(&current["workspace"]);
                 &ccli
             } else {
-                current["workspace"][kind.collection()].as_array().and_then(|documents|documents.iter().find(|document|document["id"]==id)).ok_or("The authoring document was removed.")?
+                if kind == DocumentKind::Slide {
+                    Some(&current["item"]).filter(|item| !item.is_null())
+                } else {
+                    current["workspace"][kind.collection()].as_array().and_then(|documents|documents.iter().find(|document|document["id"]==id))
+                }
+                .ok_or("The authoring document was removed.")?
             };
             if kind != DocumentKind::Slide && source!=expected.as_ref(){return Err("The authoring document changed during this edit.".into());}
             if kind==DocumentKind::Slide {
@@ -189,18 +198,18 @@ impl CanvasDocument for ContentDocument {
                 DocumentKind::Ccli => ("saveWorkspaceContent", json!({"ccliTemplate": edited})),
                 DocumentKind::Theme=>unreachable!(),
             };
-            let saved=host.invoke(method,vec![json!(scope),mutation,json!(revision)])?;revisions.remember(&scope,&saved);
-            if matches!(kind, DocumentKind::Slide | DocumentKind::Mask) { Ok(saved) } else { host.invoke("readWorkspaceSnapshot",vec![json!(scope)]) }
+            let mut args = vec![json!(scope),mutation,json!(revision)];
+            if kind == DocumentKind::Slide {
+                args.push(json!("records"));
+            }
+            let saved=host.invoke(method,args)?;revisions.remember(&scope,&saved);
+            Ok(saved)
         });
         cx.spawn(async move |cx| {
             let result = answer
                 .await
                 .map_err(|_| "The authoring save worker stopped.".to_string())??;
-            let snapshot = cx
-                .background_spawn(async move {
-                    crate::collections::model::Snapshot::parse(&result["workspace"])
-                })
-                .await?;
+            let snapshot = runtime.answered_snapshot(cx, &path, result).await?;
             cx.update(|cx| {
                 if runtime.content.read(cx).workspace_path != path {
                     return Err("The authoring workspace changed while saving.".into());

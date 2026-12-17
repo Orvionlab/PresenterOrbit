@@ -152,10 +152,12 @@ pub(super) fn run(app: &Host, name: &str, input: &Value) -> Result<Value, String
             }
         }
     };
-    result
+    let answer = result
         .as_object_mut()
-        .ok_or("Invalid workspace edit response.")?
-        .remove("workspace");
+        .ok_or("Invalid workspace edit response.")?;
+    for key in ["workspace", "keys", "library"] {
+        answer.remove(key);
+    }
     if result["changed"] != false {
         let _ = app.emit_to(
             "main",

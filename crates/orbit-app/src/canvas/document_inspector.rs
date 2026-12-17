@@ -434,7 +434,14 @@ impl SlideCanvas {
         self.request_raster(cx);
         cx.notify();
         let answer = runtime.lanes.workspace(&path, move |_| {
-            let mut snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
+            let mut snapshot = host.invoke(
+                "readWorkspaceKeys",
+                vec![
+                    json!(scope),
+                    json!(["media", "mediaLibraries"]),
+                    Value::Null,
+                ],
+            )?;
             let revision = snapshot["revision"]
                 .as_u64()
                 .ok_or("Workspace revision is required.")?;
