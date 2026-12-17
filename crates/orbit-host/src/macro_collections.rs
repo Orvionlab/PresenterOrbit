@@ -1,15 +1,16 @@
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-pub(crate) fn validate_orders(workspace: &Value) -> Result<(), String> {
+pub(crate) fn validate_orders(workspace: &Map<String, Value>) -> Result<(), String> {
     let Some(collections) = workspace.get("macroCollections") else {
         return Ok(());
     };
     let collections = collections
         .as_array()
         .ok_or("Macro collections must be an array.")?;
-    let macros = workspace["macros"]
-        .as_array()
+    let macros = workspace
+        .get("macros")
+        .and_then(Value::as_array)
         .ok_or("Macros must be an array.")?;
     for collection in collections {
         let Some(order) = collection.get("macroOrder") else {

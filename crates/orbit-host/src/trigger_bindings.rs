@@ -4,6 +4,7 @@ use std::collections::HashSet;
 pub fn validate_changed(
     previous: &crate::workspace_document::WorkspaceDocument,
     document: &Map<String, Value>,
+    items: &[&Value],
 ) -> Result<(), String> {
     if previous.get("triggerBindings") == document.get("triggerBindings") {
         return Ok(());
@@ -35,7 +36,7 @@ pub fn validate_changed(
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .ok_or("Trigger binding target is required.")?;
-        if !known_target(document, kind, target) {
+        if !known_target(document, items, kind, target) {
             return Err("Trigger binding target is missing or unsupported.".into());
         }
         let shortcut = binding
@@ -180,7 +181,7 @@ fn shortcut_conflicts(document: &Map<String, Value>, shortcut: &str) -> bool {
         })
 }
 
-fn known_target(document: &Map<String, Value>, kind: &str, target: &str) -> bool {
+fn known_target(document: &Map<String, Value>, items: &[&Value], kind: &str, target: &str) -> bool {
     let entries = |key: &str| {
         document
             .get(key)
@@ -189,7 +190,7 @@ fn known_target(document: &Map<String, Value>, kind: &str, target: &str) -> bool
             .flatten()
     };
     let slides = || {
-        entries("library").flat_map(|item| {
+        items.iter().flat_map(|item| {
             item.get("slides")
                 .and_then(Value::as_array)
                 .into_iter()

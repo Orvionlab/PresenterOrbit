@@ -32,13 +32,15 @@ struct Size {
     height: u32,
 }
 
+/// The playlist entries of `input` and the presentations with the theme and size changes the entries ask for.
 pub(super) fn build_entries(
     document: &Map<String, Value>,
+    presentations: &[Arc<Value>],
     input: &Value,
-) -> Result<(Vec<Value>, Vec<Value>), String> {
+) -> Result<(Vec<Value>, Vec<Arc<Value>>), String> {
     let input: Vec<Entry> = serde_json::from_value(input.clone())
         .map_err(|error| format!("Invalid playlist entries: {error}"))?;
-    let mut library = value_array(document, "library")?;
+    let mut library = presentations.to_vec();
     let mut entries = Vec::new();
     for entry in input {
         let entry = match entry {
@@ -83,11 +85,11 @@ pub(super) fn build_entries(
                     for slide in &mut slides {
                         content_themes::assign(document, slide, &assignment)?;
                     }
-                    set_presentation_item_slides(item, slides)?;
+                    set_presentation_item_slides(Arc::make_mut(item), slides)?;
                 }
                 if let Some(size) = size {
                     crate::presentation_settings::patch(
-                        item,
+                        Arc::make_mut(item),
                         "size",
                         &json!({"width":size.width,"height":size.height}),
                     )?;
@@ -108,7 +110,7 @@ fn named_entry(kind: &str, title: &str, entries: &[Value]) -> Result<Value, Stri
     Ok(json!({"id":unique_playlist_entry_id(kind, title, entries),"type":kind,"title":title}))
 }
 
-fn presentation<'a>(library: &'a mut [Value], id: &str) -> Result<&'a mut Value, String> {
+fn presentation<'a>(library: &'a mut [Arc<Value>], id: &str) -> Result<&'a mut Arc<Value>, String> {
     library
         .iter_mut()
         .find(|item| item["id"] == id)

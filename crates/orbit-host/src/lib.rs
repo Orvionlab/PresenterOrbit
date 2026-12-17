@@ -3062,6 +3062,7 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
         if patch.get("screenConfig").is_some() {
             workspace["screenConfig"] = effective_workspace_screens(&workspace, &next);
         }
+        let workspace = workspace_document::WorkspaceDocument::from_value(workspace)?;
         if next != settings {
             let mut revisions = state
                 .settings_revision
@@ -3072,7 +3073,7 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
         }
         workspace
     } else {
-        workspace::save_workspace(&path, &patch)?
+        workspace::save_workspace_document(&path, &patch)?
     };
     let revision = workspace_io.advance_revision(&path);
     if let Some(settings) = published_settings {
@@ -3095,7 +3096,10 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
 /// Returns the patched top-level keys of a saved workspace, plus the scalars a save derives outside its patch:
 /// `workspacePath`, `lastUsedPresentationThemeId`, and `recentPresentationThemeIds` (rewritten by content theme refresh).
 /// Returning the whole workspace cost a multi-megabyte IPC payload per save.
-pub(crate) fn saved_content_response(workspace: &Value, patch: &Value) -> Value {
+pub(crate) fn saved_content_response(
+    workspace: &(impl WorkspaceRead + ?Sized),
+    patch: &Value,
+) -> Value {
     let keys = patch
         .as_object()
         .into_iter()
@@ -3116,12 +3120,15 @@ pub(crate) fn saved_content_response(workspace: &Value, patch: &Value) -> Value 
 }
 
 /// Returns only `keys` of a saved workspace; callers list the keys their renderer code reads.
-pub(crate) fn workspace_keys_response(workspace: &Value, keys: &[&str]) -> Value {
+pub(crate) fn workspace_keys_response(
+    workspace: &(impl WorkspaceRead + ?Sized),
+    keys: &[&str],
+) -> Value {
     Value::Object(
         keys.iter()
             .filter_map(|key| {
                 workspace
-                    .get(*key)
+                    .get(key)
                     .map(|value| (key.to_string(), value.clone()))
             })
             .collect(),
@@ -3131,7 +3138,7 @@ pub(crate) fn workspace_keys_response(workspace: &Value, keys: &[&str]) -> Value
 /// Responds with the patched keys of `workspace` and feeds the full saved document to the Remote catalog cache.
 fn saved_patch_response(
     path: &std::path::Path,
-    workspace: Value,
+    workspace: impl WorkspaceRead,
     patch: &Value,
     revision: u64,
 ) -> Result<Value, String> {
@@ -3368,7 +3375,7 @@ fn save_props(state: &AppState, args: &[Value]) -> Result<Value, String> {
         patch.insert("countdownTimers".to_string(), value.clone());
     }
     let patch = Value::Object(patch);
-    let workspace = workspace::save_workspace(&path, &patch)?;
+    let workspace = workspace::save_workspace_document(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     saved_patch_response(&path, workspace, &patch, revision)
 }
@@ -3415,7 +3422,7 @@ fn save_stage(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 4)?)?;
     let patch = json!({ "stageLayouts": argument(args, 1)?, "stageScreenAssignments": argument(args, 2)?, "stageMessage": argument(args, 3)? });
-    let workspace = workspace::save_workspace(&path, &patch)?;
+    let workspace = workspace::save_workspace_document(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     saved_patch_response(&path, workspace, &patch, revision)
 }
@@ -3439,7 +3446,7 @@ fn save_media_libraries(state: &AppState, args: &[Value]) -> Result<Value, Strin
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
     let patch = json!({ "mediaLibraries": argument(args, 1)? });
-    let workspace = workspace::save_workspace(&path, &patch)?;
+    let workspace = workspace::save_workspace_document(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     // The renderer applies the canonical media list together with the libraries.
     let response = json!({ "workspace": workspace_keys_response(&workspace, &["mediaLibraries", "media"]), "revision": revision });
@@ -3452,7 +3459,7 @@ fn save_media_settings(state: &AppState, args: &[Value]) -> Result<Value, String
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
     let patch = json!({ "media": argument(args, 1)? });
-    let workspace = workspace::save_workspace(&path, &patch)?;
+    let workspace = workspace::save_workspace_document(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     saved_patch_response(&path, workspace, &patch, revision)
 }
@@ -3517,7 +3524,7 @@ fn save_motion_background(
     if !progress(99) {
         return Err(motion_background::SAVE_CANCELLED.into());
     }
-    let workspace = workspace::save_workspace(&path, &patch)?;
+    let workspace = workspace::save_workspace_document(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     let mut response = saved_patch_response(&path, workspace, &patch, revision)?;
     response["motionBackgroundId"] = json!(id);
@@ -3698,7 +3705,7 @@ fn save_media_state(state: &AppState, args: &[Value]) -> Result<Value, String> {
         "mediaLibraries": argument(args, 1)?,
         "media": argument(args, 2)?,
     });
-    let workspace = workspace::save_workspace(&path, &patch)?;
+    let workspace = workspace::save_workspace_document(&path, &patch)?;
     let revision = workspace_io.advance_revision(&path);
     saved_patch_response(&path, workspace, &patch, revision)
 }
@@ -3741,7 +3748,7 @@ fn answer_workspace(
     response: &mut Value,
     before: Option<workspace_document::WorkspaceDocument>,
     changed: bool,
-    saved: &Value,
+    saved: &workspace_document::WorkspaceDocument,
 ) {
     let diff = match (&before, changed) {
         (Some(_), false) => None,
@@ -3756,7 +3763,7 @@ fn answer_workspace(
             }
         }
         None if before.is_some() && !changed => {}
-        None => response["workspace"] = saved.clone(),
+        None => response["workspace"] = saved.to_value(),
     }
     // Presentations the mutation replaced are no longer cached: free them off the caller's path.
     if let Some(before) = before {
@@ -3766,41 +3773,51 @@ fn answer_workspace(
 
 fn changed_keys(
     before: &workspace_document::WorkspaceDocument,
-    after: &Value,
+    after: &workspace_document::WorkspaceDocument,
 ) -> Option<(serde_json::Map<String, Value>, Option<Value>)> {
-    let after = after.as_object()?;
-    if !after.contains_key("library") || before.keys().keys().any(|key| !after.contains_key(key)) {
+    if before
+        .keys()
+        .keys()
+        .any(|key| !after.keys().contains_key(key))
+    {
         return None;
     }
-    let mut keys = serde_json::Map::new();
-    let mut library = None;
-    for (key, value) in after {
-        if before.holds(key, value) {
-            continue;
-        }
-        if key != "library" {
-            keys.insert(key.clone(), value.clone());
-            continue;
-        }
-        let previous: HashMap<&str, &Value> = before
-            .records(key)?
-            .into_iter()
-            .map(|item| Some((item["id"].as_str()?, item)))
-            .collect::<Option<_>>()?;
-        let items = value.as_array()?;
-        library = Some(json!({
-            "order": items.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
-            "put": items
-                .iter()
-                .filter(|item| {
-                    item["id"]
-                        .as_str()
-                        .is_none_or(|id| previous.get(id) != Some(item))
-                })
-                .collect::<Vec<_>>(),
-        }));
+    let keys = after
+        .keys()
+        .iter()
+        .filter(|(key, value)| !before.holds(key, value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let items = after.presentations();
+    if before.presentations().len() == items.len()
+        && before
+            .presentations()
+            .iter()
+            .zip(items.iter())
+            .all(|(before, item)| workspace_document::same(before, item))
+    {
+        return Some((keys, None));
     }
-    Some((keys, library))
+    let previous: HashMap<&str, &Value> = before
+        .presentations()
+        .iter()
+        .map(|item| Some((item["id"].as_str()?, &**item)))
+        .collect::<Option<_>>()?;
+    let library = json!({
+        "order": items.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
+        "put": items
+            .iter()
+            .filter(|item| {
+                item["id"].as_str().is_none_or(|id| {
+                    !previous
+                        .get(id)
+                        .is_some_and(|previous| workspace_document::same(previous, item))
+                })
+            })
+            .map(|item| &**item)
+            .collect::<Vec<_>>(),
+    });
+    Some((keys, Some(library)))
 }
 
 fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value, String> {
@@ -3834,7 +3851,7 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
             remote_controls::prime_workspace_cache(&path, revision)?;
         }
         if let Some(saved) = result.workspace {
-            response["workspace"] = saved;
+            response["workspace"] = saved.to_value();
         }
         for (field, id) in [
             ("createdSlideId", result.created_slide_id),
@@ -3869,10 +3886,10 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         && mutation["operation"]["type"] == "setSlidesTheme"
         && mutation["operation"].get("expectedSlides").is_some()
     {
-        if let Some(item) = result.workspace["library"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        if let Some(item) = result
+            .workspace
+            .presentations()
+            .iter()
             .find(|item| item["id"] == mutation["itemId"])
         {
             response["themeSlides"] = item["slides"].clone();

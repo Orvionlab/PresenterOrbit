@@ -52,48 +52,36 @@ impl WorkspaceDocument {
         })
     }
 
-    /// The records of `document`, sharing each presentation that `unchanged` reports equal to the record with its id
-    /// in `previous` instead of copying it.
-    pub fn derived(
-        document: &Value,
-        previous: &WorkspaceDocument,
-        unchanged: impl Fn(usize) -> bool,
-    ) -> Result<Self, String> {
-        let object = document.as_object().ok_or("Workspace must be an object.")?;
-        let library = object
-            .get("library")
-            .and_then(Value::as_array)
-            .ok_or("Workspace library must be an array.")?;
-        let known: HashMap<&Value, &Arc<Value>> = previous
+    /// This document with each presentation that equals the one with its id in `previous` replaced by that
+    /// shared record, so later comparisons with `previous` are pointer comparisons.
+    pub fn rebased(mut self, previous: &WorkspaceDocument) -> Self {
+        if !Arc::ptr_eq(&self.presentations, &previous.presentations) {
+            let records = previous.shared(self.presentations.iter().map(|item| &**item));
+            let records = records
+                .into_iter()
+                .zip(self.presentations.iter())
+                .map(|(shared, own)| shared.unwrap_or_else(|| own.clone()))
+                .collect();
+            self.set_presentations(records);
+        }
+        self
+    }
+
+    /// For each of `items`, this document's record with the same id when it holds the same presentation.
+    fn shared<'a>(&self, items: impl Iterator<Item = &'a Value>) -> Vec<Option<Arc<Value>>> {
+        let known: HashMap<&Value, &Arc<Value>> = self
             .presentations
             .iter()
             .map(|item| (&item["id"], item))
             .collect();
-        let presentations = library
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
+        items
+            .map(|item| {
                 known
                     .get(&item["id"])
-                    .filter(|_| unchanged(index))
-                    .map_or_else(|| Arc::new(item.clone()), |shared| Arc::clone(shared))
+                    .filter(|shared| same(shared, item))
+                    .map(|shared| Arc::clone(shared))
             })
-            .collect();
-        Ok(Self {
-            keys: Arc::new(
-                object
-                    .iter()
-                    .filter(|(key, _)| *key != "library")
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
-            library_position: object
-                .keys()
-                .position(|key| key == "library")
-                .ok_or("Workspace library must be an array.")?,
-            presentations: Arc::new(presentations),
-            library: OnceLock::new(),
-        })
+            .collect()
     }
 
     /// The whole document as one value. Copies every presentation.
@@ -148,7 +136,7 @@ impl WorkspaceDocument {
                 && items
                     .iter()
                     .zip(self.presentations.iter())
-                    .all(|(item, shared)| **shared == *item)
+                    .all(|(item, shared)| same(shared, item))
         })
     }
 
@@ -170,13 +158,52 @@ impl WorkspaceDocument {
     pub fn set_key(&mut self, key: &str, value: Value) {
         if key == "library" {
             if let Value::Array(items) = value {
-                self.presentations = Arc::new(items.into_iter().map(Arc::new).collect());
-                self.library = OnceLock::new();
+                self.set_presentations(items.into_iter().map(Arc::new).collect());
             }
             return;
         }
         Arc::make_mut(&mut self.keys).insert(key.into(), value);
     }
+
+    /// Every top-level key except `library`, to change.
+    pub fn keys_mut(&mut self) -> &mut Map<String, Value> {
+        Arc::make_mut(&mut self.keys)
+    }
+
+    pub fn set_presentations(&mut self, records: Vec<Arc<Value>>) {
+        self.presentations = Arc::new(records);
+        self.library = OnceLock::new();
+    }
+
+    /// The presentations to change one by one: `Arc::make_mut` on a record copies only that presentation.
+    pub fn presentations_mut(&mut self) -> &mut Vec<Arc<Value>> {
+        self.library = OnceLock::new();
+        Arc::make_mut(&mut self.presentations)
+    }
+
+    /// Replaces the presentations with `items`, keeping the record of `previous` for each item it already holds.
+    pub fn set_library(&mut self, items: &[Value], previous: &WorkspaceDocument) {
+        let records = previous
+            .shared(items.iter())
+            .into_iter()
+            .zip(items)
+            .map(|(shared, item)| shared.unwrap_or_else(|| Arc::new(item.clone())))
+            .collect();
+        self.set_presentations(records);
+    }
+
+    /// Record `index` of the array key `key`: a presentation for `library`.
+    pub fn record(&self, key: &str, index: usize) -> Option<&Value> {
+        if key == "library" {
+            return self.presentations.get(index).map(|item| &**item);
+        }
+        self.keys.get(key)?.get(index)
+    }
+}
+
+/// Whether `shared` holds `item`, by pointer first: records shared with an earlier document need no deep comparison.
+pub fn same(shared: &Value, item: &Value) -> bool {
+    std::ptr::eq(shared, item) || shared == item
 }
 
 impl Index<&str> for WorkspaceDocument {

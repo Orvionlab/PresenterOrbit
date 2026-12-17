@@ -320,10 +320,23 @@ green.
      presentations through `WorkspaceRead::presentation` and
      `presentation_records`, so neither side builds the library list in normal
      use. Live heap at rest went from about 1.0 GB to 0.65 GB on the same
-     workspace. Still built: the list once at load, the whole document for a
-     whole-workspace save and its answer, and by any reader of
+     workspace. Still built: the list once at load and by any reader of
      `workspace["library"]` (until the next library change).
-   - Still open: `Patch` with a base revision, record maps for the other
+   - Whole-workspace saves work on a `WorkspaceDocument` too. The library and
+     playlist intents, `saveWorkspaceContent` and the other partial saves start
+     from the cached document, replace only the records they change, and get
+     the saved document back. Change detection, storage snapshots and the theme
+     refresh compare records by pointer first, so unchanged presentations cost
+     nothing; with the record index ready, storage receives only the id of an
+     unchanged presentation. Object links, stage previews and charts are
+     validated on changed records only, like object links before. On the
+     130 MB workspace renaming a library went from 0.87 s to 0.10 s, moving
+     presentations from 1.24 s to 0.07 s, copying them from 2.4 s to 0.11 s and
+     creating a playlist from 0.70 s to 0.06 s. Deleting presentations still
+     takes about 0.5 s: every later presentation moves up one position, and
+     each moved record gets a new revision and a change log entry. Callers of
+     `save_workspace` that answer with the whole workspace still copy it once.
+   - Still open: positions that do not rewrite every later record, `Patch` with a base revision, record maps for the other
      collections, and the other library and playlist intents.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.

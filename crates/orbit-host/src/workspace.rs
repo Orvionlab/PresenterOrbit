@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     time::SystemTime,
 };
@@ -397,7 +397,7 @@ fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String>
             .ok_or("Workspace playlists are required.")?,
     );
     root.insert("playlist".into(), playlists);
-    validate_library_membership(root)?;
+    validate_library_membership(root, &presentations_in(root)?)?;
     for theme in root
         .get_mut("themes")
         .and_then(Value::as_array_mut)
@@ -457,12 +457,11 @@ fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String>
     crate::native_compositor::validate_object_links(&workspace)?;
     crate::native_compositor::validate_stage_preview_fields(&workspace)?;
     validate_workspace_charts(path, &workspace)?;
-    crate::macro_collections::validate_orders(&workspace)?;
-    validate_audio_marker_dependencies(
-        workspace
-            .as_object()
-            .ok_or("Workspace must be an object.")?,
-    )?;
+    let root = workspace
+        .as_object()
+        .ok_or("Workspace must be an object.")?;
+    crate::macro_collections::validate_orders(root)?;
+    validate_audio_marker_dependencies(root, &presentations_in(root)?)?;
     Ok(workspace)
 }
 
@@ -728,6 +727,11 @@ pub fn save_workspace(path: &Path, patch: &Value) -> Result<Value, String> {
     save_workspace_with_assets(path, patch, &[])
 }
 
+/// [`save_workspace`] answering with the saved document, whose presentations are shared with the stored one.
+pub fn save_workspace_document(path: &Path, patch: &Value) -> Result<WorkspaceDocument, String> {
+    save_read_document(path, shared_workspace(path)?, patch)
+}
+
 pub(crate) struct SyncWorkspaceAsset {
     pub relative_path: PathBuf,
     pub source_path: PathBuf,
@@ -739,7 +743,15 @@ pub(crate) fn save_workspace_with_assets(
     patch: &Value,
     additional_assets: &[SyncWorkspaceAsset],
 ) -> Result<Value, String> {
-    save_read_workspace(path, read_workspace(path)?, patch, additional_assets)
+    Ok(save_document(
+        path,
+        shared_workspace(path)?,
+        patch,
+        additional_assets,
+        None,
+        &Value::Null,
+    )?
+    .to_value())
 }
 
 /// Saves `patch` over `workspace`, which the caller has just read from `path` under the workspace I/O lock.
@@ -774,23 +786,60 @@ pub(crate) fn has_routing_commit(path: &Path, token: &str) -> Result<bool, Strin
 
 pub(crate) fn save_read_workspace_with_routing(
     path: &Path,
-    mut workspace: Value,
+    workspace: Value,
     patch: &Value,
     additional_assets: &[SyncWorkspaceAsset],
     routing_token: Option<&str>,
     identities: &Value,
 ) -> Result<Value, String> {
+    let workspace = WorkspaceDocument::from_value(workspace)?.rebased(&shared_workspace(path)?);
+    Ok(save_document(
+        path,
+        workspace,
+        patch,
+        additional_assets,
+        routing_token,
+        identities,
+    )?
+    .to_value())
+}
+
+/// Saves `patch` over `workspace`, a document of the stored workspace that may already carry changes, such as
+/// replaced presentations. Unchanged presentations stay shared with the stored document.
+pub(crate) fn save_read_document(
+    path: &Path,
+    workspace: WorkspaceDocument,
+    patch: &Value,
+) -> Result<WorkspaceDocument, String> {
+    save_document(path, workspace, patch, &[], None, &Value::Null)
+}
+
+fn save_document(
+    path: &Path,
+    mut workspace: WorkspaceDocument,
+    patch: &Value,
+    additional_assets: &[SyncWorkspaceAsset],
+    routing_token: Option<&str>,
+    identities: &Value,
+) -> Result<WorkspaceDocument, String> {
     // The stored workspace, which the caller has just read: kept in memory, so it needs no copy.
     let previous = shared_workspace(path)?;
     let patch = patch
         .as_object()
         .ok_or_else(|| "Workspace content must be an object.".to_string())?;
-    let document = workspace
-        .as_object_mut()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
     for (key, value) in patch {
-        document.insert(key.clone(), value.clone());
+        if key == "library" {
+            let items = value
+                .as_array()
+                .ok_or("Workspace presentations must be an array.")?;
+            workspace.set_library(items, &previous);
+        } else {
+            workspace.set_key(key, value.clone());
+        }
     }
+    let presentations = workspace.presentations().clone();
+    let items: Vec<&Value> = presentations.iter().map(|item| &**item).collect();
+    let document = workspace.keys();
     if let Some(recent) = patch
         .get("recentPresentationThemeIds")
         .filter(|recent| previous.get("recentPresentationThemeIds") != Some(*recent))
@@ -834,7 +883,7 @@ pub(crate) fn save_read_workspace_with_routing(
     )?;
     validate_media_effect_presets(document.get("mediaEffectPresets"))?;
     validate_transition_presets(document.get("transitionPresets"))?;
-    validate_slide_transitions(document)?;
+    validate_slide_transitions(document, &items)?;
     validate_layer_transitions(document)?;
     crate::native_transitions::validate_recents(document.get("recentTransitionEffectIds"))?;
     validate_changed_macro_images(&previous, document)?;
@@ -843,44 +892,39 @@ pub(crate) fn save_read_workspace_with_routing(
         previous.get("communicationDevices"),
         document.get("communicationDevices"),
     )?;
-    crate::trigger_bindings::validate_changed(&previous, document)?;
-    validate_audio_marker_dependencies(document)?;
+    crate::trigger_bindings::validate_changed(&previous, document, &items)?;
+    validate_audio_marker_dependencies(document, &items)?;
+    drop(items);
     let screen_config = settings::normalize_workspace_screen_config_value(
         document.get("screenConfig").unwrap_or(&Value::Null),
     );
     crate::output_canvas::validate_screen_config_map(&screen_config)?;
-    document.insert("screenConfig".to_string(), screen_config);
     let group_settings = settings::normalize_workspace_group_settings_value(
         document.get("groupSettings").unwrap_or(&Value::Null),
     );
-    document.insert("groupSettings".to_string(), group_settings);
     if let Some(labels) = document.get("slideLabels") {
         validate_slide_labels(labels)?;
     }
     let key_mappings = settings::normalize_workspace_key_mappings_value(
         document.get("keyMappings").unwrap_or(&Value::Null),
     );
-    document.insert("keyMappings".to_string(), key_mappings);
     let playlists = normalize_playlists_value(document.get("playlist").unwrap_or(&Value::Null));
+    let document = workspace.keys_mut();
+    document.insert("screenConfig".to_string(), screen_config);
+    document.insert("groupSettings".to_string(), group_settings);
+    document.insert("keyMappings".to_string(), key_mappings);
     document.insert("playlist".to_string(), playlists);
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-    if patch.contains_key("library") || patch.contains_key("themes") {
-        let items = previous.records("library").unwrap_or_default();
-        content_themes::refresh(&previous["themes"], &items, &mut workspace)?;
+    if !Arc::ptr_eq(&presentations, previous.presentations()) || patch.contains_key("themes") {
+        content_themes::refresh_document(&previous, &mut workspace)?;
     }
     if let Some(choice) = patch.get("lastUsedPresentationThemeId") {
-        workspace["lastUsedPresentationThemeId"] = choice.clone();
+        let document = workspace.keys_mut();
+        document.insert("lastUsedPresentationThemeId".into(), choice.clone());
         if let Some(id) = choice.as_str() {
-            if content_themes::layout(
-                workspace
-                    .as_object()
-                    .ok_or("Workspace must be an object.")?,
-                id,
-            )
-            .is_some()
-            {
-                content_themes::remember_recent(&mut workspace, id);
+            if content_themes::layout(document, id).is_some() {
+                content_themes::remember_recent(document, id);
             }
         }
     }
@@ -1041,7 +1085,7 @@ pub struct CountdownTimerMutationResult {
 }
 
 pub struct PresentationLibraryMutationResult {
-    pub workspace: Value,
+    pub workspace: WorkspaceDocument,
     pub changed: bool,
     pub created_library_id: Option<String>,
     pub created_item_id: Option<String>,
@@ -1068,7 +1112,7 @@ pub struct PresentationRecord {
 #[derive(Default)]
 pub struct PresentationItemMutation {
     pub record: Option<PresentationRecord>,
-    pub workspace: Option<Value>,
+    pub workspace: Option<WorkspaceDocument>,
     pub created_slide_id: Option<String>,
     pub selected_slide_id: Option<String>,
     pub created_arrangement_id: Option<String>,
@@ -1106,7 +1150,7 @@ fn item_mutation_result(
     let changed = result.changed();
     let workspace = match result.workspace {
         Some(workspace) => workspace,
-        None => read_workspace(path)?,
+        None => shared_workspace(path)?,
     };
     let mut answer = unchanged_presentation_library_result(workspace);
     answer.changed = changed;
@@ -2812,7 +2856,7 @@ fn default_prop_slide(slide_id: &str) -> Value {
 }
 
 pub struct PresentationPlaylistMutationResult {
-    pub workspace: Value,
+    pub workspace: WorkspaceDocument,
     pub changed: bool,
     pub created_playlist_ids: Vec<String>,
     pub deleted_playlist_ids: Vec<String>,
@@ -2855,10 +2899,8 @@ pub fn mutate_presentation_library(
         let result = mutate_presentation_record(path, mutation, operation)?;
         return item_mutation_result(path, result);
     }
-    let workspace = read_workspace(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let workspace = shared_workspace(path)?;
+    let document = workspace.keys();
     let mut libraries = value_array(document, "libraries")?;
 
     match operation {
@@ -2876,7 +2918,7 @@ pub fn mutate_presentation_library(
                 json!({ "id": library_id, "title": title, "itemIds": [] }),
             );
             let workspace =
-                save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
+                save_read_document(path, workspace, &json!({ "libraries": libraries }))?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
                 changed: true,
@@ -2965,7 +3007,7 @@ pub fn mutate_presentation_library(
                 .as_ref()
                 .and_then(Value::as_str)
                 .ok_or("Library theme requires an available layout.")?;
-            let mut items = value_array(document, "library")?;
+            let mut items = workspace.presentations().to_vec();
             let mut selected_items = HashSet::new();
             let requested = library_ids
                 .iter()
@@ -2995,11 +3037,11 @@ pub fn mutate_presentation_library(
                     for slide in &mut slides {
                         content_themes::assign(document, slide, assignment_id)?;
                     }
-                    set_presentation_item_slides(item, slides)?;
+                    set_presentation_item_slides(Arc::make_mut(item), slides)?;
                 }
             }
             if libraries == value_array(document, "libraries")?
-                && items == value_array(document, "library")?
+                && same_presentations(&items, workspace.presentations())
                 && document
                     .get("lastUsedPresentationThemeId")
                     .and_then(Value::as_str)
@@ -3007,11 +3049,10 @@ pub fn mutate_presentation_library(
             {
                 return Ok(unchanged_presentation_library_result(workspace));
             }
-            let saved = save_read_workspace(
+            let saved = save_read_document(
                 path,
-                workspace,
-                &json!({ "libraries": libraries, "library": items, "lastUsedPresentationThemeId": assignment_id }),
-                &[],
+                with_presentations(&workspace, items),
+                &json!({ "libraries": libraries, "lastUsedPresentationThemeId": assignment_id }),
             )?;
             let mut result = unchanged_presentation_library_result(saved);
             result.changed = true;
@@ -3138,7 +3179,7 @@ pub fn mutate_presentation_library(
                 })
                 .transpose()?;
 
-            let library_items = value_array(document, "library")?;
+            let library_items = workspace.presentations().to_vec();
             let source_items = if has_source_item_ids {
                 let source_item_ids = required_mutation_string_array(
                     mutation,
@@ -3154,7 +3195,7 @@ pub fn mutate_presentation_library(
                     .map(|source_item_id| {
                         source_items_by_id
                             .get(source_item_id.as_str())
-                            .map(|item| (source_item_id.clone(), (*item).clone()))
+                            .map(|item| (source_item_id.clone(), (***item).clone()))
                             .ok_or_else(|| {
                                 format!(
                                     "Presentation library item '{source_item_id}' was not found."
@@ -3289,12 +3330,11 @@ pub fn mutate_presentation_library(
                 .ok_or_else(|| "Presentation library must be an object.".to_string())?
                 .insert("itemIds".to_string(), Value::Array(target_item_ids));
             let mut library_items = library_items;
-            library_items.extend(copies);
-            let workspace = save_read_workspace(
+            library_items.extend(copies.into_iter().map(Arc::new));
+            let workspace = save_read_document(
                 path,
-                workspace,
-                &json!({ "libraries": libraries, "library": library_items }),
-                &[],
+                with_presentations(&workspace, library_items),
+                &json!({ "libraries": libraries }),
             )?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
@@ -3330,7 +3370,7 @@ pub fn mutate_presentation_library(
                     library.get("id").and_then(Value::as_str) == Some(target_library_id)
                 })
                 .ok_or_else(|| "Presentation library move target was not found.".to_string())?;
-            let library_items = value_array(document, "library")?;
+            let library_items = workspace.presentations().to_vec();
             let known_item_ids = library_items
                 .iter()
                 .filter_map(|item| item.get("id").and_then(Value::as_str))
@@ -3419,7 +3459,7 @@ pub fn mutate_presentation_library(
                 });
             }
             let workspace =
-                save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
+                save_read_document(path, workspace, &json!({ "libraries": libraries }))?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
                 changed: true,
@@ -3443,7 +3483,7 @@ pub fn mutate_presentation_library(
                 "Presentation library delete item ids are required.",
             )?;
             let item_ids = dedupe_mutation_strings(requested_item_ids);
-            let library_items = value_array(document, "library")?;
+            let library_items = workspace.presentations().to_vec();
             let known_item_ids = library_items
                 .iter()
                 .filter_map(|item| item.get("id").and_then(Value::as_str))
@@ -3513,11 +3553,10 @@ pub fn mutate_presentation_library(
                 object.insert("items".to_string(), Value::Array(items));
                 object.insert("itemIds".to_string(), Value::Array(item_ids));
             }
-            let workspace = save_read_workspace(
+            let workspace = save_read_document(
                 path,
-                workspace,
-                &json!({ "libraries": libraries, "library": library, "playlist": playlists }),
-                &[],
+                with_presentations(&workspace, library),
+                &json!({ "libraries": libraries, "playlist": playlists }),
             )?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
@@ -3537,9 +3576,8 @@ pub fn mutate_presentation_library(
         }
         "createPresentation" => {
             let mut creation = prepare_creation(&workspace, mutation)?;
-            creation.include_library(&workspace)?;
-            let workspace =
-                save_read_workspace(path, workspace, &Value::Object(creation.patch), &[])?;
+            let next = creation.with_item(&workspace);
+            let workspace = save_read_document(path, next, &Value::Object(creation.patch))?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
                 changed: true,
@@ -3636,13 +3674,15 @@ pub fn mutate_presentation_library(
                     .collect();
                 object.insert("itemIds".to_string(), Value::Array(item_ids));
             }
-            let library = value_array(document, "library")?
-                .into_iter()
+            let library = workspace
+                .presentations()
+                .iter()
                 .filter(|item| {
                     item.get("id")
                         .and_then(Value::as_str)
                         .is_none_or(|id| !deleted_item_id_set.contains(id))
                 })
+                .cloned()
                 .collect::<Vec<_>>();
             let mut playlists = value_array(document, "playlist")?;
             for playlist in &mut playlists {
@@ -3674,11 +3714,10 @@ pub fn mutate_presentation_library(
                 object.insert("items".to_string(), Value::Array(items));
                 object.insert("itemIds".to_string(), Value::Array(item_ids));
             }
-            let workspace = save_read_workspace(
+            let workspace = save_read_document(
                 path,
-                workspace,
-                &json!({ "libraries": libraries, "library": library, "playlist": playlists }),
-                &[],
+                with_presentations(&workspace, library),
+                &json!({ "libraries": libraries, "playlist": playlists }),
             )?;
             return Ok(PresentationLibraryMutationResult {
                 workspace,
@@ -3699,7 +3738,7 @@ pub fn mutate_presentation_library(
         _ => return Err("Unsupported presentation library mutation type.".to_string()),
     }
 
-    let workspace = save_read_workspace(path, workspace, &json!({ "libraries": libraries }), &[])?;
+    let workspace = save_read_document(path, workspace, &json!({ "libraries": libraries }))?;
     Ok(PresentationLibraryMutationResult {
         workspace,
         changed: true,
@@ -3734,7 +3773,35 @@ struct CreationChoice {
     choice: String,
 }
 
+/// `workspace` with its presentations replaced by `items`.
+fn with_presentations(workspace: &WorkspaceDocument, items: Vec<Arc<Value>>) -> WorkspaceDocument {
+    let mut next = workspace.clone();
+    next.set_presentations(items);
+    next
+}
+
+fn same_presentations(left: &[Arc<Value>], right: &[Arc<Value>]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| crate::workspace_document::same(left, right))
+}
+
 impl PreparedPresentation {
+    /// `workspace` with the created presentation in place.
+    fn with_item(&mut self, workspace: &WorkspaceDocument) -> WorkspaceDocument {
+        let mut next = workspace.clone();
+        if let Some(item) = self.item.take() {
+            let records = next.presentations_mut();
+            match records.iter_mut().find(|v| v["id"] == self.item_id) {
+                Some(existing) => *existing = Arc::new(item),
+                None => records.push(Arc::new(item)),
+            }
+        }
+        next
+    }
+
     // Previews need only the created item. Copy the full library only for a write.
     fn include_library(&mut self, workspace: &Value) -> Result<(), String> {
         let mut items = value_array(
@@ -3860,8 +3927,8 @@ fn prepare_presentation_document(
     }
 
     let mut libraries = workspace_array(workspace, "libraries")?;
-    let library_items = workspace["library"]
-        .as_array()
+    let library_items = workspace
+        .presentation_records()
         .ok_or("Missing presentation library.")?;
     let mut playlists = workspace_array(workspace, "playlist")?;
     let library_id = required_mutation_string(
@@ -3961,7 +4028,7 @@ fn prepare_presentation_document(
     let replace = duplicate == Some(Duplicate::Replace) && existing.is_some();
     let (mut title, mut item_id) = unique_created_presentation_identity(
         base_title,
-        library_items,
+        &library_items,
         libraries[library_index]
             .get("itemIds")
             .and_then(Value::as_array)
@@ -4338,7 +4405,7 @@ fn split_native_presentation_paragraphs(source: &str) -> Vec<String> {
 
 fn unique_created_presentation_identity(
     base_title: &str,
-    items: &[Value],
+    items: &[&Value],
     target_item_ids: &[Value],
     importing: bool,
 ) -> (String, String) {
@@ -4561,11 +4628,15 @@ fn save_presentation_item(
         if let Some(id) = choice.as_str() {
             let next_document = next.as_object().ok_or("Workspace must be an object.")?;
             if content_themes::layout(next_document, id).is_some() {
-                content_themes::remember_recent(&mut next, id);
+                content_themes::remember_recent(
+                    next.as_object_mut().ok_or("Workspace must be an object.")?,
+                    id,
+                );
             }
         }
     }
-    validate_slide_transitions(next.as_object().ok_or("Workspace must be an object.")?)?;
+    let next_document = next.as_object().ok_or("Workspace must be an object.")?;
+    validate_slide_transitions(next_document, &presentations_in(next_document)?)?;
     let mut item = next["library"][0].take();
     crate::native_compositor::validate_object_links(&item)?;
     validate_workspace_charts(path, &item)?;
@@ -6433,11 +6504,9 @@ fn mutate_presentation_arrangement(
     let (record, workspace) = match next_playlists {
         // A change that reaches playlist entries saves the whole workspace.
         Some(playlists) => {
-            let mut document = workspace.to_value();
-            let mut library = document["library"].take();
-            library[item_index] = next_item;
-            let patch = json!({ "library": library, "playlist": playlists });
-            let saved = save_read_workspace(path, document, &patch, &[])?;
+            let mut next = workspace.clone();
+            next.set_presentation(item_index, next_item);
+            let saved = save_read_document(path, next, &json!({ "playlist": playlists }))?;
             (None, Some(saved))
         }
         None => {
@@ -6454,7 +6523,9 @@ fn mutate_presentation_arrangement(
     })
 }
 
-fn unchanged_presentation_library_result(workspace: Value) -> PresentationLibraryMutationResult {
+fn unchanged_presentation_library_result(
+    workspace: WorkspaceDocument,
+) -> PresentationLibraryMutationResult {
     PresentationLibraryMutationResult {
         workspace,
         changed: false,
@@ -6749,10 +6820,8 @@ pub fn mutate_presentation_playlist(
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| "Presentation playlist mutation type is required.".to_string())?;
-    let workspace = read_workspace(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let workspace = shared_workspace(path)?;
+    let document = workspace.keys();
     let mut playlists = value_array(document, "playlist")?;
     let original = playlists.clone();
     let mut created_playlist_ids = Vec::new();
@@ -6791,7 +6860,8 @@ pub fn mutate_presentation_playlist(
                 let input = mutation
                     .get("entries")
                     .ok_or("Playlist entries are required.")?;
-                let (entries, library) = playlist_creation::build_entries(document, input)?;
+                let (entries, library) =
+                    playlist_creation::build_entries(document, workspace.presentations(), input)?;
                 playlist.insert("items".into(), json!(entries));
                 updated_library = Some(library);
             }
@@ -7304,19 +7374,14 @@ pub fn mutate_presentation_playlist(
             let item_id = playlist_entry_document(entry)
                 .ok_or("Only playlist entries with a presentation can select an arrangement.")?;
             if !arrangement_id.is_empty()
-                && !document
-                    .get("library")
-                    .and_then(Value::as_array)
-                    .is_some_and(|items| {
-                        items.iter().any(|item| {
-                            item["id"] == item_id
-                                && item["arrangements"].as_array().is_some_and(|arrangements| {
-                                    arrangements
-                                        .iter()
-                                        .any(|arrangement| arrangement["id"] == arrangement_id)
-                                })
+                && !workspace.presentations().iter().any(|item| {
+                    item["id"] == item_id
+                        && item["arrangements"].as_array().is_some_and(|arrangements| {
+                            arrangements
+                                .iter()
+                                .any(|arrangement| arrangement["id"] == arrangement_id)
                         })
-                    })
+                })
             {
                 return Err("Presentation arrangement was not found.".to_string());
             }
@@ -7427,7 +7492,7 @@ pub fn mutate_presentation_playlist(
                 None => false,
                 Some(_) => return Err("useSelectedArrangement must be a boolean.".into()),
             };
-            let library_items = value_array(document, "library")?;
+            let library_items = workspace.presentations();
             let library_item_ids = library_items
                 .iter()
                 .filter_map(|item| item["id"].as_str().map(|id| (id, item)))
@@ -7906,11 +7971,11 @@ pub fn mutate_presentation_playlist(
     if playlists == original {
         return Ok(unchanged_presentation_playlist_result(workspace));
     }
-    let mut patch = json!({"playlist": playlists});
-    if let Some(library) = updated_library {
-        patch["library"] = json!(library);
-    }
-    let workspace = save_read_workspace(path, workspace, &patch, &[])?;
+    let next = match updated_library {
+        Some(library) => with_presentations(&workspace, library),
+        None => workspace,
+    };
+    let workspace = save_read_document(path, next, &json!({"playlist": playlists}))?;
     Ok(PresentationPlaylistMutationResult {
         workspace,
         changed: true,
@@ -7937,7 +8002,9 @@ fn validate_playlist_header_color(color: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn unchanged_presentation_playlist_result(workspace: Value) -> PresentationPlaylistMutationResult {
+fn unchanged_presentation_playlist_result(
+    workspace: WorkspaceDocument,
+) -> PresentationPlaylistMutationResult {
     PresentationPlaylistMutationResult {
         workspace,
         changed: false,
@@ -9268,16 +9335,10 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
     }
 
     let previous = shared_workspace(path)?;
-    let mut workspace = previous.to_value();
-    let document = workspace
-        .as_object_mut()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let mut workspace = previous.clone();
     let mut new_item_ids = Vec::new();
     {
-        let library_items = document
-            .get_mut("library")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| "Library items are required.".to_string())?;
+        let library_items = workspace.presentations_mut();
         for item in items {
             let id = item
                 .get("id")
@@ -9288,14 +9349,15 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
                 .iter_mut()
                 .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
             {
-                *existing = item.clone();
+                *existing = Arc::new(item.clone());
             } else {
-                library_items.push(item.clone());
+                library_items.push(Arc::new(item.clone()));
                 new_item_ids.push(id.to_string());
             }
         }
     }
 
+    let document = workspace.keys_mut();
     if !new_item_ids.is_empty() {
         let libraries = document
             .get_mut("libraries")
@@ -9316,8 +9378,7 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
 
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-    let items = previous.records("library").unwrap_or_default();
-    content_themes::refresh(&previous["themes"], &items, &mut workspace)?;
+    content_themes::refresh_document(&previous, &mut workspace)?;
     write_workspace_files_with_assets(path, workspace, &[], &previous, None, &Value::Null)
         .map(|_| ())
 }
@@ -9407,21 +9468,31 @@ pub fn save_named_collection(
 
 fn write_workspace_files_with_assets(
     path: &Path,
-    workspace: Value,
+    workspace: WorkspaceDocument,
     additional_assets: &[SyncWorkspaceAsset],
     previous: &WorkspaceDocument,
     routing_token: Option<&str>,
     identities: &Value,
-) -> Result<Value, String> {
-    let changed = changed_records(previous, &workspace)?;
+) -> Result<WorkspaceDocument, String> {
+    let Changes {
+        records: changed,
+        keys: differing,
+    } = changed_records(previous, &workspace)?;
+    let changed_value = |key: &str, index: Option<usize>| match index {
+        Some(index) => workspace
+            .record(key, index)
+            .ok_or_else(|| format!("Changed workspace record {key} {index} is missing.")),
+        None => Ok(&workspace[key]),
+    };
+    // Unchanged records were validated and resolved when they were written.
     for (key, index) in &changed {
-        let value = &workspace[key.as_str()];
-        crate::native_compositor::validate_object_links(
-            index.map_or(value, |index| &value[index]),
-        )?;
+        let value = changed_value(key, *index)?;
+        crate::native_compositor::validate_object_links(value)?;
+        if !matches!(key.as_str(), "linkedTextContext" | "stageSceneResources") {
+            crate::native_compositor::validate_stage_preview_fields(value)?;
+        }
     }
-    crate::native_compositor::validate_stage_preview_fields(&workspace)?;
-    crate::macro_collections::validate_orders(&workspace)?;
+    crate::macro_collections::validate_orders(workspace.keys())?;
     let folder = workspace_folder(path)?;
     let stamp = DatabaseStamp::read(path)?;
     let mut connection = storage::open(path, true)?;
@@ -9432,28 +9503,34 @@ fn write_workspace_files_with_assets(
         fs::remove_dir_all(&pending).map_err(|error| error.to_string())?;
     }
     fs::create_dir(&pending).map_err(|error| error.to_string())?;
-    let result = (|| -> Result<(Value, Option<Vec<bool>>), String> {
+    let result = (|| -> Result<WorkspaceDocument, String> {
         stage_additional_workspace_assets(&pending, additional_assets)?;
-        validate_staged_workspace_charts(folder, &pending, &workspace, additional_assets)?;
-        let document = workspace
-            .as_object()
-            .ok_or("Workspace must be an object.")?;
-        validate_library_membership(document)?;
+        for (key, index) in &changed {
+            validate_staged_workspace_charts(
+                folder,
+                &pending,
+                changed_value(key, *index)?,
+                additional_assets,
+            )?;
+        }
+        let document = workspace.keys();
+        let items = workspace.records("library").unwrap_or_default();
+        validate_library_membership(document, &items)?;
         let existing = storage::media_index(&transaction)?;
-        let media_unchanged = ["media", "mediaLibraries"]
-            .iter()
-            .all(|key| previous.get(key) == document.get(*key));
+        let media_unchanged = !differing.contains("media") && !differing.contains("mediaLibraries");
         let index_ready = storage::record_index_ready(&transaction)?;
+        // Storage skips a table whose runtime records did not change, so it needs no stored form. Compare whole
+        // lists: a removed record changes the list but no remaining record.
+        let skipped = |key: &str| {
+            media_unchanged
+                && index_ready
+                && storage::is_record_table(key)
+                && !differing.contains(key)
+        };
         let mut persisted: Map<String, Value> = document
             .iter()
             .map(|(key, value)| {
-                // Storage skips a table whose runtime records did not change, so it needs no stored form.
-                // Compare whole lists: a removed record changes the list but no remaining record.
-                let skipped = media_unchanged
-                    && index_ready
-                    && storage::is_record_table(key)
-                    && previous.holds(key, value);
-                let value = if skipped {
+                let value = if skipped(key) {
                     Value::Array(Vec::new())
                 } else {
                     value.clone()
@@ -9461,6 +9538,32 @@ fn write_workspace_files_with_assets(
                 (key.clone(), value)
             })
             .collect();
+        let library = if skipped("library") {
+            Vec::new()
+        } else {
+            // With the record index ready, storage writes only the records that changed and reads just the id of
+            // the others, so those need no copy. A changed media index resolves the whole stored form instead.
+            let mut copied = vec![!(media_unchanged && index_ready); items.len()];
+            for (key, index) in &changed {
+                match (key.as_str(), index) {
+                    ("library", Some(index)) => copied[*index] = true,
+                    ("library", None) => copied.fill(true),
+                    _ => {}
+                }
+            }
+            items
+                .iter()
+                .zip(copied)
+                .map(|(item, copied)| {
+                    if copied {
+                        (*item).clone()
+                    } else {
+                        json!({ "id": item["id"] })
+                    }
+                })
+                .collect()
+        };
+        persisted.insert("library".into(), Value::Array(library));
         let media_index = if media_unchanged {
             existing.clone()
         } else {
@@ -9485,11 +9588,15 @@ fn write_workspace_files_with_assets(
                 let (before, after) = if field == "media" {
                     (
                         existing.get(field)?.as_array()?.iter().collect(),
-                        persisted["mediaIndex"].get(field)?.as_array()?,
+                        persisted["mediaIndex"]
+                            .get(field)?
+                            .as_array()?
+                            .iter()
+                            .collect(),
                     )
                 } else {
                     // Compare runtime records before managed paths are converted to storage references.
-                    (previous.records(field)?, workspace.get(field)?.as_array()?)
+                    (previous.records(field)?, workspace.records(field)?)
                 };
                 Some(storage::Snapshot { before, after })
             },
@@ -9506,46 +9613,41 @@ fn write_workspace_files_with_assets(
         }
         publish_workspace_assets(folder, &pending)?;
         if !media_unchanged {
-            return Ok((resolve_workspace(path, persisted)?, None));
+            // A re-resolved document shares no presentation, since its records were resolved again.
+            return WorkspaceDocument::from_value(resolve_workspace(path, persisted)?);
         }
-        let unchanged_library = unchanged_positions(&changed, "library", &workspace);
-        let saved = resolve_changed_records(folder, workspace, &persisted, changed)?;
-        Ok((saved, Some(unchanged_library)))
+        resolve_changed_records(folder, workspace.clone(), &persisted, changed.clone())
     })();
     let _ = fs::remove_dir_all(pending);
-    let (saved, unchanged_library) = result?;
+    let saved = result?;
     storage::commit(transaction)?;
     match stamp.after_own_commit(path)? {
-        // A re-resolved document shares no presentation, since its records were resolved again.
-        Some(after) => remember_document(
-            path,
-            after,
-            WorkspaceDocument::derived(&saved, previous, |index| {
-                unchanged_library
-                    .as_ref()
-                    .is_some_and(|unchanged| unchanged[index])
-            })?,
-        ),
+        Some(after) => remember_document(path, after, saved.clone()),
         None => advance_cached_document(path, &stamp, None, |_| {}),
     }
     Ok(saved)
 }
 
-/// The top-level values that differ from `previous`, and for record arrays only the records that differ, by
-/// key and record index. Unchanged records were validated and resolved when they were written.
+/// What a save changes against the stored document.
+struct Changes {
+    /// The top-level values that differ, and for record arrays only the records that differ, by key and record
+    /// index. Unchanged records were validated and resolved when they were written.
+    records: Vec<(String, Option<usize>)>,
+    /// Every top-level key whose value differs, including lists that only lost records.
+    keys: HashSet<String>,
+}
+
 fn changed_records(
     previous: &WorkspaceDocument,
-    workspace: &Value,
-) -> Result<Vec<(String, Option<usize>)>, String> {
-    let document = workspace
-        .as_object()
-        .ok_or("Workspace must be an object.")?;
-    let mut changed = Vec::new();
-    for (key, value) in document {
-        if previous.holds(key, value) {
-            continue;
-        }
-        match (previous.records(key), value.as_array()) {
+    workspace: &WorkspaceDocument,
+) -> Result<Changes, String> {
+    let mut changes = Changes {
+        records: Vec::new(),
+        keys: HashSet::new(),
+    };
+    let mut add = |key: &str, after: Option<Vec<&Value>>| {
+        changes.keys.insert(key.to_string());
+        match (previous.records(key), after) {
             (Some(before), Some(records))
                 if records.iter().all(|record| record["id"].is_string()) =>
             {
@@ -9553,46 +9655,50 @@ fn changed_records(
                     .into_iter()
                     .map(|record| (&record["id"], record))
                     .collect();
-                changed.extend(
+                changes.records.extend(
                     records
                         .iter()
                         .enumerate()
-                        .filter(|(_, record)| before.get(&record["id"]) != Some(record))
-                        .map(|(index, _)| (key.clone(), Some(index))),
+                        .filter(|(_, record)| {
+                            !before.get(&record["id"]).is_some_and(|before| {
+                                crate::workspace_document::same(before, record)
+                            })
+                        })
+                        .map(|(index, _)| (key.to_string(), Some(index))),
                 );
             }
-            _ => changed.push((key.clone(), None)),
+            _ => changes.records.push((key.to_string(), None)),
+        }
+    };
+    for (key, value) in workspace.keys() {
+        if !previous.holds(key, value) {
+            add(
+                key,
+                value.as_array().map(|records| records.iter().collect()),
+            );
         }
     }
-    Ok(changed)
-}
-
-/// For each record of `key` in `workspace`, whether `changed` leaves it out.
-fn unchanged_positions(
-    changed: &[(String, Option<usize>)],
-    key: &str,
-    workspace: &Value,
-) -> Vec<bool> {
-    let mut unchanged = vec![true; workspace[key].as_array().map_or(0, Vec::len)];
-    for (changed_key, index) in changed {
-        if changed_key == key {
-            match index {
-                Some(index) => unchanged[*index] = false,
-                None => unchanged.fill(false),
-            }
-        }
+    let items = workspace.records("library").unwrap_or_default();
+    let before = previous.records("library").unwrap_or_default();
+    if items.len() != before.len()
+        || items
+            .iter()
+            .zip(&before)
+            .any(|(item, before)| !crate::workspace_document::same(before, item))
+    {
+        add("library", Some(items));
     }
-    unchanged
+    Ok(changes)
 }
 
 /// What `resolve_workspace` would answer for a saved workspace whose media index did not change: the runtime
 /// document with the stored form of each changed record resolved again.
 fn resolve_changed_records(
     folder: &Path,
-    mut workspace: Value,
+    mut workspace: WorkspaceDocument,
     persisted: &Value,
     mut changed: Vec<(String, Option<usize>)>,
-) -> Result<Value, String> {
+) -> Result<WorkspaceDocument, String> {
     // Saving splits the machine routing out of these keys, so their stored form never reads back unchanged.
     for key in ["screenConfig", "audioInputs"] {
         if !changed.iter().any(|(changed, _)| changed == key) {
@@ -9604,26 +9710,25 @@ fn resolve_changed_records(
         let Some(stored) = persisted.get(&key) else {
             continue;
         };
-        let target = match index {
-            Some(index) => &mut workspace[key.as_str()][index],
-            None => &mut workspace[key.as_str()],
-        };
-        *target = match index {
-            Some(index) => stored[index].clone(),
+        let mut target = match index {
+            Some(index) => stored
+                .get(index)
+                .cloned()
+                .ok_or_else(|| format!("Stored workspace record {key} {index} is missing."))?,
             None => stored.clone(),
         };
-        map_managed_references(target, Some(&key), &mut |value| {
+        map_managed_references(&mut target, Some(&key), &mut |value| {
             resolve_managed_reference(folder, value)
         })?;
         match (key.as_str(), index) {
-            ("themes", Some(_)) => normalize_propresentation_theme_opacity(target),
+            ("themes", Some(_)) => normalize_propresentation_theme_opacity(&mut target),
             ("themes", None) => target
                 .as_array_mut()
                 .ok_or("Workspace themes must be an array.")?
                 .iter_mut()
                 .for_each(normalize_propresentation_theme_opacity),
             ("stageLayouts" | "masks", Some(_)) => {
-                normalize_imported_canvas_documents(std::slice::from_mut(target))?
+                normalize_imported_canvas_documents(std::slice::from_mut(&mut target))?
             }
             ("stageLayouts" | "masks", None) => normalize_imported_canvas_documents(
                 target
@@ -9632,11 +9737,20 @@ fn resolve_changed_records(
             )?,
             _ => {}
         }
+        match (key.as_str(), index) {
+            ("library", Some(index)) => workspace.set_presentation(index, target),
+            (_, Some(index)) => {
+                *workspace
+                    .keys_mut()
+                    .get_mut(&key)
+                    .and_then(|records| records.get_mut(index))
+                    .ok_or_else(|| format!("Workspace record {key} {index} is missing."))? = target
+            }
+            (_, None) => workspace.set_key(&key, target),
+        }
     }
     // Normalized on read as in `resolve_workspace`.
-    let root = workspace
-        .as_object_mut()
-        .ok_or("Workspace must be an object.")?;
+    let root = workspace.keys_mut();
     if keys.contains("playlist") {
         let playlists = normalize_playlists_value(&root["playlist"]);
         root.insert("playlist".into(), playlists);
@@ -9712,13 +9826,13 @@ pub(crate) fn save_media_records(
     if media.iter().any(|media| {
         markers(media) && (targets_shrank || previous.get(&media["id"]) != Some(&media))
     }) {
-        let mut workspace = read_workspace(path)?;
-        workspace["media"] = after["media"].clone();
-        workspace["mediaLibraries"] = after["mediaLibraries"].clone();
+        let workspace = shared_workspace(path)?;
+        let mut document = workspace.keys().clone();
+        document.insert("media".into(), after["media"].clone());
+        document.insert("mediaLibraries".into(), after["mediaLibraries"].clone());
         validate_audio_marker_dependencies(
-            workspace
-                .as_object()
-                .ok_or("Workspace must be an object.")?,
+            &document,
+            &workspace.records("library").unwrap_or_default(),
         )?;
     }
     let resolved = resolve_media_index_paths(folder, existing.clone())?;
@@ -9888,16 +10002,24 @@ fn validate_workspace_charts(path: &Path, value: &Value) -> Result<(), String> {
 }
 
 pub(crate) fn sync_validation_errors(document: &Map<String, Value>, download: bool) -> Vec<String> {
+    let items = presentations_in(document);
+    let items = items.as_deref();
     let mut checks = vec![
-        validate_library_membership(document),
+        items
+            .map_err(Clone::clone)
+            .and_then(|items| validate_library_membership(document, items)),
         validate_clear_groups(document.get("clearGroups")),
         validate_media_effect_presets(document.get("mediaEffectPresets")),
         validate_transition_presets(document.get("transitionPresets")),
     ];
     if download {
         checks.extend([
-            validate_audio_marker_dependencies(document),
-            validate_slide_transitions(document),
+            items
+                .map_err(Clone::clone)
+                .and_then(|items| validate_audio_marker_dependencies(document, items)),
+            items
+                .map_err(Clone::clone)
+                .and_then(|items| validate_slide_transitions(document, items)),
             validate_layer_transitions(document),
             crate::audience_looks::validate_transitions(document.get("audienceLooks")),
         ]);
@@ -9905,11 +10027,21 @@ pub(crate) fn sync_validation_errors(document: &Map<String, Value>, download: bo
     checks.into_iter().filter_map(Result::err).collect()
 }
 
-fn validate_library_membership(document: &Map<String, Value>) -> Result<(), String> {
-    let items = document
+/// The presentations of a whole workspace object.
+fn presentations_in(document: &Map<String, Value>) -> Result<Vec<&Value>, String> {
+    Ok(document
         .get("library")
         .and_then(Value::as_array)
-        .ok_or("Workspace presentations must be an array.")?;
+        .ok_or("Workspace presentations must be an array.")?
+        .iter()
+        .collect())
+}
+
+/// `document` holds the other keys of the workspace, `items` its presentations.
+fn validate_library_membership(
+    document: &Map<String, Value>,
+    items: &[&Value],
+) -> Result<(), String> {
     let mut ids = HashSet::new();
     for item in items {
         let id = item
@@ -10335,15 +10467,13 @@ pub(crate) fn safe_name(value: &str, fallback: &str) -> String {
 const WORKSPACE_VERSION: u64 = 1;
 
 /// The workspace default and every presentation and slide transition must be playable.
-fn validate_slide_transitions(document: &Map<String, Value>) -> Result<(), String> {
+fn validate_slide_transitions(
+    document: &Map<String, Value>,
+    items: &[&Value],
+) -> Result<(), String> {
     let defined = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
     let mut transitions = vec![defined(document.get("slideTransition"))];
-    for item in document
-        .get("library")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for item in items {
         transitions.push(defined(item.get("transition")));
         for slide in item
             .get("slides")
@@ -10775,7 +10905,10 @@ fn apply_media_thumbnail_url(item: &mut Map<String, Value>, folder: &Path) -> Re
     Ok(())
 }
 
-fn validate_audio_marker_dependencies(document: &Map<String, Value>) -> Result<(), String> {
+fn validate_audio_marker_dependencies(
+    document: &Map<String, Value>,
+    items: &[&Value],
+) -> Result<(), String> {
     let mut smart_targets = HashSet::new();
     for library in document
         .get("mediaLibraries")
@@ -10849,16 +10982,21 @@ fn validate_audio_marker_dependencies(document: &Map<String, Value>) -> Result<(
                     if collection == "media" && smart_targets.contains(target) {
                         continue;
                     }
-                    if !document
-                        .get(collection)
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .any(|entry| {
-                            entry["id"].as_str() == Some(target)
-                                || entry["sourceId"].as_str() == Some(target)
-                        })
-                    {
+                    let mut entries: Box<dyn Iterator<Item = &Value>> = if collection == "library" {
+                        Box::new(items.iter().copied())
+                    } else {
+                        Box::new(
+                            document
+                                .get(collection)
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten(),
+                        )
+                    };
+                    if !entries.any(|entry| {
+                        entry["id"].as_str() == Some(target)
+                            || entry["sourceId"].as_str() == Some(target)
+                    }) {
                         return Err(format!("Audio marker action target is missing: {target}"));
                     }
                 }

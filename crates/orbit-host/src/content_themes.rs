@@ -26,7 +26,7 @@ pub fn layout_in<'a>(themes: &'a Value, assignment: &str) -> Option<&'a Value> {
 pub const RECENT_LIMIT: usize = 3;
 
 /// `picked` moved to the front of the recents, once, capped at [`RECENT_LIMIT`].
-pub fn remember_recent(workspace: &mut Value, picked: &str) {
+pub fn remember_recent(workspace: &mut Map<String, Value>, picked: &str) {
     let folder = |id: &str| id.split_once("::").map(|(theme, _)| theme.to_owned());
     let mut seen = std::collections::HashSet::from([folder(picked)]);
     let mut recents = vec![picked.to_string()];
@@ -41,7 +41,7 @@ pub fn remember_recent(workspace: &mut Value, picked: &str) {
             .map(str::to_string),
     );
     recents.truncate(RECENT_LIMIT);
-    workspace["recentPresentationThemeIds"] = json!(recents);
+    workspace.insert("recentPresentationThemeIds".into(), json!(recents));
 }
 
 pub fn assign(
@@ -139,16 +139,10 @@ pub fn refresh(
 ) -> Result<(), String> {
     let workspace = next.as_object().ok_or("Workspace must be an object.")?;
     let themes_changed = Some(previous_themes) != workspace.get("themes");
-    let mut document = Map::new();
-    if let Some(themes) = workspace.get("themes") {
-        document.insert("themes".into(), themes.clone());
-    }
+    let document = themes_only(workspace);
+    let previous_items = by_id(previous_items.iter().copied());
     let mut last = None;
     if let Some(items) = next.get_mut("library").and_then(Value::as_array_mut) {
-        let previous_items: HashMap<_, _> = previous_items
-            .iter()
-            .filter_map(|item| Some((item["id"].as_str()?, *item)))
-            .collect();
         for item in items {
             let old_item = item["id"]
                 .as_str()
@@ -157,67 +151,135 @@ pub fn refresh(
             if !themes_changed && old_item == Some(item) {
                 continue;
             }
-            if let Some(slides) = item.get_mut("slides").and_then(Value::as_array_mut) {
-                for slide in slides {
-                    let old = old_item
-                        .and_then(|item| item.get("slides"))
-                        .and_then(Value::as_array)
-                        .and_then(|slides| slides.iter().find(|old| old["id"] == slide["id"]));
-                    let changed = old.is_none_or(|old| {
-                        old.get("presentationThemeId") != slide.get("presentationThemeId")
-                    });
-                    let assignment = slide
-                        .get("presentationThemeId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    let Some(id) = assignment else {
-                        if changed {
-                            return Err("Every new slide requires a theme assignment.".into());
-                        }
-                        continue;
-                    };
-                    if !changed && slide.get("presentationThemeSnapshot").is_none() {
-                        if let Some(old) =
-                            old.filter(|old| old["presentationThemeSnapshot"].is_object())
-                        {
-                            for key in ["presentationThemeSnapshot", "presentationThemeName"] {
-                                if let Some(value) = old.get(key) {
-                                    slide[key] = value.clone();
-                                }
-                            }
-                        } else if layout_in(previous_themes, &id).is_some() {
-                            assign_with(previous_themes, slide, &id)?;
-                        }
-                    }
-                    if changed {
-                        if !id.split_once("::").is_some_and(|(theme, layout)| {
-                            !theme.is_empty()
-                                && !layout.is_empty()
-                                && slide["presentationThemeSnapshot"]["id"] == layout
-                        }) {
-                            assign(&document, slide, &id)?;
-                        }
-                        if layout_ref(&document, &id).is_some()
-                            && !crate::authoring::is_imported_layout_assignment(
-                                &document["themes"],
-                                &id,
-                            )
-                        {
-                            last = Some(id);
-                        }
+            refresh_item(previous_themes, &document, old_item, item, &mut last)?;
+        }
+    }
+    finish(
+        &document,
+        themes_changed,
+        last,
+        next.as_object_mut().ok_or("Workspace must be an object.")?,
+    );
+    Ok(())
+}
+
+/// [`refresh`] over the records of `next` against the stored `previous`, copying only the presentations it checks
+/// and keeping the shared record of each one it leaves unchanged.
+pub fn refresh_document(
+    previous: &crate::workspace_document::WorkspaceDocument,
+    next: &mut crate::workspace_document::WorkspaceDocument,
+) -> Result<(), String> {
+    let previous_themes = previous.keys().get("themes").unwrap_or(&Value::Null);
+    let themes_changed = Some(previous_themes) != next.keys().get("themes");
+    let document = themes_only(next.keys());
+    let previous_items = by_id(previous.presentations().iter().map(|item| &**item));
+    let mut last = None;
+    for record in next.presentations_mut() {
+        let old_item = record["id"]
+            .as_str()
+            .and_then(|id| previous_items.get(id))
+            .copied();
+        if !themes_changed
+            && old_item.is_some_and(|old| crate::workspace_document::same(old, record))
+        {
+            continue;
+        }
+        let mut item = (**record).clone();
+        refresh_item(previous_themes, &document, old_item, &mut item, &mut last)?;
+        if item != **record {
+            *record = std::sync::Arc::new(item);
+        }
+    }
+    finish(&document, themes_changed, last, next.keys_mut());
+    Ok(())
+}
+
+fn themes_only(workspace: &Map<String, Value>) -> Map<String, Value> {
+    let mut document = Map::new();
+    if let Some(themes) = workspace.get("themes") {
+        document.insert("themes".into(), themes.clone());
+    }
+    document
+}
+
+fn by_id<'a>(items: impl Iterator<Item = &'a Value>) -> HashMap<&'a str, &'a Value> {
+    items
+        .filter_map(|item| Some((item["id"].as_str()?, item)))
+        .collect()
+}
+
+fn refresh_item(
+    previous_themes: &Value,
+    document: &Map<String, Value>,
+    old_item: Option<&Value>,
+    item: &mut Value,
+    last: &mut Option<String>,
+) -> Result<(), String> {
+    let Some(slides) = item.get_mut("slides").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for slide in slides {
+        let old = old_item
+            .and_then(|item| item.get("slides"))
+            .and_then(Value::as_array)
+            .and_then(|slides| slides.iter().find(|old| old["id"] == slide["id"]));
+        let changed = old
+            .is_none_or(|old| old.get("presentationThemeId") != slide.get("presentationThemeId"));
+        let assignment = slide
+            .get("presentationThemeId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let Some(id) = assignment else {
+            if changed {
+                return Err("Every new slide requires a theme assignment.".into());
+            }
+            continue;
+        };
+        if !changed && slide.get("presentationThemeSnapshot").is_none() {
+            if let Some(old) = old.filter(|old| old["presentationThemeSnapshot"].is_object()) {
+                for key in ["presentationThemeSnapshot", "presentationThemeName"] {
+                    if let Some(value) = old.get(key) {
+                        slide[key] = value.clone();
                     }
                 }
+            } else if layout_in(previous_themes, &id).is_some() {
+                assign_with(previous_themes, slide, &id)?;
+            }
+        }
+        if changed {
+            if !id.split_once("::").is_some_and(|(theme, layout)| {
+                !theme.is_empty()
+                    && !layout.is_empty()
+                    && slide["presentationThemeSnapshot"]["id"] == layout
+            }) {
+                assign(document, slide, &id)?;
+            }
+            if layout_ref(document, &id).is_some()
+                && !crate::authoring::is_imported_layout_assignment(&document["themes"], &id)
+            {
+                *last = Some(id);
             }
         }
     }
+    Ok(())
+}
+
+/// Remembers the last theme a refresh assigned, or picks a reusable one when the themes changed under the choice.
+fn finish(
+    document: &Map<String, Value>,
+    themes_changed: bool,
+    last: Option<String>,
+    next: &mut Map<String, Value>,
+) {
     if let Some(id) = last {
-        next["lastUsedPresentationThemeId"] = json!(id);
+        next.insert("lastUsedPresentationThemeId".into(), json!(id));
         remember_recent(next, &id);
     } else if themes_changed
-        && next["lastUsedPresentationThemeId"]
-            .as_str()
+        && next
+            .get("lastUsedPresentationThemeId")
+            .and_then(Value::as_str)
             .is_none_or(|id| {
-                layout(&document, id).is_none()
+                layout(document, id).is_none()
                     || crate::authoring::is_imported_layout_assignment(&document["themes"], id)
             })
     {
@@ -228,9 +290,8 @@ pub fn refresh(
                 theme["slides"][0]["id"].as_str()?
             ))
         });
-        next["lastUsedPresentationThemeId"] = json!(first);
+        next.insert("lastUsedPresentationThemeId".into(), json!(first));
     }
-    Ok(())
 }
 
 pub fn basic_countdown_timers() -> Vec<Value> {

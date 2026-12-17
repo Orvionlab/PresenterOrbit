@@ -291,15 +291,16 @@ fn write_table(
         if !ids.insert(id) {
             return Err(format!("Workspace {field} has duplicate ID '{id}'."));
         }
-        if let Some(&stored) = old_positions.get(id) {
-            if unchanged.at(id, position) {
-                if stored != position as i64 {
-                    move_row
-                        .execute(params![id, position as i64])
-                        .map_err(error)?;
-                }
-                continue;
+        if unchanged.at(id, position) {
+            let stored = old_positions.get(id).ok_or_else(|| {
+                format!("Workspace {field} record '{id}' is missing from storage.")
+            })?;
+            if *stored != position as i64 {
+                move_row
+                    .execute(params![id, position as i64])
+                    .map_err(error)?;
             }
+            continue;
         }
         put.execute(params![id, position as i64, value.to_string()])
             .map_err(error)?;
@@ -334,7 +335,7 @@ pub(super) fn write_media_index(
         &media,
         Some(&Snapshot {
             before: before_media.iter().collect(),
-            after: &media,
+            after: media.iter().collect(),
         }),
     )?;
     let mut metadata = after
@@ -362,11 +363,10 @@ pub(super) fn write_media_index(
     )
 }
 
-/// The records of a collection whose runtime value is the same before and after a save, by id.
-/// A collection's records before and after a save, by position.
+/// A collection's runtime records before and after a save, by position.
 pub(super) struct Snapshot<'a> {
     pub before: Vec<&'a Value>,
-    pub after: &'a [Value],
+    pub after: Vec<&'a Value>,
 }
 
 impl Snapshot<'_> {
@@ -375,24 +375,25 @@ impl Snapshot<'_> {
             && self
                 .before
                 .iter()
-                .zip(self.after)
-                .all(|(before, after)| *before == after)
+                .zip(&self.after)
+                .all(|(before, after)| crate::workspace_document::same(before, after))
     }
 }
 
-struct Unchanged<'a> {
+struct Unchanged<'a, 'b> {
     before: HashMap<&'a str, &'a Value>,
-    after: &'a [Value],
+    after: &'b [&'a Value],
 }
 
-impl<'a> Unchanged<'a> {
-    fn new(snapshots: Option<&Snapshot<'a>>) -> Self {
+impl<'a, 'b> Unchanged<'a, 'b> {
+    fn new(snapshots: Option<&'b Snapshot<'a>>) -> Self {
         let Some(Snapshot { before, after }) = snapshots else {
             return Self {
                 before: HashMap::new(),
                 after: &[],
             };
         };
+        let after = after.as_slice();
         Self {
             before: before
                 .iter()
@@ -402,11 +403,16 @@ impl<'a> Unchanged<'a> {
         }
     }
 
-    /// Whether the record `id` saved at `position` did not change. Its stored form is then unchanged too.
+    /// Whether the record `id` saved at `position` did not change. Its stored form is then unchanged too, and the
+    /// value to save may hold only its id.
     fn at(&self, id: &str, position: usize) -> bool {
-        self.after
-            .get(position)
-            .is_some_and(|after| after["id"] == id && self.before.get(id) == Some(&after))
+        self.after.get(position).is_some_and(|after| {
+            after["id"] == id
+                && self
+                    .before
+                    .get(id)
+                    .is_some_and(|before| crate::workspace_document::same(before, after))
+        })
     }
 }
 
@@ -656,7 +662,11 @@ fn index_field(
         if !seen.insert(id) {
             return Err(format!("Duplicate {field} identity '{id}'."));
         }
-        if old.remove(id) && unchanged.at(id, position) {
+        let indexed = old.remove(id);
+        if unchanged.at(id, position) {
+            if !indexed {
+                return Err(format!("The record index has no {field} record '{id}'."));
+            }
             move_record
                 .execute(params![field, id, position as i64])
                 .map_err(error)?;
