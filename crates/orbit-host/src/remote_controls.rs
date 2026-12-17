@@ -313,7 +313,7 @@ pub(crate) fn execute(
         let mut workspace = workspace.clone();
         let inputs =
             crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
-        workspace.set_key("audioInputs", inputs);
+        workspace.set_key("audioInputs", inputs)?;
         return execute_resolved(app, state, command, payload, Some(&workspace), None);
     }
     execute_resolved(app, state, command, payload, Some(&workspace), None)

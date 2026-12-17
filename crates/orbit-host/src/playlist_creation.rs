@@ -34,7 +34,7 @@ struct Size {
 
 /// The playlist entries of `input` and the presentations with the theme and size changes the entries ask for.
 pub(super) fn build_entries(
-    document: &Map<String, Value>,
+    themes: &[Arc<Value>],
     presentations: &[Arc<Value>],
     input: &Value,
 ) -> Result<(Vec<Value>, Vec<Arc<Value>>), String> {
@@ -78,12 +78,12 @@ pub(super) fn build_entries(
                 });
                 set_arrangement(&mut entry, item, arrangement_id)?;
                 if let Some(assignment) = theme_layout_id {
-                    if content_themes::layout(document, &assignment).is_none() {
+                    if content_themes::layout_in(themes, &assignment).is_none() {
                         return Err("Choose an available theme layout.".into());
                     }
                     let mut slides = presentation_item_slides(item)?;
                     for slide in &mut slides {
-                        content_themes::assign(document, slide, &assignment)?;
+                        content_themes::assign_with(themes, slide, &assignment)?;
                     }
                     set_presentation_item_slides(Arc::make_mut(item), slides)?;
                 }

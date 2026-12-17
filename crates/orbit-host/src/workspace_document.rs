@@ -1,76 +1,128 @@
-//! A resolved workspace document whose presentations are shared records. Cloning it, or changing one presentation,
-//! copies pointers instead of presentation trees, so the host's document cache and the UI can hold the same
-//! presentations.
+//! A resolved workspace document whose large collections are shared records. Cloning it, or changing one record,
+//! copies pointers instead of record trees, so the host's document cache and the UI can hold the same records.
 
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::ops::Index;
 use std::sync::{Arc, OnceLock};
 
-pub type Presentations = Arc<Vec<Arc<Value>>>;
+/// The records of one collection, in order.
+pub type Records = Arc<Vec<Arc<Value>>>;
+pub type Presentations = Records;
+
+/// The top-level keys kept as records: presentations, themes and media.
+pub const RECORD_KEYS: [&str; 3] = ["library", "themes", "media"];
+
+struct Collection {
+    records: Records,
+    /// The collection as one array, built on the first read that needs it. Never shared between clones, so a
+    /// whole-list reader pays for the copy without keeping it alive in the cache.
+    list: OnceLock<Value>,
+}
+
+impl Clone for Collection {
+    fn clone(&self) -> Self {
+        Self {
+            records: self.records.clone(),
+            list: OnceLock::new(),
+        }
+    }
+}
+
+impl Collection {
+    fn new(records: Vec<Arc<Value>>) -> Self {
+        Self {
+            records: Arc::new(records),
+            list: OnceLock::new(),
+        }
+    }
+
+    fn list(&self) -> &Value {
+        self.list.get_or_init(|| {
+            Value::Array(self.records.iter().map(|item| (**item).clone()).collect())
+        })
+    }
+}
 
 pub struct WorkspaceDocument {
-    /// Every top-level key except `library`, in document order.
-    keys: Arc<Map<String, Value>>,
-    /// Where `library` sits among the keys; group order depends on key order.
-    library_position: usize,
-    presentations: Presentations,
-    /// The library as one array, built on the first read that needs it. Never shared between clones, so a
-    /// whole-list reader pays for the copy without keeping it alive in the cache.
-    library: OnceLock<Value>,
+    /// Every top-level key except the record collections.
+    fields: Arc<Map<String, Value>>,
+    /// The order of the top-level keys as read; group order depends on key order.
+    order: Arc<Vec<String>>,
+    collections: [Collection; 3],
+    /// [`Self::keys`]: the fields with the themes and media as arrays, built on first read like a collection list.
+    keys: OnceLock<Map<String, Value>>,
 }
 
 impl Clone for WorkspaceDocument {
     fn clone(&self) -> Self {
         Self {
-            keys: self.keys.clone(),
-            library_position: self.library_position,
-            presentations: self.presentations.clone(),
-            library: OnceLock::new(),
+            fields: self.fields.clone(),
+            order: self.order.clone(),
+            collections: self.collections.clone(),
+            keys: OnceLock::new(),
         }
     }
 }
 
+fn slot(key: &str) -> Option<usize> {
+    RECORD_KEYS.iter().position(|record_key| *record_key == key)
+}
+
+/// Whether `key` is kept as records.
+pub fn is_record_key(key: &str) -> bool {
+    slot(key).is_some()
+}
+
 impl WorkspaceDocument {
-    /// Moves a resolved document into records without copying its presentations.
+    /// Moves a resolved document into records without copying them.
     pub fn from_value(document: Value) -> Result<Self, String> {
-        let Value::Object(mut keys) = document else {
+        let Value::Object(mut fields) = document else {
             return Err("Workspace must be an object.".into());
         };
-        let library_position = keys
-            .keys()
-            .position(|key| key == "library")
-            .ok_or("Workspace library must be an array.")?;
-        let Some(Value::Array(library)) = keys.shift_remove("library") else {
-            return Err("Workspace library must be an array.".into());
+        let order = Arc::new(fields.keys().cloned().collect());
+        let mut take = |key: &str| match fields.shift_remove(key) {
+            Some(Value::Array(items)) => {
+                Ok(Collection::new(items.into_iter().map(Arc::new).collect()))
+            }
+            _ => Err(format!("Workspace {key} must be an array.")),
         };
+        let collections = [take("library")?, take("themes")?, take("media")?];
         Ok(Self {
-            keys: Arc::new(keys),
-            library_position,
-            presentations: Arc::new(library.into_iter().map(Arc::new).collect()),
-            library: OnceLock::new(),
+            fields: Arc::new(fields),
+            order,
+            collections,
+            keys: OnceLock::new(),
         })
     }
 
-    /// This document with each presentation that equals the one with its id in `previous` replaced by that
-    /// shared record, so later comparisons with `previous` are pointer comparisons.
+    /// This document with each record that equals the one with its id in `previous` replaced by that shared record,
+    /// so later comparisons with `previous` are pointer comparisons.
     pub fn rebased(mut self, previous: &WorkspaceDocument) -> Self {
-        if !Arc::ptr_eq(&self.presentations, &previous.presentations) {
-            let records = previous.shared(self.presentations.iter().map(|item| &**item));
-            let records = records
+        for key in RECORD_KEYS {
+            let own = self.collection(key).clone();
+            if Arc::ptr_eq(&own, previous.collection(key)) {
+                continue;
+            }
+            let records = previous
+                .shared(key, own.iter().map(|item| &**item))
                 .into_iter()
-                .zip(self.presentations.iter())
+                .zip(own.iter())
                 .map(|(shared, own)| shared.unwrap_or_else(|| own.clone()))
                 .collect();
-            self.set_presentations(records);
+            self.set_collection(key, records);
         }
         self
     }
 
-    /// For each of `items`, this document's record with the same id when it holds the same presentation.
-    fn shared<'a>(&self, items: impl Iterator<Item = &'a Value>) -> Vec<Option<Arc<Value>>> {
+    /// For each of `items`, this document's record of `key` with the same id when it holds the same record.
+    fn shared<'a>(
+        &self,
+        key: &str,
+        items: impl Iterator<Item = &'a Value>,
+    ) -> Vec<Option<Arc<Value>>> {
         let known: HashMap<&Value, &Arc<Value>> = self
-            .presentations
+            .collection(key)
             .iter()
             .map(|item| (&item["id"], item))
             .collect();
@@ -84,126 +136,197 @@ impl WorkspaceDocument {
             .collect()
     }
 
-    /// The whole document as one value. Copies every presentation.
+    /// The whole document as one value. Copies every record once.
     pub fn to_value(&self) -> Value {
-        let mut document = Map::with_capacity(self.keys.len() + 1);
-        for (position, (key, value)) in self.keys.iter().enumerate() {
-            if position == self.library_position {
-                document.insert("library".into(), self.library_value());
-            }
-            document.insert(key.clone(), value.clone());
+        let copy = |key: &str| {
+            Value::Array(
+                self.collection(key)
+                    .iter()
+                    .map(|item| (**item).clone())
+                    .collect(),
+            )
+        };
+        let mut document = Map::with_capacity(self.fields.len() + RECORD_KEYS.len());
+        for key in self.order.iter() {
+            let value = match slot(key) {
+                Some(_) => copy(key),
+                None => match self.fields.get(key) {
+                    Some(value) => value.clone(),
+                    None => continue,
+                },
+            };
+            document.insert(key.clone(), value);
         }
-        if self.library_position >= self.keys.len() {
-            document.insert("library".into(), self.library_value());
+        for key in RECORD_KEYS {
+            if !document.contains_key(key) {
+                document.insert(key.into(), copy(key));
+            }
+        }
+        for (key, value) in self.fields.iter() {
+            if !document.contains_key(key) {
+                document.insert(key.clone(), value.clone());
+            }
         }
         Value::Object(document)
     }
 
-    fn library_value(&self) -> Value {
-        Value::Array(
-            self.presentations
-                .iter()
-                .map(|item| (**item).clone())
-                .collect(),
-        )
+    fn collection_list(&self, key: &str) -> &Value {
+        self.collections[slot(key).expect("a record key")].list()
     }
 
-    /// The value of a top-level key. Reading `library` builds the whole array once for this clone; read
-    /// [`Self::presentations`] instead where possible.
+    /// The value of a top-level key. Reading a record collection builds its whole array once for this clone; read
+    /// [`Self::collection`] instead where possible.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        if key == "library" {
-            return Some(self.library.get_or_init(|| self.library_value()));
+        match slot(key) {
+            Some(index) => Some(self.collections[index].list()),
+            None => self.fields.get(key),
         }
-        self.keys.get(key)
     }
 
-    /// Every top-level key except `library`.
+    /// Every top-level key except `library`, with the themes and media as arrays, built once for this clone on first
+    /// read. Read [`Self::fields`] and [`Self::collection`] instead where possible.
     pub fn keys(&self) -> &Map<String, Value> {
-        &self.keys
+        self.keys.get_or_init(|| {
+            let mut keys = (*self.fields).clone();
+            for key in ["themes", "media"] {
+                keys.insert(key.into(), self.collection_list(key).clone());
+            }
+            keys
+        })
     }
 
-    pub fn presentations(&self) -> &Presentations {
-        &self.presentations
+    /// Every top-level key except the record collections.
+    pub fn fields(&self) -> &Map<String, Value> {
+        &self.fields
     }
 
-    /// Whether the key holds `value`, comparing the library record by record without building it.
+    /// Every top-level key except the record collections, to change.
+    pub fn fields_mut(&mut self) -> &mut Map<String, Value> {
+        self.keys = OnceLock::new();
+        Arc::make_mut(&mut self.fields)
+    }
+
+    /// The records of a record collection: `library`, `themes` or `media`.
+    pub fn collection(&self, key: &str) -> &Records {
+        &self.collections[slot(key).expect("a record key")].records
+    }
+
+    pub fn presentations(&self) -> &Records {
+        self.collection("library")
+    }
+
+    /// Whether the key holds `value`, comparing a record collection record by record without building it.
     pub fn holds(&self, key: &str, value: &Value) -> bool {
-        if key != "library" {
-            return self.keys.get(key) == Some(value);
+        if slot(key).is_none() {
+            return self.fields.get(key) == Some(value);
         }
+        let records = self.collection(key);
         value.as_array().is_some_and(|items| {
-            items.len() == self.presentations.len()
+            items.len() == records.len()
                 && items
                     .iter()
-                    .zip(self.presentations.iter())
+                    .zip(records.iter())
                     .all(|(item, shared)| same(shared, item))
         })
     }
 
-    /// The records of an array key by position: the presentations for `library`.
+    /// The records of an array key by position.
     pub fn records(&self, key: &str) -> Option<Vec<&Value>> {
-        if key == "library" {
-            return Some(self.presentations.iter().map(|item| &**item).collect());
+        if slot(key).is_some() {
+            return Some(self.collection(key).iter().map(|item| &**item).collect());
         }
-        Some(self.keys.get(key)?.as_array()?.iter().collect())
+        Some(self.fields.get(key)?.as_array()?.iter().collect())
+    }
+
+    /// Record `index` of the array key `key`.
+    pub fn record(&self, key: &str, index: usize) -> Option<&Value> {
+        if slot(key).is_some() {
+            return self.collection(key).get(index).map(|item| &**item);
+        }
+        self.fields.get(key)?.get(index)
+    }
+
+    /// Replaces record `index` of the array key `key`.
+    pub fn set_record(&mut self, key: &str, index: usize, item: Value) -> Result<(), String> {
+        let missing = || format!("Workspace record {key} {index} is missing.");
+        if slot(key).is_some() {
+            *self
+                .collection_mut(key)
+                .get_mut(index)
+                .ok_or_else(missing)? = Arc::new(item);
+        } else {
+            *self
+                .fields_mut()
+                .get_mut(key)
+                .and_then(|records| records.get_mut(index))
+                .ok_or_else(missing)? = item;
+        }
+        Ok(())
     }
 
     pub fn set_presentation(&mut self, index: usize, item: Value) {
-        if let Some(slot) = Arc::make_mut(&mut self.presentations).get_mut(index) {
+        if let Some(slot) = self.collection_mut("library").get_mut(index) {
             *slot = Arc::new(item);
-            self.library = OnceLock::new();
         }
     }
 
-    pub fn set_key(&mut self, key: &str, value: Value) {
-        if key == "library" {
-            if let Value::Array(items) = value {
-                self.set_presentations(items.into_iter().map(Arc::new).collect());
-            }
-            return;
+    pub fn set_key(&mut self, key: &str, value: Value) -> Result<(), String> {
+        if slot(key).is_some() {
+            let Value::Array(items) = value else {
+                return Err(format!("Workspace {key} must be an array."));
+            };
+            self.set_collection(key, items.into_iter().map(Arc::new).collect());
+        } else {
+            self.fields_mut().insert(key.into(), value);
         }
-        Arc::make_mut(&mut self.keys).insert(key.into(), value);
+        Ok(())
     }
 
-    /// Every top-level key except `library`, to change.
-    pub fn keys_mut(&mut self) -> &mut Map<String, Value> {
-        Arc::make_mut(&mut self.keys)
+    pub fn set_collection(&mut self, key: &str, records: Vec<Arc<Value>>) {
+        self.keys = OnceLock::new();
+        self.collections[slot(key).expect("a record key")] = Collection::new(records);
     }
 
     pub fn set_presentations(&mut self, records: Vec<Arc<Value>>) {
-        self.presentations = Arc::new(records);
-        self.library = OnceLock::new();
+        self.set_collection("library", records);
     }
 
-    /// The presentations to change one by one: `Arc::make_mut` on a record copies only that presentation.
+    /// The records of a collection to change one by one: `Arc::make_mut` on a record copies only that record.
+    pub fn collection_mut(&mut self, key: &str) -> &mut Vec<Arc<Value>> {
+        self.keys = OnceLock::new();
+        let collection = &mut self.collections[slot(key).expect("a record key")];
+        collection.list = OnceLock::new();
+        Arc::make_mut(&mut collection.records)
+    }
+
     pub fn presentations_mut(&mut self) -> &mut Vec<Arc<Value>> {
-        self.library = OnceLock::new();
-        Arc::make_mut(&mut self.presentations)
+        self.collection_mut("library")
     }
 
-    /// Replaces the presentations with `items`, keeping the record of `previous` for each item it already holds.
-    pub fn set_library(&mut self, items: &[Value], previous: &WorkspaceDocument) {
+    /// Replaces the records of `key` with `items`, keeping the record of `previous` for each item it already holds.
+    pub fn set_list(&mut self, key: &str, items: &[Value], previous: &WorkspaceDocument) {
         let records = previous
-            .shared(items.iter())
+            .shared(key, items.iter())
             .into_iter()
             .zip(items)
             .map(|(shared, item)| shared.unwrap_or_else(|| Arc::new(item.clone())))
             .collect();
-        self.set_presentations(records);
-    }
-
-    /// Record `index` of the array key `key`: a presentation for `library`.
-    pub fn record(&self, key: &str, index: usize) -> Option<&Value> {
-        if key == "library" {
-            return self.presentations.get(index).map(|item| &**item);
-        }
-        self.keys.get(key)?.get(index)
+        self.set_collection(key, records);
     }
 }
 
 /// Whether `shared` holds `item`, by pointer first: records shared with an earlier document need no deep comparison.
 pub fn same(shared: &Value, item: &Value) -> bool {
     std::ptr::eq(shared, item) || shared == item
+}
+
+/// Whether two record lists hold the same records in the same order.
+pub fn same_records(left: &[Arc<Value>], right: &[Arc<Value>]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| same(left, right))
 }
 
 impl Index<&str> for WorkspaceDocument {
@@ -225,7 +348,7 @@ impl crate::WorkspaceRead for WorkspaceDocument {
     }
 
     fn presentation(&self, id: &Value) -> Option<&Value> {
-        self.presentations
+        self.presentations()
             .iter()
             .find(|item| &item["id"] == id)
             .map(|item| &**item)

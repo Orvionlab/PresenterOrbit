@@ -238,19 +238,22 @@ pub fn is_imported_layout_theme(theme: &Value) -> bool {
                 .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()))
 }
 
-pub fn reusable_themes(themes: &Value) -> impl Iterator<Item = &Value> {
+pub fn reusable_themes(
+    themes: &(impl crate::workspace::content_themes::ThemeList + ?Sized),
+) -> impl Iterator<Item = &Value> {
     themes
-        .as_array()
-        .into_iter()
-        .flatten()
+        .themes()
         .filter(|theme| !is_imported_layout_theme(theme))
 }
 
-pub fn is_imported_layout_assignment(themes: &Value, assignment: &str) -> bool {
+pub fn is_imported_layout_assignment(
+    themes: &(impl crate::workspace::content_themes::ThemeList + ?Sized),
+    assignment: &str,
+) -> bool {
     let Some((theme_id, layout_id)) = assignment.split_once("::") else {
         return false;
     };
-    themes.as_array().into_iter().flatten().any(|theme| {
+    themes.themes().any(|theme| {
         theme["id"] == theme_id
             && is_imported_layout_theme(theme)
             && theme["slides"]
@@ -288,12 +291,12 @@ pub fn slide_theme_ref<'a>(
 }
 
 pub(crate) fn slide_theme_from_document<'a>(
-    workspace: &'a Map<String, Value>,
+    themes: &'a (impl crate::workspace::content_themes::ThemeList + ?Sized),
     slide: &'a Value,
 ) -> Option<&'a Value> {
     slide.get("presentationThemeSnapshot").or_else(|| {
         let assignment = slide["presentationThemeId"].as_str()?;
-        crate::workspace::content_themes::layout_ref(workspace, assignment)
+        crate::workspace::content_themes::layout_in(themes, assignment)
     })
 }
 pub fn compose(slide: &Value, theme: Option<Value>) -> Result<Value, String> {

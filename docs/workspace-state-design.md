@@ -339,8 +339,19 @@ green.
      removing or appending records rewrites no other row, record index entry
      or change log entry. Deleting presentations went from 3.0 s to 0.09 s.
      A one-presentation save keeps the position it finds.
+   - In the host, `themes` and `media` are records too, like `library`.
+     Change detection, the theme refresh and storage compare them by pointer
+     and copy only changed ones; validators and theme lookups read the
+     records through `ThemeList` and record slices instead of a list. The
+     whole-document map (`keys()`) is built only for the presentation edits
+     that read themes or media through a map. On the same workspace a small
+     save went from 53 ms to 16 ms, a presentation edit from 49 ms to 10 ms
+     and renaming a library from 0.10 s to 0.05 s. The UI still keeps
+     `themes` and `media` as one shared value each, separate from the host's
+     records.
    - Still open: `Patch` with a base revision, record maps for the other
-     collections, and the other library and playlist intents.
+     collections, theme and media records in the UI, and the other library
+     and playlist intents.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.
    - Convert whole-list saves (`saveMediaSettings`, `saveMediaLibraries`,

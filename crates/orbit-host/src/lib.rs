@@ -3776,18 +3776,23 @@ fn changed_keys(
     after: &workspace_document::WorkspaceDocument,
 ) -> Option<(serde_json::Map<String, Value>, Option<Value>)> {
     if before
+        .fields()
         .keys()
-        .keys()
-        .any(|key| !after.keys().contains_key(key))
+        .any(|key| !after.fields().contains_key(key))
     {
         return None;
     }
-    let keys = after
-        .keys()
+    let mut keys: serde_json::Map<String, Value> = after
+        .fields()
         .iter()
         .filter(|(key, value)| !before.holds(key, value))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
+    for key in ["themes", "media"] {
+        if !workspace_document::same_records(before.collection(key), after.collection(key)) {
+            keys.insert(key.into(), after[key].clone());
+        }
+    }
     let items = after.presentations();
     if before.presentations().len() == items.len()
         && before

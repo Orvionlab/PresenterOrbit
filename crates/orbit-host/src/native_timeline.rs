@@ -121,11 +121,14 @@ fn validate_timecode_and_soundtrack_fields(timeline: &Value) -> Result<(), Strin
 }
 
 /// The soundtrack must be an audio asset of the workspace media library.
-pub(crate) fn validate_soundtrack(timeline: &Value, media: &[Value]) -> Result<(), String> {
+pub(crate) fn validate_soundtrack<'a>(
+    timeline: &Value,
+    media: impl IntoIterator<Item = &'a Value>,
+) -> Result<(), String> {
     let Some(id) = timeline.get("soundtrackMediaId").and_then(Value::as_str) else {
         return Ok(());
     };
-    if media.iter().any(|asset| {
+    if media.into_iter().any(|asset| {
         asset.get("id").and_then(Value::as_str) == Some(id)
             && asset.get("type").and_then(Value::as_str) == Some("audio")
     }) {
