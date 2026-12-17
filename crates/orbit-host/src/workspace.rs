@@ -456,9 +456,24 @@ fn resolve_workspace(path: &Path, mut workspace: Value) -> Result<Value, String>
     validate_media_effect_presets(root.get("mediaEffectPresets"))?;
     validate_transition_presets(root.get("transitionPresets"))?;
     validate_layer_transitions(root, &listed(root, "media"))?;
-    crate::native_compositor::validate_object_links(&workspace)?;
-    crate::native_compositor::validate_stage_preview_fields(&workspace)?;
-    validate_workspace_charts(path, &workspace)?;
+    // Three independent walks over every slide; run them together and report errors in this order.
+    let (links, stage_previews, charts) = std::thread::scope(|scope| {
+        let stage_previews =
+            scope.spawn(|| crate::native_compositor::validate_stage_preview_fields(&workspace));
+        let charts = scope.spawn(|| validate_workspace_charts(path, &workspace));
+        (
+            crate::native_compositor::validate_object_links(&workspace),
+            stage_previews
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            charts
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        )
+    });
+    links?;
+    stage_previews?;
+    charts?;
     let root = workspace
         .as_object()
         .ok_or("Workspace must be an object.")?;
