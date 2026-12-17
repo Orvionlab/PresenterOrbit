@@ -131,21 +131,23 @@ pub fn apply_insertion_theme(
     assign(document, slide, assignment)
 }
 
-pub fn refresh(previous: &Value, next: &mut Value) -> Result<(), String> {
+/// `previous_themes` and `previous_items` are the themes and presentations before the edit.
+pub fn refresh(
+    previous_themes: &Value,
+    previous_items: &[&Value],
+    next: &mut Value,
+) -> Result<(), String> {
     let workspace = next.as_object().ok_or("Workspace must be an object.")?;
-    let previous_document = previous.as_object().ok_or("Workspace must be an object.")?;
-    let themes_changed = previous.get("themes") != workspace.get("themes");
+    let themes_changed = Some(previous_themes) != workspace.get("themes");
     let mut document = Map::new();
     if let Some(themes) = workspace.get("themes") {
         document.insert("themes".into(), themes.clone());
     }
     let mut last = None;
     if let Some(items) = next.get_mut("library").and_then(Value::as_array_mut) {
-        let previous_items: HashMap<_, _> = previous["library"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| Some((item["id"].as_str()?, item)))
+        let previous_items: HashMap<_, _> = previous_items
+            .iter()
+            .filter_map(|item| Some((item["id"].as_str()?, *item)))
             .collect();
         for item in items {
             let old_item = item["id"]
@@ -183,8 +185,8 @@ pub fn refresh(previous: &Value, next: &mut Value) -> Result<(), String> {
                                     slide[key] = value.clone();
                                 }
                             }
-                        } else if layout_ref(previous_document, &id).is_some() {
-                            assign(previous_document, slide, &id)?;
+                        } else if layout_in(previous_themes, &id).is_some() {
+                            assign_with(previous_themes, slide, &id)?;
                         }
                     }
                     if changed {
@@ -456,10 +458,18 @@ pub fn import_layouts(items: &mut [Value], themes: &mut Vec<Value>) -> Result<()
 }
 
 pub fn compose_item(document: &Map<String, Value>, item: &Value) -> Value {
+    compose_item_with(document.get("themes").unwrap_or(&Value::Null), item)
+}
+
+/// Like [`compose_item`], with only the workspace themes.
+pub fn compose_item_with(themes: &Value, item: &Value) -> Value {
     let mut item = item.clone();
     if let Some(slides) = item.get_mut("slides").and_then(Value::as_array_mut) {
         for slide in slides {
-            let theme = crate::authoring::slide_theme_from_document(document, slide).cloned();
+            let theme = slide
+                .get("presentationThemeSnapshot")
+                .or_else(|| layout_in(themes, slide["presentationThemeId"].as_str()?))
+                .cloned();
             *slide = crate::slide_composition::compose_slide(slide, theme);
         }
     }

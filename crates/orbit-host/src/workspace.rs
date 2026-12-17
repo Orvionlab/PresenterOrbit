@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Mutex, OnceLock,
     },
     time::SystemTime,
 };
@@ -17,6 +17,7 @@ use chrono::Utc;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::workspace_document::WorkspaceDocument;
 pub use crate::workspace_import_selection::ImportSelection;
 use crate::{
     output_arrangement::{effective_slide_group_id, slide_group_id, NO_GROUP},
@@ -268,24 +269,35 @@ fn default_graphics_playlist() -> Value {
 }
 
 pub fn read_workspace(path: &Path) -> Result<Value, String> {
-    Ok(shared_workspace(path)?.as_ref().clone())
+    Ok(shared_workspace(path)?.to_value())
 }
 
 /// The current workspace document without copying it. Hold it only while reading.
-pub(crate) fn shared_workspace(path: &Path) -> Result<Arc<Value>, String> {
+pub fn shared_workspace(path: &Path) -> Result<WorkspaceDocument, String> {
     let stamp = DatabaseStamp::read(path)?;
     if let Some(document) = cached_document(path, &stamp) {
         return Ok(document);
     }
-    let document = Arc::new(read_workspace_from(path, path)?);
+    let document = WorkspaceDocument::from_value(read_workspace_from(path, path)?)?;
     remember_document(path, stamp, document.clone());
     Ok(document)
+}
+
+/// The presentations of the document kept in memory for `path`, without reading the workspace when there is none.
+pub fn cached_presentations(path: &Path) -> Option<crate::workspace_document::Presentations> {
+    DOCUMENT_CACHE
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|(cached, _, _)| cached == path)
+        .map(|(_, _, document)| document.presentations().clone())
 }
 
 /// The last workspace document read or saved, by database file, so an edit does not read and resolve the whole
 /// workspace again. The stamp includes SQLite's file change counter, which every commit raises in rollback
 /// journal mode, so a write by anyone else makes the entry stale.
-static DOCUMENT_CACHE: Mutex<Option<(PathBuf, DatabaseStamp, Arc<Value>)>> = Mutex::new(None);
+static DOCUMENT_CACHE: Mutex<Option<(PathBuf, DatabaseStamp, WorkspaceDocument)>> =
+    Mutex::new(None);
 
 #[derive(Clone, PartialEq)]
 struct DatabaseStamp {
@@ -315,7 +327,7 @@ impl DatabaseStamp {
     }
 }
 
-fn cached_document(path: &Path, stamp: &DatabaseStamp) -> Option<Arc<Value>> {
+fn cached_document(path: &Path, stamp: &DatabaseStamp) -> Option<WorkspaceDocument> {
     DOCUMENT_CACHE
         .lock()
         .ok()?
@@ -324,7 +336,7 @@ fn cached_document(path: &Path, stamp: &DatabaseStamp) -> Option<Arc<Value>> {
         .map(|(_, _, document)| document.clone())
 }
 
-fn remember_document(path: &Path, stamp: DatabaseStamp, document: Arc<Value>) {
+fn remember_document(path: &Path, stamp: DatabaseStamp, document: WorkspaceDocument) {
     if let Ok(mut cache) = DOCUMENT_CACHE.lock() {
         *cache = Some((path.to_path_buf(), stamp, document));
     }
@@ -335,7 +347,7 @@ fn advance_cached_document(
     path: &Path,
     before: &DatabaseStamp,
     after: Option<DatabaseStamp>,
-    update: impl FnOnce(&mut Value),
+    update: impl FnOnce(&mut WorkspaceDocument),
 ) {
     // Before taking the document lock: the Remote cache takes its own lock first and then the document's.
     crate::remote_controls::release_workspace_cache();
@@ -346,7 +358,7 @@ fn advance_cached_document(
         (Some((cached, stamp, mut document)), Some(after))
             if cached == path && stamp == *before =>
         {
-            update(Arc::make_mut(&mut document));
+            update(&mut document);
             *cache = Some((cached, after, document));
         }
         _ => {}
@@ -854,7 +866,8 @@ pub(crate) fn save_read_workspace_with_routing(
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
     if patch.contains_key("library") || patch.contains_key("themes") {
-        content_themes::refresh(&previous, &mut workspace)?;
+        let items = previous.records("library").unwrap_or_default();
+        content_themes::refresh(&previous["themes"], &items, &mut workspace)?;
     }
     if let Some(choice) = patch.get("lastUsedPresentationThemeId") {
         workspace["lastUsedPresentationThemeId"] = choice.clone();
@@ -875,7 +888,7 @@ pub(crate) fn save_read_workspace_with_routing(
         path,
         workspace,
         additional_assets,
-        previous.as_ref(),
+        &previous,
         routing_token,
         identities,
     )
@@ -4507,18 +4520,17 @@ fn mutate_presentation_record(
 /// (and of `lastUsedPresentationThemeId` when a theme was picked) would, but validates and writes only that record.
 fn save_presentation_item(
     path: &Path,
-    workspace: Arc<Value>,
+    workspace: WorkspaceDocument,
     index: usize,
     next_item: Value,
     assignment: Option<Value>,
 ) -> Result<PresentationRecord, String> {
     let folder = workspace_folder(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or("Workspace must be an object.")?;
-    let previous_item = document
-        .get("library")
-        .and_then(|library| library.get(index))
+    let document = workspace.keys();
+    let previous_item = workspace
+        .presentations()
+        .get(index)
+        .map(|item| &**item)
         .ok_or("Presentation item mutation item was not found.")?;
     if previous_item["id"] != next_item["id"] {
         return Err("A presentation edit cannot change the presentation id.".into());
@@ -4543,7 +4555,7 @@ fn save_presentation_item(
     if let Some(choice) = &assignment {
         next["lastUsedPresentationThemeId"] = choice.clone();
     }
-    content_themes::refresh(&previous, &mut next)?;
+    content_themes::refresh(&previous["themes"], &[&previous["library"][0]], &mut next)?;
     if let Some(choice) = assignment {
         next["lastUsedPresentationThemeId"] = choice.clone();
         if let Some(id) = choice.as_str() {
@@ -4582,14 +4594,9 @@ fn save_presentation_item(
         keys: metadata.clone(),
     };
     advance_cached_document(path, &stamp, stamp.after_own_commit(path)?, |document| {
-        if let Some(slot) = document
-            .get_mut("library")
-            .and_then(|library| library.get_mut(index))
-        {
-            *slot = item;
-        }
+        document.set_presentation(index, item);
         for (key, value) in metadata {
-            document[key.as_str()] = value;
+            document.set_key(&key, value);
         }
     });
     Ok(record)
@@ -4597,16 +4604,12 @@ fn save_presentation_item(
 
 fn mutate_presentation_item(
     path: &Path,
-    workspace: Arc<Value>,
+    workspace: WorkspaceDocument,
     mutation: &Map<String, Value>,
 ) -> Result<PresentationItemMutation, String> {
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let library = document
-        .get("library")
-        .and_then(Value::as_array)
-        .ok_or("Workspace library must be an array.")?;
+    // Every key but the library; the presentation comes from the records.
+    let document = workspace.keys();
+    let library = workspace.presentations();
     let item_id = required_mutation_string(
         mutation,
         "itemId",
@@ -4627,7 +4630,7 @@ fn mutate_presentation_item(
     validate_presentation_item_mutation_keys(mutation, operation, operation_type)?;
     let original_item = library
         .get(item_index)
-        .cloned()
+        .map(|item| (**item).clone())
         .ok_or_else(|| "Presentation item mutation item was not found.".to_string())?;
     let mut next_item = original_item.clone();
     if matches!(
@@ -6124,18 +6127,14 @@ fn is_generated_slide_metadata_label(value: &str) -> bool {
 
 fn mutate_presentation_arrangement(
     path: &Path,
-    workspace: Arc<Value>,
+    workspace: WorkspaceDocument,
     mutation: &Map<String, Value>,
     operation: &str,
 ) -> Result<PresentationItemMutation, String> {
     validate_presentation_arrangement_mutation_keys(mutation, operation)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let library = document
-        .get("library")
-        .and_then(Value::as_array)
-        .ok_or("Workspace library must be an array.")?;
+    // Every key but the library; the presentation comes from the records.
+    let document = workspace.keys();
+    let library = workspace.presentations();
     let item_id = required_mutation_string(
         mutation,
         "itemId",
@@ -6145,7 +6144,7 @@ fn mutate_presentation_arrangement(
         .iter()
         .position(|item| item.get("id").and_then(Value::as_str) == Some(item_id))
         .ok_or_else(|| "Presentation arrangement item was not found.".to_string())?;
-    let item = library
+    let item = &**library
         .get(item_index)
         .ok_or_else(|| "Presentation arrangement item was not found.".to_string())?;
     let original_item = item.clone();
@@ -6434,10 +6433,11 @@ fn mutate_presentation_arrangement(
     let (record, workspace) = match next_playlists {
         // A change that reaches playlist entries saves the whole workspace.
         Some(playlists) => {
-            let mut library = library.clone();
+            let mut document = workspace.to_value();
+            let mut library = document["library"].take();
             library[item_index] = next_item;
             let patch = json!({ "library": library, "playlist": playlists });
-            let saved = save_read_workspace(path, workspace.as_ref().clone(), &patch, &[])?;
+            let saved = save_read_workspace(path, document, &patch, &[])?;
             (None, Some(saved))
         }
         None => {
@@ -9267,8 +9267,8 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
         }
     }
 
-    let previous = read_workspace(path)?;
-    let mut workspace = previous.clone();
+    let previous = shared_workspace(path)?;
+    let mut workspace = previous.to_value();
     let document = workspace
         .as_object_mut()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
@@ -9316,7 +9316,8 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
 
     document.insert("workspacePath".to_string(), json!(path));
     document.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
-    content_themes::refresh(&previous, &mut workspace)?;
+    let items = previous.records("library").unwrap_or_default();
+    content_themes::refresh(&previous["themes"], &items, &mut workspace)?;
     write_workspace_files_with_assets(path, workspace, &[], &previous, None, &Value::Null)
         .map(|_| ())
 }
@@ -9408,7 +9409,7 @@ fn write_workspace_files_with_assets(
     path: &Path,
     workspace: Value,
     additional_assets: &[SyncWorkspaceAsset],
-    previous: &Value,
+    previous: &WorkspaceDocument,
     routing_token: Option<&str>,
     identities: &Value,
 ) -> Result<Value, String> {
@@ -9431,7 +9432,7 @@ fn write_workspace_files_with_assets(
         fs::remove_dir_all(&pending).map_err(|error| error.to_string())?;
     }
     fs::create_dir(&pending).map_err(|error| error.to_string())?;
-    let result = (|| {
+    let result = (|| -> Result<(Value, Option<Vec<bool>>), String> {
         stage_additional_workspace_assets(&pending, additional_assets)?;
         validate_staged_workspace_charts(folder, &pending, &workspace, additional_assets)?;
         let document = workspace
@@ -9451,7 +9452,7 @@ fn write_workspace_files_with_assets(
                 let skipped = media_unchanged
                     && index_ready
                     && storage::is_record_table(key)
-                    && previous.get(key) == Some(value);
+                    && previous.holds(key, value);
                 let value = if skipped {
                     Value::Array(Vec::new())
                 } else {
@@ -9481,12 +9482,16 @@ fn write_workspace_files_with_assets(
             &transaction,
             &persisted,
             |field| {
-                if field == "media" {
-                    existing.get(field).zip(persisted["mediaIndex"].get(field))
+                let (before, after) = if field == "media" {
+                    (
+                        existing.get(field)?.as_array()?.iter().collect(),
+                        persisted["mediaIndex"].get(field)?.as_array()?,
+                    )
                 } else {
                     // Compare runtime records before managed paths are converted to storage references.
-                    previous.get(field).zip(workspace.get(field))
-                }
+                    (previous.records(field)?, workspace.get(field)?.as_array()?)
+                };
+                Some(storage::Snapshot { before, after })
             },
             identities,
         )?;
@@ -9501,15 +9506,26 @@ fn write_workspace_files_with_assets(
         }
         publish_workspace_assets(folder, &pending)?;
         if !media_unchanged {
-            return resolve_workspace(path, persisted);
+            return Ok((resolve_workspace(path, persisted)?, None));
         }
-        resolve_changed_records(folder, workspace, &persisted, changed)
+        let unchanged_library = unchanged_positions(&changed, "library", &workspace);
+        let saved = resolve_changed_records(folder, workspace, &persisted, changed)?;
+        Ok((saved, Some(unchanged_library)))
     })();
     let _ = fs::remove_dir_all(pending);
-    let saved = result?;
+    let (saved, unchanged_library) = result?;
     storage::commit(transaction)?;
     match stamp.after_own_commit(path)? {
-        Some(after) => remember_document(path, after, Arc::new(saved.clone())),
+        // A re-resolved document shares no presentation, since its records were resolved again.
+        Some(after) => remember_document(
+            path,
+            after,
+            WorkspaceDocument::derived(&saved, previous, |index| {
+                unchanged_library
+                    .as_ref()
+                    .is_some_and(|unchanged| unchanged[index])
+            })?,
+        ),
         None => advance_cached_document(path, &stamp, None, |_| {}),
     }
     Ok(saved)
@@ -9518,7 +9534,7 @@ fn write_workspace_files_with_assets(
 /// The top-level values that differ from `previous`, and for record arrays only the records that differ, by
 /// key and record index. Unchanged records were validated and resolved when they were written.
 fn changed_records(
-    previous: &Value,
+    previous: &WorkspaceDocument,
     workspace: &Value,
 ) -> Result<Vec<(String, Option<usize>)>, String> {
     let document = workspace
@@ -9526,16 +9542,15 @@ fn changed_records(
         .ok_or("Workspace must be an object.")?;
     let mut changed = Vec::new();
     for (key, value) in document {
-        let before = &previous[key.as_str()];
-        if before == value {
+        if previous.holds(key, value) {
             continue;
         }
-        match (before.as_array(), value.as_array()) {
+        match (previous.records(key), value.as_array()) {
             (Some(before), Some(records))
                 if records.iter().all(|record| record["id"].is_string()) =>
             {
                 let before: HashMap<_, _> = before
-                    .iter()
+                    .into_iter()
                     .map(|record| (&record["id"], record))
                     .collect();
                 changed.extend(
@@ -9550,6 +9565,24 @@ fn changed_records(
         }
     }
     Ok(changed)
+}
+
+/// For each record of `key` in `workspace`, whether `changed` leaves it out.
+fn unchanged_positions(
+    changed: &[(String, Option<usize>)],
+    key: &str,
+    workspace: &Value,
+) -> Vec<bool> {
+    let mut unchanged = vec![true; workspace[key].as_array().map_or(0, Vec::len)];
+    for (changed_key, index) in changed {
+        if changed_key == key {
+            match index {
+                Some(index) => unchanged[*index] = false,
+                None => unchanged.fill(false),
+            }
+        }
+    }
+    unchanged
 }
 
 /// What `resolve_workspace` would answer for a saved workspace whose media index did not change: the runtime
@@ -9706,8 +9739,8 @@ pub(crate) fn save_media_records(
     let saved = result?;
     storage::commit(transaction)?;
     advance_cached_document(path, &stamp, stamp.after_own_commit(path)?, |document| {
-        document["media"] = saved["media"].clone();
-        document["mediaLibraries"] = saved["mediaLibraries"].clone();
+        document.set_key("media", saved["media"].clone());
+        document.set_key("mediaLibraries", saved["mediaLibraries"].clone());
     });
     Ok(Some((before, saved)))
 }
@@ -11079,7 +11112,7 @@ fn validate_capture_presets(value: Option<&Value>) -> Result<(), String> {
 }
 
 fn validate_changed_clear_group_icons(
-    previous: &Value,
+    previous: &WorkspaceDocument,
     document: &Map<String, Value>,
 ) -> Result<(), String> {
     for group in document
@@ -11104,7 +11137,7 @@ fn validate_changed_clear_group_icons(
 }
 
 fn validate_changed_macro_images(
-    previous: &Value,
+    previous: &WorkspaceDocument,
     document: &Map<String, Value>,
 ) -> Result<(), String> {
     let Some(macros) = document.get("macros").and_then(Value::as_array) else {

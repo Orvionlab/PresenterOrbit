@@ -240,8 +240,7 @@ pub fn conflicts(
             name: library.key.clone(),
         });
         let ids = existing["itemIds"].as_array().into_iter().flatten();
-        let taken =
-            titles(&mut ids.filter_map(|id| list("library").find(|item| item["id"] == *id)));
+        let taken = titles(&mut ids.filter_map(|id| workspace.presentation(id)));
         for item in library.items.iter().filter(|item| item.checked) {
             if taken.contains(&key(&item.name)) {
                 presentations.push(Conflict {

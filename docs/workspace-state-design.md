@@ -308,12 +308,23 @@ green.
    - Memory: the Remote control cache shares the document the workspace keeps
      in memory, the search index gets one search text per presentation
      instead of copies of all documents, and the UI's presentations
-     (`ItemValue::InLibrary`) point into the confirmed library slot instead of
-     holding their own copies. On a 130 MB workspace the UI process went from
-     about 2.3 GB to 1.4 GB at rest. A saved record or library answer still
-     copies the library array once, off the UI thread.
-   - Still open: `Patch` with a base revision, record maps instead of arrays,
-     the other library and playlist intents, and the other collections.
+     point into the confirmed library instead of holding their own copies. On
+     a 130 MB workspace the UI process went from about 2.3 GB to 1.4 GB at rest.
+   - Presentations are shared records. The host keeps its document as
+     `WorkspaceDocument`: the other keys, plus the presentations as
+     `Arc<Vec<Arc<Value>>>`, with the `library` list built only when a caller
+     reads it. The UI's `library` slot holds the same records (taken from the
+     host's cache when they are equal), and `Items` share them. A saved record
+     replaces one `Arc`; a library answer builds a new list of `Arc`s that keeps
+     the unchanged records. Remote control, cue paths and app dialogs look up
+     presentations through `WorkspaceRead::presentation` and
+     `presentation_records`, so neither side builds the library list in normal
+     use. Live heap at rest went from about 1.0 GB to 0.65 GB on the same
+     workspace. Still built: the list once at load, the whole document for a
+     whole-workspace save and its answer, and by any reader of
+     `workspace["library"]` (until the next library change).
+   - Still open: `Patch` with a base revision, record maps for the other
+     collections, and the other library and playlist intents.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.
    - Convert whole-list saves (`saveMediaSettings`, `saveMediaLibraries`,

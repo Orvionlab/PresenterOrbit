@@ -6,7 +6,7 @@ const MAX_IMAGE_BYTES: usize = 24 * 1024 * 1024;
 
 /// `catalog` holds the `libraries` and `playlists` Remote catalogs built from `document`.
 pub(super) fn render_with_catalog(
-    document: &Value,
+    document: &(impl crate::WorkspaceRead + ?Sized),
     catalog: &Value,
     path: &str,
     expected: &[Value],
@@ -16,13 +16,8 @@ pub(super) fn render_with_catalog(
         return Err("Slide previews require quality 1–100 and at most 500 slides.".into());
     }
     let resolved = super::data::resolve(catalog, path)?;
-    let source = document["library"]
-        .as_array()
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|item| item["id"] == resolved.cue["presentationId"])
-        })
+    let source = document
+        .presentation(&resolved.cue["presentationId"])
         .ok_or("The preview presentation is unavailable.")?;
     let mut item = source.clone();
     if resolved.cue["command"] == "playlistCue" {
@@ -44,12 +39,7 @@ pub(super) fn render_with_catalog(
             item["selectedArrangementId"] = json!(id);
         }
     }
-    let item = crate::workspace::content_themes::compose_item(
-        document
-            .as_object()
-            .ok_or("Preview workspace must be an object.")?,
-        &item,
-    );
+    let item = crate::workspace::content_themes::compose_item_with(&document["themes"], &item);
     let slides = crate::output_arrangement::resolve_live_arrangement_slides(
         &item,
         expected
@@ -97,7 +87,7 @@ pub(super) fn render_with_catalog(
 }
 
 /// The slide's own media background, matching the cue previews in Orbit.
-fn slide_background(document: &Value, slide: &Value) -> Value {
+fn slide_background(document: &(impl crate::WorkspaceRead + ?Sized), slide: &Value) -> Value {
     let media = slide["mediaBackgroundId"].as_str().and_then(|id| {
         document["media"].as_array()?.iter().find(|media| {
             media["id"] == id

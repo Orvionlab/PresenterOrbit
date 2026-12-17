@@ -202,7 +202,7 @@ pub(super) fn has_routing_commit(path: &Path, token: &str) -> Result<bool, Strin
 pub(super) fn write<'a>(
     transaction: &Transaction<'_>,
     document: &Value,
-    record_snapshots: impl Fn(&str) -> Option<(&'a Value, &'a Value)>,
+    record_snapshots: impl Fn(&str) -> Option<Snapshot<'a>>,
     identities: &Value,
 ) -> Result<(), String> {
     index_records(transaction, document, &record_snapshots, identities)?;
@@ -236,9 +236,8 @@ pub(super) fn write<'a>(
         }
         .and_then(Value::as_array)
         .ok_or_else(|| format!("Workspace {field} must be an array."))?;
-        let snapshots = record_snapshots(field)
-            .and_then(|(before, after)| Some((before.as_array()?, after.as_array()?)));
-        write_table(transaction, field, table, values, snapshots)?;
+        let snapshots = record_snapshots(field);
+        write_table(transaction, field, table, values, snapshots.as_ref())?;
     }
     transaction
         .execute(
@@ -256,9 +255,9 @@ fn write_table(
     field: &str,
     table: &str,
     values: &[Value],
-    snapshots: Option<(&Vec<Value>, &Vec<Value>)>,
+    snapshots: Option<&Snapshot<'_>>,
 ) -> Result<(), String> {
-    if snapshots.is_some_and(|(before, after)| before == after) {
+    if snapshots.is_some_and(Snapshot::same) {
         return Ok(());
     }
     let mut get = tx
@@ -327,12 +326,16 @@ pub(super) fn write_media_index(
             .ok_or_else(|| format!("Workspace media index {key} must be an array."))
     };
     let (media, libraries) = (records(after, "media")?, records(after, "libraries")?);
+    let before_media = records(before, "media")?;
     write_table(
         tx,
         "media",
         "media",
         &media,
-        Some((&records(before, "media")?, &media)),
+        Some(&Snapshot {
+            before: before_media.iter().collect(),
+            after: &media,
+        }),
     )?;
     let mut metadata = after
         .as_object()
@@ -360,14 +363,31 @@ pub(super) fn write_media_index(
 }
 
 /// The records of a collection whose runtime value is the same before and after a save, by id.
+/// A collection's records before and after a save, by position.
+pub(super) struct Snapshot<'a> {
+    pub before: Vec<&'a Value>,
+    pub after: &'a [Value],
+}
+
+impl Snapshot<'_> {
+    fn same(&self) -> bool {
+        self.before.len() == self.after.len()
+            && self
+                .before
+                .iter()
+                .zip(self.after)
+                .all(|(before, after)| *before == after)
+    }
+}
+
 struct Unchanged<'a> {
     before: HashMap<&'a str, &'a Value>,
     after: &'a [Value],
 }
 
 impl<'a> Unchanged<'a> {
-    fn new(snapshots: Option<(&'a Vec<Value>, &'a Vec<Value>)>) -> Self {
-        let Some((before, after)) = snapshots else {
+    fn new(snapshots: Option<&Snapshot<'a>>) -> Self {
+        let Some(Snapshot { before, after }) = snapshots else {
             return Self {
                 before: HashMap::new(),
                 after: &[],
@@ -376,7 +396,7 @@ impl<'a> Unchanged<'a> {
         Self {
             before: before
                 .iter()
-                .filter_map(|record| Some((record["id"].as_str()?, record)))
+                .filter_map(|record| Some((record["id"].as_str()?, *record)))
                 .collect(),
             after,
         }
@@ -498,7 +518,7 @@ pub(super) fn duplicate(source: &Path, target: &Path, id: &str) -> Result<(), St
 fn index_records<'a>(
     tx: &Transaction<'_>,
     document: &Value,
-    snapshots: &impl Fn(&str) -> Option<(&'a Value, &'a Value)>,
+    snapshots: &impl Fn(&str) -> Option<Snapshot<'a>>,
     identities: &Value,
 ) -> Result<(), String> {
     let initialized = ensure_record_index(tx)?;
@@ -522,7 +542,9 @@ fn index_records<'a>(
         "transitionPresets",
         "clearGroups",
     ] {
-        if initialized && field != "mediaLibraries" && snapshots(field).is_some_and(|(a, b)| a == b)
+        if initialized
+            && field != "mediaLibraries"
+            && snapshots(field).is_some_and(|snapshot| snapshot.same())
         {
             continue;
         }
@@ -533,9 +555,7 @@ fn index_records<'a>(
         }
         .as_array()
         .ok_or_else(|| format!("Workspace {field} must be an array."))?;
-        let snapshots = snapshots(field)
-            .filter(|_| field != "mediaLibraries")
-            .and_then(|(before, after)| Some((before.as_array()?, after.as_array()?)));
+        let snapshots = snapshots(field).filter(|_| field != "mediaLibraries");
         index_field(
             tx,
             field,
@@ -543,7 +563,7 @@ fn index_records<'a>(
             identities,
             initialized,
             document,
-            snapshots,
+            snapshots.as_ref(),
         )?;
     }
     Ok(())
@@ -600,7 +620,7 @@ fn index_field(
     identities: &Value,
     initialized: bool,
     document: &Value,
-    snapshots: Option<(&Vec<Value>, &Vec<Value>)>,
+    snapshots: Option<&Snapshot<'_>>,
 ) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     let mut existing = tx

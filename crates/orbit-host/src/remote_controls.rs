@@ -1,12 +1,12 @@
 use crate::Host;
 use serde_json::{json, Value};
 
-use crate::{native_timers::TimerRegistry, AppState};
+use crate::{native_timers::TimerRegistry, workspace_document::WorkspaceDocument, AppState};
 
 struct CachedWorkspace {
     path: std::path::PathBuf,
     revision: u64,
-    document: std::sync::Arc<Value>,
+    document: WorkspaceDocument,
     catalog: Option<Value>,
 }
 
@@ -42,10 +42,7 @@ fn workspace_entry<'a>(
 }
 
 /// Cue commands need the document, without building or copying the Remote catalog.
-fn cached_workspace(
-    path: &std::path::Path,
-    revision: u64,
-) -> Result<std::sync::Arc<Value>, String> {
+fn cached_workspace(path: &std::path::Path, revision: u64) -> Result<WorkspaceDocument, String> {
     let mut cache = WORKSPACE_CATALOG
         .lock()
         .map_err(|_| "Remote catalog cache is unavailable.")?;
@@ -64,15 +61,20 @@ pub(crate) fn committed_presentation(
     Ok(cache
         .as_ref()
         .filter(|workspace| workspace.path == path)
-        .and_then(|workspace| workspace.document["library"].as_array())
-        .and_then(|items| items.iter().find(|item| item["id"] == id))
-        .cloned())
+        .and_then(|workspace| {
+            workspace
+                .document
+                .presentations()
+                .iter()
+                .find(|item| item["id"] == id)
+                .map(|item| (**item).clone())
+        }))
 }
 
 fn cached_catalog(
     path: &std::path::Path,
     revision: u64,
-) -> Result<(std::sync::Arc<Value>, Value), String> {
+) -> Result<(WorkspaceDocument, Value), String> {
     let mut cache = WORKSPACE_CATALOG
         .lock()
         .map_err(|_| "Remote catalog cache is unavailable.")?;
@@ -95,7 +97,7 @@ pub(crate) fn prime_workspace_cache(path: &std::path::Path, revision: u64) -> Re
     Ok(())
 }
 
-/// Lets go of the shared document, so the workspace can edit it in place instead of copying it.
+/// Lets go of the shared document, so the workspace can edit it without copying its keys.
 pub(crate) fn release_workspace_cache() {
     if let Ok(mut cache) = WORKSPACE_CATALOG.lock() {
         *cache = None;
@@ -105,7 +107,7 @@ pub(crate) fn release_workspace_cache() {
 pub(crate) fn workspace_snapshot(
     state: &AppState,
     path: &std::path::Path,
-) -> Result<(std::sync::Arc<Value>, Value, u64), String> {
+) -> Result<(WorkspaceDocument, Value, u64), String> {
     let mut workspace_io = crate::lock_workspace_io(state)?;
     workspace_io.require_active(path)?;
     let revision = workspace_io.revision(path);
@@ -137,7 +139,10 @@ pub(crate) fn catalog(app: &Host) -> Result<Value, String> {
 
 const UNFILED_AUDIO_PLAYLIST_ID: &str = "orbit-unfiled-audio";
 
-fn workspace_catalog(path: &std::path::Path, workspace: &Value) -> Result<Value, String> {
+fn workspace_catalog(
+    path: &std::path::Path,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+) -> Result<Value, String> {
     let summarize = |field: &str| -> Result<Vec<Value>, String> {
         let entries = workspace
             .get(field)
@@ -204,10 +209,8 @@ pub(crate) fn validate_workspace_command(
     // The revision-keyed cache avoids re-parsing the whole workspace for every remote trigger.
     let workspace = cached_workspace(&path, workspace_io.revision(&path))?;
     if payload["command"] == "audioInput" {
-        let inputs = crate::effective_workspace_audio_inputs(
-            workspace.as_ref(),
-            &crate::read_settings(app)?,
-        );
+        let inputs =
+            crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
         return validate_target(&json!({"audioInputs": inputs}), payload);
     }
     validate_target(&workspace, payload)
@@ -224,7 +227,10 @@ fn macro_has_enabled_actions(entry: &Value) -> bool {
         })
 }
 
-pub(crate) fn validate_target(workspace: &Value, payload: &Value) -> Result<(), String> {
+pub(crate) fn validate_target(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+    payload: &Value,
+) -> Result<(), String> {
     if payload["command"]
         .as_str()
         .is_some_and(crate::remote_definitions::is_definition_command)
@@ -304,9 +310,10 @@ pub(crate) fn execute(
         );
     }
     if command == "audioInput" || payload["command"] == "audioInput" {
-        let mut workspace = (*workspace).clone();
-        workspace["audioInputs"] =
+        let mut workspace = workspace.clone();
+        let inputs =
             crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
+        workspace.set_key("audioInputs", inputs);
         return execute_resolved(app, state, command, payload, Some(&workspace), None);
     }
     execute_resolved(app, state, command, payload, Some(&workspace), None)
@@ -381,7 +388,7 @@ fn execute_resolved(
     state: &AppState,
     command: &str,
     payload: &Value,
-    workspace: Option<&Value>,
+    workspace: Option<&WorkspaceDocument>,
     operator: Option<OperatorPreview<'_>>,
 ) -> Result<Value, String> {
     let rss = state
@@ -544,7 +551,7 @@ pub(crate) fn mutate_stage_message(
 
 fn mutate(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &WorkspaceDocument,
     timers: &mut TimerRegistry,
     command: &str,
     payload: &Value,
@@ -662,16 +669,12 @@ fn mutate(
         if !matches!(action, "show" | "clear") {
             return Err("Unsupported prop action.".into());
         }
-        for source in [workspace, snapshot] {
-            if !source
-                .get("props")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    items
-                        .iter()
-                        .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                })
-            {
+        for props in [workspace.get("props"), snapshot.get("props")] {
+            if !props.and_then(Value::as_array).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            }) {
                 return Err(
                     "Prop id is not available in the active workspace and output snapshot.".into(),
                 );

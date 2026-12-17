@@ -150,10 +150,7 @@ pub fn target(
     };
     if playlist.is_empty() {
         let selected = &runtime.ui.read(cx).selected_library_item_id;
-        if let Some(item) = entries(&workspace["library"])
-            .iter()
-            .find(|i| i["id"] == *selected)
-        {
+        if let Some(item) = workspace.presentation(&serde_json::json!(selected)) {
             add(item, None)?;
         }
     } else {
@@ -166,10 +163,7 @@ pub fn target(
             .iter()
             .filter(|e| e["type"] == "presentation")
         {
-            if let Some(item) = entries(&workspace["library"])
-                .iter()
-                .find(|i| i["id"] == entry["itemId"])
-            {
+            if let Some(item) = workspace.presentation(&entry["itemId"]) {
                 add(item, Some(entry))?;
             }
         }

@@ -32,12 +32,10 @@ pub fn handout(workspace: &impl orbit_host::WorkspaceRead, draft: &Value) -> Res
         if ids.is_empty()
             || !id.is_empty()
             || !arrangement.is_empty()
-            || ids.iter().enumerate().any(|(i, id)| {
-                ids[..i].contains(id)
-                    || !entries(&workspace["library"])
-                        .iter()
-                        .any(|v| v["id"] == *id)
-            })
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(i, id)| ids[..i].contains(id) || workspace.presentation(id).is_none())
         {
             return Err("handout.invalidTarget".into());
         }
@@ -71,9 +69,9 @@ pub fn presentation_export(
     workspace: &impl orbit_host::WorkspaceRead,
     draft: &Value,
 ) -> Result<Value, String> {
-    let item = entries(&workspace["library"])
-        .into_iter()
-        .find(|v| v["id"] == draft["itemId"])
+    let item = workspace
+        .presentation(&draft["itemId"])
+        .cloned()
         .ok_or("presentationExport.choose")?;
     let arrangement = text(draft, "arrangementId");
     if !arrangement.is_empty()
@@ -219,9 +217,9 @@ impl Render for Transfers {
             .max_h(window.viewport_size().height - m.row_height * 6.)
             .overflow_y_scroll();
         let specs = if self.export {
-            let item = entries(&workspace["library"])
-                .into_iter()
-                .find(|v| v["id"] == self.form.draft["itemId"])
+            let item = workspace
+                .presentation(&self.form.draft["itemId"])
+                .cloned()
                 .unwrap_or(Value::Null);
             let mut arrangements = vec![(String::new(), t.t("presentationExport.master"))];
             arrangements.extend(choices(&item["arrangements"], "name"));
@@ -230,7 +228,7 @@ impl Render for Transfers {
                     "itemId",
                     t.t("presentationExport.presentation"),
                     Kind::Hook(
-                        choices(&workspace["library"], "title"),
+                        crate::services::presentation_choices(&workspace),
                         |f, _, v| {
                             f.set("itemId", json!(v));
                             f.set("arrangementId", Value::Null);
@@ -293,11 +291,11 @@ impl Render for Transfers {
                 ),
             )];
             if self.form.draft["targetType"] == "selection" {
-                for item in entries(&workspace["library"]) {
+                for item in workspace.presentation_records().unwrap_or_default() {
                     specs.push(Spec::new(
                         "targetIds",
-                        text(&item, "title"),
-                        Kind::Member(text(&item, "id")),
+                        text(item, "title"),
+                        Kind::Member(text(item, "id")),
                     ));
                 }
             } else {
@@ -305,14 +303,11 @@ impl Render for Transfers {
                     "targetId",
                     t.t("handout.target"),
                     Kind::Hook(
-                        choices(
-                            &workspace[if self.form.draft["targetType"] == "playlist" {
-                                "playlist"
-                            } else {
-                                "library"
-                            }],
-                            "title",
-                        ),
+                        if self.form.draft["targetType"] == "playlist" {
+                            choices(&workspace["playlist"], "title")
+                        } else {
+                            crate::services::presentation_choices(&workspace)
+                        },
                         |f, _, v| {
                             f.set("targetId", json!(v));
                             f.set("arrangementId", Value::Null);
@@ -321,9 +316,9 @@ impl Render for Transfers {
                     ),
                 ));
                 if self.form.draft["targetType"] == "presentation" {
-                    let item = entries(&workspace["library"])
-                        .into_iter()
-                        .find(|v| v["id"] == self.form.draft["targetId"])
+                    let item = workspace
+                        .presentation(&self.form.draft["targetId"])
+                        .cloned()
                         .unwrap_or(Value::Null);
                     let mut opts = vec![(String::new(), t.t("presentationExport.master"))];
                     opts.extend(choices(&item["arrangements"], "name"));

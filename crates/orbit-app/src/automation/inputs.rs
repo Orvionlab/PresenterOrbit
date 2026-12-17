@@ -105,10 +105,10 @@ pub fn binding_action(
         .filter(|id| !id.is_empty())
         .ok_or("The binding target or input is invalid.")?;
     if matches!(kind, "cue" | "group") {
-        let items = workspace["library"]
-            .as_array()
+        let items = workspace
+            .presentation_records()
             .ok_or("The binding target or input is invalid.")?;
-        let item = items
+        let item = *items
             .iter()
             .find(|item| {
                 if kind == "group" {

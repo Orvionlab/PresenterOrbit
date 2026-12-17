@@ -174,36 +174,23 @@ pub struct Arrangement {
     pub section_ids: Vec<String>,
 }
 
-/// A presentation document: a record of the confirmed library list, which it shares instead of copying, or a
-/// document of its own, such as an edit not saved yet.
+/// A presentation document: a record of the confirmed library, which it shares with the workspace and the host's
+/// document instead of copying, or a document of its own, such as an edit not saved yet.
 #[derive(Clone, Debug)]
-pub enum ItemValue {
-    Own(Arc<Value>),
-    InLibrary(Arc<Value>, usize),
-}
+pub struct ItemValue(Arc<Value>);
 
 impl ItemValue {
     pub fn new(value: Value) -> Self {
-        Self::Own(Arc::new(value))
+        Self(Arc::new(value))
     }
 
     /// Whether both are the same stored document, without comparing their content.
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Own(left), Self::Own(right)) => Arc::ptr_eq(left, right),
-            (Self::InLibrary(left, at), Self::InLibrary(right, other_at)) => {
-                Arc::ptr_eq(left, right) && at == other_at
-            }
-            _ => false,
-        }
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
-    /// The document as a shared value of its own, copying only this presentation when it is a library record.
     pub fn to_arc(&self) -> Arc<Value> {
-        match self {
-            Self::Own(value) => value.clone(),
-            Self::InLibrary(library, index) => Arc::new(library[*index].clone()),
-        }
+        self.0.clone()
     }
 }
 
@@ -223,10 +210,7 @@ impl std::ops::Deref for ItemValue {
     type Target = Value;
 
     fn deref(&self) -> &Value {
-        match self {
-            Self::Own(value) => value,
-            Self::InLibrary(library, index) => &library[*index],
-        }
+        &self.0
     }
 }
 
@@ -253,17 +237,17 @@ impl Item {
         Ok(item)
     }
 
-    /// The presentation at `index` of the confirmed `library`, sharing it.
-    pub fn parse_in(library: &Arc<Value>, index: usize) -> Result<Self, String> {
-        let mut item = Self::parse_fields(&library[index])?;
-        item.value = ItemValue::InLibrary(library.clone(), index);
+    /// A presentation record of the confirmed library, sharing it.
+    pub fn parse_record(record: &Arc<Value>) -> Result<Self, String> {
+        let mut item = Self::parse_fields(record)?;
+        item.value = ItemValue(record.clone());
         Ok(item)
     }
 
-    /// This presentation as the record at `index` of `library`, which holds the same document.
-    pub fn in_library(&self, library: &Arc<Value>, index: usize) -> Self {
+    /// This presentation as `record`, which holds the same document.
+    pub fn in_record(&self, record: &Arc<Value>) -> Self {
         Self {
-            value: ItemValue::InLibrary(library.clone(), index),
+            value: ItemValue(record.clone()),
             ..self.clone()
         }
     }
@@ -299,7 +283,7 @@ impl Item {
             id,
             title: value["title"].as_str().unwrap_or("").to_string(),
             arrangements,
-            value: ItemValue::Own(Arc::new(Value::Null)),
+            value: ItemValue::new(Value::Null),
         })
     }
 
@@ -332,24 +316,19 @@ pub struct Items {
 }
 
 impl Items {
-    /// The presentations of `library`, sharing its records. `reuse` gives an already parsed presentation by id
-    /// whose document equals the library's record.
+    /// The presentations of the library `records`, sharing them. `reuse` gives an already parsed presentation by
+    /// id whose document equals the record.
     pub fn in_library(
-        library: &Arc<Value>,
+        records: &orbit_host::workspace_document::Presentations,
         reuse: impl Fn(&str) -> Option<Item>,
     ) -> Result<Self, String> {
-        let list = library
-            .as_array()
-            .ok_or("The workspace has no valid 'library' field.")?;
         Ok(Self::new(
-            list.iter()
-                .enumerate()
-                .map(
-                    |(index, value)| match value["id"].as_str().and_then(&reuse) {
-                        Some(item) => Ok(item.in_library(library, index)),
-                        None => Item::parse_in(library, index),
-                    },
-                )
+            records
+                .iter()
+                .map(|record| match record["id"].as_str().and_then(&reuse) {
+                    Some(item) => Ok(item.in_record(record)),
+                    None => Item::parse_record(record),
+                })
                 .collect::<Result<Vec<_>, String>>()?,
         ))
     }
@@ -482,11 +461,10 @@ impl Snapshot {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        required(workspace, "library")?;
         let library = workspace
-            .shared("library")
+            .presentations()
             .ok_or("The workspace has no valid 'library' field.")?;
-        let items = Items::in_library(&library, reuse)?;
+        let items = Items::in_library(library, reuse)?;
         let playlists = required(workspace, "playlist")?
             .iter()
             .map(|playlist| {

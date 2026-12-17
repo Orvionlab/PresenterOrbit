@@ -95,14 +95,13 @@ impl Content {
     pub fn apply_record(
         &mut self,
         version: u64,
-        library: Value,
+        library: orbit_host::workspace_document::Presentations,
         id: &str,
         keys: serde_json::Map<String, Value>,
     ) -> Result<bool, String> {
         if self.workspace.version("library") != version {
             return Ok(false);
         }
-        let library = Arc::new(library);
         let canonical = &self.canonical_items;
         let items = crate::collections::model::Items::in_library(&library, |other| {
             (other != id)
@@ -110,7 +109,7 @@ impl Content {
                 .flatten()
         })?;
         self.confirmed_generation += 1;
-        let retired = self.workspace.replace("library", library);
+        let retired = self.workspace.replace_presentations(library);
         for (key, value) in keys {
             self.workspace.set(&key, value);
         }

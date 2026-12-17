@@ -19,9 +19,29 @@ pub use workspace::new_transition_preset;
 pub use workspace::preview_mask_collection;
 
 /// A workspace read by top-level key: a JSON document or the UI's shared workspace, which is never copied whole.
-pub trait WorkspaceRead: for<'a> std::ops::Index<&'a str, Output = Value> {}
+pub trait WorkspaceRead: for<'a> std::ops::Index<&'a str, Output = Value> {
+    /// The value of a top-level key; `None` when the key is missing.
+    fn get(&self, key: &str) -> Option<&Value>;
 
-impl WorkspaceRead for Value {}
+    /// The presentations in library order, without building the library list where the workspace keeps records.
+    fn presentation_records(&self) -> Option<Vec<&Value>> {
+        Some(self["library"].as_array()?.iter().collect())
+    }
+
+    /// The presentation with this id, without building the library list where the workspace keeps records.
+    fn presentation(&self, id: &Value) -> Option<&Value> {
+        self["library"]
+            .as_array()?
+            .iter()
+            .find(|item| &item["id"] == id)
+    }
+}
+
+impl WorkspaceRead for Value {
+    fn get(&self, key: &str) -> Option<&Value> {
+        Value::get(self, key)
+    }
+}
 
 use std::{
     collections::{HashMap, HashSet},
@@ -43,6 +63,7 @@ mod general_settings_options;
 pub mod ndi_find_options;
 mod os_trash;
 mod sample_content;
+pub mod workspace_document;
 pub mod workspace_ops;
 pub use sample_content::initialize as initialize_sample_content;
 const DEFAULT_WORKSPACE_NAME: &str = "Default";
@@ -79,6 +100,7 @@ mod keynote_import;
 mod keynote_import_commands;
 mod library_search;
 pub use library_search::library_item_search_text;
+pub use workspace::cached_presentations;
 mod linked_services;
 mod local_text;
 pub mod lyrics;
@@ -2165,7 +2187,10 @@ fn control_timer(state: &AppState, args: &[Value]) -> Result<Value, String> {
         .control(&timer, action, current_run, increment_seconds)
 }
 
-fn validate_current_timer_definition(workspace: &Value, timer: &Value) -> Result<(), String> {
+fn validate_current_timer_definition(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+    timer: &Value,
+) -> Result<(), String> {
     let timer_id = timer
         .get("id")
         .and_then(Value::as_str)
@@ -3714,7 +3739,7 @@ fn records_answer(args: &[Value]) -> Result<bool, String> {
 /// with the whole `workspace`.
 fn answer_workspace(
     response: &mut Value,
-    before: Option<Arc<Value>>,
+    before: Option<workspace_document::WorkspaceDocument>,
     changed: bool,
     saved: &Value,
 ) {
@@ -3733,24 +3758,24 @@ fn answer_workspace(
         None if before.is_some() && !changed => {}
         None => response["workspace"] = saved.clone(),
     }
-    // The workspace before the mutation is no longer cached: free it off the caller's path.
-    if let Some(before) = before.filter(|before| Arc::strong_count(before) == 1) {
+    // Presentations the mutation replaced are no longer cached: free them off the caller's path.
+    if let Some(before) = before {
         std::thread::spawn(move || drop(before));
     }
 }
 
 fn changed_keys(
-    before: &Value,
+    before: &workspace_document::WorkspaceDocument,
     after: &Value,
 ) -> Option<(serde_json::Map<String, Value>, Option<Value>)> {
-    let (before, after) = (before.as_object()?, after.as_object()?);
-    if before.keys().any(|key| !after.contains_key(key)) {
+    let after = after.as_object()?;
+    if !after.contains_key("library") || before.keys().keys().any(|key| !after.contains_key(key)) {
         return None;
     }
     let mut keys = serde_json::Map::new();
     let mut library = None;
     for (key, value) in after {
-        if before.get(key) == Some(value) {
+        if before.holds(key, value) {
             continue;
         }
         if key != "library" {
@@ -3758,9 +3783,8 @@ fn changed_keys(
             continue;
         }
         let previous: HashMap<&str, &Value> = before
-            .get(key)?
-            .as_array()?
-            .iter()
+            .records(key)?
+            .into_iter()
             .map(|item| Some((item["id"].as_str()?, item)))
             .collect::<Option<_>>()?;
         let items = value.as_array()?;

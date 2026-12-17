@@ -4,8 +4,7 @@ pub fn cue(
     workspace: &impl orbit_host::WorkspaceRead,
     live: &Value,
 ) -> Result<Option<Value>, String> {
-    let mut items = workspace["library"].as_array().into_iter().flatten();
-    let Some(item) = items.find(|i| i["id"] == live["liveItemId"]) else {
+    let Some(item) = workspace.presentation(&live["liveItemId"]) else {
         return Ok(None);
     };
     let playlists = workspace["playlist"].as_array().into_iter().flatten();

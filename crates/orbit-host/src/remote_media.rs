@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-pub(crate) fn catalog(workspace: &Value) -> Result<Value, String> {
+pub(crate) fn catalog(workspace: &(impl crate::WorkspaceRead + ?Sized)) -> Result<Value, String> {
     let assets = workspace["media"]
         .as_array()
         .ok_or("Workspace media must be an array.")?;
@@ -86,7 +86,7 @@ pub(crate) fn transport(
 
 pub(crate) fn mutate(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     payload: &Value,
 ) -> Result<(Value, Value), String> {
     let id = payload["id"]
@@ -278,7 +278,10 @@ pub(crate) fn clock_command(
     })
 }
 
-fn playlist_neighbor(workspace: &Value, payload: &Value) -> Result<Value, String> {
+fn playlist_neighbor(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+    payload: &Value,
+) -> Result<Value, String> {
     let library = workspace["mediaLibraries"]
         .as_array()
         .and_then(|items| {

@@ -79,7 +79,15 @@ pub fn target_options(
                 .collect()
         }
         "message" => list("messages"),
-        "presentation" => list("library"),
+        // Only the fields a target needs: copying every presentation would copy the whole library.
+        "presentation" => workspace
+            .presentation_records()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| {
+                serde_json::json!({"id": item["id"], "title": item["title"], "sourceId": item["sourceId"]})
+            })
+            .collect(),
         "prop" => list("props"),
         "stage" => list("stageLayouts"),
         "audience-look" => list("audienceLooks"),

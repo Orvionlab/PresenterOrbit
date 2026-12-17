@@ -105,7 +105,11 @@ pub(crate) fn validate_payload(payload: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn find<'a>(workspace: &'a Value, field: &str, id: &str) -> Result<&'a Value, String> {
+fn find<'a>(
+    workspace: &'a (impl crate::WorkspaceRead + ?Sized),
+    field: &str,
+    id: &str,
+) -> Result<&'a Value, String> {
     workspace
         .get(field)
         .and_then(Value::as_array)
@@ -182,7 +186,10 @@ pub(crate) fn placeholders(text: &str) -> Vec<&str> {
 }
 
 /// Validates the edit against the exact persisted target.
-pub(crate) fn validate_persisted(workspace: &Value, payload: &Value) -> Result<(), String> {
+pub(crate) fn validate_persisted(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+    payload: &Value,
+) -> Result<(), String> {
     let id = payload["id"].as_str().ok_or("A target id is required.")?;
     if payload["command"] == "timerDefinition" {
         let _timer = find(workspace, "countdownTimers", id)?;
@@ -230,7 +237,9 @@ pub(crate) fn validate_persisted(workspace: &Value, payload: &Value) -> Result<(
 }
 
 /// Editable definition fields exposed through the remote status.
-pub(crate) fn catalog(workspace: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
+pub(crate) fn catalog(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let timers = workspace
         .get("countdownTimers")
         .and_then(Value::as_array)

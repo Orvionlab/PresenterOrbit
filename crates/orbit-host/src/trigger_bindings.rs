@@ -1,7 +1,10 @@
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-pub fn validate_changed(previous: &Value, document: &Map<String, Value>) -> Result<(), String> {
+pub fn validate_changed(
+    previous: &crate::workspace_document::WorkspaceDocument,
+    document: &Map<String, Value>,
+) -> Result<(), String> {
     if previous.get("triggerBindings") == document.get("triggerBindings") {
         return Ok(());
     }

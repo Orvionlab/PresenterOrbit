@@ -31,8 +31,8 @@ pub fn target_options(
     binding_type: &str,
 ) -> Vec<(String, String)> {
     let slides = || {
-        workspace["library"]
-            .as_array()
+        workspace
+            .presentation_records()
             .into_iter()
             .flatten()
             .flat_map(|item| {
@@ -157,8 +157,8 @@ pub fn validation_error(
         return Some("automation.bindings.invalid");
     }
     if binding["type"] == "cue" {
-        let usable = workspace["library"]
-            .as_array()
+        let usable = workspace
+            .presentation_records()
             .into_iter()
             .flatten()
             .any(|item| {

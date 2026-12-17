@@ -1,11 +1,13 @@
 //! The active workspace as shared top-level slots. Cloning shares every slot; changing one key copies only
 //! that key, so an edit never deep-copies the whole workspace.
 
+use orbit_host::workspace_document::Presentations;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 /// The last workspace the UI adopted. Parsing a host answer reuses its unchanged keys.
@@ -16,21 +18,106 @@ fn next_version() -> u64 {
 }
 
 #[derive(Clone)]
+enum SlotValue {
+    Value(Arc<Value>),
+    /// The presentations as shared records, which the host's document holds too. The list is built only for a
+    /// reader that asks for the whole `library` value.
+    Records(Presentations, Arc<OnceLock<Value>>),
+}
+
+impl SlotValue {
+    fn get(&self) -> &Value {
+        match self {
+            Self::Value(value) => value,
+            Self::Records(records, list) => list.get_or_init(|| {
+                Value::Array(records.iter().map(|item| (**item).clone()).collect())
+            }),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Slot {
     key: Arc<str>,
-    value: Arc<Value>,
+    value: SlotValue,
     /// Never repeats: the same version always means the same value.
     version: u64,
 }
 
 impl Slot {
     fn new(key: &str, value: Value) -> Self {
+        Self::with_value(key, SlotValue::Value(Arc::new(value)))
+    }
+
+    fn with_value(key: &str, value: SlotValue) -> Self {
         Self {
             key: key.into(),
-            value: Arc::new(value),
+            value,
             version: next_version(),
         }
     }
+
+    fn records(records: Presentations) -> Self {
+        Self::with_value(
+            "library",
+            SlotValue::Records(records, Arc::new(OnceLock::new())),
+        )
+    }
+}
+
+/// The presentations of a host document as records. Each one equal to a record of `adopted` or of the host's
+/// document shares that record instead of keeping a copy.
+fn records_by_id(records: Option<&Presentations>) -> HashMap<&Value, &Arc<Value>> {
+    records
+        .into_iter()
+        .flat_map(|records| records.iter())
+        .map(|record| (&record["id"], record))
+        .collect()
+}
+
+fn library_records(items: &[Value], adopted: Option<&Presentations>, path: &str) -> Presentations {
+    let host = orbit_host::cached_presentations(std::path::Path::new(path));
+    // The host's record first, so the two share it.
+    let (host, adopted) = (records_by_id(host.as_ref()), records_by_id(adopted));
+    Arc::new(
+        items
+            .iter()
+            .map(|item| {
+                [host.get(&item["id"]), adopted.get(&item["id"])]
+                    .into_iter()
+                    .flatten()
+                    .find(|record| ****record == *item)
+                    .map_or_else(|| Arc::new(item.clone()), |record| Arc::clone(record))
+            })
+            .collect(),
+    )
+}
+
+/// `records` with `item` in place of the record with its id, shared with the host's document when that holds the
+/// same presentation.
+pub fn put_record(
+    records: &Presentations,
+    index: usize,
+    item: Value,
+    path: &str,
+) -> Option<Presentations> {
+    if records.get(index)?["id"] != item["id"] {
+        return None;
+    }
+    let mut next = (**records).clone();
+    next[index] = shared_record(item, path);
+    Some(Arc::new(next))
+}
+
+/// `item` as a record, shared with the host's document when that holds the same presentation.
+pub fn shared_record(item: Value, path: &str) -> Arc<Value> {
+    orbit_host::cached_presentations(std::path::Path::new(path))
+        .and_then(|host| {
+            host.iter()
+                .find(|record| record["id"] == item["id"] && ***record == item)
+                .cloned()
+        })
+        .unwrap_or_else(|| Arc::new(item))
 }
 
 #[derive(Clone, Default)]
@@ -45,10 +132,20 @@ impl Workspace {
         let Value::Object(map) = value else {
             return Self::default();
         };
+        let path = map
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         Self {
             slots: Arc::new(
                 map.into_iter()
-                    .map(|(key, value)| Slot::new(&key, value))
+                    .map(|(key, value)| match value {
+                        Value::Array(items) if key == "library" => {
+                            Slot::records(library_records(&items, None, &path))
+                        }
+                        value => Slot::new(&key, value),
+                    })
                     .collect(),
             ),
         }
@@ -65,14 +162,34 @@ impl Workspace {
             .ok()
             .and_then(|adopted| adopted.clone())
             .unwrap_or_default();
+        let path = map
+            .get("workspacePath")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         Self {
             slots: Arc::new(
                 map.iter()
                     .map(|(key, value)| {
-                        adopted
-                            .position(key)
-                            .map(|index| &adopted.slots[index])
-                            .filter(|slot| *slot.value == *value)
+                        let known = adopted.position(key).map(|index| &adopted.slots[index]);
+                        if let (Some(items), true) = (value.as_array(), key == "library") {
+                            let records = known.and_then(|slot| match &slot.value {
+                                SlotValue::Records(records, _) => Some(records),
+                                SlotValue::Value(_) => None,
+                            });
+                            if let (Some(slot), Some(records)) = (known, records) {
+                                if records.len() == items.len()
+                                    && records
+                                        .iter()
+                                        .zip(items)
+                                        .all(|(record, item)| **record == *item)
+                                {
+                                    return slot.clone();
+                                }
+                            }
+                            return Slot::records(library_records(items, records, path));
+                        }
+                        known
+                            .filter(|slot| *slot.value.get() == *value)
                             .cloned()
                             .unwrap_or_else(|| Slot::new(key, value.clone()))
                     })
@@ -92,18 +209,79 @@ impl Workspace {
         self.slots.iter().position(|slot| &*slot.key == key)
     }
 
+    /// The key's value. For `library` this builds the whole list once; read [`Self::presentations`] instead.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.position(key).map(|index| &*self.slots[index].value)
-    }
-
-    /// The key's value without copying it, to hand to another thread.
-    pub fn shared(&self, key: &str) -> Option<Arc<Value>> {
         self.position(key)
-            .map(|index| self.slots[index].value.clone())
+            .map(|index| self.slots[index].value.get())
     }
 
+    /// The key's value without copying it, to hand to another thread. `None` for the `library` records: read
+    /// [`Self::presentations`].
+    pub fn shared(&self, key: &str) -> Option<Arc<Value>> {
+        match &self.slots[self.position(key)?].value {
+            SlotValue::Value(value) => Some(value.clone()),
+            SlotValue::Records(..) => None,
+        }
+    }
+
+    /// Every top-level value, with the presentations one by one in place of the `library` list.
     pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.slots.iter().map(|slot| &*slot.value)
+        self.slots
+            .iter()
+            .flat_map(|slot| -> Box<dyn Iterator<Item = &Value> + '_> {
+                match &slot.value {
+                    SlotValue::Value(value) => Box::new(std::iter::once(&**value)),
+                    SlotValue::Records(records, _) => {
+                        Box::new(records.iter().map(|record| &**record))
+                    }
+                }
+            })
+    }
+
+    /// The presentations in library order, without building the library list.
+    pub fn presentation_records(&self) -> Option<Vec<&Value>> {
+        match self.presentations() {
+            Some(records) => Some(records.iter().map(|record| &**record).collect()),
+            None => Some(self["library"].as_array()?.iter().collect()),
+        }
+    }
+
+    /// The presentation with this id, without building the library list.
+    pub fn presentation(&self, id: &Value) -> Option<&Value> {
+        match self.presentations() {
+            Some(records) => records
+                .iter()
+                .find(|record| &record["id"] == id)
+                .map(|record| &**record),
+            None => self["library"]
+                .as_array()?
+                .iter()
+                .find(|item| &item["id"] == id),
+        }
+    }
+
+    /// The presentations as records shared with the host's document.
+    pub fn presentations(&self) -> Option<&Presentations> {
+        match &self.slots[self.position("library")?].value {
+            SlotValue::Records(records, _) => Some(records),
+            SlotValue::Value(_) => None,
+        }
+    }
+
+    /// Puts `records` in the library slot and answers the records it held, so the caller can free them elsewhere.
+    pub fn replace_presentations(&mut self, records: Presentations) -> Option<Presentations> {
+        let slots = Arc::make_mut(&mut self.slots);
+        let slot = Slot::records(records);
+        match slots.iter().position(|current| current.key == slot.key) {
+            Some(index) => match std::mem::replace(&mut slots[index], slot).value {
+                SlotValue::Records(records, _) => Some(records),
+                SlotValue::Value(_) => None,
+            },
+            None => {
+                slots.push(slot);
+                None
+            }
+        }
     }
 
     /// Changes whenever the key's value changes; 0 for a missing key.
@@ -136,13 +314,12 @@ impl Workspace {
     /// Puts `value` in the key's slot and answers the value it held, so the caller can free it elsewhere.
     pub fn replace(&mut self, key: &str, value: impl Into<Arc<Value>>) -> Option<Arc<Value>> {
         let slots = Arc::make_mut(&mut self.slots);
-        let slot = Slot {
-            key: key.into(),
-            value: value.into(),
-            version: next_version(),
-        };
+        let slot = Slot::with_value(key, SlotValue::Value(value.into()));
         match slots.iter().position(|current| current.key == slot.key) {
-            Some(index) => Some(std::mem::replace(&mut slots[index], slot).value),
+            Some(index) => match std::mem::replace(&mut slots[index], slot).value {
+                SlotValue::Value(value) => Some(value),
+                SlotValue::Records(..) => None,
+            },
             None => {
                 slots.push(slot);
                 None
@@ -166,7 +343,14 @@ impl Workspace {
         };
         let slot = &mut slots[index];
         slot.version = next_version();
-        Arc::make_mut(&mut slot.value)
+        if let SlotValue::Records(..) = slot.value {
+            // An edit of the whole list: it becomes a value of its own.
+            slot.value = SlotValue::Value(Arc::new(slot.value.get().clone()));
+        }
+        match &mut slot.value {
+            SlotValue::Value(value) => Arc::make_mut(value),
+            SlotValue::Records(..) => unreachable!("the records were replaced by a value"),
+        }
     }
 }
 
@@ -197,4 +381,16 @@ impl std::fmt::Debug for Workspace {
     }
 }
 
-impl orbit_host::WorkspaceRead for Workspace {}
+impl orbit_host::WorkspaceRead for Workspace {
+    fn get(&self, key: &str) -> Option<&Value> {
+        Workspace::get(self, key)
+    }
+
+    fn presentation_records(&self) -> Option<Vec<&Value>> {
+        Workspace::presentation_records(self)
+    }
+
+    fn presentation(&self, id: &Value) -> Option<&Value> {
+        Workspace::presentation(self, id)
+    }
+}

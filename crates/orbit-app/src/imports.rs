@@ -380,7 +380,7 @@ impl Render for Imports {
             Spec::new(
                 "itemId",
                 t.t("presentationExport.presentation"),
-                Kind::Choice(choices(&workspace["library"], "title")),
+                Kind::Choice(crate::services::presentation_choices(&workspace)),
             ),
             Spec::new(
                 "libraryId",

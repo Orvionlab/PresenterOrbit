@@ -162,6 +162,16 @@ pub fn entries(value: &Value) -> Vec<Value> {
 pub fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or("").to_string()
 }
+/// The presentations as `(id, title)` choices, without copying the library.
+pub fn presentation_choices(workspace: &impl orbit_host::WorkspaceRead) -> Vec<(String, String)> {
+    workspace
+        .presentation_records()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| (text(item, "id"), text(item, "title")))
+        .collect()
+}
+
 pub fn choices(value: &Value, label: &str) -> Vec<(String, String)> {
     entries(value)
         .iter()

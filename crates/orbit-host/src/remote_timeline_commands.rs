@@ -188,7 +188,7 @@ fn validate_expected_state<'a>(
 
 pub(crate) fn mutate(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     payload: &Value,
     playhead: Option<&Value>,
     now_ms: i64,
@@ -398,10 +398,12 @@ pub(crate) fn mutate(
     Ok((next, patch))
 }
 
-fn unique_item<'a>(workspace: &'a Value, item_id: &str) -> Result<&'a Value, String> {
+fn unique_item<'a>(
+    workspace: &'a (impl crate::WorkspaceRead + ?Sized),
+    item_id: &str,
+) -> Result<&'a Value, String> {
     let items = workspace
-        .get("library")
-        .and_then(Value::as_array)
+        .presentation_records()
         .ok_or("Workspace library is unavailable.")?;
     let mut matches = items
         .iter()
@@ -416,7 +418,7 @@ fn unique_item<'a>(workspace: &'a Value, item_id: &str) -> Result<&'a Value, Str
 }
 
 fn validate_target_context(
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     item_id: &str,
     library_id: Option<&str>,
     playlist_id: Option<&str>,
@@ -509,7 +511,7 @@ struct TimelineSelection<'a> {
 
 fn select_timeline_start(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     item: &Value,
     timeline: &Value,
     TimelineSelection {

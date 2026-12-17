@@ -274,7 +274,7 @@ struct Accepted {
 /// One presentation the host saved, built into the confirmed library of `version` off the UI thread.
 struct SavedRecord {
     version: u64,
-    library: Value,
+    library: orbit_host::workspace_document::Presentations,
     id: String,
     keys: serde_json::Map<String, Value>,
 }
@@ -513,25 +513,28 @@ impl Runtime {
         }
         let (library, version) = cx.update(|cx| {
             let workspace = &self.content.read(cx).workspace;
-            (workspace.shared("library"), workspace.version("library"))
+            (
+                workspace.presentations().cloned(),
+                workspace.version("library"),
+            )
         });
         let keys = response["keys"].take();
+        let path = path.to_string();
         let saved = cx
             .background_spawn(async move {
                 let index = record["index"]
                     .as_u64()
                     .ok_or("The saved presentation has no position.")?
                     as usize;
-                let item = record["item"].clone();
-                // shortcut: copies the whole library per edit; a records layer in the UI makes this per record.
-                let mut library = library
-                    .map(|library| (*library).clone())
-                    .unwrap_or(Value::Null);
-                let slot = library
-                    .get_mut(index)
-                    .filter(|slot| slot["id"] == item["id"])
+                let mut record = record;
+                let item = record["item"].take();
+                let id = item["id"]
+                    .as_str()
+                    .ok_or("The saved presentation has no id.")?
+                    .to_string();
+                let library = library
+                    .and_then(|library| super::workspace::put_record(&library, index, item, &path))
                     .ok_or("The saved presentation is not where the library has it.")?;
-                *slot = item.clone();
                 let keys = match keys {
                     Value::Object(keys) => keys,
                     _ => return Err("The saved presentation has no keys.".to_string()),
@@ -539,10 +542,7 @@ impl Runtime {
                 Ok::<_, String>(SavedRecord {
                     version,
                     library,
-                    id: item["id"]
-                        .as_str()
-                        .ok_or("The saved presentation has no id.")?
-                        .to_string(),
+                    id,
                     keys,
                 })
             })
@@ -871,40 +871,43 @@ fn changed_snapshot(
     }
     let mut changed = std::collections::HashSet::new();
     if !library.is_null() {
-        let put: std::collections::HashMap<&str, &Value> = library["put"]
-            .as_array()
-            .ok_or("The saved presentations are not a list.")?
-            .iter()
+        let mut library = library;
+        let Value::Array(put) = library["put"].take() else {
+            return Err("The saved presentations are not a list.".into());
+        };
+        let path = base["workspacePath"]
+            .as_str()
+            .ok_or("The workspace has no path.")?
+            .to_string();
+        let mut put = put
+            .into_iter()
             .map(|item| {
-                Ok((
-                    item["id"]
-                        .as_str()
-                        .ok_or("A saved presentation has no id.")?,
-                    item,
-                ))
+                let id = item["id"]
+                    .as_str()
+                    .ok_or("A saved presentation has no id.")?
+                    .to_string();
+                Ok((id, super::workspace::shared_record(item, &path)))
             })
-            .collect::<Result<_, String>>()?;
-        let current: std::collections::HashMap<&str, &Value> = base["library"]
-            .as_array()
+            .collect::<Result<std::collections::HashMap<_, _>, String>>()?;
+        let current: std::collections::HashMap<&str, &std::sync::Arc<Value>> = base
+            .presentations()
             .ok_or("The workspace library is not a list.")?
             .iter()
-            .filter_map(|item| Some((item["id"].as_str()?, item)))
+            .filter_map(|record| Some((record["id"].as_str()?, record)))
             .collect();
-        // shortcut: copies the unchanged presentations too; a records layer in the UI makes this per record.
+        changed.extend(put.keys().cloned());
         let next = library["order"]
             .as_array()
             .ok_or("The saved library order is not a list.")?
             .iter()
             .map(|id| {
                 let id = id.as_str().ok_or("A saved library id is not text.")?;
-                put.get(id)
-                    .or_else(|| current.get(id))
-                    .map(|item| (*item).clone())
+                put.remove(id)
+                    .or_else(|| current.get(id).map(|record| std::sync::Arc::clone(record)))
                     .ok_or_else(|| format!("The saved library lost presentation '{id}'."))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        changed.extend(put.keys().map(|id| id.to_string()));
-        base.replace("library", Value::Array(next));
+        base.replace_presentations(std::sync::Arc::new(next));
     }
     Snapshot::from_workspace_reusing(base, |id| {
         (!changed.contains(id))

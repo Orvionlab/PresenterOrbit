@@ -82,9 +82,7 @@ impl Charts {
             return;
         }
         let workspace = &self.runtime.content.read(cx).workspace;
-        let item = entries(&workspace["library"])
-            .into_iter()
-            .find(|v| v["id"] == self.form.draft["itemId"]);
+        let item = workspace.presentation(&self.form.draft["itemId"]).cloned();
         let Some(item) = item else {
             self.status = "chordChart.stale".into();
             return;
@@ -231,11 +229,13 @@ impl Charts {
                                     this.form.refresh();
                                 } else {
                                     this.status = "chordChart.saved".into();
-                                    this.original =
-                                        entries(&runtime.content.read(cx).workspace["library"])
-                                            .into_iter()
-                                            .find(|v| v["id"] == draft["itemId"])
-                                            .unwrap_or(Value::Null);
+                                    this.original = runtime
+                                        .content
+                                        .read(cx)
+                                        .workspace
+                                        .presentation(&draft["itemId"])
+                                        .cloned()
+                                        .unwrap_or(Value::Null);
                                     this.form.set(
                                         "chart",
                                         entries(&this.original["slides"])
@@ -261,9 +261,9 @@ impl Render for Charts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Runtime::translator(cx);
         let workspace = &self.runtime.content.read(cx).workspace;
-        let item = entries(&workspace["library"])
-            .into_iter()
-            .find(|v| v["id"] == self.form.draft["itemId"])
+        let item = workspace
+            .presentation(&self.form.draft["itemId"])
+            .cloned()
             .unwrap_or(Value::Null);
         let mut body = div()
             .id("chart-body")
@@ -277,7 +277,7 @@ impl Render for Charts {
                 "itemId",
                 t.t("presentationExport.presentation"),
                 Kind::Hook(
-                    choices(&workspace["library"], "title"),
+                    crate::services::presentation_choices(workspace),
                     |f, _, v| {
                         f.set("itemId", json!(v));
                         f.set("slideId", Value::Null);

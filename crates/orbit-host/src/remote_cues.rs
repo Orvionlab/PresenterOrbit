@@ -10,9 +10,11 @@ pub(crate) fn apply_operator_slide_preview(item: &mut Value, preview: Option<&Va
     }
 }
 
-pub(crate) fn library_catalog(workspace: &Value) -> Result<Value, String> {
-    let items = workspace["library"]
-        .as_array()
+pub(crate) fn library_catalog(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+) -> Result<Value, String> {
+    let items = workspace
+        .presentation_records()
         .ok_or("Workspace library must be an array.")?;
     let libraries = workspace["libraries"]
         .as_array()
@@ -110,12 +112,14 @@ pub(crate) fn entry_cues(
     }))
 }
 
-pub(crate) fn playlist_catalog(workspace: &Value) -> Result<Value, String> {
+pub(crate) fn playlist_catalog(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+) -> Result<Value, String> {
     let playlists = workspace["playlist"]
         .as_array()
         .ok_or("Workspace playlist must be an array.")?;
-    let items = workspace["library"]
-        .as_array()
+    let items = workspace
+        .presentation_records()
         .ok_or("Workspace library must be an array.")?;
     let mut result = Vec::new();
     for playlist in playlists {
@@ -152,17 +156,17 @@ pub(crate) fn playlist_catalog(workspace: &Value) -> Result<Value, String> {
             summaries.push(serde_json::json!({"id":id,"presentationId":item["id"],"title":item["title"],"arrangementId":selected.get("selectedArrangementId"),"arrangementTitle":arrangement_title,"slides":cue_summaries(&slides)}));
         }
         result.push(
-            serde_json::json!({"id":playlist["id"],"title":playlist["title"],"entries":summaries,"modern":{"type":playlist.get("type"),"parentId":playlist.get("parentId"),"items":modern_playlist_items(playlist_items, items)?}}),
+            serde_json::json!({"id":playlist["id"],"title":playlist["title"],"entries":summaries,"modern":{"type":playlist.get("type"),"parentId":playlist.get("parentId"),"items":modern_playlist_items(playlist_items, &items)?}}),
         );
     }
     Ok(Value::Array(result))
 }
 
-fn modern_presentation_source(workspace: &Value, item: &Value) -> Value {
-    let composed = workspace
-        .as_object()
-        .map(|document| crate::workspace::content_themes::compose_item(document, item))
-        .unwrap_or_else(|| item.clone());
+fn modern_presentation_source(
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
+    item: &Value,
+) -> Value {
+    let composed = crate::workspace::content_themes::compose_item_with(&workspace["themes"], item);
     let source_slides = composed["slides"]
         .as_array()
         .map(Vec::as_slice)
@@ -238,7 +242,10 @@ fn modern_presentation_source(workspace: &Value, item: &Value) -> Value {
     })
 }
 
-fn modern_playlist_items(entries: &[Value], presentations: &[Value]) -> Result<Vec<Value>, String> {
+fn modern_playlist_items(
+    entries: &[Value],
+    presentations: &[&Value],
+) -> Result<Vec<Value>, String> {
     entries
         .iter()
         .map(|entry| {
@@ -274,7 +281,7 @@ fn modern_playlist_items(entries: &[Value], presentations: &[Value]) -> Result<V
 
 pub(crate) fn select_playlist(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     payload: &Value,
 ) -> Result<(Value, Value), String> {
     select_playlist_entry(snapshot, workspace, payload, false, false, None)
@@ -282,7 +289,7 @@ pub(crate) fn select_playlist(
 
 pub(crate) fn select_operator_playlist(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     payload: &Value,
     retain_occurrence: bool,
     presentation_preview: Option<&Value>,
@@ -299,7 +306,7 @@ pub(crate) fn select_operator_playlist(
 
 fn select_playlist_entry(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     payload: &Value,
     operator: bool,
     retain_occurrence: bool,
@@ -334,9 +341,8 @@ fn select_playlist_entry(
     if item_id != &payload["presentationId"] {
         return Err("The playlist presentation has changed. Refresh the remote.".into());
     }
-    let item = workspace["library"]
-        .as_array()
-        .and_then(|items| items.iter().find(|item| &item["id"] == item_id))
+    let item = workspace
+        .presentation(item_id)
         .ok_or("Presentation is unavailable.")?;
     let mut selected = snapshot.clone();
     // The operator shows Master for playlist entries without an explicit arrangement.
@@ -354,7 +360,7 @@ fn select_playlist_entry(
 
 pub(crate) fn select_library(
     snapshot: &Value,
-    workspace: &Value,
+    workspace: &(impl crate::WorkspaceRead + ?Sized),
     payload: &Value,
     operator: bool,
     retain_occurrence: bool,
@@ -370,13 +376,8 @@ pub(crate) fn select_library(
     {
         return Err("Presentation is unavailable in the selected library.".into());
     }
-    let item = workspace["library"]
-        .as_array()
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|item| item["id"] == payload["presentationId"])
-        })
+    let item = workspace
+        .presentation(&payload["presentationId"])
         .ok_or("Presentation is unavailable.")?;
     let mut selected = snapshot.clone();
     let arrangement_id = payload
