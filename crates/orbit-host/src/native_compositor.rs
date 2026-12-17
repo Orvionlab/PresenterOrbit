@@ -4653,8 +4653,11 @@ fn paint_background_media(
     let Some(image) = image else {
         // The renderer is intentionally tolerant of media that is still
         // loading or has disappeared. Preserve the CSS background while the
-        // next output update gives the path another chance.
-        output.dynamic_media = true;
+        // next output update gives the path another chance. Stills decode
+        // local images synchronously, so a failed image read or a missing file is
+        // final there.
+        output.dynamic_media |= !(renderer.static_images
+            && (media_type.eq_ignore_ascii_case("image") || !path.exists()));
         return;
     };
     // The output scene validated the chain; an invalid one leaves the CSS background.
@@ -5997,22 +6000,28 @@ fn draw_slide_media_in_bounds(
                 playback_opacity = opacity;
                 frame
             } else {
-                let frame = renderer
-                    .video_frame_with_clock(
-                        &path,
-                        layer.get("mediaPlaybackState").and_then(Value::as_object),
-                        hardware_disabled,
-                    )
-                    .ok()
-                    .flatten();
+                let frame = match renderer.video_frame_with_clock(
+                    &path,
+                    layer.get("mediaPlaybackState").and_then(Value::as_object),
+                    hardware_disabled,
+                ) {
+                    Ok(frame) => frame,
+                    Err(_) if renderer.static_images && !path.exists() => return false,
+                    Err(_) => None,
+                };
                 playback_opacity = native_fill_playback::opacity(renderer, &path, layer, "media");
                 frame
             }
         } else {
-            renderer.image_frame(&path).ok().map(|frame| {
-                output.dynamic_media |= frame.dynamic;
-                frame.image
-            })
+            match renderer.image_frame(&path) {
+                Ok(frame) => {
+                    output.dynamic_media |= frame.dynamic;
+                    Some(frame.image)
+                }
+                // Stills decode local images synchronously, so waiting does not bring back a failed read.
+                Err(_) if renderer.static_images => return false,
+                Err(_) => None,
+            }
         }
     } else {
         output.dynamic_media |= media_layer_has_source(layer);
