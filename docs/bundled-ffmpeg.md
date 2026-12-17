@@ -1,6 +1,6 @@
 # Bundled media tools and playback library
 
-Preview and program output each load the sibling orbit-video library once. The library uses libavformat, libavcodec and libswscale for playback. Packaging builds it from a separate FFmpeg source tree with GPL features, encoders, networking and non-file protocols disabled. The adapter source and build recipe ship in ffmpeg-source. Recording, probing and other command-line media tasks keep their separate FFmpeg and ffprobe executables.
+Preview and program output each load the sibling orbit-video library once. The library uses libavformat, libavcodec and libswscale for playback, video thumbnails and media metadata. Packaging builds it from a separate FFmpeg source tree with GPL features, encoders, networking and non-file protocols disabled. The adapter source and build recipe ship in ffmpeg-source. Recording and other command-line media tasks keep their separate FFmpeg executable; ffprobe is still bundled.
 
 For development, npm start and the E2E runner prepare the library under target/ffmpeg-dev/bin. Run `node scripts/prepare-video.mts` before using Cargo directly in debug mode. This requires CMake and a C compiler. Windows x64 downloads a checksum-pinned FFmpeg 8.1.1 shared SDK on first use. Other Windows architectures need a matching SDK under target/ffmpeg-dev. On Unix, install pkg-config and development packages for libavformat, libavcodec, libavutil and libswscale. Release builds look beside the application executable. No decoder is downloaded by the application.
 

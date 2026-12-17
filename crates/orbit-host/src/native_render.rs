@@ -34,6 +34,11 @@ pub(crate) mod media_preload;
 mod video;
 pub use video::allow_hardware_decoding;
 
+/// The streams and container duration of a media file, shaped like ffprobe's JSON.
+pub(crate) fn media_probe(path: &Path) -> Result<Value, String> {
+    video::probe(path)
+}
+
 /// One video frame at `seconds`, decoded in this process in software and fitted inside `max_size` when given.
 pub(crate) fn video_still(
     path: &Path,

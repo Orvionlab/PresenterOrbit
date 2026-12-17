@@ -2,10 +2,13 @@
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 
 #ifdef _WIN32
@@ -144,6 +147,68 @@ EXPORT void orbit_video_prepare_v1(void) {
 #endif
     AVBufferRef *prepared = device(type);
     av_buffer_unref(&prepared);
+}
+
+// One stream as ffprobe reports it. A duration of -1 means the stream or container gives none.
+typedef struct {
+    int present, video;
+    char codec[32];
+    int width, height;
+    double duration;
+    int fps_num, fps_den;
+    char transfer[32];
+    int channels, sample_rate;
+} StreamInfo;
+
+typedef struct {
+    StreamInfo main, audio;
+    double format_duration;
+} MediaInfo;
+
+static void describe(const AVStream *stream, StreamInfo *info) {
+    const AVCodecParameters *par = stream->codecpar;
+    const AVCodecDescriptor *descriptor = avcodec_descriptor_get(par->codec_id);
+    const char *transfer = par->color_trc == AVCOL_TRC_UNSPECIFIED ? NULL : av_color_transfer_name(par->color_trc);
+    info->present = 1;
+    info->video = par->codec_type == AVMEDIA_TYPE_VIDEO;
+    snprintf(info->codec, sizeof info->codec, "%s", descriptor ? descriptor->name : "unknown");
+    info->width = par->width;
+    info->height = par->height;
+    info->duration = stream->duration != AV_NOPTS_VALUE ? stream->duration * av_q2d(stream->time_base) : -1;
+    info->fps_num = stream->avg_frame_rate.num;
+    info->fps_den = stream->avg_frame_rate.den;
+    snprintf(info->transfer, sizeof info->transfer, "%s", transfer ? transfer : "");
+    info->channels = par->ch_layout.nb_channels;
+    info->sample_rate = par->sample_rate;
+}
+
+// The main stream is the first video stream that is not cover art, else the first audio stream, as for ffprobe users.
+EXPORT int orbit_video_probe_v1(const char *path, MediaInfo *info, char *error, size_t capacity) {
+    AVFormatContext *input = NULL;
+    AVDictionary *options = NULL;
+    memset(info, 0, sizeof *info);
+    int ret = av_dict_set(&options, "protocol_whitelist", "file", 0);
+    if (ret >= 0) ret = avformat_open_input(&input, path, NULL, &options);
+    if (ret >= 0) ret = avformat_find_stream_info(input, NULL);
+    if (ret >= 0) {
+        const AVStream *main = NULL, *audio = NULL;
+        for (unsigned i = 0; i < input->nb_streams; i++) {
+            const AVStream *stream = input->streams[i];
+            enum AVMediaType type = stream->codecpar->codec_type;
+            if (!main && type == AVMEDIA_TYPE_VIDEO && !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC))
+                main = stream;
+            if (!audio && type == AVMEDIA_TYPE_AUDIO) audio = stream;
+        }
+        if (!main) main = audio;
+        if (main) describe(main, &info->main);
+        if (audio) describe(audio, &info->audio);
+        info->format_duration = input->duration != AV_NOPTS_VALUE ? (double)input->duration / AV_TIME_BASE : -1;
+        ret = 0;
+    }
+    av_dict_free(&options);
+    avformat_close_input(&input);
+    if (ret < 0) av_strerror(ret, error, capacity);
+    return ret;
 }
 
 #define CHECK(call) do { ret = (call); if (ret < 0) goto done; } while (0)

@@ -28,10 +28,35 @@ type Decode = unsafe extern "C" fn(
     usize,
 ) -> c_int;
 
+#[repr(C)]
+struct StreamInfo {
+    present: c_int,
+    video: c_int,
+    codec: [c_char; 32],
+    width: c_int,
+    height: c_int,
+    duration: f64,
+    fps_num: c_int,
+    fps_den: c_int,
+    transfer: [c_char; 32],
+    channels: c_int,
+    sample_rate: c_int,
+}
+
+#[repr(C)]
+struct MediaInfo {
+    main: StreamInfo,
+    audio: StreamInfo,
+    format_duration: f64,
+}
+
+type Probe = unsafe extern "C" fn(*const c_char, *mut MediaInfo, *mut c_char, usize) -> c_int;
+
 struct DecoderLibrary {
     _library: Library,
     decode: Decode,
     prepare: unsafe extern "C" fn(),
+    probe: Probe,
 }
 
 fn load() -> Result<DecoderLibrary, String> {
@@ -66,10 +91,14 @@ fn load() -> Result<DecoderLibrary, String> {
         let prepare = *library
             .get::<unsafe extern "C" fn()>(b"orbit_video_prepare_v1\0")
             .map_err(|e| e.to_string())?;
+        let probe = *library
+            .get::<Probe>(b"orbit_video_probe_v1\0")
+            .map_err(|e| e.to_string())?;
         Ok(DecoderLibrary {
             _library: library,
             decode,
             prepare,
+            probe,
         })
     }
 }
@@ -97,6 +126,60 @@ pub fn allow_hardware_decoding() {
 
 pub(super) fn available() -> Result<(), String> {
     library().map(|_| ())
+}
+
+/// The file's main and first audio stream in the JSON shape `ffprobe -show_streams -show_format` gives them.
+pub(super) fn probe(path: &Path) -> Result<serde_json::Value, String> {
+    use serde_json::{json, Value};
+    let path = CString::new(path.to_str().ok_or("Invalid UTF-8 media path.")?)
+        .map_err(|e| e.to_string())?;
+    let decoder = library()?;
+    let mut info = std::mem::MaybeUninit::<MediaInfo>::uninit();
+    let mut error = [0 as c_char; 256];
+    // The adapter fills every field of `info` before it opens the file, and keeps no pointer after it returns.
+    let result = unsafe {
+        (decoder.probe)(
+            path.as_ptr(),
+            info.as_mut_ptr(),
+            error.as_mut_ptr(),
+            error.len(),
+        )
+    };
+    if result < 0 {
+        let reason = unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy();
+        return Err(format!(
+            "Media metadata probe failed to read this asset: {reason} ({result})"
+        ));
+    }
+    let info = unsafe { info.assume_init() };
+    let text = |field: &[c_char; 32]| {
+        // The adapter writes each text field with snprintf, so it is nul-terminated within its array.
+        let text = unsafe { CStr::from_ptr(field.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        (!text.is_empty()).then_some(text)
+    };
+    // ffprobe prints seconds with six decimals.
+    let seconds = |value: f64| (value >= 0.).then(|| format!("{value:.6}"));
+    let stream = |stream: &StreamInfo| {
+        json!({
+            "codec_type": if stream.video != 0 { "video" } else { "audio" },
+            "codec_name": text(&stream.codec),
+            "width": (stream.video != 0).then_some(stream.width),
+            "height": (stream.video != 0).then_some(stream.height),
+            "duration": seconds(stream.duration),
+            "avg_frame_rate": format!("{}/{}", stream.fps_num, stream.fps_den),
+            "color_transfer": text(&stream.transfer),
+            "channels": (stream.video == 0).then_some(stream.channels),
+            "sample_rate": (stream.video == 0).then(|| stream.sample_rate.to_string()),
+        })
+    };
+    let streams: Vec<Value> = [&info.main, &info.audio]
+        .into_iter()
+        .filter(|candidate| candidate.present != 0)
+        .map(stream)
+        .collect();
+    Ok(json!({ "streams": streams, "format": { "duration": seconds(info.format_duration) } }))
 }
 
 struct Sink<'a> {

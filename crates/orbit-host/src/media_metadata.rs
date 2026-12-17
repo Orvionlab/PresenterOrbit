@@ -2,7 +2,6 @@ use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex, OnceLock,
@@ -77,43 +76,8 @@ fn probe_uncached(path: &Path) -> Result<Value, String> {
             json!({"width":image.image.width(),"height":image.image.height(),"durationSeconds":null,"fps":null,"hasAudio":false}),
         );
     }
-    let ffmpeg = ffmpeg_sidecar::paths::ffmpeg_path();
-    let sibling = ffmpeg.with_file_name(if cfg!(windows) {
-        "ffprobe.exe"
-    } else {
-        "ffprobe"
-    });
-    let executable = if sibling.is_file() {
-        sibling
-    } else {
-        "ffprobe".into()
-    };
-    let mut command = Command::new(executable);
-    command
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-        ])
-        .arg(path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("Media metadata probe could not start: {error}"))?;
-    if !output.status.success() {
-        return Err("Media metadata probe failed to read this asset.".to_string());
-    }
-    let value: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("Invalid media metadata probe response: {error}"))?;
+    // Read in process through the FFmpeg adapter: an ffprobe run cost 100 to 300 ms per file.
+    let value = crate::native_render::media_probe(path)?;
     Ok(metadata(&value))
 }
 
