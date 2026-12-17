@@ -113,7 +113,7 @@ fn source_image(workspace_path: &Path, item: &Value) -> Result<image::DynamicIma
             .clone(),
         Some("video") => {
             let seconds = item["thumbnailTimeSeconds"].as_f64().unwrap_or(0.0);
-            image::load_from_memory(&extract(&path, seconds)?).map_err(|error| error.to_string())?
+            extract_image(&path, seconds)?
         }
         _ => return Err("Effect previews require an image or video asset.".into()),
     })
@@ -141,11 +141,35 @@ pub(crate) fn asset_path(workspace_path: &Path, item: &Value) -> Result<PathBuf,
 }
 
 pub fn extract(source: &Path, seconds: f64) -> Result<Vec<u8>, String> {
-    extract_frame(
-        source,
-        seconds,
-        Some("scale=640:360:force_original_aspect_ratio=decrease"),
-    )
+    let mut png = Vec::new();
+    extract_image(source, seconds)?
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| format!("Video thumbnail could not be encoded: {e}"))?;
+    Ok(png)
+}
+
+/// The frame at `seconds`, at most 640 by 360, decoded in process rather than by an FFmpeg run.
+fn extract_image(source: &Path, seconds: f64) -> Result<image::DynamicImage, String> {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err("Thumbnail time must be a finite non-negative number of seconds.".into());
+    }
+    let metadata = crate::media_metadata::probe(&json!(source))?;
+    let duration = metadata["durationSeconds"]
+        .as_f64()
+        .ok_or("Video duration could not be determined.")?;
+    if seconds >= duration {
+        return Err("Thumbnail time must be before the end of the video.".into());
+    }
+    // The decoder also enlarges; like FFmpeg's "decrease" fit, only a larger video is bounded.
+    let larger = metadata["width"].as_f64().is_none_or(|width| width > 640.)
+        || metadata["height"]
+            .as_f64()
+            .is_none_or(|height| height > 360.);
+    let image = crate::native_render::video_still(source, seconds, larger.then_some((640, 360)))?;
+    if image.width() == 0 || image.height() == 0 {
+        return Err("Video thumbnail extraction returned an empty image.".into());
+    }
+    Ok(image)
 }
 
 /// One decoded video frame as PNG, optionally through an FFmpeg video filter.

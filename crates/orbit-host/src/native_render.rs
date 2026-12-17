@@ -34,6 +34,33 @@ pub(crate) mod media_preload;
 mod video;
 pub use video::allow_hardware_decoding;
 
+/// One video frame at `seconds`, decoded in this process in software and fitted inside `max_size` when given.
+pub(crate) fn video_still(
+    path: &Path,
+    seconds: f64,
+    max_size: Option<(u32, u32)>,
+) -> Result<DynamicImage, String> {
+    let mut still = None;
+    video::decode(
+        path,
+        seconds,
+        false,
+        VideoDecodeOptions {
+            max_size,
+            hardware_disabled: true,
+        },
+        &AtomicBool::new(false),
+        &AtomicU64::new(0),
+        |frame| {
+            still = Some(frame.image);
+            false
+        },
+    )?;
+    still
+        .map(Arc::unwrap_or_clone)
+        .ok_or_else(|| "FFmpeg did not produce a video frame.".into())
+}
+
 #[derive(Clone, Copy)]
 pub struct CanvasCaret {
     pub offset: usize,
