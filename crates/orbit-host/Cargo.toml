@@ -41,6 +41,7 @@ cosmic-text = "0.16.0"
 hayro = "0.8.0"
 resvg = "0.48.1"
 ffmpeg-sidecar = { version = "2.5.2", default-features = false }
+libloading = "0.8.9"
 pollster = "0.4"
 wgpu = { version = "26.0.1", features = ["glsl"] }
 # Native output audio. Symphonia is enabled for the common AAC/M4A and video

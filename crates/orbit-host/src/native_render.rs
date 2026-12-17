@@ -1,9 +1,8 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
-    io::{BufRead, BufReader, Cursor, Read},
+    io::Cursor,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Condvar, Mutex, OnceLock,
@@ -31,6 +30,8 @@ use crate::native_text_layout::{
 
 #[path = "native_media_preload.rs"]
 pub(crate) mod media_preload;
+#[path = "native_video.rs"]
+mod video;
 
 #[derive(Clone, Copy)]
 pub struct CanvasCaret {
@@ -564,17 +565,6 @@ pub(crate) fn measured_video_duration(path: &Path, selection_id: &Value) -> Opti
         .duration
 }
 
-fn decoded_frame_position(line: &str) -> Option<f64> {
-    if !line.contains("showinfo") {
-        return None;
-    }
-    let value = line.split_once("pts_time:")?.1.split_whitespace().next()?;
-    value
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite() && *value >= 0.0)
-}
-
 fn video_crossed_trim_boundary(
     position: f64,
     playback_state: Option<&Map<String, Value>>,
@@ -601,20 +591,6 @@ pub struct VideoProgress {
     pub ended: bool,
 }
 
-/// FFmpeg's input summary line, e.g. `  Duration: 00:01:02.50, start: 0.000000`.
-fn reported_duration(line: &str) -> Option<f64> {
-    let value = line
-        .trim_start()
-        .strip_prefix("Duration: ")?
-        .split(',')
-        .next()?;
-    let mut seconds = 0.0;
-    for part in value.split(':') {
-        seconds = seconds * 60.0 + part.trim().parse::<f64>().ok()?;
-    }
-    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
-}
-
 struct VideoDecoder {
     hardware_disabled: bool,
     receiver: mpsc::Receiver<DecodedVideoFrame>,
@@ -634,7 +610,7 @@ struct VideoDecoder {
     selection_id: Option<Value>,
     last_used_frame: u64,
     cancellation: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
+
     worker: Option<JoinHandle<()>>,
     started_at: Instant,
     successful_eof: Arc<AtomicBool>,
@@ -699,14 +675,7 @@ impl Drop for VideoDecoder {
         if let Some(control) = &self.reverse_control {
             control.changed.notify_all();
         }
-        if let Ok(mut child) = self.child.lock() {
-            if let Some(child) = child.as_mut() {
-                let _ = child.kill();
-            }
-        }
-        // The FFmpeg worker owns the remaining child handle and exits after
-        // the kill closes its stdout. Do not join it on the render path: a
-        // media transition must not wait for process cleanup.
+        // Never join on the render path. Dropping the receiver unblocks a pending frame send.
         self.worker.take();
     }
 }
@@ -717,39 +686,11 @@ impl NativeRenderRuntime {
     }
 
     pub fn new_with_video_max_size(video_max_size: Option<(u32, u32)>) -> Self {
-        let video_available = ffmpeg_sidecar::command::ffmpeg_is_installed();
-        Self::with_resources(FontSystem::new(), video_available, video_max_size)
-    }
-
-    pub fn new_static_preview() -> Self {
-        static RESOURCES: OnceLock<(String, cosmic_text::fontdb::Database, bool)> = OnceLock::new();
-        let (locale, database, video_available) = RESOURCES.get_or_init(|| {
-            let (locale, database) = FontSystem::new().into_locale_and_db();
-            (
-                locale,
-                database,
-                ffmpeg_sidecar::command::ffmpeg_is_installed(),
-            )
-        });
-        let mut renderer = Self::with_resources(
-            FontSystem::new_with_locale_and_db(locale.clone(), database.clone()),
-            *video_available,
-            None,
-        );
-        renderer.static_images = true;
-        renderer
-    }
-
-    fn with_resources(
-        font_system: FontSystem,
-        video_available: bool,
-        video_max_size: Option<(u32, u32)>,
-    ) -> Self {
-        let video_error = if video_available {
-            None
-        } else {
-            Some("FFmpeg was not found beside Presenter Orbit or on PATH.".to_string())
-        };
+        static FONTS: OnceLock<(String, cosmic_text::fontdb::Database)> = OnceLock::new();
+        let (locale, database) = FONTS.get_or_init(|| FontSystem::new().into_locale_and_db());
+        let font_system = FontSystem::new_with_locale_and_db(locale.clone(), database.clone());
+        let video_error = video::available().err();
+        let video_available = video_error.is_none();
         Self {
             font_system,
             swash_cache: SwashCache::new(),
@@ -778,6 +719,11 @@ impl NativeRenderRuntime {
         }
     }
 
+    pub fn new_static_preview() -> Self {
+        let mut renderer = Self::new();
+        renderer.static_images = true;
+        renderer
+    }
     pub fn video_available(&self) -> bool {
         self.video_available
     }
@@ -1151,12 +1097,7 @@ impl NativeRenderRuntime {
         hardware_disabled: bool,
         outgoing_elapsed: Option<f64>,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
-        if !self.video_available {
-            return Err(
-                "Native video decoding requires FFmpeg beside Presenter Orbit or on PATH."
-                    .to_string(),
-            );
-        }
+        video::available()?;
         if let Some(error) = playback_state
             .and_then(|state| state.get("error"))
             .and_then(Value::as_str)
@@ -4248,9 +4189,6 @@ fn json_number(value: &Value) -> Option<f64> {
     parsed.is_finite().then_some(parsed)
 }
 
-// Cache a crashed accelerator for this app process so later seeks start directly in software.
-static HARDWARE_DECODER_CRASHED: AtomicBool = AtomicBool::new(false);
-
 struct VideoDecodeOptions {
     max_size: Option<(u32, u32)>,
     hardware_disabled: bool,
@@ -4321,203 +4259,46 @@ fn spawn_video_decoder(
     shared_error: Arc<Mutex<Option<String>>>,
     options: VideoDecodeOptions,
 ) -> Result<VideoDecoder, String> {
-    let VideoDecodeOptions {
-        max_size,
-        hardware_disabled,
-    } = options;
     if !path.is_file() {
         return Err(format!("Video media does not exist: {}", path.display()));
     }
-    let command_path = path.clone();
-    let command = move |software| {
-        let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
-        command.args([
-            "-hide_banner",
-            "-loglevel",
-            "info",
-            // Native output is live playback, so spending the default multi-second
-            // probe window before the first frame is not acceptable. The stream is
-            // still decoded normally after this small initial probe.
-            "-analyzeduration",
-            "0",
-            "-probesize",
-            "32k",
-            // Frame threading buffers one frame per thread, delaying live output
-            // before the frame reaches our queue. Slice threading retains intra-frame
-            // parallelism without that extra frame queue.
-            "-thread_type",
-            "slice",
-        ]);
-        if start_time > 0.0 {
-            command.arg("-ss").arg(format!("{start_time:.3}"));
-        }
-        if loop_input {
-            command.args(["-stream_loop", "-1"]);
-        }
-        command.args(["-hwaccel", if software { "none" } else { "auto" }]);
-        command.arg("-i").arg(&command_path);
-        let filter = max_size.map_or_else(
-            || "showinfo=checksum=0".to_string(),
-            |(width, height)| {
-                format!("scale={width}:{height}:force_original_aspect_ratio=decrease,showinfo=checksum=0")
-            },
-        );
-        command.args(["-vf", &filter, "-fps_mode", "passthrough"]);
-        command
-            .args([
-                "-an",
-                "-sn",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "ppm",
-                "-pix_fmt",
-                "rgb24",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        command
-    };
+    video::available()?;
     let duration = Arc::new(AtomicU64::new(0));
     let decoder_duration = duration.clone();
-    let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+
     let cancellation = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::sync_channel(VIDEO_BUFFER_FRAMES - 1);
-    let thread_child = Arc::clone(&child);
+
     let thread_cancellation = Arc::clone(&cancellation);
     let successful_eof = Arc::new(AtomicBool::new(false));
     let thread_eof = Arc::clone(&successful_eof);
     let decode_error = Arc::new(Mutex::new(None));
     let thread_decode_error = Arc::clone(&decode_error);
-    // Process creation can be slow on Windows. Cached pixels must not wait for it.
     let worker = thread::Builder::new()
         .name("presenter-orbit-video-decoder".to_string())
         .spawn(move || {
-            for software in [
-                hardware_disabled || HARDWARE_DECODER_CRASHED.load(Ordering::Relaxed),
-                true,
-            ] {
-                let mut emitted = false;
-                let result = (|| {
-                    if thread_cancellation.load(Ordering::Acquire) {
-                        return Ok(());
+            let result = video::decode(
+                &path,
+                start_time,
+                loop_input,
+                options,
+                &thread_cancellation,
+                &decoder_duration,
+                |frame| sender.send(frame).is_ok(),
+            );
+            if thread_cancellation.load(Ordering::Acquire) {
+                return;
+            }
+            match result {
+                Ok(()) => thread_eof.store(true, Ordering::Release),
+                Err(error) => {
+                    if let Ok(mut target) = thread_decode_error.lock() {
+                        *target = Some(error.clone());
                     }
-                    let duration = decoder_duration.clone();
-                    let mut process = command(software).spawn().map_err(|error| {
-                        format!("Could not launch FFmpeg for {}: {error}", path.display())
-                    })?;
-                    let Some(stdout) = process.stdout.take() else {
-                        let _ = process.kill();
-                        let _ = process.wait();
-                        return Err("FFmpeg did not expose its decoded video stream.".to_string());
-                    };
-                    let Some(stderr) = process.stderr.take() else {
-                        let _ = process.kill();
-                        let _ = process.wait();
-                        return Err("FFmpeg did not expose decoded frame timestamps.".to_string());
-                    };
-                    let (timestamp_sender, timestamps) = mpsc::sync_channel(8);
-                    let reported = Arc::clone(&duration);
-                    if let Err(error) = thread::Builder::new()
-                        .name("presenter-orbit-video-timestamps".to_string())
-                        .spawn(move || {
-                            for line in BufReader::new(stderr).lines() {
-                                let Ok(line) = line else {
-                                    break;
-                                };
-                                if let Some(seconds) = reported_duration(&line) {
-                                    reported.store(seconds.to_bits(), Ordering::Release);
-                                }
-                                if let Some(position) = decoded_frame_position(&line) {
-                                    if timestamp_sender.send(position + start_time).is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        })
-                    {
-                        let _ = process.kill();
-                        let _ = process.wait();
-                        return Err(format!("Could not start video timestamp reader: {error}"));
-                    }
-
-                    {
-                        let mut slot = match thread_child.lock() {
-                            Ok(slot) => slot,
-                            Err(_) => {
-                                let _ = process.kill();
-                                let _ = process.wait();
-                                return Err("Video decoder process state is unavailable.".into());
-                            }
-                        };
-                        if thread_cancellation.load(Ordering::Acquire) {
-                            drop(slot);
-                            let _ = process.kill();
-                            let _ = process.wait();
-                            return Ok(());
-                        }
-                        *slot = Some(process);
-                    }
-                    decode_video_loop(
-                        BufReader::new(stdout),
-                        sender.clone(),
-                        timestamps,
-                        &thread_cancellation,
-                        &mut emitted,
-                    )
-                })();
-                let process = thread_child.lock().ok().and_then(|mut slot| slot.take());
-                let result = if let Some(mut process) = process {
-                    if thread_cancellation.load(Ordering::Acquire) || result.is_err() {
-                        let _ = process.kill();
-                    }
-                    let status = process.wait();
-                    #[cfg(windows)]
-                    if !software
-                        && status
-                            .as_ref()
-                            .ok()
-                            .and_then(std::process::ExitStatus::code)
-                            == Some(-1_073_741_819)
-                    {
-                        HARDWARE_DECODER_CRASHED.store(true, Ordering::Relaxed);
-                    }
-                    result.and_then(|()| {
-                        let status =
-                            status.map_err(|error| format!("Cannot wait for FFmpeg: {error}"))?;
-                        if status.success() {
-                            Ok(())
-                        } else {
-                            Err(format!("FFmpeg video decoder exited with {status}."))
-                        }
-                    })
-                } else {
-                    result
-                };
-                if thread_cancellation.load(Ordering::Acquire) {
-                    return;
-                }
-                match result {
-                    Ok(()) => thread_eof.store(true, Ordering::Release),
-                    // An unavailable or faulty hardware backend can fail before producing any picture.
-                    Err(_) if !software && !emitted => continue,
-                    Err(error) => {
-                        if let Ok(mut target) = thread_decode_error.lock() {
-                            *target = Some(error.clone());
-                        }
-                        if let Ok(mut target) = shared_error.lock() {
-                            *target = Some(error);
-                        }
+                    if let Ok(mut target) = shared_error.lock() {
+                        *target = Some(error);
                     }
                 }
-                break;
             }
         })
         .map_err(|error| format!("Could not start video decoder: {error}"))?;
@@ -4539,7 +4320,6 @@ fn spawn_video_decoder(
         selection_id: None,
         last_used_frame,
         cancellation,
-        child,
         worker: Some(worker),
         started_at: Instant::now(),
         successful_eof,
@@ -4568,13 +4348,13 @@ fn spawn_reverse_video_decoder(
         changed: Condvar::new(),
     });
     let cancellation = Arc::new(AtomicBool::new(false));
-    let child = Arc::new(Mutex::new(None));
+
     let duration = Arc::new(AtomicU64::new(0));
     let decode_error = Arc::new(Mutex::new(None));
 
     let thread_target = Arc::clone(&target);
     let thread_cancellation = Arc::clone(&cancellation);
-    let thread_child = Arc::clone(&child);
+
     let thread_duration = Arc::clone(&duration);
     let thread_decode_error = Arc::clone(&decode_error);
     let thread_shared_error = Arc::clone(&shared_error);
@@ -4586,10 +4366,8 @@ fn spawn_reverse_video_decoder(
                 thread_target,
                 sender,
                 thread_cancellation,
-                thread_child,
                 thread_duration,
-                thread_decode_error,
-                thread_shared_error,
+                [thread_decode_error, thread_shared_error],
                 max_size,
             );
         })
@@ -4613,7 +4391,6 @@ fn spawn_reverse_video_decoder(
         selection_id: None,
         last_used_frame,
         cancellation,
-        child,
         worker: Some(worker),
         started_at: Instant::now(),
         successful_eof: Arc::new(AtomicBool::new(false)),
@@ -4623,16 +4400,13 @@ fn spawn_reverse_video_decoder(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn reverse_video_sampling_loop(
     path: PathBuf,
     control: Arc<ReverseVideoControl>,
     sender: mpsc::SyncSender<DecodedVideoFrame>,
     cancellation: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
     duration: Arc<AtomicU64>,
-    decode_error: Arc<Mutex<Option<String>>>,
-    shared_error: Arc<Mutex<Option<String>>>,
+    errors: [Arc<Mutex<Option<String>>>; 2],
     max_size: Option<(u32, u32)>,
 ) {
     let mut last_target = None;
@@ -4646,8 +4420,7 @@ fn reverse_video_sampling_loop(
         last_target = Some(target.to_bits());
         last_sample_started = Some(started_at);
 
-        match decode_reverse_video_frame(&path, target, &child, &cancellation, &duration, max_size)
-        {
+        match decode_reverse_video_frame(&path, target, &cancellation, &duration, max_size) {
             Ok(Some(frame)) => {
                 if sender.send(frame).is_err() {
                     break;
@@ -4656,11 +4429,10 @@ fn reverse_video_sampling_loop(
             Ok(None) => break,
             Err(error) => {
                 if !cancellation.load(Ordering::Acquire) {
-                    if let Ok(mut target) = decode_error.lock() {
-                        *target = Some(error.clone());
-                    }
-                    if let Ok(mut target) = shared_error.lock() {
-                        *target = Some(error);
+                    for slot in &errors {
+                        if let Ok(mut target) = slot.lock() {
+                            *target = Some(error.clone());
+                        }
                     }
                 }
                 break;
@@ -4699,292 +4471,31 @@ fn next_reverse_video_target(
 fn decode_reverse_video_frame(
     path: &Path,
     target_seconds: f64,
-    active_child: &Arc<Mutex<Option<Child>>>,
     cancellation: &AtomicBool,
-    duration: &Arc<AtomicU64>,
+    duration: &AtomicU64,
     max_size: Option<(u32, u32)>,
 ) -> Result<Option<DecodedVideoFrame>, String> {
-    if cancellation.load(Ordering::Acquire) {
-        return Ok(None);
-    }
-    let mut command = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
-    command.args([
-        "-hide_banner",
-        "-loglevel",
-        "info",
-        "-copyts",
-        "-analyzeduration",
-        "0",
-        "-probesize",
-        "32k",
-        "-thread_type",
-        "slice",
-        "-ss",
-    ]);
-    command.arg(format!("{target_seconds:.6}"));
-    command.arg("-i").arg(path);
-    let filter = max_size.map_or_else(
-        || "showinfo".to_string(),
-        |(width, height)| {
-            format!("scale={width}:{height}:force_original_aspect_ratio=decrease,showinfo")
+    let mut sample = None;
+    video::decode(
+        path,
+        target_seconds,
+        false,
+        VideoDecodeOptions {
+            max_size,
+            hardware_disabled: true,
         },
-    );
-    command.args([
-        "-vf",
-        &filter,
-        "-frames:v",
-        "1",
-        "-fps_mode",
-        "passthrough",
-        "-an",
-        "-sn",
-        "-f",
-        "image2pipe",
-        "-vcodec",
-        "ppm",
-        "-pix_fmt",
-        "rgb24",
-        "pipe:1",
-    ]);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut process = command.spawn().map_err(|error| {
-        format!(
-            "Could not launch reverse video sampler for {}: {error}",
-            path.display()
-        )
-    })?;
-    let Some(stdout) = process.stdout.take() else {
-        let _ = process.kill();
-        let _ = process.wait();
-        return Err("FFmpeg did not expose its reverse-sampled video frame.".to_string());
-    };
-    let Some(stderr) = process.stderr.take() else {
-        let _ = process.kill();
-        let _ = process.wait();
-        return Err("FFmpeg did not expose reverse-sampled frame timestamps.".to_string());
-    };
-    let mut child_slot = match active_child.lock() {
-        Ok(child_slot) => child_slot,
-        Err(_) => {
-            let _ = process.kill();
-            let _ = process.wait();
-            return Err("Reverse video decoder state is unavailable.".to_string());
-        }
-    };
-    *child_slot = Some(process);
-    drop(child_slot);
-    if cancellation.load(Ordering::Acquire) {
-        kill_active_video_child(active_child);
-    }
-
-    let frame_position = Arc::new(Mutex::new(None));
-    let stderr_frame_position = Arc::clone(&frame_position);
-    let stderr_duration = Arc::clone(duration);
-    let stderr_worker = thread::Builder::new()
-        .name("presenter-orbit-reverse-video-timestamps".to_string())
-        .spawn(move || {
-            for line in BufReader::new(stderr).lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                if let Some(seconds) = reported_duration(&line) {
-                    stderr_duration.store(seconds.to_bits(), Ordering::Release);
-                }
-                if let Some(position) = decoded_frame_position(&line) {
-                    if let Ok(mut position_slot) = stderr_frame_position.lock() {
-                        if position_slot.is_none() {
-                            *position_slot = Some(position);
-                        }
-                    }
-                }
-            }
-        })
-        .map_err(|error| {
-            kill_active_video_child(active_child);
-            let _ = wait_for_video_child(active_child, &AtomicBool::new(false));
-            format!("Could not start reverse frame timestamp reader: {error}")
-        })?;
-
-    let image = read_ppm_frame(&mut BufReader::new(stdout));
-    if image.is_err() || cancellation.load(Ordering::Acquire) {
-        kill_active_video_child(active_child);
-    }
-    let process_status = wait_for_video_child(active_child, cancellation);
-    let _ = stderr_worker.join();
-    if cancellation.load(Ordering::Acquire) {
-        return Ok(None);
-    }
-    let image = image?;
-    let process_status = process_status?;
-    if !process_status.success() {
-        return Err("FFmpeg could not decode the requested reverse video frame.".into());
-    }
-    let position = frame_position
-        .lock()
-        .map_err(|_| "Reverse video timestamp is unavailable.")?
-        .ok_or("FFmpeg did not report the reverse-sampled source timestamp.")?;
-    Ok(Some(DecodedVideoFrame {
-        image: Arc::new(image),
-        position,
-    }))
-}
-
-fn kill_active_video_child(child: &Arc<Mutex<Option<Child>>>) {
-    if let Ok(mut child) = child.lock() {
-        if let Some(child) = child.as_mut() {
-            let _ = child.kill();
-        }
-    }
-}
-
-fn wait_for_video_child(
-    child: &Arc<Mutex<Option<Child>>>,
-    cancellation: &AtomicBool,
-) -> Result<std::process::ExitStatus, String> {
-    loop {
-        if cancellation.load(Ordering::Acquire) {
-            kill_active_video_child(child);
-        }
-        let status: Option<std::process::ExitStatus> = {
-            let mut child_slot = child
-                .lock()
-                .map_err(|_| "Reverse video decoder state is unavailable.")?;
-            let child = child_slot
-                .as_mut()
-                .ok_or("Reverse video decoder process is unavailable.")?;
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    child_slot.take();
-                    return Ok(status);
-                }
-                Ok(None) => None,
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    child_slot.take();
-                    return Err(format!("Could not wait for reverse video frame: {error}"));
-                }
-            }
-        };
-        if status.is_none() {
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
-
-fn decode_video_loop(
-    mut reader: BufReader<impl Read>,
-    sender: mpsc::SyncSender<DecodedVideoFrame>,
-    timestamps: mpsc::Receiver<f64>,
-    cancellation: &AtomicBool,
-    emitted: &mut bool,
-) -> Result<(), String> {
-    while !cancellation.load(Ordering::Acquire) {
-        if reader
-            .fill_buf()
-            .map_err(|error| format!("Could not read decoded video: {error}"))?
-            .is_empty()
-        {
-            return Ok(());
-        }
-        let image = read_ppm_frame(&mut reader)?;
-        if cancellation.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let position = timestamps
-            .recv_timeout(FIRST_VIDEO_FRAME_TIMEOUT)
-            .map_err(|error| format!("Decoded video frame timestamp is unavailable: {error}"))?;
-        // Backpressure keeps future frames queued until the renderer reaches their timestamps.
-        if sender
-            .send(DecodedVideoFrame {
-                image: Arc::new(image),
-                position,
-            })
-            .is_err()
-        {
-            return Ok(());
-        }
-        *emitted = true;
-    }
-    Ok(())
+        cancellation,
+        duration,
+        |frame| {
+            sample = Some(frame);
+            false
+        },
+    )?;
+    Ok(sample)
 }
 
 fn video_first_frame_timed_out(has_frame: bool, started_at: Instant, now: Instant) -> bool {
     !has_frame && now.saturating_duration_since(started_at) >= FIRST_VIDEO_FRAME_TIMEOUT
-}
-
-fn read_ppm_frame(reader: &mut impl Read) -> Result<DynamicImage, String> {
-    if read_ppm_token(reader)? != "P6" {
-        return Err("FFmpeg video stream did not contain binary PPM frames.".to_string());
-    }
-    let width = read_ppm_dimension(reader, "width")?;
-    let height = read_ppm_dimension(reader, "height")?;
-    if read_ppm_token(reader)? != "255" {
-        return Err("FFmpeg PPM frame used an unsupported color depth.".to_string());
-    }
-    let frame_bytes = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(3))
-        .ok_or_else(|| "FFmpeg PPM frame size overflowed.".to_string())?;
-    if frame_bytes > MAX_VIDEO_FRAME_BYTES {
-        return Err("FFmpeg PPM frame exceeded the decoder size limit.".to_string());
-    }
-    let mut pixels = vec![0_u8; frame_bytes];
-    reader
-        .read_exact(&mut pixels)
-        .map_err(|error| format!("Incomplete FFmpeg PPM frame: {error}"))?;
-    image::RgbImage::from_raw(width, height, pixels)
-        .map(DynamicImage::ImageRgb8)
-        .ok_or_else(|| "FFmpeg produced an invalid PPM video frame.".to_string())
-}
-
-fn read_ppm_dimension(reader: &mut impl Read, name: &str) -> Result<u32, String> {
-    let value = read_ppm_token(reader)?
-        .parse::<u32>()
-        .map_err(|_| format!("FFmpeg PPM frame had an invalid {name}."))?;
-    if value == 0 || value > 8_192 {
-        return Err(format!(
-            "FFmpeg PPM frame {name} exceeded the decoder limit."
-        ));
-    }
-    Ok(value)
-}
-
-fn read_ppm_token(reader: &mut impl Read) -> Result<String, String> {
-    let mut token = Vec::new();
-    let mut byte = [0_u8; 1];
-    loop {
-        reader
-            .read_exact(&mut byte)
-            .map_err(|error| format!("FFmpeg video stream ended: {error}"))?;
-        if byte[0] == b'#' && token.is_empty() {
-            while byte[0] != b'\n' {
-                reader
-                    .read_exact(&mut byte)
-                    .map_err(|error| format!("Incomplete FFmpeg PPM comment: {error}"))?;
-            }
-            continue;
-        }
-        if byte[0].is_ascii_whitespace() {
-            if token.is_empty() {
-                continue;
-            }
-            break;
-        }
-        token.push(byte[0]);
-        if token.len() > 32 {
-            return Err("FFmpeg PPM header token exceeded the decoder limit.".to_string());
-        }
-    }
-    String::from_utf8(token).map_err(|_| "FFmpeg PPM header was not ASCII.".to_string())
 }
 
 impl NativeImageAsset {

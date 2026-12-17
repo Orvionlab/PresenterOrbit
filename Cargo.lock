@@ -6250,6 +6250,7 @@ dependencies = [
  "hayro",
  "html5ever 0.38.0",
  "image",
+ "libloading 0.8.9",
  "loro",
  "mdns-sd",
  "midir",

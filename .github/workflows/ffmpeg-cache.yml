@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/ffmpeg-cache.yml
       - .github/actions/ffmpeg/action.yml
+      - crates/orbit-host/video/decoder.c
       - scripts/package-ffmpeg.mts
       - scripts/build-package-ffmpeg.sh
       - scripts/setup-llvm-mingw.sh

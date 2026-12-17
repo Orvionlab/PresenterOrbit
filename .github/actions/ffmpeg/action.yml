@@ -17,7 +17,7 @@ runs:
           artifacts/package-ffmpeg/${{ inputs.platform }}-${{ inputs.arch }}
           !artifacts/package-ffmpeg/${{ inputs.platform }}-${{ inputs.arch }}/ffmpeg-*-*
           !artifacts/package-ffmpeg/${{ inputs.platform }}-${{ inputs.arch }}/ffprobe-*
-        key: ffmpeg-${{ inputs.platform }}-${{ inputs.arch }}-${{ hashFiles('.github/actions/ffmpeg/action.yml', 'scripts/package-ffmpeg.mts', 'scripts/build-package-ffmpeg.sh', 'scripts/setup-llvm-mingw.sh', 'docs/licenses/LLVM-RUNTIME-LICENSE.txt') }}
+        key: ffmpeg-${{ inputs.platform }}-${{ inputs.arch }}-${{ hashFiles('.github/actions/ffmpeg/action.yml', 'crates/orbit-host/video/decoder.c', 'scripts/package-ffmpeg.mts', 'scripts/build-package-ffmpeg.sh', 'scripts/setup-llvm-mingw.sh', 'docs/licenses/LLVM-RUNTIME-LICENSE.txt') }}
     - name: Prepare Linux build tools
       if: steps.media.outputs.cache-hit != 'true' && runner.os == 'Linux'
       shell: bash

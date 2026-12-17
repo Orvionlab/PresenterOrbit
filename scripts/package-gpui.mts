@@ -174,6 +174,7 @@ async function stageApplication(
   if (layout.ffmpegDirectory) {
     const ffmpeg = await preparePackageFfmpeg(projectRoot, platform as "windows" | "macos", architecture, rustTarget!);
     const extension = platform === "windows" ? ".exe" : "";
+    await cp(join(ffmpeg.output, ffmpeg.videoLibrary), join(layout.ffmpegDirectory, ffmpeg.videoLibrary));
     for (const name of ["ffmpeg", "ffprobe"])
       await cp(join(ffmpeg.output, `${name}${extension}`), join(layout.ffmpegDirectory, `${name}${extension}`));
     await cp(ffmpeg.source, layout.ffmpegSources!, { recursive: true });
@@ -197,6 +198,7 @@ async function packageWindows() {
   if (osSigning) {
     await signWindowsPortable(join(app, `${productName}.exe`), process.env);
     await signWindowsPortable(join(app, "orbit-mcp.exe"), process.env);
+    await signWindowsPortable(join(app, "orbit-video.dll"), process.env);
   }
 
   const portableName = `${productName}_${version}_${architecture}-portable`;

@@ -1,0 +1,196 @@
+// FFmpeg owns every codec object. Only packed RGB rows and timestamps cross the synchronous ABI.
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/display.h>
+#include <libavutil/hwcontext.h>
+#include <libswscale/swscale.h>
+
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT __attribute__((visibility("default")))
+#endif
+
+typedef int (*Send)(void *, const uint8_t *, int, int, int, double, double, int);
+
+typedef struct {
+    enum AVPixelFormat format;
+    AVBufferRef *device;
+} Hardware;
+
+static enum AVPixelFormat choose_format(AVCodecContext *ctx, const enum AVPixelFormat *formats) {
+    Hardware *hw = ctx->opaque;
+    for (; *formats != AV_PIX_FMT_NONE; ++formats)
+        if (*formats == hw->format) return *formats;
+    return AV_PIX_FMT_NONE;
+}
+
+static int enable_hardware(AVCodecContext *ctx, const AVCodec *codec, Hardware *hw) {
+    for (int i = 0; ; ++i) {
+        const AVCodecHWConfig *config = avcodec_get_hw_config(codec, i);
+        if (!config) return AVERROR(ENOSYS);
+        if (!(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) continue;
+#ifdef _WIN32
+        if (config->device_type != AV_HWDEVICE_TYPE_D3D11VA) continue;
+#elif defined(__APPLE__)
+        if (config->device_type != AV_HWDEVICE_TYPE_VIDEOTOOLBOX) continue;
+#else
+        if (config->device_type != AV_HWDEVICE_TYPE_VAAPI &&
+            config->device_type != AV_HWDEVICE_TYPE_CUDA) continue;
+#endif
+        if (av_hwdevice_ctx_create(&hw->device, config->device_type, NULL, NULL, 0) < 0) continue;
+        hw->format = config->pix_fmt;
+        ctx->opaque = hw;
+        ctx->get_format = choose_format;
+        ctx->hw_device_ctx = av_buffer_ref(hw->device);
+        return ctx->hw_device_ctx ? 0 : AVERROR(ENOMEM);
+    }
+}
+
+static int rotation(const AVStream *stream) {
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
+    const AVPacketSideData *side = av_packet_side_data_get(stream->codecpar->coded_side_data,
+        stream->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    const uint8_t *matrix = side && side->size >= 9 * sizeof(int32_t) ? side->data : NULL;
+#else
+    size_t size = 0;
+    const uint8_t *matrix = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+    if (size < 9 * sizeof(int32_t)) matrix = NULL;
+#endif
+    double angle = matrix ? -av_display_rotation_get((const int32_t *)matrix) : 0;
+    return isfinite(angle) ? ((int)lround(angle / 90) + 4) % 4 : 0;
+}
+
+static int convert(struct SwsContext **scale, AVFrame *rgb, const AVFrame *src,
+                   int max_w, int max_h) {
+    int w = src->width, h = src->height;
+    if (w < 1 || h < 1 || w > 8192 || h > 8192) return AVERROR_INVALIDDATA;
+    if (max_w && max_h) {
+        double ratio = fmin((double)max_w / w, (double)max_h / h);
+        w = (int)fmax(1, round(w * ratio));
+        h = (int)fmax(1, round(h * ratio));
+    }
+    if (w < 1 || h < 1 || w > 8192 || h > 8192 || (int64_t)w*h*3 > 128*1024*1024)
+        return AVERROR_INVALIDDATA;
+    if (rgb->width != w || rgb->height != h) {
+        av_frame_unref(rgb);
+        rgb->format = AV_PIX_FMT_RGB24;
+        rgb->width = w;
+        rgb->height = h;
+        int ret = av_frame_get_buffer(rgb, 32);
+        if (ret < 0) return ret;
+    }
+    *scale = sws_getCachedContext(*scale, src->width, src->height, src->format,
+        w, h, AV_PIX_FMT_RGB24, SWS_BICUBIC, NULL, NULL, NULL);
+    if (!*scale) return AVERROR(ENOMEM);
+    const int *coeff = sws_getCoefficients(src->colorspace == AVCOL_SPC_UNSPECIFIED
+        ? SWS_CS_DEFAULT : src->colorspace);
+    int ret = sws_setColorspaceDetails(*scale, coeff, src->color_range == AVCOL_RANGE_JPEG,
+        coeff, 1, 0, 1 << 16, 1 << 16);
+    if (ret < 0) return ret;
+    ret = sws_scale(*scale, (const uint8_t *const *)src->data, src->linesize, 0,
+        src->height, rgb->data, rgb->linesize);
+    return ret == h ? 0 : AVERROR_INVALIDDATA;
+}
+
+#define CHECK(call) do { ret = (call); if (ret < 0) goto done; } while (0)
+
+EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int hardware,
+    int max_w, int max_h, void *user, void *token, int (*cancel)(void *), Send send, char *error, size_t capacity) {
+    AVFormatContext *input = avformat_alloc_context();
+    AVCodecContext *ctx = NULL;
+    const AVCodec *codec = NULL;
+    AVPacket *packet = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc(), *rgb = av_frame_alloc();
+    struct SwsContext *scale = NULL;
+    Hardware hw = {0};
+    int ret = AVERROR(ENOMEM);
+    if (!input || !packet || !frame || !cpu || !rgb) goto done;
+    input->interrupt_callback.callback = cancel;
+    input->interrupt_callback.opaque = token;
+    input->probesize = 32768;
+    CHECK(avformat_open_input(&input, path, NULL, NULL));
+    CHECK(avformat_find_stream_info(input, NULL));
+    CHECK(av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0));
+    int index = ret;
+    AVStream *stream = input->streams[index];
+    int turns = rotation(stream);
+    ctx = avcodec_alloc_context3(codec);
+    if (!ctx) { ret = AVERROR(ENOMEM); goto done; }
+    CHECK(avcodec_parameters_to_context(ctx, stream->codecpar));
+    ctx->pkt_timebase = stream->time_base;
+    ctx->thread_type = FF_THREAD_SLICE;
+    ctx->thread_count = 4;
+    ctx->max_pixels = 8192LL * 8192;
+    if (hardware) CHECK(enable_hardware(ctx, codec, &hw));
+    CHECK(avcodec_open2(ctx, codec, NULL));
+    double unit = av_q2d(stream->time_base);
+    double duration = input->duration > 0 ? (double)input->duration / AV_TIME_BASE :
+        (stream->duration > 0 ? stream->duration * unit : 0);
+    int64_t origin = input->start_time != AV_NOPTS_VALUE ?
+        av_rescale_q(input->start_time, AV_TIME_BASE_Q, stream->time_base) :
+        (stream->start_time != AV_NOPTS_VALUE ? stream->start_time : 0);
+    double offset = 0;
+    for (;;) {
+        if (start > 0 || offset > 0) {
+            double target = start / unit + (double)origin;
+            if (!isfinite(target) || target >= (double)INT64_MAX || target < (double)INT64_MIN) {
+                ret = AVERROR(EINVAL); goto done;
+            }
+            CHECK(av_seek_frame(input, index, (int64_t)floor(target), AVSEEK_FLAG_BACKWARD));
+            avcodec_flush_buffers(ctx);
+        }
+        int draining = 0, sent = 0;
+        while (!cancel(token)) {
+            ret = avcodec_receive_frame(ctx, frame);
+            if (ret == AVERROR_EOF) break;
+            if (ret == AVERROR(EAGAIN)) {
+                if (draining) { ret = AVERROR_INVALIDDATA; goto done; }
+                ret = av_read_frame(input, packet);
+                if (ret == AVERROR_EOF) {
+                    draining = 1;
+                    CHECK(avcodec_send_packet(ctx, NULL));
+                } else {
+                    if (ret < 0) goto done;
+                    if (packet->stream_index == index) CHECK(avcodec_send_packet(ctx, packet));
+                    av_packet_unref(packet);
+                }
+                continue;
+            }
+            if (ret < 0) goto done;
+            int64_t pts = frame->best_effort_timestamp;
+            if (pts == AV_NOPTS_VALUE) { ret = AVERROR_INVALIDDATA; goto done; }
+            double seconds = ((double)pts - (double)origin) * unit;
+            if (seconds + 0.000001 < start) { av_frame_unref(frame); continue; }
+            AVFrame *src = frame;
+            if (frame->hw_frames_ctx) {
+                CHECK(av_hwframe_transfer_data(cpu, frame, 0));
+                CHECK(av_frame_copy_props(cpu, frame));
+                src = cpu;
+            }
+            CHECK(convert(&scale, rgb, src, turns % 2 ? max_h : max_w, turns % 2 ? max_w : max_h));
+            av_frame_unref(cpu);
+            av_frame_unref(frame);
+            sent = 1;
+            if (!send(user, rgb->data[0], rgb->width, rgb->height, rgb->linesize[0],
+                      seconds + offset, duration, turns)) { ret = 0; goto done; }
+        }
+        if (cancel(token) || !loop || !sent || duration <= 0) { ret = 0; break; }
+        offset += duration;
+        start = 0;
+    }
+done:
+    if (ret < 0) av_strerror(ret, error, capacity);
+    sws_freeContext(scale);
+    av_frame_free(&rgb);
+    av_frame_free(&cpu);
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    avcodec_free_context(&ctx);
+    av_buffer_unref(&hw.device);
+    avformat_close_input(&input);
+    return ret;
+}

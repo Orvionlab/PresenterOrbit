@@ -16,7 +16,7 @@ Playback identifies a new selection separately from metadata clock revisions, se
 
 Metadata probing shares a process-local LRU of 128 file-stamped results across preparation, inspectors and audio playback. A prepared video therefore does not launch ffprobe again when audio establishes its duration. File size or modification changes invalidate the entry, including cached probe errors. `getMediaPreparationStatus` includes `metadataLoads` and `metadataHits` to verify reuse. No cache mutex is held while probing.
 
-Forward video decoder process creation runs on its existing decode worker. The render path can present a prepared first frame while FFmpeg starts; cancellation also covers decoders whose process has not started yet. Process cleanup does not hold the render path waiting for a child to exit.
+Forward playback, standby preparation and reverse sampling call the FFmpeg libraries on decoder workers. The render path can present prepared frames while a worker opens the file. Cancellation interrupts input reads and dropping the receiver releases a blocked frame sender. The render path never waits for a worker to exit.
 
 Prepared still images include progressively reduced copies for plain fit rendering. Resizing a large decoded original is therefore kept off the click-to-preview path. These copies share the existing per-asset and process memory budgets; animated images and source-resolution effects retain the original rendering path. File changes invalidate the original and all reduced copies together.
 

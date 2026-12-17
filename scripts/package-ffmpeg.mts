@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 
 type Platform = "windows" | "macos" | "linux";
 type Architecture = "x64" | "arm64";
+function videoLibraryName(platform: Platform) {
+  return "orbit-video." + { windows: "dll", macos: "dylib", linux: "so" }[platform];
+}
 const ffmpegSources = {
   ffmpeg: {
     archive: "ffmpeg-8.1.1.tar.xz",
@@ -222,6 +225,7 @@ export async function verifyBundledFfmpeg(
     throw new Error("FFmpeg build recipe checksum is invalid.");
   for (const license of [
     "FFmpeg-COPYING.GPLv2",
+    "FFmpeg-COPYING.LGPLv2.1",
     "FFmpeg-LICENSE.md",
     "x264-COPYING",
     "dav1d-COPYING",
@@ -245,19 +249,25 @@ export async function verifyBundledFfmpeg(
     throw new Error("The bundled Windows compiler/runtime license notices are incomplete.");
   if (!(await readFile(join(sourceDirectory, "compiler-version.txt"), "utf8")).trim())
     throw new Error("The FFmpeg compiler version was not recorded.");
+  if (
+    createHash("sha256")
+      .update(await readFile(join(sourceDirectory, "decoder.c")))
+      .digest("hex") !== manifest.decoderSha256
+  )
+    throw new Error("Playback adapter source checksum is invalid.");
   const dependencies: Record<string, string[]> = {};
-  for (const name of ["ffmpeg", "ffprobe"]) {
-    const path = join(dirname(executablePath), `${name}${platform === "windows" ? ".exe" : ""}`);
+  for (const name of ["ffmpeg", "ffprobe", videoLibraryName(platform)]) {
+    const playback = name === videoLibraryName(platform);
+    const path = join(dirname(executablePath), playback ? name : `${name}${platform === "windows" ? ".exe" : ""}`);
     const binary = await readFile(path);
     verifyBinaryArchitecture(binary, platform, architecture);
     for (const option of [
       "--disable-autodetect",
-      "--enable-gpl",
-      "--enable-libx264",
+      ...(playback
+        ? ["--disable-gpl", "--disable-encoders", "orbit_video_decode_v1"]
+        : ["--enable-gpl", "--enable-libx264", "--enable-libaom", "--enable-libx265"]),
       "--enable-libdav1d",
-      "--enable-libaom",
       "--enable-zlib",
-      "--enable-libx265",
       "--enable-libsnappy",
       "--enable-static",
       "--disable-shared",
@@ -279,10 +289,14 @@ export async function verifyBundledFfmpeg(
         .map((line) => line.trim().split(" (")[0]!)
         .filter(Boolean);
       for (const dependency of dependencies[name]!)
-        if (!dependency.startsWith("/System/Library/") && !dependency.startsWith("/usr/lib/"))
+        if (
+          !(playback && dependency === "@rpath/" + name) &&
+          !dependency.startsWith("/System/Library/") &&
+          !dependency.startsWith("/usr/lib/")
+        )
           throw new Error(`FFmpeg has an unbundled/non-system dylib dependency: ${dependency}.`);
     }
-    if (options.execute !== false) {
+    if (!playback && options.execute !== false) {
       if (name === "ffmpeg" && !/^\s*V\S*\s+libdav1d\s/mu.test(await run(path, ["-hide_banner", "-decoders"])))
         throw new Error("Bundled FFmpeg is missing the AV1 software decoder.");
       if (name === "ffmpeg" && (platform === "linux" || (platform === "windows" && architecture === "x64"))) {
@@ -339,6 +353,11 @@ export async function preparePackageFfmpeg(
   const executable = join(output, `ffmpeg${extension}`);
   const recipe = join(projectRoot, "scripts", "build-package-ffmpeg.sh");
   const recipeContents = (await readFile(recipe, "utf8")).replace(/\r\n/gu, "\n");
+  const decoder = (await readFile(join(projectRoot, "crates", "orbit-host", "video", "decoder.c"), "utf8")).replace(
+    /\r\n/gu,
+    "\n",
+  );
+  const decoderSha256 = createHash("sha256").update(decoder).digest("hex");
   const recipeSha256 = createHash("sha256").update(recipeContents).digest("hex");
   const execute =
     process.platform === { windows: "win32", macos: "darwin", linux: "linux" }[platform] &&
@@ -346,7 +365,7 @@ export async function preparePackageFfmpeg(
   const existing = await stat(join(source, "manifest.json")).catch(() => undefined);
   if (existing) {
     const manifest = JSON.parse(await readFile(join(source, "manifest.json"), "utf8"));
-    if (manifest.recipeSha256 !== recipeSha256)
+    if (manifest.recipeSha256 !== recipeSha256 || manifest.decoderSha256 !== decoderSha256)
       throw new Error(`FFmpeg build recipe changed; remove only the generated cache ${output} and rebuild.`);
     await verifyBundledFfmpeg(executable, platform, architecture, source, { execute });
   } else {
@@ -389,6 +408,7 @@ export async function preparePackageFfmpeg(
       await rm(checkout, { recursive: true, force: true });
     }
     await verifyFfmpegSource(source);
+    await writeFile(join(source, "decoder.c"), decoder);
     await writeFile(join(source, "build-package-ffmpeg.sh"), recipeContents);
     if (platform === "windows" && process.platform === "win32") {
       const distribution = process.env.PRESENTER_ORBIT_FFMPEG_WSL_DISTRIBUTION || "Ubuntu-24.04";
@@ -408,11 +428,11 @@ export async function preparePackageFfmpeg(
     } else await run("bash", [join(source, "build-package-ffmpeg.sh"), source, output, platform, architecture]);
     await writeFile(
       join(source, "NOTICE.txt"),
-      "Presenter Orbit invokes FFmpeg and ffprobe as separate processes; it does not link their libraries. These executables include x264, x265, Snappy, dav1d, libaom and zlib and are distributed under GPL-2.0-or-later. Builds with NVENC use nv-codec-headers, whose license notices are in the headers. Their complete corresponding source archives, license texts and build recipe are included in this directory. You may modify and redistribute these separate components under their licenses. See manifest.json for exact upstream revisions and source checksums.\n",
+      "Presenter Orbit loads orbit-video for playback with an LGPL-2.1-or-later FFmpeg build. It invokes FFmpeg and ffprobe as separate processes for other media tasks. These executables include x264, x265, Snappy, dav1d, libaom and zlib and are distributed under GPL-2.0-or-later. Builds with NVENC use nv-codec-headers, whose license notices are in the headers. Their complete corresponding source archives, license texts and build recipe are included in this directory. You may modify and redistribute these separate components under their licenses. See manifest.json for exact upstream revisions and source checksums.\n",
     );
     await writeFile(
       join(source, "manifest.json"),
-      `${JSON.stringify({ platform, architecture, license: "GPL-2.0-or-later", sources: ffmpegSources, recipeSha256 }, null, 2)}\n`,
+      `${JSON.stringify({ platform, architecture, license: "GPL-2.0-or-later", sources: ffmpegSources, recipeSha256, decoderSha256, playbackLicense: "LGPL-2.1-or-later" }, null, 2)}\n`,
     );
     await verifyBundledFfmpeg(executable, platform, architecture, source, { execute });
   }
@@ -422,6 +442,7 @@ export async function preparePackageFfmpeg(
     output,
     source,
     executable,
+    videoLibrary: videoLibraryName(platform),
     externalBin: [join(output, "ffmpeg"), join(output, "ffprobe")],
     resources: { [source]: "ffmpeg-source/" },
   };

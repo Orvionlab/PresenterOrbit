@@ -88,12 +88,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes build-essential libfontconfig-dev libgtk-3-dev libssl-dev libvulkan1 \
             libwayland-dev libwebkit2gtk-4.1-dev libasound2-dev libx11-xcb-dev libxdo-dev libxkbcommon-x11-dev \
-            librsvg2-dev ffmpeg
+            librsvg2-dev ffmpeg cmake pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
 
       - name: Prepare macOS test prerequisites
         if: runner.os == 'macOS'
         run: |
-          brew install ffmpeg
+          brew install ffmpeg cmake pkg-config
           sudo ifconfig lo0 alias 127.0.0.2 up
 
       - name: Cache Rust dependencies

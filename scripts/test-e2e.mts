@@ -1,3 +1,4 @@
+import "./prepare-video.mts";
 import { spawnSync } from "node:child_process";
 
 for (const executable of ["ffmpeg", "ffprobe"]) {

@@ -25,8 +25,8 @@ tar -xf "$source_dir/zlib-1.3.1.tar.gz" -C "$build_dir/zlib" --strip-components=
 tar -xf "$source_dir/dav1d-1.5.4.tar.xz" -C "$build_dir/dav1d" --strip-components=1
 prefix="$build_dir/install"
 jobs=${PRESENTER_ORBIT_FFMPEG_JOBS:-4}
-ffmpeg_flags=(--disable-autodetect --enable-gpl --enable-libx264 --enable-libx265 --enable-libsnappy --enable-libdav1d --enable-libaom --enable-zlib --enable-static --disable-shared --disable-debug --disable-doc --disable-ffplay --disable-nonfree --disable-version3)
-ffmpeg_flags+=(--disable-decoder=libaom_av1)
+ffmpeg_flags=(--disable-autodetect --enable-libsnappy --enable-libdav1d --enable-zlib --enable-static --disable-shared --disable-debug --disable-doc --disable-ffplay --disable-nonfree --disable-version3)
+encoder_flags=(--enable-gpl --enable-libx264 --enable-libx265 --enable-libaom --disable-decoder=libaom_av1)
 x264_flags=(--enable-static --disable-cli --disable-opencl)
 x265_flags=(-DENABLE_SHARED=OFF -DENABLE_CLI=OFF)
 cmake_target=()
@@ -109,6 +109,10 @@ elif [[ "$platform" == linux ]]; then
 else
   echo "Unsupported FFmpeg platform: $platform" >&2; exit 1
 fi
+if [[ "$platform" != windows ]]; then
+  cflags+=(-fPIC)
+  ffmpeg_flags+=(--enable-pic)
+fi
 { "$CC" --version; "$CXX" --version; } > "$source_dir/compiler-version.txt"
 ffmpeg_flags+=("--cc=$CC" "--cxx=$CXX" "--ld=$CXX" "--extra-cflags=${cflags[*]}" "--extra-ldflags=${ldflags[*]}")
 # Link C++ dependencies with the target compiler's runtime (libstdc++ or libc++).
@@ -120,7 +124,7 @@ mkdir "$build_dir/x265" "$build_dir/snappy"
 tar -xf "$source_dir/x265_4.3.tar.gz" -C "$build_dir/x265" --strip-components=1
 tar -xf "$source_dir/snappy-1.3.1.tar.gz" -C "$build_dir/snappy" --strip-components=1
 cmake_flags=(-G Ninja "-DCMAKE_C_COMPILER=$CC" "-DCMAKE_CXX_COMPILER=$CXX"
-  -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$prefix" -DBUILD_SHARED_LIBS=OFF "${cmake_target[@]}")
+  -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$prefix" -DBUILD_SHARED_LIBS=OFF "${cmake_target[@]}")
 cmake -S "$build_dir/x265/source" -B "$build_dir/x265-build" "${cmake_flags[@]}" "${x265_flags[@]}"
 cmake --build "$build_dir/x265-build" --parallel "$jobs"
 cmake --install "$build_dir/x265-build"
@@ -135,10 +139,10 @@ cmake --install "$build_dir/aom-build"
 tar -xf "$source_dir/nv-codec-headers-13.0.19.0.tar.gz" -C "$build_dir/nv-codec-headers" --strip-components=1
 if [[ "$platform-$architecture" == windows-x64 || "$platform" == linux ]]; then
   make -C "$build_dir/nv-codec-headers" install PREFIX="$prefix"
-  ffmpeg_flags+=(--enable-ffnvcodec --enable-nvenc)
+  encoder_flags+=(--enable-ffnvcodec --enable-nvenc)
 fi
 cd "$build_dir/zlib"
-./configure --static --prefix="$prefix"
+CFLAGS="-O3 ${cflags[*]}" ./configure --static --prefix="$prefix"
 make -j "$jobs"
 make install
 cd "$build_dir/x264"
@@ -150,12 +154,31 @@ meson compile -C "$build_dir/dav1d-build" -j "$jobs"
 meson install -C "$build_dir/dav1d-build" --no-rebuild
 cd "$build_dir/ffmpeg"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-./configure --prefix="$prefix" --pkg-config=pkg-config --pkg-config-flags=--static "${ffmpeg_flags[@]}"
+./configure --prefix="$prefix" --pkg-config=pkg-config --pkg-config-flags=--static "${ffmpeg_flags[@]}" "${encoder_flags[@]}"
 extension=''
 [[ "$platform" != windows ]] || extension=.exe
 make -j "$jobs" "ffmpeg$extension" "ffprobe$extension"
 mkdir -p "$output_dir"
 cp "ffmpeg$extension" "ffprobe$extension" "$output_dir/"
+# Build playback without the GPL recording encoders, from a clean source tree.
+mkdir "$build_dir/playback"
+cd "$build_dir/playback"
+tar -xf "$source_dir/ffmpeg-8.1.1.tar.xz" --strip-components=1
+cat "$build_dir/configure" > configure
+./configure --prefix="$prefix" --pkg-config=pkg-config --pkg-config-flags=--static "${ffmpeg_flags[@]}" \
+  --disable-gpl --disable-programs --disable-encoders --disable-muxers --disable-avfilter \
+  --disable-avdevice --disable-network --disable-protocols --enable-protocol=file
+make -j "$jobs" install-libs install-headers
+case "$platform" in
+  windows) suffix=dll; link=(-shared) ;;
+  linux) suffix=so; link=(-shared -Wl,-z,defs -Wl,--exclude-libs,ALL) ;;
+  macos) suffix=dylib; link=(-dynamiclib -Wl,-install_name,@rpath/orbit-video.dylib -Wl,-exported_symbol,_orbit_video_decode_v1) ;;
+esac
+"$CC" "${cflags[@]}" -std=c11 -O3 -c "$source_dir/decoder.c" -o decoder.o
+libs=$(pkg-config --static --libs libavformat libavcodec libswscale libavutil)
+"$CXX" "${ldflags[@]}" "${link[@]}" -o "$output_dir/orbit-video.$suffix" decoder.o $libs
+cp COPYING.LGPLv2.1 "$source_dir/FFmpeg-COPYING.LGPLv2.1"
+cp ffbuild/config.log "$source_dir/playback-config.log"
 cp "$build_dir/ffmpeg/COPYING.GPLv2" "$source_dir/FFmpeg-COPYING.GPLv2"
 cp "$build_dir/ffmpeg/LICENSE.md" "$source_dir/FFmpeg-LICENSE.md"
 cp "$build_dir/x264/COPYING" "$source_dir/x264-COPYING"

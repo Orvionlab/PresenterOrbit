@@ -19,6 +19,7 @@ const extension = windows ? ".exe" : "";
 
 const required = [
   executable,
+  join(directory, "orbit-video." + (windows ? "dll" : process.platform === "darwin" ? "dylib" : "so")),
   join(directory, "resources", "Sample Content", "Themes", "index.json"),
   join(directory, "THIRD-PARTY-NOTICES.txt"),
   join(directory, "LICENSE"),
