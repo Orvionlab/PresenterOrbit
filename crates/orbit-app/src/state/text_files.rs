@@ -69,6 +69,8 @@ pub fn start(runtime: &Runtime, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut signature = (String::new(), Vec::<String>::new());
         let mut watch = None;
+        let mut scanned_revision = None;
+        let mut document_paths = BTreeSet::new();
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(500))
@@ -87,12 +89,23 @@ pub fn start(runtime: &Runtime, cx: &mut App) {
             let Some((workspace, document, live, preview)) = request else {
                 break;
             };
+            let revision = document.revision();
+            if scanned_revision != Some(revision) {
+                document_paths = cx
+                    .background_spawn(async move {
+                        let mut linked = BTreeSet::new();
+                        for value in document.values() {
+                            paths(value, &mut linked);
+                        }
+                        linked
+                    })
+                    .await;
+                scanned_revision = Some(revision);
+            }
+            // Live and preview links can change independently of the stored document.
+            let mut paths_set = document_paths.clone();
             let request = cx
                 .background_spawn(async move {
-                    let mut paths_set = BTreeSet::new();
-                    for value in document.values() {
-                        paths(value, &mut paths_set);
-                    }
                     paths(&live, &mut paths_set);
                     paths(&preview, &mut paths_set);
                     (workspace, paths_set.into_iter().collect::<Vec<_>>())

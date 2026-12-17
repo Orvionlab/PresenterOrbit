@@ -11,6 +11,7 @@ use crate::collections::model::Snapshot;
 use crate::desktop::StartupPreferences;
 use crate::keys::KeyMappings;
 use crate::state::revisions::Revisions;
+use crate::state::workspace::Workspace;
 
 #[derive(Clone, Debug)]
 pub struct Startup {
@@ -47,16 +48,19 @@ fn load_workspace(
     revisions: &Revisions,
     settings: &mut Value,
 ) -> Result<Snapshot, String> {
-    let loaded = host.invoke("loadWorkspace", vec![json!(path)])?;
+    let mut loaded = host.invoke("loadWorkspace", vec![json!(path)])?;
     revisions.remember(path, &loaded);
-    if let Some(resolved) = loaded.get("settings") {
+    if let Some(resolved) = loaded.get_mut("settings") {
         let notice = settings.get("replacedLegacyWorkspace").cloned();
-        *settings = resolved.clone();
+        *settings = resolved.take();
         if let Some(notice) = notice {
             settings["replacedLegacyWorkspace"] = notice;
         }
     }
-    Snapshot::parse(&loaded["workspace"])
+    let workspace = loaded
+        .get_mut("workspace")
+        .ok_or("Missing workspace in load response.")?;
+    Snapshot::from_workspace(Workspace::from_value(workspace.take()))
 }
 
 /// Turns the tray on when the saved preferences ask for it. The tray lives on the main thread, so this runs on the

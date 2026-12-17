@@ -26,6 +26,8 @@ const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 // A stalled UI thread paints nothing either. Only a preview unpainted for this
 // long is hidden; a shorter stall must not tear down and reconnect the stream.
 const MONITOR_HIDDEN_AFTER: Duration = Duration::from_secs(2);
+// Check that a still monitor is mounted without repainting on every route probe or heartbeat.
+const MONITOR_VISIBILITY_CHECK: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub enum Source {
@@ -174,6 +176,7 @@ pub struct Preview {
     dynamic: bool,
     pub(super) monitor: Option<String>,
     monitor_stream: Option<Arc<Mutex<crate::output_process::client::MonitorStream>>>,
+    scheduled: Option<gpui::Task<()>>,
     pub(super) canvas_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pending_sample: Option<Instant>,
     paint_delay: Duration,
@@ -266,6 +269,7 @@ impl Preview {
             dynamic: false,
             monitor: None,
             monitor_stream: None,
+            scheduled: None,
             canvas_bounds: Default::default(),
             pending_sample: None,
             paint_delay: Duration::ZERO,
@@ -363,6 +367,7 @@ impl Preview {
         if self.busy {
             return;
         }
+        self.scheduled = None;
         let (Some(source), Some(size)) = (self.source.clone(), self.size) else {
             return;
         };
@@ -483,7 +488,7 @@ impl Preview {
                         view.rendered_revision = Some(view.revision);
                         view.frame
                             .update(cx, |frame, cx| frame.set_image(image, cx));
-                    } else {
+                    } else if !view.frame.read(cx).painted_within(MONITOR_VISIBILITY_CHECK) {
                         view.frame.update(cx, |_, cx| cx.notify());
                     }
                     true
@@ -575,8 +580,8 @@ impl Preview {
         .detach();
     }
 
-    fn schedule(&self, deadline: Instant, version: u64, revision: u64, cx: &mut Context<Self>) {
-        cx.spawn(async move |owner, cx| {
+    fn schedule(&mut self, deadline: Instant, version: u64, revision: u64, cx: &mut Context<Self>) {
+        self.scheduled = Some(cx.spawn(async move |owner, cx| {
             if deadline.saturating_duration_since(Instant::now()) > FRAME_INTERVAL {
                 cx.background_executor()
                     .timer(deadline.saturating_duration_since(Instant::now()))
@@ -595,18 +600,18 @@ impl Preview {
                 if view.generation.load(Ordering::Relaxed) == version && view.revision == revision {
                     // A visible frame repaints on delivery. Invalidating it now can present the old
                     // bitmap again while the next video frame is being composed.
-                    if view.frame.read(cx).is_visible() {
-                        if view.monitor.is_some() && !view.dynamic {
-                            view.frame.update(cx, |_, cx| cx.notify());
-                        }
+                    let frame = view.frame.read(cx);
+                    let probing = view.monitor.is_some() && !view.dynamic && view.error.is_none();
+                    if frame.is_visible()
+                        || (probing && frame.painted_within(MONITOR_VISIBILITY_CHECK))
+                    {
                         view.start_request(cx);
                     } else {
                         view.frame.update(cx, |_, cx| cx.notify());
                     }
                 }
             });
-        })
-        .detach();
+        }));
     }
 }
 

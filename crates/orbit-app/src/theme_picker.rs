@@ -3,7 +3,7 @@
 //! the slide on show. Port of `src/renderer/react/ui/ThemePicker.tsx`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -141,8 +141,9 @@ type PreviewKey = (String, String);
 
 #[derive(Default)]
 pub struct ThemePreviews {
-    source: Option<(String, crate::state::workspace::Workspace)>,
-    images: HashMap<PreviewKey, Arc<gpui::RenderImage>>,
+    source: Option<(String, Arc<Value>)>,
+    pending: VecDeque<PreviewKey>,
+    images: HashMap<PreviewKey, Option<Arc<gpui::RenderImage>>>,
     loading: Option<gpui::Task<()>>,
 }
 
@@ -150,13 +151,15 @@ impl ThemePreviews {
     pub fn new(content: &Entity<Content>, cx: &mut Context<Self>) -> Self {
         cx.observe(content, |this, content, cx| {
             let content = content.read(cx);
-            let path = content.workspace_path.clone();
-            let workspace = content.workspace.clone();
-            this.refresh(path, workspace, cx);
+            this.refresh(
+                content.workspace_path.clone(),
+                content.workspace.shared("themes"),
+                cx,
+            );
         })
         .detach();
         cx.on_release(|this, cx| {
-            for (_, image) in this.images.drain() {
+            for image in this.images.drain().filter_map(|(_, image)| image) {
                 cx.drop_image(image, None);
             }
         })
@@ -166,75 +169,71 @@ impl ThemePreviews {
 
     fn refresh(
         &mut self,
-        path: String,
-        workspace: crate::state::workspace::Workspace,
+        workspace_path: String,
+        themes: Option<Arc<Value>>,
         cx: &mut Context<Self>,
     ) {
-        if self.source.as_ref().is_some_and(|(known_path, known)| {
-            *known_path == path && known.version("themes") == workspace.version("themes")
-        }) {
-            return;
-        }
-        let previous = self.source.replace((path.clone(), workspace.clone()));
-        let themes = &workspace["themes"];
-        self.loading = None;
-        let mut old = std::mem::take(&mut self.images);
-        let mut pending = Vec::new();
-        let slide_document = |themes: &Value, theme: &str, slide: &str| {
-            themes
-                .as_array()?
-                .iter()
-                .find(|entry| entry["id"] == theme)?["slides"]
-                .as_array()?
-                .iter()
-                .find(|entry| entry["id"] == slide)
-                .cloned()
-        };
-        for theme in orbit_host::authoring::reusable_themes(themes) {
-            let Some(theme_id) = theme["id"].as_str() else {
-                continue;
-            };
-            for (index, document) in theme["slides"].as_array().into_iter().flatten().enumerate() {
-                let Some(id) = document["id"].as_str() else {
-                    continue;
-                };
-                let key = (theme_id.to_owned(), id.to_owned());
-                if let Some((_, known)) = previous
-                    .as_ref()
-                    .filter(|(known_path, _)| *known_path == path)
-                {
-                    if let Some(image) = old.remove(&key) {
-                        if slide_document(&known["themes"], theme_id, id).as_ref() == Some(document)
-                        {
-                            self.images.insert(key, image);
-                            continue;
-                        }
-                        cx.drop_image(image, None);
-                    }
-                }
-                pending.push((index, key, document.clone()));
+        if let (Some((path, known)), Some(themes)) = (&self.source, &themes) {
+            if *path == workspace_path && Arc::ptr_eq(known, themes) {
+                return;
             }
         }
-        for (_, image) in old {
-            cx.drop_image(image, None);
-        }
+        self.loading = None;
+        self.pending.clear();
+        let previous = self.source.take();
+        self.source = themes.map(|themes| (workspace_path, themes));
+        self.images.retain(|key, image| {
+            let Some(image) = image else { return false };
+            if let (Some((path, old)), Some((current, new))) = (&previous, &self.source) {
+                if path == current && theme_slide(old, key) == theme_slide(new, key) {
+                    return true;
+                }
+            }
+            cx.drop_image(image.clone(), None);
+            false
+        });
         cx.notify();
-        // Warm the first card of every theme before the remaining layouts.
-        pending.sort_by_key(|(index, _, _)| *index);
+    }
+
+    fn request(
+        &mut self,
+        key: PreviewKey,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        if let Some(image) = self.images.get(&key) {
+            return image.clone();
+        }
+        let (_, themes) = self.source.as_ref()?;
+        // Reserve the key until the source changes, including when a still cannot be rendered.
+        self.images.insert(key.clone(), None);
+        self.pending.push_back(key);
+        if self.loading.is_some() {
+            return None;
+        }
+        let themes = themes.clone();
         self.loading = Some(cx.spawn(async move |owner, cx| {
             let mut renderer = orbit_host::native_compositor::StillRenderer::new();
-            for (_, key, slide) in pending {
+            while let Ok(Some(key)) = owner.update(cx, |this, _| {
+                let key = this.pending.pop_front();
+                if key.is_none() {
+                    this.loading = None;
+                }
+                key
+            }) {
                 let image;
+                let source = themes.clone();
+                let request = key.clone();
                 (renderer, image) = cx
                     .background_spawn(async move {
-                        let image = theme_still(&mut renderer, &slide);
+                        let image = theme_slide(&source, &request)
+                            .and_then(|slide| theme_still(&mut renderer, slide));
                         (renderer, image)
                     })
                     .await;
                 if let Some(image) = image {
                     if owner
                         .update(cx, |this, cx| {
-                            this.images.insert(key, image);
+                            this.images.insert(key, Some(image));
                             cx.notify();
                         })
                         .is_err()
@@ -244,7 +243,15 @@ impl ThemePreviews {
                 }
             }
         }));
+        None
     }
+}
+
+fn theme_slide<'a>(themes: &'a Value, (theme, slide): &PreviewKey) -> Option<&'a Value> {
+    orbit_host::authoring::reusable_themes(themes).find(|entry| entry["id"] == *theme)?["slides"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"] == *slide)
 }
 
 fn theme_still(
@@ -527,16 +534,15 @@ impl ThemePicker {
         cx.notify();
     }
 
-    fn preview(&self, theme: &Theme, slide: usize, cx: &App) -> Option<gpui::Img> {
+    fn preview(&self, theme: &Theme, slide: usize, cx: &mut App) -> Option<gpui::Img> {
         let (slide_id, _) = theme.slides.get(slide)?;
+        let key = (theme.id.clone(), slide_id.clone());
         let image = self
             .runtime
             .theme_previews
-            .read(cx)
-            .images
-            .get(&(theme.id.clone(), slide_id.clone()))?;
+            .update(cx, |previews, cx| previews.request(key, cx))?;
         Some(
-            gpui::img(image.clone())
+            gpui::img(image)
                 .size_full()
                 .object_fit(gpui::ObjectFit::Contain),
         )

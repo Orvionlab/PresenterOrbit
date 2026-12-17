@@ -2377,13 +2377,15 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
             .map_err(|_| "Settings state is unavailable.".to_string())?
             .current
     );
-    Ok(json!({
-        "settings": settings,
-        "workspace": workspace,
+    // Move the resolved workspace into the reply. json! would serialize every record again.
+    let mut reply = json!({
         "revision": revision,
-        "effectiveScreenConfig": effective_screen_config,
         "settingsRevision": settings.get("settingsRevision").and_then(Value::as_u64),
-    }))
+    });
+    reply["settings"] = settings;
+    reply["workspace"] = workspace;
+    reply["effectiveScreenConfig"] = effective_screen_config;
+    Ok(reply)
 }
 
 fn read_workspace_snapshot(
