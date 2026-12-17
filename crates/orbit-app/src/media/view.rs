@@ -938,25 +938,7 @@ impl MediaBin {
                 .await
                 .map_err(|_| "The workspace queue stopped.".to_string())
                 .and_then(|value| value);
-            let parsed = cx
-                .background_spawn(async move {
-                    result.and_then(|response| {
-                        // These answer with the whole saved workspace; the others with only their keys.
-                        let whole = matches!(
-                            method,
-                            "forgetMissingMedia"
-                                | "relinkMissingMedia"
-                                | "relinkMissingMediaFromSearchPaths"
-                        ) && response["workspace"].is_object();
-                        let snapshot = whole
-                            .then(|| {
-                                crate::collections::model::Snapshot::parse(&response["workspace"])
-                            })
-                            .transpose()?;
-                        Ok((response, snapshot))
-                    })
-                })
-                .await;
+            let parsed = cx.background_spawn(async move { result }).await;
             let _ = this.update(cx, |this, cx| {
                 if request != this.mutation_request {
                     return;
@@ -968,7 +950,7 @@ impl MediaBin {
                 let pending_thumbnail = thumbnail.then(|| this.pending_thumbnail.take()).flatten();
                 let trash = this.pending_trash.take();
                 match parsed {
-                    Ok((response, snapshot)) => {
+                    Ok(response) => {
                         if let Some(targets) = trash {
                             this.remove_backgrounds(&targets.backgrounds, cx);
                         }
@@ -1051,26 +1033,17 @@ impl MediaBin {
                         }
                         // Forces the refresh below to re-read the lists.
                         this.source = Default::default();
-                        match snapshot {
-                            Some(mut snapshot) => runtime.content.update(cx, |content, cx| {
-                                // A saved workspace holds the portable routing; the UI shows this computer's.
-                                for key in ["screenConfig", "audioInputs"] {
-                                    snapshot.raw.keep(&content.workspace, key);
-                                }
-                                content.apply_canonical(snapshot);
-                                cx.notify();
-                            }),
-                            None => runtime.set_workspace_keys(
-                                response["workspace"]
-                                    .as_object()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter(|(key, _)| *key != "workspacePath")
-                                    .map(|(key, value)| (key.clone(), value.clone()))
-                                    .collect(),
-                                cx,
-                            ),
-                        }
+                        // Every media write answers with the keys it saved.
+                        runtime.set_workspace_keys(
+                            response["workspace"]
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .filter(|(key, _)| *key != "workspacePath")
+                                .map(|(key, value)| (key.clone(), value.clone()))
+                                .collect(),
+                            cx,
+                        );
                         this.refresh(cx);
                         if method == motion_background::SAVE {
                             this.finish_motion_save(&response, cx);

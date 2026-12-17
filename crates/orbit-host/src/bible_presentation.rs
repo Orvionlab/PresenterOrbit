@@ -38,11 +38,21 @@ pub fn create(
     path: &Path,
     store: &Store,
     request: &Request,
-) -> Result<(Value, String, Option<String>), String> {
-    let current = crate::workspace::read_workspace(path)?;
-    let document = current.as_object().ok_or("Workspace must be an object.")?;
-    let layout = crate::workspace::content_themes::layout(document, &request.presentation_theme_id)
-        .ok_or("Choose an available scripture theme layout.")?;
+) -> Result<
+    (
+        crate::workspace_document::WorkspaceDocument,
+        String,
+        Option<String>,
+    ),
+    String,
+> {
+    let current = crate::workspace::shared_workspace(path)?;
+    let layout = crate::workspace::content_themes::layout_in(
+        &**current.collection("themes"),
+        &request.presentation_theme_id,
+    )
+    .cloned()
+    .ok_or("Choose an available scripture theme layout.")?;
     validate_mapping(&layout, request)?;
     let passage = store.passage(&request.passage)?;
     let slides = generate_slides(&layout, &passage, request)?;
@@ -62,17 +72,18 @@ pub fn create(
         .translations
         .first()
         .ok_or("Select at least one translation.")?;
-    let mut items = array(&current, "library")?;
-    items.push(json!({"id":item_id,"title":passage.reference,"sourceType":"presenter-orbit","sourcePath":"",
+    let item = json!({"id":item_id,"title":passage.reference,"sourceType":"presenter-orbit","sourcePath":"",
         "bibleReference":{"bookKey":passage.book_id,"book":passage.book_name,
             "chapterStart":passage.chapter_start,"chapterEnd":passage.chapter_end,
             "verseStart":passage.verse_start,"verseEnd":passage.verse_end,
             "translation":primary.translation.abbreviation,
             "translations":passage.translations.iter().map(|entry| &entry.translation).collect::<Vec<_>>()},
-        "slides":slides}));
-    let saved = crate::workspace::save_workspace(
+        "slides":slides});
+    let saved = crate::workspace::save_with_records(
         path,
-        &json!({"libraries":libraries,"library":items,
+        current,
+        vec![("library", item)],
+        &json!({"libraries":libraries,
         "playlist":playlist,"lastUsedPresentationThemeId":request.presentation_theme_id}),
     )?;
     Ok((saved, item_id, entry_id))
@@ -291,7 +302,7 @@ fn dimension(layout: &Value, field: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("The scripture theme requires a positive {field}."))
 }
 
-fn array(workspace: &Value, field: &str) -> Result<Vec<Value>, String> {
+fn array(workspace: &impl crate::WorkspaceRead, field: &str) -> Result<Vec<Value>, String> {
     workspace[field]
         .as_array()
         .cloned()

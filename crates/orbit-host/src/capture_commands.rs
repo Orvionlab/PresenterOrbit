@@ -56,13 +56,16 @@ pub fn save_capture_preset(app: &Host, state: &AppState, args: &[Value]) -> Resu
     } else {
         stream::write_key(&keys, &preset.id, None)?;
     }
-    let current = workspace::read_workspace(&path)?;
+    let current = workspace::shared_workspace(&path)?;
     let presets = upsert_preset(&current, &preset)?;
     let saved = workspace::save_workspace(&path, &json!({"recordingPresets":presets}))?;
-    Ok(json!({"workspace":saved,"revision":io.advance_revision(&path)}))
+    Ok(presets_answer(&saved, io.advance_revision(&path)))
 }
 
-fn upsert_preset(current: &Value, preset: &CapturePreset) -> Result<Vec<Value>, String> {
+fn upsert_preset(
+    current: &impl crate::WorkspaceRead,
+    preset: &CapturePreset,
+) -> Result<Vec<Value>, String> {
     let mut presets = current
         .get("recordingPresets")
         .and_then(Value::as_array)
@@ -105,9 +108,10 @@ pub fn rename_capture_preset(state: &AppState, args: &[Value]) -> Result<Value, 
         .ok_or("Recording preset name is required.")?;
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
-    let mut current = workspace::read_workspace(&path)?;
-    let presets = current["recordingPresets"]
-        .as_array_mut()
+    let current = workspace::shared_workspace(&path)?;
+    let mut presets = current["recordingPresets"]
+        .as_array()
+        .cloned()
         .ok_or("Workspace recordingPresets must be an array.")?;
     let entry = presets
         .iter_mut()
@@ -120,7 +124,12 @@ pub fn rename_capture_preset(state: &AppState, args: &[Value]) -> Result<Value, 
         }
     }
     let saved = workspace::save_workspace(&path, &json!({"recordingPresets":presets}))?;
-    Ok(json!({"workspace":saved,"revision":io.advance_revision(&path)}))
+    Ok(presets_answer(&saved, io.advance_revision(&path)))
+}
+
+/// A recording preset save answers with the saved presets only.
+fn presets_answer(saved: &crate::workspace_document::WorkspaceDocument, revision: u64) -> Value {
+    json!({"workspace": {"recordingPresets": saved["recordingPresets"]}, "revision": revision})
 }
 
 pub fn delete_capture_preset(
@@ -144,14 +153,17 @@ pub fn delete_capture_preset(
     if (status.active || status.finalizing) && status.preset_id == id {
         return Err("Stop recording before deleting its preset.".into());
     }
-    let current = workspace::read_workspace(&path)?;
+    let current = workspace::shared_workspace(&path)?;
     let presets = remove_preset(&current, &id)?;
     let saved = workspace::save_workspace(&path, &json!({"recordingPresets":presets}))?;
     stream::write_key(&stream_keys_path(app)?, &id, None)?;
-    Ok(json!({"workspace":saved,"revision":io.advance_revision(&path)}))
+    Ok(presets_answer(&saved, io.advance_revision(&path)))
 }
 
-fn remove_preset(current: &Value, id: &str) -> Result<Vec<Value>, String> {
+fn remove_preset(
+    current: &crate::workspace_document::WorkspaceDocument,
+    id: &str,
+) -> Result<Vec<Value>, String> {
     let presets = current["recordingPresets"]
         .as_array()
         .ok_or("Workspace recordingPresets must be an array.")?;
@@ -174,7 +186,15 @@ fn remove_preset(current: &Value, id: &str) -> Result<Vec<Value>, String> {
             _ => false,
         }
     }
-    if referenced(current, id) {
+    let records = crate::workspace_document::RECORD_KEYS
+        .iter()
+        .flat_map(|key| current.collection(key).iter().map(|record| &**record));
+    if current
+        .fields()
+        .values()
+        .chain(records)
+        .any(|value| referenced(value, id))
+    {
         return Err("Recording preset is referenced by a capture action. Change or remove that action first.".into());
     }
     Ok(presets

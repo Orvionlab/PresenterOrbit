@@ -12,7 +12,7 @@ pub(super) fn run(state: &AppState, args: &[Value]) -> Result<Value, String> {
         let mut io = lock_workspace_io(state)?;
         io.require_revision(&path, expected)?;
         keynote_import::require_destination(
-            &workspace::read_workspace(&path)?,
+            &workspace::shared_workspace(&path)?,
             &library,
             &playlist,
         )?;
@@ -27,12 +27,12 @@ pub(super) fn run(state: &AppState, args: &[Value]) -> Result<Value, String> {
         };
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, expected)?;
-    let (workspace, item_id, entry_id) =
-        keynote_import::insert(&path, &library, &playlist, &import)?;
-    Ok(
-        json!({"canceled":false,"workspace":workspace,"revision":io.advance_revision(&path),
-        "itemId":item_id,"playlistEntryId":entry_id}),
-    )
+    let before = workspace::shared_workspace(&path)?;
+    let (saved, item_id, entry_id) = keynote_import::insert(&path, &library, &playlist, &import)?;
+    let mut response = json!({"canceled":false,"revision":io.advance_revision(&path),
+        "itemId":item_id,"playlistEntryId":entry_id});
+    crate::answer_workspace(&mut response, Some(before), true, &saved);
+    Ok(response)
 }
 
 fn required_id(args: &[Value], index: usize) -> Result<String, String> {

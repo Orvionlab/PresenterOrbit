@@ -350,6 +350,21 @@ pub fn mutate(
             .map_err(|_| "The settings queue stopped.".to_string())
             .and_then(|result| result);
         match &result {
+            Ok(accepted) if accepted.get("keys").is_some() => {
+                let current = accepted["revision"]
+                    .as_u64()
+                    .is_none_or(|revision| revision >= runtime.lanes.revisions().workspace(&path));
+                if current && cx.update(|cx| runtime.content.read(cx).workspace_path == path) {
+                    if let Err(error) = runtime.apply_changed_keys(cx, &path, accepted).await {
+                        cx.update(|cx| {
+                            runtime.status.update(cx, |status, cx| {
+                                status.message = error;
+                                cx.notify();
+                            })
+                        });
+                    }
+                }
+            }
             Ok(accepted) => {
                 let workspace = accepted["workspace"].clone();
                 let parsed = cx

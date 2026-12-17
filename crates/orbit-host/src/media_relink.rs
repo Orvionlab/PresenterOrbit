@@ -141,7 +141,7 @@ pub fn relink(
     replacement: &Path,
     manage_media: bool,
 ) -> Result<Value, String> {
-    let mut workspace = crate::workspace::read_workspace(workspace_path)?;
+    let mut workspace = crate::workspace::read_media_value(workspace_path)?;
     let original = candidate(&workspace, &request["media"])?;
     let id = original["id"].as_str().ok_or("Media id is required.")?;
     let kind = request["kind"]
@@ -239,7 +239,8 @@ pub fn relink(
     } else {
         media.push(changed);
     }
-    crate::workspace::save_workspace(workspace_path, &json!({"media": media}))
+    let saved = crate::workspace::save_workspace(workspace_path, &json!({"media": media}))?;
+    Ok(crate::workspace::media_value(&saved))
 }
 
 const SEARCH_DEPTH: usize = 8;
@@ -350,7 +351,7 @@ fn smart_library<'a>(workspace: &'a Value, media: &Value) -> Option<&'a Value> {
 /// Removes a missing smart-folder file from its library's known files, so it is no longer
 /// listed as missing. Present files and managed media cannot be forgotten.
 pub fn forget(workspace_path: &Path, request: &Value) -> Result<Value, String> {
-    let mut workspace = crate::workspace::read_workspace(workspace_path)?;
+    let mut workspace = crate::workspace::read_media_value(workspace_path)?;
     let original = candidate(&workspace, &request["media"])?;
     if request["kind"] != "source" || smart_library(&workspace, &original).is_none() {
         return Err("Only a missing smart-folder file can be forgotten.".into());
@@ -368,5 +369,6 @@ pub fn forget(workspace_path: &Path, request: &Value) -> Result<Value, String> {
         .as_array_mut()
         .ok_or("Workspace media must be an array.")?;
     media.retain(|item| item["id"] != original["id"]);
-    crate::workspace::save_workspace(workspace_path, &json!({"media": media}))
+    let saved = crate::workspace::save_workspace(workspace_path, &json!({"media": media}))?;
+    Ok(crate::workspace::media_value(&saved))
 }

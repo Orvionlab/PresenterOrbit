@@ -144,7 +144,7 @@ pub(crate) fn save(
         return if empty_patch {
             Ok(workspace)
         } else {
-            crate::workspace::save_workspace(path, patch)
+            crate::workspace::save_workspace(path, patch).map(|saved| saved.to_value())
         };
     }
     if empty_patch {

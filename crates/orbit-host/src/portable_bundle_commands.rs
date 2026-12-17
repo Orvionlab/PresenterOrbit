@@ -194,26 +194,31 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, revision)?;
     let mut report = Vec::new();
-    let workspace = match bundle {
-        Some(bundle) => portable_bundle::import(&path, &bundle, &library_id, duplicate)?,
+    let before = workspace::shared_workspace(&path)?;
+    match bundle {
+        Some(bundle) => drop(portable_bundle::import(
+            &path,
+            &bundle,
+            &library_id,
+            duplicate,
+        )?),
         None if extension == "pptx" => {
-            let (workspace, losses) =
-                workspace::import_pptx(&path, &source, &library_id, duplicate)?;
+            let (saved, losses) = workspace::import_pptx(&path, &source, &library_id, duplicate)?;
+            drop(saved);
             report = losses;
-            workspace
         }
         None => {
-            let (workspace, warnings) = workspace::import_pro_presenter_archive(
+            let (saved, warnings) = workspace::import_pro_presenter_archive(
                 &path,
                 &source,
                 &library_id,
                 None,
                 duplicate,
             )?;
+            drop(saved);
             report = warnings;
-            workspace
         }
-    };
+    }
     let revision = io.advance_revision(&path);
     drop(io);
     if !report.is_empty() {
@@ -244,7 +249,14 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
             .set_buttons(MessageButtons::Ok)
             .show();
     }
-    Ok(json!({"canceled":false,"workspace":workspace,"revision":revision}))
+    let mut response = json!({"canceled":false,"revision":revision});
+    crate::answer_workspace(
+        &mut response,
+        Some(before),
+        true,
+        &workspace::shared_workspace(&path)?,
+    );
+    Ok(response)
 }
 
 pub(super) fn select_files(pro_presenter_only: bool) -> Result<Value, String> {

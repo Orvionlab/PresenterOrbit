@@ -51,9 +51,11 @@ pub fn run(app: &Host, state: &AppState, method: &str, args: &[Value]) -> Result
             let path = active_workspace(state, argument(args, 0)?)?;
             let mut io = lock_workspace_io(state)?;
             io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
-            let (workspace, item_id, entry_id) =
+            let before = crate::workspace::shared_workspace(&path)?;
+            let (saved, item_id, entry_id) =
                 bible_presentation::create(&path, &store, &decode(argument(args, 1)?)?)?;
-            let mut response = json!({"workspace":workspace,"revision":io.advance_revision(&path),"itemId":item_id});
+            let mut response = json!({"revision":io.advance_revision(&path),"itemId":item_id});
+            crate::answer_workspace(&mut response, Some(before), true, &saved);
             if let Some(id) = entry_id {
                 response["playlistEntryId"] = json!(id);
             }

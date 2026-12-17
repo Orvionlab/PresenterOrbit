@@ -86,16 +86,19 @@ pub fn duplicate_titles(answer: &Value) -> Result<Option<Vec<String>>, String> {
         .map(Some)
         .map_err(str::to_string)
 }
-pub fn imported_item(answer: &Value, draft: &Value, method: &str) -> Result<(), String> {
-    let w = &answer["workspace"];
-    for key in ["library", "libraries", "playlist", "themes"] {
+/// Checks that the shown workspace, which the import's answer has updated, holds the imported presentation.
+pub fn imported_item(
+    w: &crate::state::workspace::Workspace,
+    answer: &Value,
+    draft: &Value,
+    method: &str,
+) -> Result<(), String> {
+    for key in ["libraries", "playlist", "themes"] {
         if !w[key].is_array() {
             return Err("portableBundle.incomplete".into());
         }
     }
-    if !entries(&w["library"])
-        .iter()
-        .any(|v| v["id"] == answer["itemId"])
+    if w.presentation(&answer["itemId"]).is_none()
         || !entries(&w["libraries"]).iter().any(|v| {
             v["id"] == draft["libraryId"] && entries(&v["itemIds"]).contains(&answer["itemId"])
         })
@@ -298,7 +301,9 @@ impl Imports {
                     ) && v["canceled"] != true
                         && v["duplicates"].is_null()
                     {
-                        imported_item(&v, &draft, method)?;
+                        cx.update(|cx| {
+                            imported_item(&runtime.content.read(cx).workspace, &v, &draft, method)
+                        })?;
                     }
                     Ok(v)
                 });

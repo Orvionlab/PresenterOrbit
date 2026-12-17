@@ -126,6 +126,13 @@ async fn call_operation(
     if let Some(error) = answer["snapshotError"].as_str() {
         return Err(error.to_string());
     }
+    if write && answer.get("keys").is_some() {
+        runtime.apply_changed_keys(cx, &path, &answer).await?;
+        if retired.get() {
+            return Err("The workspace changed while the request was running.".into());
+        }
+        return Ok(answer);
+    }
     // A batch can have committed earlier files before pausing for a duplicate.
     if write
         && (answer.get("workspaceSnapshot").is_some()

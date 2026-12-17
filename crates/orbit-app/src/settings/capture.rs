@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 
 use super::ui::{action_row, compact_field as capture_field, heading, stack};
 use super::view::SettingsView;
-use crate::collections::model::Snapshot;
 
 mod controls;
 mod dialogs;
@@ -272,9 +271,7 @@ impl SettingsView {
         self.capture.error = None;
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |revision| {
-            let saved = host.invoke(method, vec![json!(scope), payload, json!(revision)])?;
-            let fresh = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            Ok(json!({"workspace": fresh["workspace"], "revision": saved["revision"]}))
+            host.invoke(method, vec![json!(scope), payload, json!(revision)])
         });
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
@@ -282,24 +279,21 @@ impl SettingsView {
                 .await
                 .map_err(|_| "The workspace queue stopped.".to_string())
                 .and_then(|result| result);
-            let parsed = match result {
-                Ok(done) => {
-                    cx.background_spawn(async move { Snapshot::parse(&done["workspace"]) })
-                        .await
-                }
-                Err(error) => Err(error),
-            };
+            // The answer carries the saved recording presets.
+            let parsed = result.and_then(|done| {
+                done["workspace"]["recordingPresets"]
+                    .as_array()
+                    .map(|presets| Value::Array(presets.clone()))
+                    .ok_or_else(|| "The saved recording presets are missing.".to_string())
+            });
             view.update(cx, |view, cx| {
                 if runtime.content.read(cx).workspace_path != path {
                     return;
                 }
                 view.capture.busy = false;
                 match parsed {
-                    Ok(snapshot) => {
-                        runtime.content.update(cx, |content, cx| {
-                            content.apply_canonical(snapshot);
-                            cx.notify();
-                        });
+                    Ok(presets) => {
+                        runtime.set_workspace_keys(vec![("recordingPresets".into(), presets)], cx);
                         after_save(view, cx);
                     }
                     Err(error) => view.capture.error = Some(error),

@@ -1,5 +1,5 @@
 use crate::external_presentation::ExportedSlideImages;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -52,7 +52,10 @@ impl Drop for ImportDirectory {
     }
 }
 
-pub fn require_library(workspace: &Value, library_id: &str) -> Result<(), String> {
+pub fn require_library(
+    workspace: &impl crate::WorkspaceRead,
+    library_id: &str,
+) -> Result<(), String> {
     let libraries = workspace["libraries"]
         .as_array()
         .ok_or("Workspace libraries are required.")?;
@@ -72,8 +75,8 @@ pub fn insert_images(
     import: &crate::portable_bundle_commands::ExternalImport,
     directory: &ImportDirectory,
     images: &ExportedSlideImages,
-) -> Result<(Value, String), String> {
-    let current = crate::workspace::read_workspace(workspace_path)?;
+) -> Result<(crate::workspace_document::WorkspaceDocument, String), String> {
+    let current = crate::workspace::shared_workspace(workspace_path)?;
     require_library(&current, library_id)?;
     validate_images(workspace_path, directory, images)?;
     let source = &import.source;
@@ -115,29 +118,18 @@ pub fn insert_images(
     if !ids.contains(&json!(item_id)) {
         ids.push(json!(item_id));
     }
-    let mut items = current["library"]
-        .as_array()
-        .ok_or("Workspace presentations are required.")?
-        .clone();
     let item = json!({"id":item_id,"title":title,"sourceType":"presenter-orbit","sourcePath":"",
         "slides":slides,"importedFrom":{"format":"powerpoint-images","fileName":file_name}});
-    if let Some(old) = items.iter_mut().find(|v| v["id"] == item_id) {
-        *old = item;
-    } else {
-        items.push(item);
-    }
-    let mut themes = current["themes"]
-        .as_array()
-        .ok_or("Workspace themes are required.")?
-        .clone();
-    themes.push(json!({"id":theme_id,"title":format!("PowerPoint / {title}"),"editable":true,
+    let theme = json!({"id":theme_id,"title":format!("PowerPoint / {title}"),"editable":true,
         "schemaVersion":2,"sourceType":"presenter-orbit","sourcePath":"","size":{"width":width,"height":height},
         "slides":[{"id":"image","name":"Image","width":width,"height":height,"background":"#000000",
-            "backgroundEnabled":true,"layers":[]}]}));
-    let workspace = crate::workspace::save_workspace(
+            "backgroundEnabled":true,"layers":[]}]});
+    let last_used = current["lastUsedPresentationThemeId"].clone();
+    let workspace = crate::workspace::save_with_records(
         workspace_path,
-        &json!({"libraries":libraries,"library":items,"themes":themes,
-            "lastUsedPresentationThemeId":current["lastUsedPresentationThemeId"]}),
+        current,
+        vec![("library", item), ("themes", theme)],
+        &json!({"libraries":libraries,"lastUsedPresentationThemeId":last_used}),
     )?;
     Ok((workspace, item_id))
 }

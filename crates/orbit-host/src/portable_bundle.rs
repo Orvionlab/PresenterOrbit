@@ -724,7 +724,7 @@ pub fn import(
     bundle: &Bundle,
     library_id: &str,
     duplicate: Duplicate,
-) -> Result<Value, String> {
+) -> Result<crate::workspace_document::WorkspaceDocument, String> {
     validate(bundle)?;
     let workspace = crate::workspace::read_workspace(path)?;
     let mut presentation = bundle.presentation.clone();
@@ -732,7 +732,7 @@ pub fn import(
         title(bundle).and_then(|title| same_title(&workspace, library_id, title)),
         duplicate,
     ) {
-        (Some(_), Duplicate::UseExisting) => return Ok(workspace),
+        (Some(_), Duplicate::UseExisting) => return crate::workspace::shared_workspace(path),
         (Some(existing), Duplicate::Replace) => presentation["id"] = json!(existing),
         (Some(_), Duplicate::KeepBoth) => {
             let title = title(bundle).ok_or("Missing presentation title.")?;

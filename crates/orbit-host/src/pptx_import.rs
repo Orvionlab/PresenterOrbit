@@ -64,7 +64,7 @@ pub fn import(
     source: &Path,
     library_id: &str,
     duplicate: Duplicate,
-) -> Result<(Value, Vec<String>), String> {
+) -> Result<(crate::workspace_document::WorkspaceDocument, Vec<String>), String> {
     let workspace = read_workspace(workspace_path)?;
     let library_index = workspace["libraries"]
         .as_array()
@@ -82,7 +82,12 @@ pub fn import(
         .collect::<Vec<_>>();
     let mut title = title(source).to_string();
     let id = match (same_title(&workspace, library_id, &title), duplicate) {
-        (Some(_), Duplicate::UseExisting) => return Ok((workspace, Vec::new())),
+        (Some(_), Duplicate::UseExisting) => {
+            return Ok((
+                crate::workspace::shared_workspace(workspace_path)?,
+                Vec::new(),
+            ))
+        }
         (Some(existing), Duplicate::Replace) => existing,
         _ => {
             title = crate::workspace_import::unique_import_title(&title, |name| {

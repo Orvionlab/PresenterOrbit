@@ -1046,7 +1046,9 @@ fn mutate_workspace_presets(
         .map_err(|_| "Settings state is unavailable.")?;
     settings_revision.require(expected_settings_revision)?;
     drop(settings_revision);
-    let mut workspace = workspace::read_workspace(&path)?;
+    let before = workspace::shared_workspace(&path)?;
+    // Only removing or assigning a group edits presentations, which needs the whole workspace as one value.
+    let mut whole: Option<Value> = None;
     let mut response = json!({"settingsRevision": expected_settings_revision});
     let mut groups_changed = false;
     let patch = if method == "mutateSlideLabels" {
@@ -1054,18 +1056,20 @@ fn mutate_workspace_presets(
         json!({"slideLabels":mutation})
     } else {
         let assignment = group_assignment_details(&mutation)?;
-        let result = settings::mutate_group_settings_value(&workspace["groupSettings"], &mutation)?;
+        let result = settings::mutate_group_settings_value(&before["groupSettings"], &mutation)?;
         groups_changed = result.changed;
         let mut patch = json!({"groupSettings":result.group_settings});
         if !result.deleted_group_ids.is_empty() {
-            workspace::reset_group_references(&mut workspace, &result.deleted_group_ids)?;
+            let workspace = whole.get_or_insert_with(|| before.to_value());
+            workspace::reset_group_references(workspace, &result.deleted_group_ids)?;
             for field in ["groups", "library", "triggerBindings"] {
                 patch[field] = workspace[field].take();
             }
         }
         if let Some(id) = result.created_group_id {
             if let Some((item, slide)) = assignment {
-                workspace::assign_group_reference(&mut workspace, &item, &slide, &id)?;
+                let workspace = whole.get_or_insert_with(|| before.to_value());
+                workspace::assign_group_reference(workspace, &item, &slide, &id)?;
                 patch["library"] = workspace["library"].take();
             }
             response["createdGroupId"] = json!(id);
@@ -1076,15 +1080,16 @@ fn mutate_workspace_presets(
     let changed = groups_changed
         || patch
             .as_object()
-            .is_some_and(|fields| fields.iter().any(|(key, value)| workspace[key] != *value));
+            .is_some_and(|fields| fields.iter().any(|(key, value)| !before.holds(key, value)));
+    drop(whole);
     if changed {
-        workspace = workspace::save_workspace(&path, &patch)?;
+        let saved = workspace::save_workspace(&path, &patch)?;
         response["revision"] = json!(io.advance_revision(&path));
+        answer_workspace(&mut response, Some(before), true, &saved);
     } else {
         response["revision"] = json!(revision);
     }
     response["changed"] = json!(changed);
-    response["workspace"] = workspace;
     Ok(response)
 }
 
@@ -1126,7 +1131,7 @@ fn mutate_key_mappings(
         .unwrap_or_else(|| settings::normalize_key_mappings_value(&Value::Null));
     let workspace = workspace_path
         .as_ref()
-        .map(|path| workspace::read_workspace(path))
+        .map(|path| workspace::shared_workspace(path))
         .transpose()?;
     let workspace_key_mappings = workspace
         .as_ref()
@@ -1139,7 +1144,7 @@ fn mutate_key_mappings(
     let key_mappings = mutation_result.effective;
     let global_key_mappings = mutation_result.global;
     let workspace_next_key_mappings = mutation_result.workspace;
-    let mut saved_workspace = workspace;
+    let mut saved_workspace = workspace.clone();
 
     if changed {
         if settings_changed {
@@ -1200,8 +1205,8 @@ fn mutate_key_mappings(
     });
     if let Some(revision) = next_workspace_revision {
         response["revision"] = json!(revision);
-        response["workspace"] =
-            saved_workspace.ok_or_else(|| "Saved workspace is unavailable.".to_string())?;
+        let saved = saved_workspace.ok_or_else(|| "Saved workspace is unavailable.".to_string())?;
+        answer_workspace(&mut response, workspace, workspace_write, &saved);
     }
 
     drop(workspace_io);
@@ -3749,7 +3754,7 @@ fn records_answer(args: &[Value]) -> Result<bool, String> {
 /// mutation), a change answers with the top-level `keys` it changed, the library as its `order` and the
 /// presentations it `put`, and no change answers with nothing. Otherwise, or when a key was removed, it answers
 /// with the whole `workspace`.
-fn answer_workspace(
+pub(crate) fn answer_workspace(
     response: &mut Value,
     before: Option<workspace_document::WorkspaceDocument>,
     changed: bool,

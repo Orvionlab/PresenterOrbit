@@ -725,16 +725,15 @@ fn validate_clear_group_icon(group: &Value) -> Result<(), String> {
     }
 }
 
-pub fn save_workspace(path: &Path, patch: &Value) -> Result<Value, String> {
-    Ok(save_document(
+pub fn save_workspace(path: &Path, patch: &Value) -> Result<WorkspaceDocument, String> {
+    save_document(
         path,
         shared_workspace(path)?,
         patch,
         &[],
         None,
         &Value::Null,
-    )?
-    .to_value())
+    )
 }
 
 /// [`save_workspace`] answering with the saved document, whose presentations are shared with the stored one.
@@ -800,6 +799,34 @@ pub(crate) fn save_read_workspace_with_routing(
 
 /// Saves `patch` over `workspace`, a document of the stored workspace that may already carry changes, such as
 /// replaced presentations. Unchanged presentations stay shared with the stored document.
+/// Saves `patch` over `workspace` with each of `records`, a record key and a record, in place of the record with
+/// its id or appended. Only the put records are compared and written.
+pub(crate) fn save_with_records(
+    path: &Path,
+    mut workspace: WorkspaceDocument,
+    records: Vec<(&str, Value)>,
+    patch: &Value,
+) -> Result<WorkspaceDocument, String> {
+    for (key, record) in records {
+        let list = workspace.collection_mut(key);
+        match list.iter().position(|entry| entry["id"] == record["id"]) {
+            Some(index) => list[index] = Arc::new(record),
+            None => list.push(Arc::new(record)),
+        }
+    }
+    save_read_document(path, workspace, patch)
+}
+
+/// The media and media libraries of the stored workspace as one small value, for edits that read only those.
+pub(crate) fn read_media_value(path: &Path) -> Result<Value, String> {
+    Ok(media_value(&shared_workspace(path)?))
+}
+
+/// The media and media libraries of a workspace, which media edits answer with.
+pub(crate) fn media_value(workspace: &WorkspaceDocument) -> Value {
+    json!({ "media": workspace["media"], "mediaLibraries": workspace["mediaLibraries"] })
+}
+
 pub(crate) fn save_read_document(
     path: &Path,
     workspace: WorkspaceDocument,

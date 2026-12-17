@@ -18,7 +18,7 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
     {
         let mut io = lock_workspace_io(state)?;
         io.require_revision(&path, expected_revision)?;
-        powerpoint_import::require_library(&workspace::read_workspace(&path)?, library)?;
+        powerpoint_import::require_library(&workspace::shared_workspace(&path)?, library)?;
     }
     let dialog = FileDialog::new()
         .set_title("Import PowerPoint as images")
@@ -32,7 +32,7 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
         let mut io = lock_workspace_io(state)?;
         io.require_revision(&path, expected_revision)?;
         return Ok(
-            json!({"canceled":false,"unchanged":true,"workspace":workspace::read_workspace(&path)?,"revision":expected_revision,"itemId":import.id}),
+            json!({"canceled":false,"unchanged":true,"revision":expected_revision,"itemId":import.id}),
         );
     }
     let mut directory = powerpoint_import::ImportDirectory::create(&path)?;
@@ -41,11 +41,12 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
         .export_images(&import.source, &directory.path)?;
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, expected_revision)?;
-    let (workspace, item_id) =
+    let before = workspace::shared_workspace(&path)?;
+    let (saved, item_id) =
         powerpoint_import::insert_images(&path, library, &import, &directory, &images)?;
     directory.commit();
-    Ok(
-        json!({"canceled":false,"workspace":workspace,"revision":io.advance_revision(&path),
-        "itemId":item_id,"slideCount":images.slides.len(),"hiddenSlideCount":images.hidden_slide_count}),
-    )
+    let mut response = json!({"canceled":false,"revision":io.advance_revision(&path),
+        "itemId":item_id,"slideCount":images.slides.len(),"hiddenSlideCount":images.hidden_slide_count});
+    crate::answer_workspace(&mut response, Some(before), true, &saved);
+    Ok(response)
 }

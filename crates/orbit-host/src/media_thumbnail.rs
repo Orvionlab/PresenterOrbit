@@ -210,7 +210,7 @@ pub fn store(
     if source(workspace_path, media_id)? != expected_source {
         return Err("Video source changed during thumbnail extraction.".into());
     }
-    let mut workspace = crate::workspace::read_workspace(workspace_path)?;
+    let mut workspace = crate::workspace::read_media_value(workspace_path)?;
     let media = workspace["media"]
         .as_array_mut()
         .ok_or("Workspace media must be an array.")?;
@@ -249,7 +249,8 @@ pub fn store(
         object.remove("thumbnailTimeSeconds");
     }
     object.remove("thumbnailUrl");
-    let mut result = crate::workspace::save_workspace(workspace_path, &json!({"media": media}));
+    let mut result = crate::workspace::save_workspace(workspace_path, &json!({"media": media}))
+        .map(|saved| crate::workspace::media_value(&saved));
     if result.is_err() {
         if let Some(path) = created {
             let _ = fs::remove_file(path);

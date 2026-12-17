@@ -86,12 +86,12 @@ impl Tickers {
                     Err(e) => this.status = e,
                     Ok(v) => match method {
                         "saveTickers" => {
-                            if entries(&v["workspace"]["tickers"]).is_empty()
-                                && !v["workspace"]["tickers"].is_array()
-                            {
+                            // The answer has updated the shown workspace.
+                            let saved = runtime.content.read(cx).workspace["tickers"].clone();
+                            if !saved.is_array() {
                                 this.status = "ticker.invalid".into();
                             } else {
-                                this.original = entries(&v["workspace"]["tickers"])
+                                this.original = entries(&saved)
                                     .into_iter()
                                     .find(|v| v["id"] == this.form.draft["id"])
                                     .unwrap_or(Value::Null);

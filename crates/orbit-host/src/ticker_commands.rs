@@ -39,9 +39,12 @@ pub fn save(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let mut runtime = native_ticker::runtime()
         .lock()
         .map_err(|_| "Ticker service is unavailable.")?;
+    let before = workspace::shared_workspace(&path)?;
     let saved = workspace::save_workspace(&path, &json!({"tickers":tickers}))?;
     runtime.reconcile(&path, &definitions);
-    Ok(json!({"workspace":saved,"revision":io.advance_revision(&path)}))
+    let mut response = json!({"revision":io.advance_revision(&path)});
+    crate::answer_workspace(&mut response, Some(before), true, &saved);
+    Ok(response)
 }
 
 pub(crate) fn resolve(app: &Host, state: &AppState, ticker: Value) -> Result<Value, String> {

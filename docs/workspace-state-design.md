@@ -359,11 +359,20 @@ green.
      the cached document instead of reading the workspace as one value, and
      save it as a document. Each took about 0.95 s (read 0.3 s, save 0.5 s,
      free 0.13 s) and now takes 0.02 to 0.1 s. Media library saves and
-     mutations answer with `media` and `mediaLibraries` only. Still whole:
-     `save_workspace` callers (imports, Bible presentations, tickers, capture
-     presets, key mappings, routing, media relinking and thumbnails) and the
-     answers of mask mutations and theme deletes; writes through
-     `services::call` also read the whole workspace again afterwards.
+     mutations answer with `media` and `mediaLibraries` only.
+   - `save_workspace` answers with the saved `WorkspaceDocument`. Tickers,
+     Bible presentations, Keynote, PowerPoint, bundle and archive imports,
+     group settings, slide labels and key mappings answer with the `keys` and
+     `library` they changed (`answer_workspace`); the UI applies those to its
+     confirmed workspace (`Runtime::apply_changed_keys`), also for writes
+     through `services::call`, which read the whole workspace again before.
+     Imports that add one presentation put that record and theme instead of
+     replacing the lists. Capture presets answer with the presets and media
+     relinking, forgetting and thumbnails with the media; those edits read only
+     the media. A ticker save went from about 0.95 s plus a second whole read
+     in the UI to 0.05 s. Still whole: routing saves, the answers of mask
+     mutations and theme deletes, and the duplicate checks and payloads of
+     bundle, PowerPoint and archive imports.
    - Still open: `Patch` with a base revision, record maps for the other
      collections, theme and media records in the UI, and the other library
      and playlist intents.

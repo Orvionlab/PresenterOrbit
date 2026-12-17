@@ -3,7 +3,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub fn require_destination(
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     library_id: &str,
     playlist_id: &str,
 ) -> Result<(), String> {
@@ -37,8 +37,8 @@ pub fn insert(
     library_id: &str,
     playlist_id: &str,
     import: &crate::portable_bundle_commands::ExternalImport,
-) -> Result<(Value, String, String), String> {
-    let current = crate::workspace::read_workspace(workspace_path)?;
+) -> Result<(crate::workspace_document::WorkspaceDocument, String, String), String> {
+    let current = crate::workspace::shared_workspace(workspace_path)?;
     require_destination(&current, library_id, playlist_id)?;
     let source = crate::external_presentation::keynote_source_path(&import.source)?;
     let title = &import.title;
@@ -71,7 +71,6 @@ pub fn insert(
         .as_array_mut()
         .ok_or("Destination playlist itemIds are required.")?
         .push(json!(item_id));
-    let mut items = required_array(&current, "library")?;
     if import.reuse {
         let saved =
             crate::workspace::save_workspace(workspace_path, &json!({"playlist":playlists}))?;
@@ -85,25 +84,22 @@ pub fn insert(
             "notes":format!("Keynote: {}", source.display()),
             "actions":[{"id":Uuid::new_v4().to_string(),"type":"external-presentation","enabled":true,
                 "title":title,"details":{"url":url.as_str()}}]}]});
-    if let Some(old) = items.iter_mut().find(|v| v["id"] == item_id) {
-        *old = item;
-    } else {
-        items.push(item);
-    }
-    let mut themes = required_array(&current, "themes")?;
-    themes.push(json!({"id":theme_id,"title":format!("Keynote / {title}"),"editable":true,
+    let theme = json!({"id":theme_id,"title":format!("Keynote / {title}"),"editable":true,
         "schemaVersion":2,"sourceType":"presenter-orbit","sourcePath":"","size":{"width":1920,"height":1080},
         "slides":[{"id":"external","name":"External presentation","width":1920,"height":1080,
-            "background":"#000000","backgroundEnabled":true,"layers":[]}]}));
-    let saved = crate::workspace::save_workspace(
+            "background":"#000000","backgroundEnabled":true,"layers":[]}]});
+    let last_used = current["lastUsedPresentationThemeId"].clone();
+    let saved = crate::workspace::save_with_records(
         workspace_path,
-        &json!({"libraries":libraries,"library":items,"playlist":playlists,"themes":themes,
-            "lastUsedPresentationThemeId":current["lastUsedPresentationThemeId"]}),
+        current,
+        vec![("library", item), ("themes", theme)],
+        &json!({"libraries":libraries,"playlist":playlists,
+            "lastUsedPresentationThemeId":last_used}),
     )?;
     Ok((saved, item_id, entry_id))
 }
 
-fn required_array(workspace: &Value, key: &str) -> Result<Vec<Value>, String> {
+fn required_array(workspace: &impl crate::WorkspaceRead, key: &str) -> Result<Vec<Value>, String> {
     workspace[key]
         .as_array()
         .cloned()

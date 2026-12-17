@@ -593,6 +593,38 @@ impl Runtime {
         }
     }
 
+    /// Shows a write answer that carries only the `keys` and `library` the host changed: applied to the confirmed
+    /// workspace, or the workspace read again when that changed while the answer was built.
+    pub async fn apply_changed_keys(
+        &self,
+        cx: &AsyncApp,
+        path: &str,
+        response: &Value,
+    ) -> Result<(), String> {
+        let (keys, library) = (response["keys"].clone(), response["library"].clone());
+        let (base, items, generation) = cx.update(|cx| {
+            let content = self.content.read(cx);
+            (
+                content.confirmed_workspace(),
+                content.committed_items(),
+                content.confirmed_generation,
+            )
+        });
+        let snapshot = cx
+            .background_spawn(async move { changed_snapshot(base, items, keys, library) })
+            .await?;
+        self.apply_answer(
+            cx,
+            path,
+            Canonical::Keys {
+                generation,
+                snapshot,
+            },
+        )
+        .await;
+        Ok(())
+    }
+
     /// Reads the workspace when an answer was built on content that changed meanwhile.
     async fn refresh_after_answer(&self, cx: &AsyncApp, path: &str) {
         match self.read_snapshot(cx, path).await {

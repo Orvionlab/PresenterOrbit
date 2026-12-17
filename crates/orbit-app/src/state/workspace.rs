@@ -299,18 +299,6 @@ impl Workspace {
         hasher.finish()
     }
 
-    /// Takes `key` exactly as `other` has it, version included.
-    pub fn keep(&mut self, other: &Workspace, key: &str) {
-        let Some(slot) = other.position(key).map(|index| other.slots[index].clone()) else {
-            return;
-        };
-        let slots = Arc::make_mut(&mut self.slots);
-        match slots.iter().position(|current| current.key == slot.key) {
-            Some(index) => slots[index] = slot,
-            None => slots.push(slot),
-        }
-    }
-
     /// Puts `value` in the key's slot and answers the value it held, so the caller can free it elsewhere.
     pub fn replace(&mut self, key: &str, value: impl Into<Arc<Value>>) -> Option<Arc<Value>> {
         let slots = Arc::make_mut(&mut self.slots);
