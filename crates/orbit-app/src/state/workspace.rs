@@ -127,6 +127,22 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub fn from_document(document: &orbit_host::workspace_document::WorkspaceDocument) -> Self {
+        let slots = document
+            .ordered_keys()
+            .map(|key| {
+                if key == "library" {
+                    Slot::records(document.presentations().clone())
+                } else {
+                    Slot::new(key, document.copy_value(key))
+                }
+            })
+            .collect();
+        Self {
+            slots: Arc::new(slots),
+        }
+    }
+
     /// Moves the top-level keys of a host document into slots. A non-object document has no keys.
     pub fn from_value(value: Value) -> Self {
         let Value::Object(map) = value else {

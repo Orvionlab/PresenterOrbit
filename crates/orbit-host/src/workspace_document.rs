@@ -2,7 +2,7 @@
 //! copies pointers instead of record trees, so the host's document cache and the UI can hold the same records.
 
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 use std::sync::{Arc, OnceLock};
 
@@ -136,36 +136,37 @@ impl WorkspaceDocument {
             .collect()
     }
 
-    /// The whole document as one value. Copies every record once.
-    pub fn to_value(&self) -> Value {
-        let copy = |key: &str| {
+    /// Visit keys in document order without materializing any collection arrays.
+    pub fn ordered_keys(&self) -> impl Iterator<Item = &str> {
+        let mut seen = HashSet::with_capacity(self.order.len());
+        self.order
+            .iter()
+            .map(String::as_str)
+            .filter(|key| is_record_key(key) || self.fields.contains_key(*key))
+            .chain(RECORD_KEYS)
+            .chain(self.fields.keys().map(String::as_str))
+            .filter(move |key| seen.insert(*key))
+    }
+
+    /// Copy one key without retaining a second copy in the collection list cache.
+    pub fn copy_value(&self, key: &str) -> Value {
+        if is_record_key(key) {
             Value::Array(
                 self.collection(key)
                     .iter()
                     .map(|item| (**item).clone())
                     .collect(),
             )
-        };
+        } else {
+            self[key].clone()
+        }
+    }
+
+    /// The whole document as one value. Copies every record once.
+    pub fn to_value(&self) -> Value {
         let mut document = Map::with_capacity(self.fields.len() + RECORD_KEYS.len());
-        for key in self.order.iter() {
-            let value = match slot(key) {
-                Some(_) => copy(key),
-                None => match self.fields.get(key) {
-                    Some(value) => value.clone(),
-                    None => continue,
-                },
-            };
-            document.insert(key.clone(), value);
-        }
-        for key in RECORD_KEYS {
-            if !document.contains_key(key) {
-                document.insert(key.into(), copy(key));
-            }
-        }
-        for (key, value) in self.fields.iter() {
-            if !document.contains_key(key) {
-                document.insert(key.clone(), value.clone());
-            }
+        for key in self.ordered_keys() {
+            document.insert(key.to_owned(), self.copy_value(key));
         }
         Value::Object(document)
     }

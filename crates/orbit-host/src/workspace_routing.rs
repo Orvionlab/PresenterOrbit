@@ -58,7 +58,7 @@ fn repair_layout_canvases(screens: &mut Value) {
     }
 }
 
-pub(crate) fn workspace_id(workspace: &Value) -> Result<&str, String> {
+pub(crate) fn workspace_id(workspace: &impl crate::WorkspaceRead) -> Result<&str, String> {
     workspace["id"]
         .as_str()
         .filter(|id| uuid::Uuid::parse_str(id).is_ok())
@@ -102,7 +102,7 @@ fn clear_pending(settings: &mut Value, id: &str) {
 pub(crate) fn recover(
     app: &crate::Host,
     path: &Path,
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     settings: &mut Value,
 ) -> Result<(), String> {
     let id = workspace_id(workspace)?;

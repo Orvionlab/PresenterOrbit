@@ -48,8 +48,11 @@ fn load_workspace(
     revisions: &Revisions,
     settings: &mut Value,
 ) -> Result<Snapshot, String> {
-    let mut loaded = host.invoke("loadWorkspace", vec![json!(path)])?;
-    revisions.remember(path, &loaded);
+    let (mut loaded, document) = host.load_workspace_records(path)?;
+    revisions.remember_workspace(path, &loaded);
+    if let Some(canonical) = document["workspacePath"].as_str() {
+        revisions.remember_workspace(canonical, &loaded);
+    }
     if let Some(resolved) = loaded.get_mut("settings") {
         let notice = settings.get("replacedLegacyWorkspace").cloned();
         *settings = resolved.take();
@@ -57,10 +60,7 @@ fn load_workspace(
             settings["replacedLegacyWorkspace"] = notice;
         }
     }
-    let workspace = loaded
-        .get_mut("workspace")
-        .ok_or("Missing workspace in load response.")?;
-    Snapshot::from_workspace(Workspace::from_value(workspace.take()))
+    Snapshot::from_workspace(Workspace::from_document(&document))
 }
 
 /// Turns the tray on when the saved preferences ask for it. The tray lives on the main thread, so this runs on the

@@ -28,6 +28,15 @@ fn finish_operator_cue(
 }
 
 impl Host {
+    /// Activate a workspace and return its metadata and shared records to the desktop controller.
+    pub fn load_workspace_records(
+        &self,
+        path: &str,
+    ) -> Result<(Value, workspace_document::WorkspaceDocument), String> {
+        load_workspace(self, self.state::<AppState>(), json!(path))
+            .inspect_err(|error| record_bridge_error(self, "loadWorkspace", error))
+    }
+
     pub fn workspace_package_with_progress(
         &self,
         args: &[Value],

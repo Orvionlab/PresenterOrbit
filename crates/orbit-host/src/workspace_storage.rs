@@ -119,6 +119,22 @@ pub(super) fn export_snapshot(path: &Path) -> Result<(Value, HashMap<String, Str
     Ok((document, ids))
 }
 
+// JSON parsing grows containers incrementally. Size each long-lived record to its actual
+// contents while only one row is in flight. Ordered maps have no shrink_to_fit method.
+fn compact_record(value: &mut Value) {
+    match value {
+        Value::Array(values) => {
+            values.shrink_to_fit();
+            values.iter_mut().for_each(compact_record);
+        }
+        Value::Object(fields) => {
+            *fields = std::mem::take(fields).into_iter().collect();
+            fields.values_mut().for_each(compact_record);
+        }
+        _ => {}
+    }
+}
+
 fn read_document(transaction: &Connection) -> Result<Value, String> {
     let metadata: String = transaction
         .query_row(
@@ -143,12 +159,14 @@ fn read_document(transaction: &Connection) -> Result<Value, String> {
         let mut values = Vec::new();
         for row in rows {
             let (id, payload) = row.map_err(error)?;
-            let value: Value = serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+            let mut value: Value =
+                serde_json::from_str(&payload).map_err(|error| error.to_string())?;
             if value.get("id").and_then(Value::as_str) != Some(id.as_str()) {
                 return Err(format!(
                     "Workspace {field} record '{id}' has a mismatched ID."
                 ));
             }
+            compact_record(&mut value);
             values.push(value);
         }
         if field == "media" {

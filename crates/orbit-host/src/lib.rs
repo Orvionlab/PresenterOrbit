@@ -391,7 +391,11 @@ fn bridge_invoke_inner(
         "createWindowedOutput" => create_windowed_output(app, state, &args),
         "focusWindowedOutput" => focus_windowed_output(app, state, argument(&args, 0)?),
         "getOutputOptions" => get_output_options(app, state),
-        "loadWorkspace" => load_workspace(app, state, argument(&args, 0)?),
+        "loadWorkspace" => {
+            let (mut reply, workspace) = load_workspace(app, state, argument(&args, 0)?)?;
+            reply["workspace"] = workspace.to_value();
+            Ok(reply)
+        }
         "readWorkspaceSnapshot" => read_workspace_snapshot(app, state, argument(&args, 0)?),
         "readWorkspaceKeys" => read_workspace_keys(state, &args),
         "backup" => backup::command(app, &args),
@@ -2318,7 +2322,11 @@ fn window_command(app: &Host, command: Value) -> Result<Value, String> {
     Ok(json!({ "ok": true }))
 }
 
-fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result<Value, String> {
+fn load_workspace(
+    app: &Host,
+    state: &AppState,
+    workspace_path: Value,
+) -> Result<(Value, workspace_document::WorkspaceDocument), String> {
     let workspace_path = workspace_path
         .as_str()
         .filter(|value| !value.trim().is_empty())
@@ -2331,7 +2339,7 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
     let mut settings = read_settings(app)?;
     normalize_native_settings(&mut settings)?;
     let mut workspace_io = lock_workspace_io(state)?;
-    let workspace = workspace::read_workspace(&path)?;
+    let workspace = workspace::shared_workspace(&path)?;
     workspace_routing::recover(app, &path, &workspace, &mut settings)?;
     let effective_screen_config = effective_workspace_screens(&workspace, &settings);
     capture_commands::stop_capture(state)?;
@@ -2377,15 +2385,13 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
             .map_err(|_| "Settings state is unavailable.".to_string())?
             .current
     );
-    // Move the resolved workspace into the reply. json! would serialize every record again.
     let mut reply = json!({
         "revision": revision,
         "settingsRevision": settings.get("settingsRevision").and_then(Value::as_u64),
     });
     reply["settings"] = settings;
-    reply["workspace"] = workspace;
     reply["effectiveScreenConfig"] = effective_screen_config;
-    Ok(reply)
+    Ok((reply, workspace))
 }
 
 fn read_workspace_snapshot(
