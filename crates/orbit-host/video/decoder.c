@@ -1,4 +1,4 @@
-// FFmpeg owns every codec object. Only packed RGB rows and timestamps cross the synchronous ABI.
+// FFmpeg owns every codec object. The synchronous ABI passes stream metadata and borrowed RGB rows.
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
@@ -182,13 +182,20 @@ static void describe(const AVStream *stream, StreamInfo *info) {
     info->sample_rate = par->sample_rate;
 }
 
+// Restrict development SDKs to the same local file protocol as the packaged library.
+static int open_media(AVFormatContext **input, const char *path) {
+    AVDictionary *options = NULL;
+    int ret = av_dict_set(&options, "protocol_whitelist", "file", 0);
+    if (ret >= 0) ret = avformat_open_input(input, path, NULL, &options);
+    av_dict_free(&options);
+    return ret;
+}
+
 // The main stream is the first video stream that is not cover art, else the first audio stream, as for ffprobe users.
 EXPORT int orbit_video_probe_v1(const char *path, MediaInfo *info, char *error, size_t capacity) {
     AVFormatContext *input = NULL;
-    AVDictionary *options = NULL;
     memset(info, 0, sizeof *info);
-    int ret = av_dict_set(&options, "protocol_whitelist", "file", 0);
-    if (ret >= 0) ret = avformat_open_input(&input, path, NULL, &options);
+    int ret = open_media(&input, path);
     if (ret >= 0) ret = avformat_find_stream_info(input, NULL);
     if (ret >= 0) {
         const AVStream *main = NULL, *audio = NULL;
@@ -205,7 +212,6 @@ EXPORT int orbit_video_probe_v1(const char *path, MediaInfo *info, char *error, 
         info->format_duration = input->duration != AV_NOPTS_VALUE ? (double)input->duration / AV_TIME_BASE : -1;
         ret = 0;
     }
-    av_dict_free(&options);
     avformat_close_input(&input);
     if (ret < 0) av_strerror(ret, error, capacity);
     return ret;
@@ -227,7 +233,7 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
     input->interrupt_callback.callback = cancel;
     input->interrupt_callback.opaque = token;
     input->probesize = 32768;
-    CHECK(avformat_open_input(&input, path, NULL, NULL));
+    CHECK(open_media(&input, path));
     CHECK(avformat_find_stream_info(input, NULL));
     CHECK(av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0));
     int index = ret;
