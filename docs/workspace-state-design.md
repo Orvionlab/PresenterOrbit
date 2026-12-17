@@ -379,9 +379,11 @@ green.
      (`readWorkspaceKeys`, 26 ms instead of 265 ms for the whole workspace)
      and apply the answer to the confirmed workspace
      (`Runtime::answered_snapshot`) instead of reading the whole workspace
-     again. Still whole: routing saves (screen configuration, audio and video
-     inputs), bundle export, the bundle, PowerPoint and archive import saves,
-     and the full read after a revision conflict.
+     again. Routing saves (screen configuration, audio and video inputs) save from
+     the cached document too (about 0.8 s to 0.06 s), and `readWorkspaceKeys`
+     gives `screenConfig` and `audioInputs` with this computer's routing.
+     Still whole: bundle export, the bundle, PowerPoint and archive import
+     saves, and the full read after a revision conflict.
    - Still open: `Patch` with a base revision, record maps for the other
      collections, theme and media records in the UI, and the other library
      and playlist intents.

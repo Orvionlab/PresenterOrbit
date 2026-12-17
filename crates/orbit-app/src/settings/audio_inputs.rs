@@ -7,7 +7,6 @@ use orbit_ui::Translator;
 use serde_json::{json, Value};
 
 use super::view::SettingsView;
-use crate::collections::model::Snapshot;
 
 pub const MODES: [&str; 4] = ["off", "on", "auto-off", "auto-on"];
 
@@ -122,22 +121,23 @@ impl SettingsView {
         self.audio_inputs.error = None;
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |_| {
-            let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            let current = snapshot["effectiveAudioInputs"]
+            let snapshot = host.invoke(
+                "readWorkspaceKeys",
+                vec![json!(scope), json!(["audioInputs"]), Value::Null],
+            )?;
+            let current = snapshot["workspace"]["audioInputs"]
                 .as_array()
                 .ok_or("audioInputs.invalid")?
                 .clone();
             let next = change(&current);
-            let saved = host.invoke(
+            host.invoke(
                 "saveWorkspaceContent",
                 vec![
                     json!(scope),
                     json!({"audioInputs": next}),
                     snapshot["revision"].clone(),
                 ],
-            )?;
-            let fresh = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            Ok(json!({"workspace": fresh["workspace"], "revision": saved["revision"]}))
+            )
         });
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
@@ -146,10 +146,7 @@ impl SettingsView {
                 .map_err(|_| "The workspace queue stopped.".to_string())
                 .and_then(|r| r);
             let parsed = match result {
-                Ok(done) => {
-                    cx.background_spawn(async move { Snapshot::parse(&done["workspace"]) })
-                        .await
-                }
+                Ok(done) => runtime.answered_snapshot(cx, &path, done).await,
                 Err(error) => Err(error),
             };
             view.update(cx, |view, cx| {

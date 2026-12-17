@@ -398,7 +398,7 @@ fn bridge_invoke_inner(
             Ok(reply)
         }
         "readWorkspaceSnapshot" => read_workspace_snapshot(app, state, argument(&args, 0)?),
-        "readWorkspaceKeys" => read_workspace_keys(state, &args),
+        "readWorkspaceKeys" => read_workspace_keys(app, state, &args),
         "backup" => backup::command(app, &args),
         "workspacePackage" => workspace_sync_commands::package(app, state, &args, &mut |_| {}),
         "selectSyncRepository" => workspace_sync_commands::select_repository(),
@@ -1264,8 +1264,9 @@ fn mutate_screen_config(
     normalize_native_settings(&mut settings)?;
     let mut saved_workspace = path
         .as_ref()
-        .map(|path| workspace::read_workspace(path))
+        .map(|path| workspace::shared_workspace(path))
         .transpose()?;
+    let before = saved_workspace.clone();
     if let Some((path, workspace)) = path.as_deref().zip(saved_workspace.as_ref()) {
         workspace_routing::recover(app, path, workspace, &mut settings)?;
     }
@@ -1310,7 +1311,13 @@ fn mutate_screen_config(
 
     let mut patch = json!({});
     let mut next_settings = settings.clone();
-    if let Some(workspace) = saved_workspace.as_mut() {
+    if let Some(document) = saved_workspace.as_ref() {
+        // Only these keys change here, so only they are copied.
+        let mut edits = workspace_keys_response(
+            document,
+            &["stageScreenAssignments", "audienceLooks", "stageLayouts"],
+        );
+        let workspace = &mut edits;
         if next_screen.changed {
             let (portable, _) = workspace_routing::split_screens(&next_screen.screen_config)?;
             if portable != workspace_routing::split_screens(&persisted)?.0 {
@@ -1400,7 +1407,10 @@ fn mutate_screen_config(
         let workspace = saved_workspace.ok_or("Saved workspace is unavailable.")?;
         response["revision"] = json!(revision);
         response["stageScreenAssignments"] = workspace["stageScreenAssignments"].clone();
-        response["workspace"] = workspace;
+        response["workspace"] =
+            workspace_keys_response(&workspace, &["screenConfig", "stageScreenAssignments"]);
+        response["keys"] = json!({});
+        answer_workspace(&mut response, before, changed, &workspace);
     }
     let runtime_error = if reapply {
         apply_runtime_screen_config(app, state, &response["screenConfig"])
@@ -2411,8 +2421,9 @@ fn read_workspace_snapshot(
 }
 
 /// Reads the named top-level keys of the active workspace and, when `itemId` names one, that presentation, without
-/// copying the rest. The presentations are read one at a time: `library` is refused.
-fn read_workspace_keys(state: &AppState, args: &[Value]) -> Result<Value, String> {
+/// copying the rest. The presentations are read one at a time: `library` is refused. `screenConfig` and `audioInputs`
+/// carry this computer's routing, as `readWorkspaceSnapshot` gives them.
+fn read_workspace_keys(app: &Host, state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let keys = argument(args, 1)?;
     let keys = keys
@@ -2430,8 +2441,28 @@ fn read_workspace_keys(state: &AppState, args: &[Value]) -> Result<Value, String
         Value::String(id) if !id.is_empty() => Some(id),
         _ => return Err("The presentation id must be a non-empty string or null.".into()),
     };
+    let routed = keys.contains(&"screenConfig") || keys.contains(&"audioInputs");
+    let _settings_operation = routed
+        .then(|| {
+            state
+                .settings_operations
+                .lock()
+                .map_err(|_| "Settings state is unavailable.".to_string())
+        })
+        .transpose()?;
     let mut workspace_io = lock_workspace_io(state)?;
     let workspace = workspace::shared_workspace(&path)?;
+    let mut values = workspace_keys_response(&workspace, &keys);
+    if routed {
+        let mut settings = read_settings(app)?;
+        workspace_routing::recover(app, &path, &workspace, &mut settings)?;
+        if keys.contains(&"screenConfig") {
+            values["screenConfig"] = effective_workspace_screens(&workspace, &settings);
+        }
+        if keys.contains(&"audioInputs") {
+            values["audioInputs"] = effective_workspace_audio_inputs(&workspace, &settings);
+        }
+    }
     let item = item_id.and_then(|id| {
         workspace
             .presentations()
@@ -2441,7 +2472,7 @@ fn read_workspace_keys(state: &AppState, args: &[Value]) -> Result<Value, String
     });
     Ok(json!({
         "revision": workspace_io.revision(&path),
-        "workspace": workspace_keys_response(&workspace, &keys),
+        "workspace": values,
         "item": item,
     }))
 }
@@ -2748,12 +2779,18 @@ fn select_pro_presenter_workspace(
                 patch.remove("screenConfig");
                 patch.remove("audioInputs");
             }
-            let workspace =
-                workspace_routing::save(app, &destination, workspace, &settings, &next, &portable)?;
+            let workspace = workspace_routing::save(
+                app,
+                &destination,
+                workspace::read_document(&destination, workspace)?,
+                &settings,
+                &next,
+                &portable,
+            )?;
             if next != settings {
                 published_settings = Some(next);
             }
-            Ok(workspace)
+            Ok(workspace.to_value())
         },
     )?;
     let revision = io.advance_revision(&destination);
@@ -3078,7 +3115,7 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
     let mut published_settings = None;
     let workspace = if route {
-        let workspace = workspace::read_workspace(&path)?;
+        let workspace = workspace::shared_workspace(&path)?;
         let mut settings = read_settings(app)?;
         normalize_native_settings(&mut settings)?;
         workspace_routing::recover(app, &path, &workspace, &mut settings)?;
@@ -3107,13 +3144,15 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
         }
         let mut workspace =
             workspace_routing::save(app, &path, workspace, &settings, &next, &portable)?;
+        // The answer shows this computer's routing; the stored document keeps the portable one.
         if patch.get("audioInputs").is_some() {
-            workspace["audioInputs"] = effective_workspace_audio_inputs(&workspace, &next);
+            let inputs = effective_workspace_audio_inputs(&workspace, &next);
+            workspace.set_key("audioInputs", inputs)?;
         }
         if patch.get("screenConfig").is_some() {
-            workspace["screenConfig"] = effective_workspace_screens(&workspace, &next);
+            let screens = effective_workspace_screens(&workspace, &next);
+            workspace.set_key("screenConfig", screens)?;
         }
-        let workspace = workspace_document::WorkspaceDocument::from_value(workspace)?;
         if next != settings {
             let mut revisions = state
                 .settings_revision

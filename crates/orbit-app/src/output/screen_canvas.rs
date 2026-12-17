@@ -259,13 +259,33 @@ impl ScreenCanvas {
         let screen = self.selected.clone();
         let patch = self.draft.patch();
         let expected = self.original.clone();
-        let answer=runtime.lanes.workspace(&path,move|revision|{
-            let workspace=host.invoke("readWorkspaceSnapshot",vec![json!(scope)])?;
-            let actual=workspace["effectiveScreenConfig"].get(&screen).ok_or("The screen was removed.")?;
-            if actual!=&expected{return Err("The screen configuration changed while editing.".into());}
-            let result=host.invoke("mutateScreenConfig",vec![json!(scope),json!({"type":"update","screenId":screen,"patch":patch}),json!(revisions.settings()),json!(revision)])?;
-            revisions.remember(&scope,&result);revisions.remember_settings(&result);
-            Ok(json!({"snapshot":host.invoke("readWorkspaceSnapshot",vec![json!(scope)])?,"settings":host.invoke("getSettings",vec![])?,"runtimeError":result["runtimeError"]}))
+        let answer = runtime.lanes.workspace(&path, move |revision| {
+            let workspace = host.invoke(
+                "readWorkspaceKeys",
+                vec![
+                    json!(scope),
+                    json!(["screenConfig"]),
+                    serde_json::Value::Null,
+                ],
+            )?;
+            let actual = workspace["workspace"]["screenConfig"]
+                .get(&screen)
+                .ok_or("The screen was removed.")?;
+            if actual != &expected {
+                return Err("The screen configuration changed while editing.".into());
+            }
+            let result = host.invoke(
+                "mutateScreenConfig",
+                vec![
+                    json!(scope),
+                    json!({"type":"update","screenId":screen,"patch":patch}),
+                    json!(revisions.settings()),
+                    json!(revision),
+                ],
+            )?;
+            revisions.remember(&scope, &result);
+            revisions.remember_settings(&result);
+            Ok(json!({"answer":result,"settings":host.invoke("getSettings",vec![])?}))
         });
         self.busy = true;
         self.error.clear();
@@ -274,18 +294,20 @@ impl ScreenCanvas {
                 .await
                 .map_err(|_| "The screen canvas worker stopped.".to_string())
                 .and_then(|result| result);
-            let result = cx
-                .background_spawn(async move {
-                    let result = result?;
-                    Ok::<_, String>((
-                        crate::collections::model::Snapshot::parse(
-                            &result["snapshot"]["workspace"],
-                        )?,
-                        result["settings"].clone(),
-                        result["runtimeError"].as_str().unwrap_or("").to_string(),
-                    ))
-                })
-                .await;
+            let result = match result {
+                Ok(mut result) => {
+                    let settings = result["settings"].take();
+                    let error = result["answer"]["runtimeError"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    runtime
+                        .answered_snapshot(cx, &path, result["answer"].take())
+                        .await
+                        .map(|snapshot| (snapshot, settings, error))
+                }
+                Err(error) => Err(error),
+            };
             view.update(cx, |view, cx| {
                 view.busy = false;
                 if runtime.content.read(cx).workspace_path != path {
@@ -295,7 +317,7 @@ impl ScreenCanvas {
                 match result {
                     Ok((snapshot, settings, error)) => {
                         runtime.content.update(cx, |content, cx| {
-                            content.load(snapshot);
+                            content.apply_canonical(snapshot);
                             cx.notify();
                         });
                         runtime.output.update(cx, |output, cx| {

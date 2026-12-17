@@ -73,7 +73,7 @@ fn local<'a>(workspace: &impl crate::WorkspaceRead, settings: &'a Value) -> &'a 
 
 pub(crate) fn update_settings(
     settings: &Value,
-    workspace: &Value,
+    workspace: &impl crate::WorkspaceRead,
     field: &str,
     value: Value,
 ) -> Result<Value, String> {
@@ -131,11 +131,11 @@ pub(crate) fn recover(
 pub(crate) fn save(
     app: &crate::Host,
     path: &Path,
-    workspace: Value,
+    workspace: crate::workspace_document::WorkspaceDocument,
     current: &Value,
     next: &Value,
     patch: &Value,
-) -> Result<Value, String> {
+) -> Result<crate::workspace_document::WorkspaceDocument, String> {
     let id = workspace_id(&workspace)?.to_owned();
     let changed = current[ROUTING][&id] != next[ROUTING][&id]
         || current["screenConfig"] != next["screenConfig"];
@@ -144,7 +144,7 @@ pub(crate) fn save(
         return if empty_patch {
             Ok(workspace)
         } else {
-            crate::workspace::save_workspace(path, patch).map(|saved| saved.to_value())
+            crate::workspace::save_workspace(path, patch)
         };
     }
     if empty_patch {
@@ -165,7 +165,7 @@ pub(crate) fn save(
         if let Err(error) = write_settings(app, next) {
             eprintln!("Workspace routing promotion deferred: {error}");
         }
-        return result.or_else(|_| crate::workspace::read_workspace(path));
+        return result.or_else(|_| crate::workspace::shared_workspace(path));
     } else {
         write_settings(app, current)?;
     }

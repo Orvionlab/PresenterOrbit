@@ -189,7 +189,7 @@ pub fn set_enabled(runtime: &Runtime, screen_id: String, enabled: bool, cx: &mut
 
 fn acknowledge_screens(
     workspace: &mut crate::state::workspace::Workspace,
-    saved: &crate::state::workspace::Workspace,
+    saved: &Value,
     deleted_screen: Option<&str>,
 ) {
     for key in ["screenConfig", "stageScreenAssignments"] {
@@ -278,16 +278,11 @@ pub fn mutate_config_with(
             Ok(result) => result,
             Err(_) => Err("The screen configuration worker stopped.".into()),
         };
-        let result = cx
-            .background_spawn(async move {
-                let mut response = response?;
-                let saved = crate::collections::model::Snapshot::from_workspace(
-                    crate::state::workspace::Workspace::from_value(response["workspace"].take()),
-                )?
-                .raw;
-                Ok::<_, String>((response, saved))
-            })
-            .await;
+        // The answer carries the saved screens and stage assignments.
+        let result = response.map(|mut response| {
+            let saved = response["workspace"].take();
+            (response, saved)
+        });
         cx.update(|cx| {
             crate::settings::persist::finish_mutation(&runtime, cx, preview);
             let newer_pick = stage_assignment
@@ -332,9 +327,6 @@ pub fn mutate_config_with(
                         output.device_error = response["runtimeError"].as_str().map(str::to_string);
                         cx.notify();
                     });
-                    // The saved workspace is a whole tree. Freeing it on the UI thread stalls every preview.
-                    cx.background_spawn(async move { drop((response, saved)) })
-                        .detach();
                 }
                 Err(error) => {
                     if let Some(revert) = revert {

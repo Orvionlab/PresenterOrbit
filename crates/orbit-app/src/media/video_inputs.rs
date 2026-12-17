@@ -12,7 +12,6 @@ use orbit_ui::frame::{bgra_image, FrameSize, FrameView};
 use orbit_ui::Translator;
 use serde_json::{json, Value};
 
-use crate::collections::model::Snapshot;
 use crate::state::runtime::Runtime;
 
 /// `VIDEO_INPUT_PLAYLIST_ID`.
@@ -573,7 +572,14 @@ impl VideoInputs {
         self.error.clear();
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |_| {
-            let snapshot = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
+            let snapshot = host.invoke(
+                "readWorkspaceKeys",
+                vec![
+                    json!(scope),
+                    json!(["videoInputs", "audioInputs"]),
+                    Value::Null,
+                ],
+            )?;
             let current = snapshot["workspace"]["videoInputs"]
                 .as_array()
                 .ok_or("videoInputs.missing")?
@@ -581,7 +587,7 @@ impl VideoInputs {
             let next = super::model::merge_media(&before, &next, &current)?;
             let mut patch = json!({"videoInputs": next});
             if let Some(audio) = audio {
-                let mut inputs = snapshot["effectiveAudioInputs"]
+                let mut inputs = snapshot["workspace"]["audioInputs"]
                     .as_array()
                     .ok_or("audioInputs.invalid")?
                     .clone();
@@ -595,9 +601,7 @@ impl VideoInputs {
             if !result["workspace"]["videoInputs"].is_array() {
                 return Err("videoInputs.missing".into());
             }
-            // The save answers with the saved sections only; the canonical workspace comes from a fresh read.
-            let fresh = host.invoke("readWorkspaceSnapshot", vec![json!(scope)])?;
-            Ok(json!({"workspace": fresh["workspace"], "revision": result["revision"]}))
+            Ok(result)
         });
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
@@ -606,10 +610,7 @@ impl VideoInputs {
                 .map_err(|_| "The workspace queue stopped.".to_string())
                 .and_then(|result| result);
             let parsed = match result {
-                Ok(done) => {
-                    cx.background_spawn(async move { Snapshot::parse(&done["workspace"]) })
-                        .await
-                }
+                Ok(done) => runtime.answered_snapshot(cx, &path, done).await,
                 Err(error) => Err(error),
             };
             let error = cx.update(|cx| {

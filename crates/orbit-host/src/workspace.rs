@@ -766,11 +766,16 @@ pub(crate) fn save_read_workspace(
 
 pub(crate) fn save_workspace_with_routing(
     path: &Path,
-    workspace: Value,
+    workspace: WorkspaceDocument,
     patch: &Value,
     token: &str,
-) -> Result<Value, String> {
-    save_read_workspace_with_routing(path, workspace, patch, &[], Some(token), &Value::Null)
+) -> Result<WorkspaceDocument, String> {
+    save_document(path, workspace, patch, &[], Some(token), &Value::Null)
+}
+
+/// A workspace value the caller has just read and changed, sharing the stored records it did not change.
+pub(crate) fn read_document(path: &Path, workspace: Value) -> Result<WorkspaceDocument, String> {
+    Ok(WorkspaceDocument::from_value(workspace)?.rebased(&shared_workspace(path)?))
 }
 
 pub(crate) fn has_routing_commit(path: &Path, token: &str) -> Result<bool, String> {
