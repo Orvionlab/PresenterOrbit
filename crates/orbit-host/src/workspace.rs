@@ -11641,8 +11641,15 @@ fn store_managed_references(folder: &Path, value: &mut Value) -> Result<(), Stri
 }
 
 fn resolve_managed_references(folder: &Path, value: &mut Value) -> Result<(), String> {
+    // Slides share assets, and each resolution checks the file system, so resolve each reference once.
+    let mut resolved = HashMap::<String, Option<String>>::new();
     map_managed_references(value, None, &mut |value| {
-        resolve_managed_reference(folder, value)
+        if let Some(path) = resolved.get(value) {
+            return Ok(path.clone());
+        }
+        let path = resolve_managed_reference(folder, value)?;
+        resolved.insert(value.to_owned(), path.clone());
+        Ok(path)
     })
 }
 
