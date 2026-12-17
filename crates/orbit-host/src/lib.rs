@@ -8972,6 +8972,8 @@ pub fn stop_output_host(app: &Host) {
     shutdown_all_outputs(app, state);
 }
 
+const TICKER_PASS: std::time::Duration = std::time::Duration::from_millis(2);
+
 fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> {
     let ticker_app = app.clone();
     let ticker_stop = app.state::<AppState>().ndi_ticker_stop.clone();
@@ -9083,28 +9085,44 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                         let _ = tick_audio_playlist_events(ticker_app, state);
                         next_automation_tick = now + std::time::Duration::from_millis(25);
                     }
+                    // NDI senders and audio recording need the short pass; everything else runs on its own deadline.
+                    let paced = state
+                        .ndi
+                        .lock()
+                        .is_ok_and(|ndi| !ndi.active_output_ids().is_empty())
+                        || state.capture_audio.source_screen_id().is_some();
+                    if !paced {
+                        let mut due = next_native_output_frame;
+                        if !output_process {
+                            due = due.min(next_automation_tick);
+                        }
+                        return due
+                            .saturating_duration_since(std::time::Instant::now())
+                            .clamp(TICKER_PASS, std::time::Duration::from_millis(25));
+                    }
                 }
+                TICKER_PASS
             };
             while !ticker_stop.load(Ordering::Acquire) {
-                if output_process {
-                    if let Err(panic) =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(&ticker_app)))
-                    {
-                        record_diagnostic(
-                            &ticker_app,
-                            "ticker-panic",
-                            diagnostics::LogLevel::Error,
-                            "output",
-                            panic
-                                .downcast_ref::<&str>()
-                                .copied()
-                                .or_else(|| panic.downcast_ref::<String>().map(String::as_str)),
-                        );
-                    }
+                let wait = if output_process {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(&ticker_app)))
+                        .unwrap_or_else(|panic| {
+                            record_diagnostic(
+                                &ticker_app,
+                                "ticker-panic",
+                                diagnostics::LogLevel::Error,
+                                "output",
+                                panic
+                                    .downcast_ref::<&str>()
+                                    .copied()
+                                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str)),
+                            );
+                            TICKER_PASS
+                        })
                 } else {
-                    pass(&ticker_app);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                    pass(&ticker_app)
+                };
+                std::thread::sleep(wait);
             }
         })?;
     Ok(())
