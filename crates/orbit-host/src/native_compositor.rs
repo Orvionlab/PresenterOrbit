@@ -423,9 +423,21 @@ fn validate_object_links_in_context(
     context: Option<&Value>,
 ) -> Result<(), String> {
     if let Some(object) = content.as_object() {
-        validate_object_color_effects(object)?;
-        crate::native_text_layout::validate_paragraph_style(object)?;
-        native_fill_playback::validate(object)?;
+        // Every field these three checks read starts with "media", "propMedia" or "text". One pass
+        // over the keys skips them for the many objects that have none, which saves startup time.
+        let (media, text) = object.keys().fold((false, false), |(media, text), key| {
+            (
+                media || key.starts_with("media") || key == "propMedia",
+                text || key.starts_with("text"),
+            )
+        });
+        if media {
+            validate_object_color_effects(object)?;
+            native_fill_playback::validate(object)?;
+        }
+        if text {
+            crate::native_text_layout::validate_paragraph_style(object)?;
+        }
         if object.get("fillType").and_then(Value::as_str) == Some("web") {
             if let Some(url) = object.get("webUrl") {
                 crate::web_capture::page_url(
@@ -440,9 +452,9 @@ fn validate_object_links_in_context(
             }
         }
         if object.get("layers").is_some_and(Value::is_array) {
-            let slide = SceneSlide::from_value(content)?;
-            native_object_links::validate(&slide)?;
+            native_object_links::validate(object)?;
             if let Some(context) = context {
+                let slide = SceneSlide::from_value(content)?;
                 for layer in object
                     .get("layers")
                     .and_then(Value::as_array)
@@ -5357,7 +5369,7 @@ fn draw_scene_slide(
     use_presentation_text: bool,
     renderer: &mut NativeRenderRuntime,
 ) -> bool {
-    if native_object_links::validate(slide).is_err() {
+    if native_object_links::validate(&slide.source).is_err() {
         return false;
     }
     let mut rendered_text = false;
@@ -5418,7 +5430,7 @@ fn draw_scene_layer(
             .get("linkedTextSource")
             .and_then(Value::as_str)
             == Some("Object"))
-        && native_object_links::validate(slide).is_err()
+        && native_object_links::validate(&slide.source).is_err()
     {
         return false;
     }

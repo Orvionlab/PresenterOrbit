@@ -3,8 +3,8 @@ use crate::scene::SceneSlide;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-fn target<'a>(slide: &'a SceneSlide, id: &str) -> Result<&'a Map<String, Value>, String> {
-    let layers = slide.source.get("layers").and_then(Value::as_array);
+fn target<'a>(slide: &'a Map<String, Value>, id: &str) -> Result<&'a Map<String, Value>, String> {
+    let layers = slide.get("layers").and_then(Value::as_array);
     let matches: Vec<_> = layers
         .into_iter()
         .flatten()
@@ -18,9 +18,10 @@ fn target<'a>(slide: &'a SceneSlide, id: &str) -> Result<&'a Map<String, Value>,
     }
 }
 
-pub(super) fn validate(slide: &SceneSlide) -> Result<(), String> {
+/// Checks a slide's object links on its own map, so it does not copy the slide into a scene first.
+pub(super) fn validate(slide: &Map<String, Value>) -> Result<(), String> {
     fn visit(
-        slide: &SceneSlide,
+        slide: &Map<String, Value>,
         layer: &Map<String, Value>,
         path: &mut Vec<String>,
         checked: &mut HashMap<usize, usize>,
@@ -44,7 +45,7 @@ pub(super) fn validate(slide: &SceneSlide) -> Result<(), String> {
         if layer.get("fillType").and_then(Value::as_str) == Some("capture-status-color") {
             capture_colors(layer)?;
         }
-        let style = merged_text_style(&slide.source, layer);
+        let style = merged_text_style(slide, layer);
         let mut links = Vec::new();
         if matches!(
             layer.get("fillType").and_then(Value::as_str),
@@ -83,7 +84,7 @@ pub(super) fn validate(slide: &SceneSlide) -> Result<(), String> {
         checked.insert(identity, depth);
         Ok(depth)
     }
-    if let Some(layers) = slide.source.get("layers").and_then(Value::as_array) {
+    if let Some(layers) = slide.get("layers").and_then(Value::as_array) {
         let mut checked = HashMap::new();
         for layer in layers.iter().filter_map(Value::as_object) {
             visit(slide, layer, &mut Vec::new(), &mut checked)?;
@@ -121,7 +122,7 @@ pub(super) fn resolve(
             .ok_or("Object text link requires a target.")?;
         let linked = resolve(
             slide,
-            target(slide, id)?,
+            target(&slide.source, id)?,
             context,
             fallback,
             presentation_text,
@@ -279,7 +280,7 @@ pub(super) fn fill_target<'a>(
     source: &Map<String, Value>,
 ) -> Result<&'a Map<String, Value>, String> {
     target(
-        slide,
+        &slide.source,
         source
             .get("fillObjectId")
             .and_then(Value::as_str)
