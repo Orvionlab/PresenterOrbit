@@ -640,7 +640,7 @@ fn same_cue_image(current: Option<&Source>, next: Option<&Source>) -> bool {
         && background == next_background
         && edited_text == next_text
         && item.id == next_item.id
-        && (Arc::ptr_eq(&item.value, &next_item.value) || item.value == next_item.value)
+        && item.value == next_item.value
         && (Arc::ptr_eq(snapshot, next_snapshot)
             || (snapshot["playbackWorkspacePath"] == next_snapshot["playbackWorkspacePath"]
                 && Host::CUE_PREVIEW_SCENE_FIELDS

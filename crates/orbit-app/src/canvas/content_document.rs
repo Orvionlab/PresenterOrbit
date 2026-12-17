@@ -67,7 +67,7 @@ impl ContentDocument {
     ) -> Result<Rc<dyn CanvasDocument>, String> {
         let content = runtime.content.read(cx);
         let source = if kind == DocumentKind::Slide {
-            content.items.get(owner).map(|item| item.value.clone())
+            content.items.get(owner).map(|item| item.value.to_arc())
         } else if kind == DocumentKind::Ccli {
             Some(Arc::new(ccli_slide(&content.workspace)))
         } else {

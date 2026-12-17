@@ -2,7 +2,6 @@
 
 use gpui::{App, Task};
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 use super::model::Item;
 use crate::state::runtime::Runtime;
@@ -175,7 +174,7 @@ pub fn save(
                 || !content
                     .items
                     .get(&item_id)
-                    .is_some_and(|current| Arc::ptr_eq(&current.value, &item.value))
+                    .is_some_and(|current| current.value.ptr_eq(&item.value))
             {
                 return Err("songMetadata.stale".to_string());
             }

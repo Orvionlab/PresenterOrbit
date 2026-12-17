@@ -15,7 +15,7 @@ impl LibrarySearchIndex {
         &mut self,
         session_id: &str,
         generation: u64,
-        library: &Value,
+        entries: &Value,
     ) -> Result<Value, String> {
         if session_id.trim().is_empty() || generation == 0 {
             return Err("Library search index identity is invalid.".to_string());
@@ -38,12 +38,16 @@ impl LibrarySearchIndex {
                 "itemCount": self.entries.len(),
             }));
         }
-        let items = library
+        let entries = entries
             .as_array()
-            .ok_or_else(|| "Library search index items must be an array.".to_string())?;
-        let entries = items
+            .ok_or("Library search index entries must be an array.")?
             .iter()
-            .map(library_item_search_text)
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or("Library search index entries must be text.")
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if !self.session_id.is_empty() && self.session_id != session_id {
             self.retired_session_ids.insert(self.session_id.clone());
@@ -96,7 +100,8 @@ impl LibrarySearchIndex {
     }
 }
 
-fn library_item_search_text(item: &Value) -> Result<String, String> {
+/// The text a presentation is found by, as the search index takes it.
+pub fn library_item_search_text(item: &Value) -> Result<String, String> {
     let item = item
         .as_object()
         .ok_or_else(|| "Library search items must be objects.".to_string())?;

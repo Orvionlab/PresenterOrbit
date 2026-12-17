@@ -78,6 +78,7 @@ mod key_fill;
 mod keynote_import;
 mod keynote_import_commands;
 mod library_search;
+pub use library_search::library_item_search_text;
 mod linked_services;
 mod local_text;
 pub mod lyrics;
@@ -587,12 +588,12 @@ fn replace_library_search_index(state: &AppState, args: &[Value]) -> Result<Valu
         .and_then(Value::as_u64)
         .filter(|generation| *generation > 0)
         .ok_or_else(|| "Library search generation must be a positive integer.".to_string())?;
-    let library = argument(args, 2)?;
+    let entries = argument(args, 2)?;
     state
         .library_search
         .lock()
         .map_err(|_| "Library search index is unavailable.".to_string())?
-        .replace(session_id, generation, &library)
+        .replace(session_id, generation, &entries)
 }
 
 fn search_library_index(state: &AppState, args: &[Value]) -> Result<Value, String> {
@@ -2305,7 +2306,7 @@ fn load_workspace(app: &Host, state: &AppState, workspace_path: Value) -> Result
     capture_commands::stop_capture(state)?;
     native_ticker::clear()?;
     let revision = workspace_io.activate(&path);
-    remote_controls::prime_workspace_cache(&path, revision, workspace.clone())?;
+    remote_controls::prime_workspace_cache(&path, revision)?;
     state
         .network_link
         .lock()
@@ -3062,7 +3063,7 @@ fn save_workspace_content(app: &Host, state: &AppState, args: &[Value]) -> Resul
             .map_err(|error| error.to_string())?;
     }
     let response = json!({ "workspace": saved_content_response(&workspace, &argument(args, 1)?), "revision": revision });
-    remote_controls::prime_workspace_cache(&path, revision, workspace)?;
+    remote_controls::prime_workspace_cache(&path, revision)?;
     Ok(response)
 }
 
@@ -3111,7 +3112,7 @@ fn saved_patch_response(
 ) -> Result<Value, String> {
     let response =
         json!({ "workspace": saved_content_response(&workspace, patch), "revision": revision });
-    remote_controls::prime_workspace_cache(path, revision, workspace)?;
+    remote_controls::prime_workspace_cache(path, revision)?;
     Ok(response)
 }
 
@@ -3131,7 +3132,7 @@ fn save_library_item(state: &AppState, args: &[Value]) -> Result<Value, String> 
         .cloned()
         .collect::<Vec<_>>();
     let response = json!({ "workspace": { "library": saved }, "revision": revision });
-    remote_controls::prime_workspace_cache(&path, revision, workspace)?;
+    remote_controls::prime_workspace_cache(&path, revision)?;
     Ok(response)
 }
 
@@ -3269,7 +3270,7 @@ fn mutate_props(state: &AppState, args: &[Value]) -> Result<Value, String> {
         "revision": revision,
     });
     if result.changed {
-        remote_controls::prime_workspace_cache(&path, revision, result.workspace)?;
+        remote_controls::prime_workspace_cache(&path, revision)?;
     }
     if let Some(created_prop_id) = result.created_prop_id {
         response["createdPropId"] = json!(created_prop_id);
@@ -3317,7 +3318,7 @@ fn mutate_countdown_timers(state: &AppState, args: &[Value]) -> Result<Value, St
         "revision": revision,
     });
     if result.changed {
-        crate::remote_controls::prime_workspace_cache(&path, revision, result.workspace)?;
+        crate::remote_controls::prime_workspace_cache(&path, revision)?;
     }
     if let Some(created_timer_id) = result.created_timer_id {
         response["createdTimerId"] = json!(created_timer_id);
@@ -3376,7 +3377,7 @@ fn mutate_stage_content(state: &AppState, args: &[Value]) -> Result<Value, Strin
         "revision": revision,
     });
     if result.changed {
-        remote_controls::prime_workspace_cache(&path, revision, result.workspace)?;
+        remote_controls::prime_workspace_cache(&path, revision)?;
     }
     if let Some(created_layout_id) = result.created_layout_id {
         response["createdLayoutId"] = json!(created_layout_id);
@@ -3417,7 +3418,7 @@ fn save_media_libraries(state: &AppState, args: &[Value]) -> Result<Value, Strin
     let revision = workspace_io.advance_revision(&path);
     // The renderer applies the canonical media list together with the libraries.
     let response = json!({ "workspace": workspace_keys_response(&workspace, &["mediaLibraries", "media"]), "revision": revision });
-    remote_controls::prime_workspace_cache(&path, revision, workspace)?;
+    remote_controls::prime_workspace_cache(&path, revision)?;
     Ok(response)
 }
 
@@ -3805,9 +3806,11 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
             response["record"] = json!({ "index": record.index, "item": record.item });
             response["keys"] = Value::Object(record.keys);
         }
+        if response["changed"] == true {
+            remote_controls::prime_workspace_cache(&path, revision)?;
+        }
         if let Some(saved) = result.workspace {
-            response["workspace"] = saved.clone();
-            remote_controls::prime_workspace_cache(&path, revision, saved)?;
+            response["workspace"] = saved;
         }
         for (field, id) in [
             ("createdSlideId", result.created_slide_id),
@@ -3834,6 +3837,9 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         "revision": revision,
         "changed": result.changed,
     });
+    if result.changed {
+        remote_controls::prime_workspace_cache(&path, revision)?;
+    }
     answer_workspace(&mut response, before, result.changed, &result.workspace);
     if result.changed
         && mutation["operation"]["type"] == "setSlidesTheme"
@@ -3847,9 +3853,6 @@ fn mutate_presentation_library(state: &AppState, args: &[Value]) -> Result<Value
         {
             response["themeSlides"] = item["slides"].clone();
         }
-    }
-    if result.changed {
-        remote_controls::prime_workspace_cache(&path, revision, result.workspace)?;
     }
     if let Some(created_library_id) = result.created_library_id {
         response["createdLibraryId"] = json!(created_library_id);
@@ -3904,10 +3907,10 @@ fn mutate_presentation_playlist(state: &AppState, args: &[Value]) -> Result<Valu
         "revision": revision,
         "changed": result.changed,
     });
-    answer_workspace(&mut response, before, result.changed, &result.workspace);
     if result.changed {
-        remote_controls::prime_workspace_cache(&path, revision, result.workspace)?;
+        remote_controls::prime_workspace_cache(&path, revision)?;
     }
+    answer_workspace(&mut response, before, result.changed, &result.workspace);
     if !result.created_playlist_ids.is_empty() {
         response["createdPlaylistIds"] = json!(result.created_playlist_ids);
     }

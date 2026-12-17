@@ -34,7 +34,7 @@ fn workspace_entry<'a>(
         *cache = Some(CachedWorkspace {
             path: path.to_path_buf(),
             revision,
-            document: std::sync::Arc::new(crate::workspace::read_workspace(path)?),
+            document: crate::workspace::shared_workspace(path)?,
             catalog: None,
         });
     }
@@ -80,21 +80,26 @@ fn cached_catalog(
     Ok((cached.document.clone(), cached.catalog()?))
 }
 
-/// Stores a workspace document that was just written at `revision`, so cue commands need not re-read it.
-pub(crate) fn prime_workspace_cache(
-    path: &std::path::Path,
-    revision: u64,
-    document: Value,
-) -> Result<(), String> {
+/// Remembers the workspace just written at `revision`, so cue commands need not re-read it. It shares the
+/// document the workspace keeps in memory instead of holding a copy.
+pub(crate) fn prime_workspace_cache(path: &std::path::Path, revision: u64) -> Result<(), String> {
+    let document = crate::workspace::shared_workspace(path)?;
     *WORKSPACE_CATALOG
         .lock()
         .map_err(|_| "Remote catalog cache is unavailable.")? = Some(CachedWorkspace {
         path: path.to_path_buf(),
         revision,
-        document: std::sync::Arc::new(document),
+        document,
         catalog: None,
     });
     Ok(())
+}
+
+/// Lets go of the shared document, so the workspace can edit it in place instead of copying it.
+pub(crate) fn release_workspace_cache() {
+    if let Ok(mut cache) = WORKSPACE_CATALOG.lock() {
+        *cache = None;
+    }
 }
 
 pub(crate) fn workspace_snapshot(

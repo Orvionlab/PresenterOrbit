@@ -762,7 +762,7 @@ impl SlideCanvas {
                 .get(&self.theme_id)
                 .cloned()
             {
-                item.value = std::sync::Arc::new(root.clone());
+                item.value = crate::collections::model::ItemValue::new(root.clone());
                 let draft = song_metadata::draft(&item);
                 for (key, label, value) in [
                     ("ccli:title", "gpui.editor.songTitle", draft.title),
@@ -1271,7 +1271,7 @@ impl SlideCanvas {
                 else {
                     return true;
                 };
-                item.value = std::sync::Arc::new(root.clone());
+                item.value = crate::collections::model::ItemValue::new(root.clone());
                 let mut draft = song_metadata::draft(&item);
                 let text = value.as_str().unwrap_or("").to_string();
                 match &key["ccli:".len()..] {

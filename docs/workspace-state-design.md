@@ -305,6 +305,13 @@ green.
      changed meanwhile reads the workspace instead. Answering with the whole
      workspace remains for callers that do not ask for records and for saves
      that remove a key.
+   - Memory: the Remote control cache shares the document the workspace keeps
+     in memory, the search index gets one search text per presentation
+     instead of copies of all documents, and the UI's presentations
+     (`ItemValue::InLibrary`) point into the confirmed library slot instead of
+     holding their own copies. On a 130 MB workspace the UI process went from
+     about 2.3 GB to 1.4 GB at rest. A saved record or library answer still
+     copies the library array once, off the UI thread.
    - Still open: `Patch` with a base revision, record maps instead of arrays,
      the other library and playlist intents, and the other collections.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`

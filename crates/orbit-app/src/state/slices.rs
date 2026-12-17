@@ -62,10 +62,13 @@ impl Content {
         self.confirmed_generation += 1;
         let retired = std::mem::replace(&mut self.workspace, snapshot.raw);
         self.workspace.adopt();
-        // Freeing a whole workspace tree on the UI thread stalls every preview.
-        if retired.is_unique() {
-            std::thread::spawn(move || drop(retired));
-        }
+        // Freeing a whole workspace tree on the UI thread stalls every preview. The presentations share its library.
+        let retired = (
+            retired,
+            std::mem::take(&mut self.items),
+            std::mem::take(&mut self.canonical_items),
+        );
+        std::thread::spawn(move || drop(retired));
         if let Some(transition) = &self.pending_slide_transition {
             self.workspace
                 .set("slideTransition", (**transition).clone());
@@ -93,32 +96,41 @@ impl Content {
         &mut self,
         version: u64,
         library: Value,
-        item: crate::collections::model::Item,
+        id: &str,
         keys: serde_json::Map<String, Value>,
-    ) -> bool {
+    ) -> Result<bool, String> {
         if self.workspace.version("library") != version {
-            return false;
+            return Ok(false);
         }
+        let library = Arc::new(library);
+        let canonical = &self.canonical_items;
+        let items = crate::collections::model::Items::in_library(&library, |other| {
+            (other != id)
+                .then(|| canonical.get(other).cloned())
+                .flatten()
+        })?;
         self.confirmed_generation += 1;
         let retired = self.workspace.replace("library", library);
         for (key, value) in keys {
             self.workspace.set(&key, value);
         }
         self.workspace.adopt();
-        // Freeing a whole library on the UI thread stalls every preview.
-        if let Some(retired) = retired.filter(|retired| Arc::strong_count(retired) == 1) {
-            std::thread::spawn(move || drop(retired));
-        }
         self.last_used_theme =
             crate::collections::model::last_used_theme(&self.workspace, &self.themes);
         self.recent_themes = crate::collections::model::recent_themes(&self.workspace);
-        self.canonical_items = self.canonical_items.map_item(&item.id, |_| item.clone());
+        // Freeing a whole library on the UI thread stalls every preview. The presentations share it.
+        let retired = (
+            retired,
+            std::mem::replace(&mut self.canonical_items, items),
+            std::mem::take(&mut self.items),
+        );
+        std::thread::spawn(move || drop(retired));
         for (key, confirmed) in &mut self.confirmed_keys {
             *confirmed = self.workspace[key.as_str()].clone();
         }
         self.show_pending_ops();
         self.restore_canonical_items();
-        true
+        Ok(true)
     }
 
     /// Shows the confirmed presentations again, with the previews still waiting for the host on top.

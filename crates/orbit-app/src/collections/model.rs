@@ -174,6 +174,62 @@ pub struct Arrangement {
     pub section_ids: Vec<String>,
 }
 
+/// A presentation document: a record of the confirmed library list, which it shares instead of copying, or a
+/// document of its own, such as an edit not saved yet.
+#[derive(Clone, Debug)]
+pub enum ItemValue {
+    Own(Arc<Value>),
+    InLibrary(Arc<Value>, usize),
+}
+
+impl ItemValue {
+    pub fn new(value: Value) -> Self {
+        Self::Own(Arc::new(value))
+    }
+
+    /// Whether both are the same stored document, without comparing their content.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Own(left), Self::Own(right)) => Arc::ptr_eq(left, right),
+            (Self::InLibrary(left, at), Self::InLibrary(right, other_at)) => {
+                Arc::ptr_eq(left, right) && at == other_at
+            }
+            _ => false,
+        }
+    }
+
+    /// The document as a shared value of its own, copying only this presentation when it is a library record.
+    pub fn to_arc(&self) -> Arc<Value> {
+        match self {
+            Self::Own(value) => value.clone(),
+            Self::InLibrary(library, index) => Arc::new(library[*index].clone()),
+        }
+    }
+}
+
+impl AsRef<Value> for ItemValue {
+    fn as_ref(&self) -> &Value {
+        self
+    }
+}
+
+impl PartialEq for ItemValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr_eq(other) || **self == **other
+    }
+}
+
+impl std::ops::Deref for ItemValue {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        match self {
+            Self::Own(value) => value,
+            Self::InLibrary(library, index) => &library[*index],
+        }
+    }
+}
+
 /// A presentation. The panels use the title and the arrangement names; `value` is the full document for the
 /// search index and clipboard copies.
 #[derive(Clone, Debug)]
@@ -181,17 +237,38 @@ pub struct Item {
     pub id: String,
     pub title: String,
     pub arrangements: Vec<Arrangement>,
-    pub value: Arc<Value>,
+    pub value: ItemValue,
 }
 
 impl PartialEq for Item {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && Arc::ptr_eq(&self.value, &other.value)
+        self.id == other.id && self.value.ptr_eq(&other.value)
     }
 }
 
 impl Item {
     pub fn parse(value: &Value) -> Result<Self, String> {
+        let mut item = Self::parse_fields(value)?;
+        item.value = ItemValue::new(value.clone());
+        Ok(item)
+    }
+
+    /// The presentation at `index` of the confirmed `library`, sharing it.
+    pub fn parse_in(library: &Arc<Value>, index: usize) -> Result<Self, String> {
+        let mut item = Self::parse_fields(&library[index])?;
+        item.value = ItemValue::InLibrary(library.clone(), index);
+        Ok(item)
+    }
+
+    /// This presentation as the record at `index` of `library`, which holds the same document.
+    pub fn in_library(&self, library: &Arc<Value>, index: usize) -> Self {
+        Self {
+            value: ItemValue::InLibrary(library.clone(), index),
+            ..self.clone()
+        }
+    }
+
+    fn parse_fields(value: &Value) -> Result<Self, String> {
         let id = value["id"]
             .as_str()
             .ok_or("A library item has no id.")?
@@ -222,7 +299,7 @@ impl Item {
             id,
             title: value["title"].as_str().unwrap_or("").to_string(),
             arrangements,
-            value: Arc::new(value.clone()),
+            value: ItemValue::Own(Arc::new(Value::Null)),
         })
     }
 
@@ -241,7 +318,7 @@ impl Item {
         value["title"] = json!(title);
         Self {
             title: title.to_string(),
-            value: Arc::new(value),
+            value: ItemValue::new(value),
             ..self.clone()
         }
     }
@@ -255,6 +332,28 @@ pub struct Items {
 }
 
 impl Items {
+    /// The presentations of `library`, sharing its records. `reuse` gives an already parsed presentation by id
+    /// whose document equals the library's record.
+    pub fn in_library(
+        library: &Arc<Value>,
+        reuse: impl Fn(&str) -> Option<Item>,
+    ) -> Result<Self, String> {
+        let list = library
+            .as_array()
+            .ok_or("The workspace has no valid 'library' field.")?;
+        Ok(Self::new(
+            list.iter()
+                .enumerate()
+                .map(
+                    |(index, value)| match value["id"].as_str().and_then(&reuse) {
+                        Some(item) => Ok(item.in_library(library, index)),
+                        None => Item::parse_in(library, index),
+                    },
+                )
+                .collect::<Result<Vec<_>, String>>()?,
+        ))
+    }
+
     pub fn new(list: Vec<Item>) -> Self {
         let index = list
             .iter()
@@ -277,11 +376,6 @@ impl Items {
 
     pub fn contains(&self, id: &str) -> bool {
         self.index.contains_key(id)
-    }
-
-    /// The full documents in order, as `replaceLibrarySearchIndex` takes them.
-    pub fn to_values(&self) -> Value {
-        Value::Array(self.list.iter().map(|item| (*item.value).clone()).collect())
     }
 
     pub fn map_item(&self, id: &str, change: impl Fn(&Item) -> Item) -> Self {
@@ -388,15 +482,11 @@ impl Snapshot {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let items = Items::new(
-            required(workspace, "library")?
-                .iter()
-                .map(|value| match value["id"].as_str().and_then(&reuse) {
-                    Some(item) => Ok(item),
-                    None => Item::parse(value),
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        required(workspace, "library")?;
+        let library = workspace
+            .shared("library")
+            .ok_or("The workspace has no valid 'library' field.")?;
+        let items = Items::in_library(&library, reuse)?;
         let playlists = required(workspace, "playlist")?
             .iter()
             .map(|playlist| {

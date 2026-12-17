@@ -121,11 +121,6 @@ impl Workspace {
         hasher.finish()
     }
 
-    /// Whether no other workspace shares these slots, so dropping this one frees them.
-    pub fn is_unique(&self) -> bool {
-        Arc::strong_count(&self.slots) == 1
-    }
-
     /// Takes `key` exactly as `other` has it, version included.
     pub fn keep(&mut self, other: &Workspace, key: &str) {
         let Some(slot) = other.position(key).map(|index| other.slots[index].clone()) else {
@@ -139,9 +134,13 @@ impl Workspace {
     }
 
     /// Puts `value` in the key's slot and answers the value it held, so the caller can free it elsewhere.
-    pub fn replace(&mut self, key: &str, value: Value) -> Option<Arc<Value>> {
+    pub fn replace(&mut self, key: &str, value: impl Into<Arc<Value>>) -> Option<Arc<Value>> {
         let slots = Arc::make_mut(&mut self.slots);
-        let slot = Slot::new(key, value);
+        let slot = Slot {
+            key: key.into(),
+            value: value.into(),
+            version: next_version(),
+        };
         match slots.iter().position(|current| current.key == slot.key) {
             Some(index) => Some(std::mem::replace(&mut slots[index], slot).value),
             None => {

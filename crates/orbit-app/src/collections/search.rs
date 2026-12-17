@@ -229,9 +229,15 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
             let host = runtime.host.clone();
             let answer = cx
                 .background_spawn(async move {
+                    let entries = items
+                        .iter()
+                        .map(|item| {
+                            orbit_host::library_item_search_text(&item.value).map(Value::from)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
                     host.invoke(
                         "replaceLibrarySearchIndex",
-                        vec![json!(session), json!(replacement), items.to_values()],
+                        vec![json!(session), json!(replacement), Value::Array(entries)],
                     )
                 })
                 .await;
@@ -884,7 +890,9 @@ impl SearchView {
                 slide.hash(&mut hash);
                 item.title.hash(&mut hash);
                 let mut page = item.clone();
-                page.value = Arc::new(json!({"id":item.id,"title":item.title,"slides":[slide]}));
+                page.value = crate::collections::model::ItemValue::new(
+                    json!({"id":item.id,"title":item.title,"slides":[slide]}),
+                );
                 (page, 0, format!("quick-slide:{:x}", hash.finish()))
             } else {
                 (

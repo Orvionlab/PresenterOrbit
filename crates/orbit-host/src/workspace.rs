@@ -337,6 +337,8 @@ fn advance_cached_document(
     after: Option<DatabaseStamp>,
     update: impl FnOnce(&mut Value),
 ) {
+    // Before taking the document lock: the Remote cache takes its own lock first and then the document's.
+    crate::remote_controls::release_workspace_cache();
     let Ok(mut cache) = DOCUMENT_CACHE.lock() else {
         return;
     };

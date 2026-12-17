@@ -275,7 +275,7 @@ struct Accepted {
 struct SavedRecord {
     version: u64,
     library: Value,
-    item: crate::collections::model::Item,
+    id: String,
     keys: serde_json::Map<String, Value>,
 }
 
@@ -539,7 +539,10 @@ impl Runtime {
                 Ok::<_, String>(SavedRecord {
                     version,
                     library,
-                    item: crate::collections::model::Item::parse(&item)?,
+                    id: item["id"]
+                        .as_str()
+                        .ok_or("The saved presentation has no id.")?
+                        .to_string(),
                     keys,
                 })
             })
@@ -575,11 +578,16 @@ impl Runtime {
                 let applied = cx.update(|cx| {
                     self.content.update(cx, |content, cx| {
                         cx.notify();
-                        content.apply_record(saved.version, saved.library, saved.item, saved.keys)
+                        content.apply_record(saved.version, saved.library, &saved.id, saved.keys)
                     })
                 });
-                if !applied {
-                    self.refresh_after_answer(cx, path).await;
+                match applied {
+                    Ok(true) => {}
+                    Ok(false) => self.refresh_after_answer(cx, path).await,
+                    Err(error) => {
+                        self.set_status(cx, "status.workspace.saveFailed", &[("error", &error)]);
+                        self.refresh_after_answer(cx, path).await;
+                    }
                 }
             }
         }

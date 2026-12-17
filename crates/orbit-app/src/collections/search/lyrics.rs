@@ -549,7 +549,7 @@ impl Editor {
                     id: "quick-lyrics".into(),
                     title: title.clone(),
                     arrangements: vec![],
-                    value: Arc::new(json!({"slides":pages})),
+                    value: crate::collections::model::ItemValue::new(json!({"slides":pages})),
                 };
                 view.grid(
                     item,

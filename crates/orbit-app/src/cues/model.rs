@@ -338,7 +338,7 @@ pub fn reordered(document: &Document, sources: &[usize], target: usize) -> Optio
         sources,
         target,
     ));
-    next.item.value = Arc::new(value);
+    next.item.value = crate::collections::model::ItemValue::new(value);
     Some(next)
 }
 

@@ -871,7 +871,7 @@ impl Review {
             id: "import-preview".into(),
             title: self.draft.title.clone(),
             arrangements: self.orders.clone(),
-            value: Arc::new(json!({"slides":self.pages})),
+            value: crate::collections::model::ItemValue::new(json!({"slides":self.pages})),
         }
     }
 
@@ -906,7 +906,7 @@ impl Review {
                 page["orderIndex"] = json!(index);
             }
         }
-        item.value = Arc::new(json!({"slides":cues}));
+        item.value = crate::collections::model::ItemValue::new(json!({"slides":cues}));
         Ok(item)
     }
 
