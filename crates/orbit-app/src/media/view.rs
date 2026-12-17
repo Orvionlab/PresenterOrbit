@@ -944,9 +944,7 @@ impl MediaBin {
                         // These answer with the whole saved workspace; the others with only their keys.
                         let whole = matches!(
                             method,
-                            "saveMediaLibrary"
-                                | "mutateMediaLibrary"
-                                | "forgetMissingMedia"
+                            "forgetMissingMedia"
                                 | "relinkMissingMedia"
                                 | "relinkMissingMediaFromSearchPaths"
                         ) && response["workspace"].is_object();

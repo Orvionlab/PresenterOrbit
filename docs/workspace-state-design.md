@@ -354,6 +354,16 @@ green.
      it, so it no longer resolves the whole stored document (1.3 s to 0.03 s).
      A theme save refreshes only presentations that changed or have assigned
      slides without a theme snapshot (0.38 s to 0.10 s).
+   - Countdown timers, props, masks, stage content, media libraries, theme
+     and mask saves, theme deletes and single library item saves start from
+     the cached document instead of reading the workspace as one value, and
+     save it as a document. Each took about 0.95 s (read 0.3 s, save 0.5 s,
+     free 0.13 s) and now takes 0.02 to 0.1 s. Media library saves and
+     mutations answer with `media` and `mediaLibraries` only. Still whole:
+     `save_workspace` callers (imports, Bible presentations, tickers, capture
+     presets, key mappings, routing, media relinking and thumbnails) and the
+     answers of mask mutations and theme deletes; writes through
+     `services::call` also read the whole workspace again afterwards.
    - Still open: `Patch` with a base revision, record maps for the other
      collections, theme and media records in the UI, and the other library
      and playlist intents.

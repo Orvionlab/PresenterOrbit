@@ -3245,7 +3245,9 @@ fn delete_workspace_theme(state: &AppState, args: &[Value]) -> Result<Value, Str
         _ => return Err("Theme layout id must be a non-empty string or null.".into()),
     };
     let workspace = workspace::delete_theme(&path, theme_id, slide_id)?;
-    Ok(json!({ "workspace": workspace, "revision": workspace_io.advance_revision(&path) }))
+    Ok(
+        json!({ "workspace": workspace.to_value(), "revision": workspace_io.advance_revision(&path) }),
+    )
 }
 
 fn mutate_masks(state: &AppState, args: &[Value]) -> Result<Value, String> {
@@ -3260,7 +3262,7 @@ fn mutate_masks(state: &AppState, args: &[Value]) -> Result<Value, String> {
     };
     let mut response = json!({
         "changed": result.changed,
-        "workspace": result.workspace,
+        "workspace": result.workspace.to_value(),
         "revision": revision,
     });
     if let Some(created_mask_id) = result.created_mask_id {
@@ -3438,7 +3440,10 @@ fn save_media_library(state: &AppState, args: &[Value]) -> Result<Value, String>
         .ok_or_else(|| "Media library id is required.".to_string())?;
     let workspace = workspace::save_named_collection(&path, "mediaLibraries", &library, id)?;
     let revision = workspace_io.advance_revision(&path);
-    Ok(json!({ "workspace": workspace, "revision": revision }))
+    Ok(json!({
+        "workspace": workspace_keys_response(&workspace, &["mediaLibraries", "media"]),
+        "revision": revision,
+    }))
 }
 
 fn save_media_libraries(state: &AppState, args: &[Value]) -> Result<Value, String> {

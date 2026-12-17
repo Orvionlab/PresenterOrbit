@@ -726,7 +726,15 @@ fn validate_clear_group_icon(group: &Value) -> Result<(), String> {
 }
 
 pub fn save_workspace(path: &Path, patch: &Value) -> Result<Value, String> {
-    save_workspace_with_assets(path, patch, &[])
+    Ok(save_document(
+        path,
+        shared_workspace(path)?,
+        patch,
+        &[],
+        None,
+        &Value::Null,
+    )?
+    .to_value())
 }
 
 /// [`save_workspace`] answering with the saved document, whose presentations are shared with the stored one.
@@ -738,22 +746,6 @@ pub(crate) struct SyncWorkspaceAsset {
     pub relative_path: PathBuf,
     pub source_path: PathBuf,
     pub expected_fingerprint: String,
-}
-
-pub(crate) fn save_workspace_with_assets(
-    path: &Path,
-    patch: &Value,
-    additional_assets: &[SyncWorkspaceAsset],
-) -> Result<Value, String> {
-    Ok(save_document(
-        path,
-        shared_workspace(path)?,
-        patch,
-        additional_assets,
-        None,
-        &Value::Null,
-    )?
-    .to_value())
 }
 
 /// Saves `patch` over `workspace`, which the caller has just read from `path` under the workspace I/O lock.
@@ -1061,12 +1053,14 @@ pub fn remove_audience_look_screen(workspace: &mut Value, screen_id: &str) -> Re
 }
 
 pub struct MediaLibraryMutationResult {
+    /// Planned: the keys to save. Saved: those keys as stored.
     pub workspace: Value,
     pub changed: bool,
     pub selected_library_id: Option<String>,
 }
 
 pub struct PropsMutationResult {
+    /// Planned: the keys to save. Saved: those keys as stored.
     pub workspace: Value,
     pub changed: bool,
     pub created_prop_id: Option<String>,
@@ -1075,14 +1069,14 @@ pub struct PropsMutationResult {
 }
 
 pub struct MaskMutationResult {
-    pub workspace: Value,
+    pub workspace: WorkspaceDocument,
     pub changed: bool,
     pub created_mask_id: Option<String>,
     pub created_layer_id: Option<String>,
 }
 
 pub struct CountdownTimerMutationResult {
-    pub workspace: Value,
+    pub workspace: WorkspaceDocument,
     pub changed: bool,
     pub created_timer_id: Option<String>,
     pub deleted_timer_id: Option<String>,
@@ -1167,7 +1161,7 @@ fn item_mutation_result(
 }
 
 pub struct StageContentMutationResult {
-    pub workspace: Value,
+    pub workspace: WorkspaceDocument,
     pub changed: bool,
     pub created_layout_id: Option<String>,
 }
@@ -1191,10 +1185,8 @@ pub fn mutate_stage_content(
         .ok_or_else(|| "Stage content mutation type is required.".to_string())?;
     validate_stage_content_mutation_keys(mutation, operation)?;
 
-    let workspace = read_workspace(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let workspace = shared_workspace(path)?;
+    let document = workspace.fields();
     let mut layouts = value_array(document, "stageLayouts")?;
     let mut message = document
         .get("stageMessage")
@@ -1310,11 +1302,10 @@ pub fn mutate_stage_content(
     validate_stage_message(&message)?;
     let changed = layouts != original_layouts || message != original_message;
     let workspace = if changed {
-        save_read_workspace(
+        save_read_document(
             path,
             workspace,
             &json!({ "stageLayouts": layouts, "stageMessage": message }),
-            &[],
         )?
     } else {
         workspace
@@ -1403,10 +1394,8 @@ fn validate_stage_message(message: &Value) -> Result<(), String> {
 /// identity and the persisted collection. Updating a mask replaces only its
 /// authored title, size, and slide so imported metadata remains intact.
 pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult, String> {
-    let workspace = read_workspace(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let workspace = shared_workspace(path)?;
+    let document = workspace.fields();
     let mut masks = value_array(document, "masks")?;
     let original_masks = masks.clone();
     let ids = apply_mask_mutation(&mut masks, mutation)?;
@@ -1438,7 +1427,7 @@ pub fn mutate_masks(path: &Path, mutation: &Value) -> Result<MaskMutationResult,
             }
             patch["screenConfig"] = screens;
         }
-        save_read_workspace(path, workspace, &patch, &[])?
+        save_read_document(path, workspace, &patch)?
     } else {
         workspace
     };
@@ -1725,13 +1714,14 @@ fn validate_mask_size(size: &Value) -> Result<(), String> {
 }
 
 pub fn mutate_props(path: &Path, mutation: &Value) -> Result<PropsMutationResult, String> {
-    let workspace = read_workspace(path)?;
+    let workspace = shared_workspace(path)?;
     let mut result = plan_props_mutation(&workspace, mutation)?;
-    result.workspace = if result.changed {
-        save_read_workspace(path, workspace, &result.workspace, &[])?
+    let saved = if result.changed {
+        save_read_document(path, workspace, &result.workspace)?
     } else {
         workspace
     };
+    result.workspace = json!({ "props": saved["props"], "propFolders": saved["propFolders"] });
     Ok(result)
 }
 
@@ -2117,10 +2107,8 @@ pub fn mutate_countdown_timers(
         .ok_or_else(|| "Countdown timer mutation type is required.".to_string())?;
     validate_countdown_timer_mutation_keys(mutation, operation)?;
 
-    let workspace = read_workspace(path)?;
-    let document = workspace
-        .as_object()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
+    let workspace = shared_workspace(path)?;
+    let document = workspace.fields();
     let mut timers = value_array(document, "countdownTimers")?;
     validate_countdown_timer_definitions(&timers)?;
     let original_timers = timers.clone();
@@ -2260,7 +2248,7 @@ pub fn mutate_countdown_timers(
 
     let changed = timers != original_timers;
     let workspace = if changed {
-        save_read_workspace(path, workspace, &json!({ "countdownTimers": timers }), &[])?
+        save_read_document(path, workspace, &json!({ "countdownTimers": timers }))?
     } else {
         workspace
     };
@@ -2277,7 +2265,7 @@ pub fn mutate_countdown_timers(
     })
 }
 
-fn unchanged_countdown_timer_result(workspace: Value) -> CountdownTimerMutationResult {
+fn unchanged_countdown_timer_result(workspace: WorkspaceDocument) -> CountdownTimerMutationResult {
     CountdownTimerMutationResult {
         workspace,
         changed: false,
@@ -8644,13 +8632,18 @@ pub fn mutate_media_library(
     path: &Path,
     mutation: &Value,
 ) -> Result<MediaLibraryMutationResult, String> {
-    let workspace = read_workspace(path)?;
-    let mut result = plan_media_library_mutation(&workspace, mutation)?;
-    result.workspace = if result.changed {
-        save_read_workspace(path, workspace, &result.workspace, &[])?
+    let workspace = shared_workspace(path)?;
+    // The plan reads only the media and media libraries, as the UI's plan does.
+    let current =
+        json!({ "media": workspace["media"], "mediaLibraries": workspace["mediaLibraries"] });
+    let mut result = plan_media_library_mutation(&current, mutation)?;
+    let saved = if result.changed {
+        save_read_document(path, workspace, &result.workspace)?
     } else {
         workspace
     };
+    result.workspace =
+        json!({ "mediaLibraries": saved["mediaLibraries"], "media": saved["media"] });
     Ok(result)
 }
 
@@ -9280,45 +9273,43 @@ fn unique_copy_id(base_id: &str, ids: &HashSet<String>) -> String {
     candidate
 }
 
-pub fn save_library_item(path: &Path, item: &Value) -> Result<Value, String> {
+pub fn save_library_item(path: &Path, item: &Value) -> Result<WorkspaceDocument, String> {
     let id = item
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| "Library item id is required.".to_string())?;
-    let previous = read_workspace(path)?;
-    let mut workspace = previous.clone();
-    let document = workspace
-        .as_object_mut()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let items = document
-        .get_mut("library")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| "Library items are required.".to_string())?;
-    if let Some(existing) = items
-        .iter_mut()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+    let mut workspace = shared_workspace(path)?;
+    let mut patch = Map::new();
+    match workspace
+        .presentations()
+        .iter()
+        .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
     {
-        *existing = item.clone();
-    } else {
-        items.push(item.clone());
-        let libraries = document
-            .get_mut("libraries")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| "Libraries are required.".to_string())?;
-        let target = libraries
-            .first_mut()
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| "A default library is required.".to_string())?;
-        let item_ids = target
-            .entry("itemIds")
-            .or_insert_with(|| Value::Array(Vec::new()));
-        let item_ids = item_ids
-            .as_array_mut()
-            .ok_or_else(|| "Library item ids must be an array.".to_string())?;
-        item_ids.push(json!(id));
+        Some(index) => workspace.set_presentation(index, item.clone()),
+        None => {
+            workspace.presentations_mut().push(Arc::new(item.clone()));
+            let mut libraries = workspace
+                .fields()
+                .get("libraries")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| "Libraries are required.".to_string())?;
+            let target = libraries
+                .first_mut()
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| "A default library is required.".to_string())?;
+            let item_ids = target
+                .entry("itemIds")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            item_ids
+                .as_array_mut()
+                .ok_or_else(|| "Library item ids must be an array.".to_string())?
+                .push(json!(id));
+            patch.insert("libraries".into(), Value::Array(libraries));
+        }
     }
-    save_read_workspace(path, previous, &workspace, &[])
+    save_read_document(path, workspace, &Value::Object(patch))
 }
 
 pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
@@ -9390,14 +9381,17 @@ pub fn save_library_items(path: &Path, items: &Value) -> Result<(), String> {
         .map(|_| ())
 }
 
-pub fn delete_theme(path: &Path, theme_id: &str, slide_id: Option<&str>) -> Result<Value, String> {
-    let workspace = read_workspace(path)?;
-    let mut themes = value_array(
-        workspace
-            .as_object()
-            .ok_or("Workspace must be an object.")?,
-        "themes",
-    )?;
+pub fn delete_theme(
+    path: &Path,
+    theme_id: &str,
+    slide_id: Option<&str>,
+) -> Result<WorkspaceDocument, String> {
+    let workspace = shared_workspace(path)?;
+    let mut themes: Vec<Value> = workspace
+        .collection("themes")
+        .iter()
+        .map(|theme| (**theme).clone())
+        .collect();
     let index = themes
         .iter()
         .position(|theme| theme["id"].as_str() == Some(theme_id))
@@ -9415,7 +9409,7 @@ pub fn delete_theme(path: &Path, theme_id: &str, slide_id: Option<&str>) -> Resu
     } else {
         themes.remove(index);
     }
-    save_read_workspace(path, workspace, &json!({ "themes": themes }), &[])
+    save_read_document(path, workspace, &json!({ "themes": themes }))
 }
 
 pub fn save_named_collection(
@@ -9423,15 +9417,25 @@ pub fn save_named_collection(
     key: &str,
     value: &Value,
     id: &str,
-) -> Result<Value, String> {
-    let previous = read_workspace(path)?;
-    let mut workspace = previous.clone();
-    let document = workspace
-        .as_object_mut()
-        .ok_or_else(|| "Workspace must be an object.".to_string())?;
-    let entries = document
-        .get_mut(key)
-        .and_then(Value::as_array_mut)
+) -> Result<WorkspaceDocument, String> {
+    let mut workspace = shared_workspace(path)?;
+    if crate::workspace_document::is_record_key(key) {
+        let records = workspace.collection_mut(key);
+        match records
+            .iter()
+            .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        {
+            Some(index) => records[index] = Arc::new(value.clone()),
+            None => records.push(Arc::new(value.clone())),
+        }
+        return save_read_document(path, workspace, &json!({}));
+    }
+    let mut patch = Map::new();
+    let mut entries = workspace
+        .fields()
+        .get(key)
+        .and_then(Value::as_array)
+        .cloned()
         .ok_or_else(|| format!("{key} must be an array."))?;
     if let Some(existing) = entries
         .iter_mut()
@@ -9448,29 +9452,30 @@ pub fn save_named_collection(
             if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
                 return Err("Smart playlist folder is unavailable.".into());
             }
-            remember_smart_files(
-                existing,
-                previous["media"]
-                    .as_array()
-                    .ok_or("Missing workspace media.")?,
-            )?;
+            let media: Vec<Value> = workspace
+                .collection("media")
+                .iter()
+                .map(|item| (**item).clone())
+                .collect();
+            remember_smart_files(existing, &media)?;
             existing["sourcePath"] = json!(path);
             existing
                 .as_object_mut()
                 .ok_or("Invalid smart playlist.")?
                 .remove("knownSources");
-            document
-                .get_mut("media")
-                .and_then(Value::as_array_mut)
-                .ok_or("Missing workspace media.")?
-                .retain(|item| item["libraryId"] != id);
+            let kept: Vec<Value> = media
+                .into_iter()
+                .filter(|item| item["libraryId"] != id)
+                .collect();
+            patch.insert("media".into(), Value::Array(kept));
         } else {
             *existing = value.clone();
         }
     } else {
         entries.push(value.clone());
     }
-    save_read_workspace(path, previous, &workspace, &[])
+    patch.insert(key.into(), Value::Array(entries));
+    save_read_document(path, workspace, &Value::Object(patch))
 }
 
 fn write_workspace_files_with_assets(
