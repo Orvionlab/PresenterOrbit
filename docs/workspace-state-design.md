@@ -349,6 +349,11 @@ green.
      and renaming a library from 0.10 s to 0.05 s. The UI still keeps
      `themes` and `media` as one shared value each, separate from the host's
      records.
+   - A save that changes the media rebuilds only the media and media
+     libraries from the new media index; the other records do not depend on
+     it, so it no longer resolves the whole stored document (1.3 s to 0.03 s).
+     A theme save refreshes only presentations that changed or have assigned
+     slides without a theme snapshot (0.38 s to 0.10 s).
    - Still open: `Patch` with a base revision, record maps for the other
      collections, theme and media records in the UI, and the other library
      and playlist intents.

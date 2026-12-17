@@ -171,8 +171,9 @@ pub fn refresh_document(
             .as_str()
             .and_then(|id| previous_items.get(id))
             .copied();
-        if !themes_changed
-            && old_item.is_some_and(|old| crate::workspace_document::same(old, record))
+        // An unchanged presentation only gains the snapshots its assigned slides lack.
+        if old_item.is_some_and(|old| crate::workspace_document::same(old, record))
+            && (!themes_changed || !lacks_snapshot(record))
         {
             continue;
         }
@@ -197,6 +198,15 @@ pub fn refresh_one(
     refresh_item(themes, themes, Some(previous_item), item, &mut last)?;
     finish(themes, false, last, workspace);
     Ok(())
+}
+
+fn lacks_snapshot(item: &Value) -> bool {
+    item["slides"].as_array().is_some_and(|slides| {
+        slides.iter().any(|slide| {
+            slide["presentationThemeId"].is_string()
+                && slide.get("presentationThemeSnapshot").is_none()
+        })
+    })
 }
 
 fn by_id<'a>(items: impl Iterator<Item = &'a Value>) -> HashMap<&'a str, &'a Value> {

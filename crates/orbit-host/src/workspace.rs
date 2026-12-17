@@ -9528,12 +9528,8 @@ fn write_workspace_files_with_assets(
         let index_ready = storage::record_index_ready(&transaction)?;
         // Storage skips a table whose runtime records did not change, so it needs no stored form. Compare whole
         // lists: a removed record changes the list but no remaining record.
-        let skipped = |key: &str| {
-            media_unchanged
-                && index_ready
-                && storage::is_record_table(key)
-                && !differing.contains(key)
-        };
+        let skipped =
+            |key: &str| index_ready && storage::is_record_table(key) && !differing.contains(key);
         let mut persisted: Map<String, Value> = document
             .iter()
             .map(|(key, value)| {
@@ -9551,8 +9547,8 @@ fn write_workspace_files_with_assets(
                 Vec::new()
             } else {
                 // With the record index ready, storage writes only the records that changed and reads just the id
-                // of the others, so those need no copy. A changed media index resolves the whole stored form.
-                let mut copied = vec![!(media_unchanged && index_ready); records.len()];
+                // of the others, so those need no copy. The media index is rebuilt from every media record.
+                let mut copied = vec![!index_ready || key == "media"; records.len()];
                 for (changed_key, index) in &changed {
                     match index {
                         _ if changed_key != key => {}
@@ -9622,11 +9618,18 @@ fn write_workspace_files_with_assets(
             )?;
         }
         publish_workspace_assets(folder, &pending)?;
+        let mut saved =
+            resolve_changed_records(folder, workspace.clone(), &persisted, changed.clone())?;
         if !media_unchanged {
-            // A re-resolved document shares no presentation, since its records were resolved again.
-            return WorkspaceDocument::from_value(resolve_workspace(path, persisted)?);
+            // Only the media and media libraries come from the media index; the other records do not depend on it.
+            let mut media = runtime_media(folder, &persisted["mediaIndex"])?;
+            let records = media["media"]
+                .as_array()
+                .ok_or("Workspace media must be an array.")?;
+            saved.set_list("media", records, &workspace);
+            saved.set_key("mediaLibraries", media["mediaLibraries"].take())?;
         }
-        resolve_changed_records(folder, workspace.clone(), &persisted, changed.clone())
+        Ok(saved)
     })();
     let _ = fs::remove_dir_all(pending);
     let saved = result?;
@@ -9636,6 +9639,15 @@ fn write_workspace_files_with_assets(
         None => advance_cached_document(path, &stamp, None, |_| Ok(())),
     }
     Ok(saved)
+}
+
+/// The runtime `media` and `mediaLibraries` of a stored media index.
+fn runtime_media(folder: &Path, index: &Value) -> Result<Value, String> {
+    let (libraries, media) =
+        read_media(folder, &resolve_media_index_paths(folder, index.clone())?)?;
+    let mut records = json!({ "media": media, "mediaLibraries": libraries });
+    resolve_managed_references(folder, &mut records)?;
+    Ok(records)
 }
 
 /// What a save changes against the stored document.
@@ -9782,13 +9794,7 @@ pub(crate) fn save_media_records(
     edit: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<Option<(Value, Value)>, String> {
     let folder = workspace_folder(path)?;
-    let runtime = |index: &Value| -> Result<Value, String> {
-        let (libraries, media) =
-            read_media(folder, &resolve_media_index_paths(folder, index.clone())?)?;
-        let mut records = json!({ "media": media, "mediaLibraries": libraries });
-        resolve_managed_references(folder, &mut records)?;
-        Ok(records)
-    };
+    let runtime = |index: &Value| runtime_media(folder, index);
     let stamp = DatabaseStamp::read(path)?;
     let mut connection = storage::open(path, true)?;
     let transaction = storage::begin(&mut connection)?;
