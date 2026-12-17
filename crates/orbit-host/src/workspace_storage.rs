@@ -135,6 +135,78 @@ fn compact_record(value: &mut Value) {
     }
 }
 
+/// Parses records on worker threads while this thread keeps reading rows. The bounded queues keep only a few
+/// unparsed rows in memory, and the results come back in row order with the first failing row's error.
+fn parse_records(
+    field: &str,
+    rows: impl Iterator<Item = Result<(String, String), String>>,
+) -> Result<Vec<Value>, String> {
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get().clamp(1, 8));
+    std::thread::scope(|scope| {
+        let (senders, handles): (Vec<_>, Vec<_>) = (0..workers)
+            .map(|_| {
+                let (sender, receiver) =
+                    std::sync::mpsc::sync_channel::<(usize, String, String)>(4);
+                let handle = scope.spawn(move || {
+                    receiver
+                        .into_iter()
+                        .map(|(index, id, payload)| {
+                            let parsed = serde_json::from_str::<Value>(&payload)
+                                .map_err(|error| error.to_string())
+                                .and_then(|mut value| {
+                                    if value.get("id").and_then(Value::as_str) != Some(id.as_str())
+                                    {
+                                        return Err(format!(
+                                            "Workspace {field} record '{id}' has a mismatched ID."
+                                        ));
+                                    }
+                                    compact_record(&mut value);
+                                    Ok(value)
+                                });
+                            (index, parsed)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                (sender, handle)
+            })
+            .unzip();
+        let mut count = 0;
+        let mut fetch_error = None;
+        for (index, row) in rows.enumerate() {
+            match row {
+                Ok((id, payload)) => {
+                    count = index + 1;
+                    if senders[index % workers].send((index, id, payload)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    fetch_error = Some(error);
+                    break;
+                }
+            }
+        }
+        drop(senders);
+        let mut values: Vec<Option<Result<Value, String>>> = (0..count).map(|_| None).collect();
+        for handle in handles {
+            for (index, parsed) in handle
+                .join()
+                .map_err(|_| "A workspace record parser failed.")?
+            {
+                values[index] = Some(parsed);
+            }
+        }
+        let mut records = Vec::with_capacity(count);
+        for parsed in values {
+            records.push(parsed.ok_or("A workspace record was not parsed.")??);
+        }
+        match fetch_error {
+            Some(error) => Err(error),
+            None => Ok(records),
+        }
+    })
+}
+
 fn read_document(transaction: &Connection) -> Result<Value, String> {
     let metadata: String = transaction
         .query_row(
@@ -156,19 +228,7 @@ fn read_document(transaction: &Connection) -> Result<Value, String> {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(error)?;
-        let mut values = Vec::new();
-        for row in rows {
-            let (id, payload) = row.map_err(error)?;
-            let mut value: Value =
-                serde_json::from_str(&payload).map_err(|error| error.to_string())?;
-            if value.get("id").and_then(Value::as_str) != Some(id.as_str()) {
-                return Err(format!(
-                    "Workspace {field} record '{id}' has a mismatched ID."
-                ));
-            }
-            compact_record(&mut value);
-            values.push(value);
-        }
+        let values = parse_records(field, rows.map(|row| row.map_err(error)))?;
         if field == "media" {
             document
                 .get_mut("mediaIndex")
