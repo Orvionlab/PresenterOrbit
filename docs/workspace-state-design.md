@@ -332,11 +332,14 @@ green.
      validated on changed records only, like object links before. On the
      130 MB workspace renaming a library went from 0.87 s to 0.10 s, moving
      presentations from 1.24 s to 0.07 s, copying them from 2.4 s to 0.11 s and
-     creating a playlist from 0.70 s to 0.06 s. Deleting presentations still
-     takes about 0.5 s: every later presentation moves up one position, and
-     each moved record gets a new revision and a change log entry. Callers of
-     `save_workspace` that answer with the whole workspace still copy it once.
-   - Still open: positions that do not rewrite every later record, `Patch` with a base revision, record maps for the other
+     creating a playlist from 0.70 s to 0.06 s. Callers of `save_workspace`
+     that answer with the whole workspace still copy it once.
+   - Stored positions only order records; they need not be contiguous. A save
+     keeps a record's stored position while the order stays increasing, so
+     removing or appending records rewrites no other row, record index entry
+     or change log entry. Deleting presentations went from 3.0 s to 0.09 s.
+     A one-presentation save keeps the position it finds.
+   - Still open: `Patch` with a base revision, record maps for the other
      collections, and the other library and playlist intents.
    - Introduce `Op` and record collections for `media` and `mediaLibraries`
      first, then `library`, `playlist` and `themes`.

@@ -274,7 +274,6 @@ fn write_table(
     let mut move_row = tx
         .prepare(&format!("UPDATE {table} SET position = ?2 WHERE id = ?1"))
         .map_err(error)?;
-    let mut ids = HashSet::new();
     let mut put = tx
         .prepare(&format!(
             "INSERT INTO {table}(id, position, payload) VALUES (?1, ?2, ?3)
@@ -282,27 +281,32 @@ fn write_table(
              WHERE position != excluded.position OR payload != excluded.payload"
         ))
         .map_err(error)?;
-    for (position, value) in values.iter().enumerate() {
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| format!("Workspace {field} record requires an ID."))?;
-        if !ids.insert(id) {
+    let order = values
+        .iter()
+        .map(|value| {
+            value
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| format!("Workspace {field} record requires an ID."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let positions = stored_positions(&order, &old_positions);
+    let mut ids = HashSet::new();
+    for (index, ((value, id), position)) in values.iter().zip(&order).zip(positions).enumerate() {
+        if !ids.insert(*id) {
             return Err(format!("Workspace {field} has duplicate ID '{id}'."));
         }
-        if unchanged.at(id, position) {
-            let stored = old_positions.get(id).ok_or_else(|| {
+        if unchanged.at(id, index) {
+            let stored = old_positions.get(*id).ok_or_else(|| {
                 format!("Workspace {field} record '{id}' is missing from storage.")
             })?;
-            if *stored != position as i64 {
-                move_row
-                    .execute(params![id, position as i64])
-                    .map_err(error)?;
+            if *stored != position {
+                move_row.execute(params![id, position]).map_err(error)?;
             }
             continue;
         }
-        put.execute(params![id, position as i64, value.to_string()])
+        put.execute(params![id, position, value.to_string()])
             .map_err(error)?;
     }
     let mut delete = tx
@@ -312,6 +316,24 @@ fn write_table(
         delete.execute([id]).map_err(error)?;
     }
     Ok(())
+}
+
+/// The stored position of each record of `order`. A record keeps its stored position while the positions stay
+/// increasing, so removing or appending records moves no other record. Positions need not be contiguous: readers
+/// sort by them.
+fn stored_positions(order: &[&str], stored: &HashMap<String, i64>) -> Vec<i64> {
+    let mut last = -1;
+    order
+        .iter()
+        .map(|id| {
+            last = stored
+                .get(*id)
+                .copied()
+                .filter(|position| *position > last)
+                .unwrap_or(last + 1);
+            last
+        })
+        .collect()
 }
 
 /// Writes only the media index: the media table, the index metadata and their record index.
@@ -425,7 +447,6 @@ const SAVE_RECORD: &str = "INSERT INTO workspace_records(collection,local_id,uui
 /// Writes one presentation in its current position, the changed metadata keys and its record index entry.
 pub(super) fn write_presentation(
     tx: &Transaction<'_>,
-    position: usize,
     stored: &Value,
     metadata: &Map<String, Value>,
 ) -> Result<(), String> {
@@ -435,17 +456,18 @@ pub(super) fn write_presentation(
         .filter(|id| !id.is_empty())
         .ok_or("Workspace library record requires an ID.")?;
     let payload = stored.to_string();
-    let written = tx
-        .execute(
-            "UPDATE presentations SET payload = ?2 WHERE id = ?1 AND position = ?3",
-            params![id, payload, position as i64],
+    let position: i64 = tx
+        .query_row(
+            "SELECT position FROM presentations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
         )
-        .map_err(error)?;
-    if written != 1 {
-        return Err(format!(
-            "Presentation '{id}' is not stored at position {position}."
-        ));
-    }
+        .map_err(|_| format!("Presentation '{id}' is not stored."))?;
+    tx.execute(
+        "UPDATE presentations SET payload = ?2 WHERE id = ?1",
+        params![id, payload],
+    )
+    .map_err(error)?;
     for (key, value) in metadata {
         tx.execute(
             "UPDATE workspace_metadata SET payload = json_set(payload, ?1, json(?2)) WHERE id = 1",
@@ -462,7 +484,7 @@ pub(super) fn write_presentation(
             "library",
             id,
             uuid::Uuid::new_v4().to_string(),
-            position as i64,
+            position,
             format!("{:x}", Sha256::digest(payload.as_bytes())),
             payload
         ],
@@ -631,7 +653,7 @@ fn index_field(
     use sha2::{Digest, Sha256};
     let mut existing = tx
         .prepare(
-            "SELECT local_id FROM workspace_records WHERE collection=? AND payload IS NOT NULL",
+            "SELECT local_id, position FROM workspace_records WHERE collection=? AND payload IS NOT NULL",
         )
         .map_err(error)?;
     let mut save = tx.prepare(SAVE_RECORD).map_err(error)?;
@@ -645,31 +667,41 @@ fn index_field(
         .map_err(error)?;
     let unchanged = Unchanged::new(snapshots.filter(|_| initialized));
     let mut old = existing
-        .query_map([field], |r| r.get::<_, String>(0))
+        .query_map([field], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
         .map_err(error)?
-        .collect::<Result<HashSet<_>, _>>()
+        .collect::<Result<HashMap<_, _>, _>>()
         .map_err(error)?;
+    let order = values
+        .iter()
+        .map(|value| {
+            if field == "propFolders" {
+                value
+            } else {
+                &value["id"]
+            }
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| format!("Missing {field} identity."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let positions = stored_positions(&order, &old);
     let mut seen = HashSet::new();
-    for (position, value) in values.iter().enumerate() {
-        let id = if field == "propFolders" {
-            value
-        } else {
-            &value["id"]
-        }
-        .as_str()
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| format!("Missing {field} identity."))?;
+    for (index, ((value, id), position)) in values.iter().zip(order).zip(positions).enumerate() {
         if !seen.insert(id) {
             return Err(format!("Duplicate {field} identity '{id}'."));
         }
         let indexed = old.remove(id);
-        if unchanged.at(id, position) {
-            if !indexed {
+        if unchanged.at(id, index) {
+            let Some(stored) = indexed else {
                 return Err(format!("The record index has no {field} record '{id}'."));
+            };
+            if stored != position {
+                move_record
+                    .execute(params![field, id, position])
+                    .map_err(error)?;
             }
-            move_record
-                .execute(params![field, id, position as i64])
-                .map_err(error)?;
             continue;
         }
         let payload = value.to_string();
@@ -684,13 +716,13 @@ fn index_field(
                 None => uuid::Uuid::new_v4(),
             }
             .to_string(),
-            position as i64,
+            position,
             hash,
             payload
         ])
         .map_err(error)?;
     }
-    for id in old {
+    for id in old.into_keys() {
         remove.execute(params![field, id]).map_err(error)?;
     }
     Ok(())

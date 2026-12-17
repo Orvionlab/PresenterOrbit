@@ -4654,7 +4654,7 @@ fn save_presentation_item(
     let stamp = DatabaseStamp::read(path)?;
     let mut connection = storage::open(path, true)?;
     let transaction = storage::begin(&mut connection)?;
-    storage::write_presentation(&transaction, index, &item, &metadata)?;
+    storage::write_presentation(&transaction, &item, &metadata)?;
     storage::commit(transaction)?;
     map_managed_references(&mut item, Some("library"), &mut |value| {
         resolve_managed_reference(folder, value)
