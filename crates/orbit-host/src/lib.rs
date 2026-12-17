@@ -366,7 +366,12 @@ fn bridge_invoke_inner(
         "updateNdiOutput" => update_ndi_output(state, argument(&args, 0)?, argument(&args, 1)?),
         "stopNdiOutput" => stop_ndi_output(state, argument(&args, 0)?),
         "stopAllNdiOutputs" => stop_all_ndi_outputs(state),
-        "updateOutputScene" => update_output_scene(app, state, argument(&args, 0)?),
+        "updateOutputScene" => update_output_scene(
+            app,
+            state,
+            // The scene is a few megabytes, so it is moved rather than copied out of the arguments.
+            args.into_iter().next().ok_or("Missing argument 0.")?,
+        ),
         "getOutputContent" => get_output_content(state, argument(&args, 0)?),
         "prepareMedia" => native_render::media_preload::prepare(argument(&args, 0)?),
         "getMediaPreparationStatus" => native_render::media_preload::status(),
@@ -4090,7 +4095,7 @@ fn mutate_presentation_playlist(state: &AppState, args: &[Value]) -> Result<Valu
 }
 
 fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Value, String> {
-    let update = output_scene::parse_output_scene_update(&value)?;
+    let update = output_scene::parse_output_scene_update(value)?;
     let (kind, session_id, client_sequence, base_revision, payload) = match update {
         output_scene::OutputSceneUpdateV2::Full {
             session_id,
@@ -4111,12 +4116,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             patch,
         ),
     };
-    let fingerprint_payload = match (kind, base_revision) {
-        ("patch", Some(revision)) => json!({ "baseRevision": revision, "patch": &payload }),
-        ("full", Some(revision)) => json!({ "baseRevision": revision, "snapshot": &payload }),
-        _ => payload.clone(),
-    };
-    let fingerprint = output_scene::update_fingerprint(kind, &fingerprint_payload);
+    let fingerprint = output_scene::update_fingerprint(kind, base_revision, &payload);
     // Snapshot RSS state before taking protocol/cache locks. Fetch workers
     // release the RSS lock before rebuilding output, so this ordering keeps
     // network completion from ever forming a lock cycle with the protocol.

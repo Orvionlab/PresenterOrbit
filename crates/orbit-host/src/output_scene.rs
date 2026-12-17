@@ -470,10 +470,10 @@ pub enum OutputSceneUpdateV2 {
 
 /// Decode the strict v2 renderer update envelope. Raw scene DTOs continue to
 /// use [`build_output_scene`] and are intentionally not accepted here.
-pub fn parse_output_scene_update(value: &Value) -> Result<OutputSceneUpdateV2, String> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| "Output scene update must be an object.".to_string())?;
+pub fn parse_output_scene_update(value: Value) -> Result<OutputSceneUpdateV2, String> {
+    let Value::Object(mut object) = value else {
+        return Err("Output scene update must be an object.".to_string());
+    };
     let version = object
         .get("version")
         .and_then(Value::as_u64)
@@ -504,7 +504,7 @@ pub fn parse_output_scene_update(value: &Value) -> Result<OutputSceneUpdateV2, S
     match kind {
         "full" => {
             reject_fields(
-                object,
+                &object,
                 &[
                     "version",
                     "kind",
@@ -516,8 +516,7 @@ pub fn parse_output_scene_update(value: &Value) -> Result<OutputSceneUpdateV2, S
             )?;
             let base_revision = optional_positive_revision(object.get("baseRevision"), "full")?;
             let snapshot = object
-                .get("snapshot")
-                .cloned()
+                .remove("snapshot")
                 .ok_or_else(|| "Full output scene updates require a snapshot.".to_string())?;
             if !snapshot.is_object() {
                 return Err("Full output scene snapshot must be an object.".to_string());
@@ -531,7 +530,7 @@ pub fn parse_output_scene_update(value: &Value) -> Result<OutputSceneUpdateV2, S
         }
         "patch" => {
             reject_fields(
-                object,
+                &object,
                 &[
                     "version",
                     "kind",
@@ -546,8 +545,7 @@ pub fn parse_output_scene_update(value: &Value) -> Result<OutputSceneUpdateV2, S
                     "Output scene patch baseRevision must be a positive integer.".to_string()
                 })?;
             let patch = object
-                .get("patch")
-                .cloned()
+                .remove("patch")
                 .ok_or_else(|| "Patch output scene updates require a patch object.".to_string())?;
             if !patch.is_object() {
                 return Err("Output scene patch must be an object.".to_string());
@@ -599,9 +597,43 @@ pub fn patched_snapshot_hash(base_hash: &str, patch_fingerprint: &str) -> String
 /// Fingerprint an update payload for same-sequence idempotence and conflict
 /// detection. This is native protocol metadata; the renderer never computes
 /// or persists it.
-pub fn update_fingerprint(kind: &str, payload: &Value) -> String {
-    let value = json!({ "kind": kind, "payload": payload });
-    hash_json(&value)
+pub fn update_fingerprint(kind: &str, base_revision: Option<u64>, payload: &Value) -> String {
+    // Hashes the canonical form of {"kind", "payload"}, where a based payload is {"baseRevision", "patch" or
+    // "snapshot"}, without copying the payload. Fields are written in the sorted order CanonicalJson uses.
+    struct Based<'a>(&'a str, u64, &'a Value);
+    impl Serialize for Based<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let mut object = serializer.serialize_map(Some(2))?;
+            object.serialize_entry("baseRevision", &self.1)?;
+            let field = if self.0 == "patch" {
+                "patch"
+            } else {
+                "snapshot"
+            };
+            object.serialize_entry(field, &CanonicalJson(self.2))?;
+            object.end()
+        }
+    }
+    struct Fingerprint<'a>(&'a str, Option<u64>, &'a Value);
+    impl Serialize for Fingerprint<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let mut object = serializer.serialize_map(Some(2))?;
+            object.serialize_entry("kind", self.0)?;
+            match self.1 {
+                Some(revision) => {
+                    object.serialize_entry("payload", &Based(self.0, revision, self.2))?
+                }
+                None => object.serialize_entry("payload", &CanonicalJson(self.2))?,
+            }
+            object.end()
+        }
+    }
+    let mut hash = JsonHash(0xcbf29ce484222325);
+    serde_json::to_writer(&mut hash, &Fingerprint(kind, base_revision, payload))
+        .expect("JSON values and the in-memory hash writer cannot fail");
+    format!("{:016x}", hash.0)
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {

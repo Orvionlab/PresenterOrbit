@@ -339,7 +339,13 @@ fn scene_accepted(result: &Value) -> bool {
 }
 
 impl Shared {
-    fn invoke(&self, method: &str, args: Vec<Value>) -> Result<Value, String> {
+    /// An accepted scene's routing is left in `routing` for the caller to apply once the reply is sent.
+    fn invoke(
+        &self,
+        method: &str,
+        args: Vec<Value>,
+        routing: &mut Option<Value>,
+    ) -> Result<Value, String> {
         if !INVOKE_ALLOWED.contains(&method) {
             return Err(format!("The output process does not accept '{method}'."));
         }
@@ -350,7 +356,7 @@ impl Shared {
         {
             return Err("The output process runs only clock commands for playback.".into());
         }
-        let routing = if method == "updateOutputScene" {
+        let requested = if method == "updateOutputScene" {
             args.first().and_then(requested_routing)
         } else {
             None
@@ -359,9 +365,7 @@ impl Shared {
             .map_err(|_| format!("The output process failed while running '{method}'."))??;
         if method == "updateOutputScene" && scene_accepted(&result) {
             self.scene_accepted.store(true, Ordering::Release);
-            if let Some(routing) = routing {
-                self.apply_routing(routing);
-            }
+            *routing = requested;
         }
         if matches!(method, "updateOutputScene" | "controlPlayback")
             && scene_accepted(&result)
@@ -572,9 +576,10 @@ impl Shared {
                         break;
                     }
                 };
+                let mut routing = None;
                 let reply = match message {
                     ToOutput::Invoke { id, method, args } => {
-                        let (ok, error) = match self.invoke(&method, args) {
+                        let (ok, error) = match self.invoke(&method, args, &mut routing) {
                             Ok(value) => (Some(value), None),
                             Err(error) => (None, Some(error)),
                         };
@@ -589,7 +594,13 @@ impl Shared {
                         reason: "The controller already said hello.".into(),
                     },
                 };
-                if sink.send(&reply).is_err() {
+                // Opening or moving windows takes a while; the controller need not wait for it. The next message is
+                // read only after the windows follow, so routing still runs in scene order.
+                let sent = sink.send(&reply);
+                if let Some(routing) = routing {
+                    self.apply_routing(routing);
+                }
+                if sent.is_err() {
                     break;
                 }
             }
