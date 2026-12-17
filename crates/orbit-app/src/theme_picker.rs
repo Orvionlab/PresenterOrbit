@@ -222,9 +222,14 @@ impl ThemePreviews {
         // Warm the first card of every theme before the remaining layouts.
         pending.sort_by_key(|(index, _, _)| *index);
         self.loading = Some(cx.spawn(async move |owner, cx| {
+            let mut renderer = orbit_host::native_compositor::StillRenderer::new();
             for (_, key, slide) in pending {
-                let image = cx
-                    .background_spawn(async move { theme_still(&slide) })
+                let image;
+                (renderer, image) = cx
+                    .background_spawn(async move {
+                        let image = theme_still(&mut renderer, &slide);
+                        (renderer, image)
+                    })
                     .await;
                 if let Some(image) = image {
                     if owner
@@ -242,7 +247,10 @@ impl ThemePreviews {
     }
 }
 
-fn theme_still(slide: &Value) -> Option<Arc<gpui::RenderImage>> {
+fn theme_still(
+    renderer: &mut orbit_host::native_compositor::StillRenderer,
+    slide: &Value,
+) -> Option<Arc<gpui::RenderImage>> {
     let width = slide["width"]
         .as_f64()
         .filter(|value| value.is_finite() && *value >= 1.)?;
@@ -254,13 +262,14 @@ fn theme_still(slide: &Value) -> Option<Arc<gpui::RenderImage>> {
         width: (width * scale).ceil() as u32,
         height: (height * scale).ceil() as u32,
     };
-    let frame = orbit_host::native_compositor::render_slide_still_over(
-        slide,
-        &json!({"backgroundCss": "transparent"}),
-        size.width as usize,
-        size.height as usize,
-    )
-    .ok()?;
+    let frame = renderer
+        .slide_over(
+            slide,
+            &json!({"backgroundCss": "transparent"}),
+            size.width as usize,
+            size.height as usize,
+        )
+        .ok()?;
     orbit_ui::bgra_image(size, frame.pixels).ok()
 }
 

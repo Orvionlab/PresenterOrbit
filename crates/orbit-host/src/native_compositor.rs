@@ -323,25 +323,7 @@ pub fn render_slide_still_over(
     width: usize,
     height: usize,
 ) -> Result<NativeFrame, String> {
-    if !slide.is_object() {
-        return Err("Slide stills require a slide object.".into());
-    }
-    if !frame_dimensions_allowed(width as u64, height as u64) {
-        return Err(format!(
-            "Slide stills must be between 1 and {MAX_FRAME_EDGE} pixels on each side and contain at most {MAX_FRAME_PIXELS} pixels."
-        ));
-    }
-    let mut content = json!({ "backgroundCss": "#000000", "presentationThemeSlide": slide });
-    if let Some(fields) = background.as_object() {
-        content
-            .as_object_mut()
-            .ok_or("Slide still content must be an object.")?
-            .extend(fields.clone());
-    }
-    if let Some(text) = slide.get("content") {
-        content["text"] = text.clone();
-    }
-    render_scene_still(&content, width, height)
+    StillRenderer::new().slide_over(slide, background, width, height)
 }
 
 /// A frozen complete scene, including background-only cue previews.
@@ -350,26 +332,85 @@ pub fn render_scene_still(
     width: usize,
     height: usize,
 ) -> Result<NativeFrame, String> {
-    if !content.is_object() || !frame_dimensions_allowed(width as u64, height as u64) {
-        return Err("A scene still requires an object and valid preview dimensions.".into());
+    StillRenderer::new().scene(content, width, height)
+}
+
+/// Renders a series of stills with one image cache, so media shared by the stills is decoded once.
+pub struct StillRenderer {
+    compositor: NativeCompositor,
+}
+
+impl Default for StillRenderer {
+    fn default() -> Self {
+        Self::new()
     }
-    let mut content = content.clone();
-    native_stage_previews::freeze_video_playback(&mut content);
-    let mut compositor = NativeCompositor::new_static_preview();
-    if content["videoInputSlide"].is_object() {
-        compositor.renderer.camera_preview = Some(crate::CameraPreview::default());
-    }
-    let deadline = Instant::now() + std::time::Duration::from_millis(1000);
-    loop {
-        let frame = compositor.try_render_preview_for("slide-still", &content, width, height)?;
-        if !frame.dynamic_media
-            || (content["videoInputSlide"].is_object()
-                && !compositor.renderer.first_frame_pending())
-            || Instant::now() >= deadline
-        {
-            return Ok(frame);
+}
+
+impl StillRenderer {
+    pub fn new() -> Self {
+        Self {
+            compositor: NativeCompositor::new_static_preview(),
         }
-        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+
+    /// See [`render_slide_still_over`].
+    pub fn slide_over(
+        &mut self,
+        slide: &Value,
+        background: &Value,
+        width: usize,
+        height: usize,
+    ) -> Result<NativeFrame, String> {
+        if !slide.is_object() {
+            return Err("Slide stills require a slide object.".into());
+        }
+        if !frame_dimensions_allowed(width as u64, height as u64) {
+            return Err(format!(
+            "Slide stills must be between 1 and {MAX_FRAME_EDGE} pixels on each side and contain at most {MAX_FRAME_PIXELS} pixels."
+        ));
+        }
+        let mut content = json!({ "backgroundCss": "#000000", "presentationThemeSlide": slide });
+        if let Some(fields) = background.as_object() {
+            content
+                .as_object_mut()
+                .ok_or("Slide still content must be an object.")?
+                .extend(fields.clone());
+        }
+        if let Some(text) = slide.get("content") {
+            content["text"] = text.clone();
+        }
+        self.scene(&content, width, height)
+    }
+
+    /// See [`render_scene_still`].
+    pub fn scene(
+        &mut self,
+        content: &Value,
+        width: usize,
+        height: usize,
+    ) -> Result<NativeFrame, String> {
+        if !content.is_object() || !frame_dimensions_allowed(width as u64, height as u64) {
+            return Err("A scene still requires an object and valid preview dimensions.".into());
+        }
+        let mut content = content.clone();
+        native_stage_previews::freeze_video_playback(&mut content);
+        let compositor = &mut self.compositor;
+        if content["videoInputSlide"].is_object() {
+            compositor.renderer.camera_preview = Some(crate::CameraPreview::default());
+        }
+        let deadline = Instant::now() + std::time::Duration::from_millis(1000);
+        loop {
+            let frame =
+                compositor.try_render_preview_for("slide-still", &content, width, height)?;
+            if !frame.dynamic_media
+                || (content["videoInputSlide"].is_object()
+                    && !compositor.renderer.first_frame_pending())
+                || Instant::now() >= deadline
+            {
+                return Ok(frame);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
     }
 }
 
@@ -6165,9 +6206,12 @@ fn paint_image_in_rect(
             return;
         }
     }
-    let source = image.to_rgba8();
+    let source = match image.as_rgba8() {
+        Some(source) => std::borrow::Cow::Borrowed(source),
+        None => std::borrow::Cow::Owned(image.to_rgba8()),
+    };
     let mut rendered = image::imageops::resize(
-        &source,
+        &*source,
         rendered_width as u32,
         rendered_height as u32,
         filter,
