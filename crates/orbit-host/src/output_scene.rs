@@ -587,7 +587,46 @@ pub fn merge_output_scene_patch(base: &Value, patch: &Value) -> Result<Value, St
 }
 
 pub fn snapshot_hash(value: &Value) -> String {
-    hash_json(value)
+    match value.as_object() {
+        Some(object) => FieldHashes::of(object).snapshot_hash(),
+        None => hash_json(value),
+    }
+}
+
+/// Canonical hashes of a scene's top-level fields. A full update hashes its payload once and derives both its
+/// fingerprint and its snapshot hash from them.
+pub struct FieldHashes(std::collections::BTreeMap<String, String>);
+
+impl FieldHashes {
+    pub fn of(object: &Map<String, Value>) -> Self {
+        Self(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), hash_json(value)))
+                .collect(),
+        )
+    }
+
+    pub fn replace(&mut self, key: &str, value: &Value) {
+        self.0.insert(key.to_string(), hash_json(value));
+    }
+
+    pub fn snapshot_hash(&self) -> String {
+        self.combined("snapshot")
+    }
+
+    pub fn full_fingerprint(&self, base_revision: Option<u64>) -> String {
+        self.combined(&format!("full:{base_revision:?}"))
+    }
+
+    fn combined(&self, prefix: &str) -> String {
+        let mut text = prefix.to_string();
+        for (key, hash) in &self.0 {
+            text.push_str(&Value::String(key.clone()).to_string());
+            text.push_str(hash);
+        }
+        hash_bytes(text.as_bytes())
+    }
 }
 
 pub fn patched_snapshot_hash(base_hash: &str, patch_fingerprint: &str) -> String {

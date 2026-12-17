@@ -4116,7 +4116,14 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             patch,
         ),
     };
-    let fingerprint = output_scene::update_fingerprint(kind, base_revision, &payload);
+    let mut full_hashes = match (kind, payload.as_object()) {
+        ("full", Some(object)) => Some(output_scene::FieldHashes::of(object)),
+        _ => None,
+    };
+    let fingerprint = match &full_hashes {
+        Some(hashes) => hashes.full_fingerprint(base_revision),
+        None => output_scene::update_fingerprint(kind, base_revision, &payload),
+    };
     // Snapshot RSS state before taking protocol/cache locks. Fetch workers
     // release the RSS lock before rebuilding output, so this ordering keeps
     // network completion from ever forming a lock cycle with the protocol.
@@ -4187,6 +4194,10 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             .map(|cached| cached.hash.as_str())
             .unwrap_or_default();
         output_scene::patched_snapshot_hash(base_hash, &fingerprint)
+    } else if let Some(hashes) = full_hashes.as_mut() {
+        // Normalization only replaces the audio settings.
+        hashes.replace("audioSettings", &snapshot["audioSettings"]);
+        hashes.snapshot_hash()
     } else {
         output_scene::snapshot_hash(&snapshot)
     };
