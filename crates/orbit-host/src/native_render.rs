@@ -32,6 +32,7 @@ use crate::native_text_layout::{
 pub(crate) mod media_preload;
 #[path = "native_video.rs"]
 mod video;
+pub use video::allow_hardware_decoding;
 
 #[derive(Clone, Copy)]
 pub struct CanvasCaret {

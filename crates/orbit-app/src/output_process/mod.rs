@@ -56,6 +56,7 @@ pub fn run_process(arguments: impl Iterator<Item = String>) -> i32 {
             return 2;
         }
     };
+    orbit_host::allow_hardware_decoding();
     #[cfg(windows)]
     // The output windows are created on a thread of this process, and nothing else sets its awareness.
     unsafe {

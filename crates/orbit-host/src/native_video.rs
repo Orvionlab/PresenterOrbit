@@ -31,6 +31,7 @@ type Decode = unsafe extern "C" fn(
 struct DecoderLibrary {
     _library: Library,
     decode: Decode,
+    prepare: unsafe extern "C" fn(),
 }
 
 fn load() -> Result<DecoderLibrary, String> {
@@ -62,9 +63,13 @@ fn load() -> Result<DecoderLibrary, String> {
         let decode = *library
             .get::<Decode>(b"orbit_video_decode_v1\0")
             .map_err(|e| e.to_string())?;
+        let prepare = *library
+            .get::<unsafe extern "C" fn()>(b"orbit_video_prepare_v1\0")
+            .map_err(|e| e.to_string())?;
         Ok(DecoderLibrary {
             _library: library,
             decode,
+            prepare,
         })
     }
 }
@@ -72,6 +77,22 @@ fn load() -> Result<DecoderLibrary, String> {
 fn library() -> Result<&'static DecoderLibrary, String> {
     static LIBRARY: OnceLock<Result<DecoderLibrary, String>> = OnceLock::new();
     LIBRARY.get_or_init(load).as_ref().map_err(Clone::clone)
+}
+
+// A crashing GPU decoder takes its whole process down. Only the output process, which the UI restarts, takes that risk.
+static HARDWARE_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Lets this process try hardware video decoding first. The program output process calls this at startup.
+pub fn allow_hardware_decoding() {
+    HARDWARE_ALLOWED.store(true, Ordering::Relaxed);
+    let _ = std::thread::Builder::new()
+        .name("presenter-orbit-video-device".into())
+        .spawn(|| {
+            if let Ok(decoder) = library() {
+                // The adapter only creates and keeps its shared accelerator device; failure leaves it to the first clip.
+                unsafe { (decoder.prepare)() };
+            }
+        });
 }
 
 pub(super) fn available() -> Result<(), String> {
@@ -179,7 +200,7 @@ pub(super) fn decode(
     };
     let decoder = library()?;
     for hardware in [true, false] {
-        if hardware && options.hardware_disabled {
+        if hardware && (options.hardware_disabled || !HARDWARE_ALLOWED.load(Ordering::Relaxed)) {
             continue;
         }
         let mut error = [0 as c_char; 256];

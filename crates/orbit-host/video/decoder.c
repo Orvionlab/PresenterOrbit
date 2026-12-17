@@ -10,9 +10,45 @@
 
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static SRWLOCK device_lock = SRWLOCK_INIT;
+#define LOCK() AcquireSRWLockExclusive(&device_lock)
+#define UNLOCK() ReleaseSRWLockExclusive(&device_lock)
 #else
 #define EXPORT __attribute__((visibility("default")))
+#include <pthread.h>
+static pthread_mutex_t device_lock = PTHREAD_MUTEX_INITIALIZER;
+#define LOCK() pthread_mutex_lock(&device_lock)
+#define UNLOCK() pthread_mutex_unlock(&device_lock)
 #endif
+
+// Creating an accelerator device costs about 200 ms, so decoders share one. Its own lock serializes device access.
+static AVBufferRef *shared_device;
+static enum AVHWDeviceType shared_type = AV_HWDEVICE_TYPE_NONE;
+
+static AVBufferRef *device(enum AVHWDeviceType type) {
+    AVBufferRef *result = NULL;
+    LOCK();
+    if (!shared_device || shared_type != type) {
+        AVBufferRef *created = NULL;
+        if (av_hwdevice_ctx_create(&created, type, NULL, NULL, 0) >= 0) {
+            av_buffer_unref(&shared_device);
+            shared_device = created;
+            shared_type = type;
+        }
+    }
+    if (shared_device && shared_type == type) result = av_buffer_ref(shared_device);
+    UNLOCK();
+    return result;
+}
+
+// A device that failed before its first frame may be lost (a driver reset); the next decoder creates a new one.
+static void forget_device(const AVBufferRef *failed) {
+    LOCK();
+    if (failed && shared_device && shared_device->data == failed->data) av_buffer_unref(&shared_device);
+    UNLOCK();
+}
 
 typedef int (*Send)(void *, const uint8_t *, int, int, int, double, double, int);
 
@@ -41,7 +77,8 @@ static int enable_hardware(AVCodecContext *ctx, const AVCodec *codec, Hardware *
         if (config->device_type != AV_HWDEVICE_TYPE_VAAPI &&
             config->device_type != AV_HWDEVICE_TYPE_CUDA) continue;
 #endif
-        if (av_hwdevice_ctx_create(&hw->device, config->device_type, NULL, NULL, 0) < 0) continue;
+        hw->device = device(config->device_type);
+        if (!hw->device) continue;
         hw->format = config->pix_fmt;
         ctx->opaque = hw;
         ctx->get_format = choose_format;
@@ -96,6 +133,19 @@ static int convert(struct SwsContext **scale, AVFrame *rgb, const AVFrame *src,
     return ret == h ? 0 : AVERROR_INVALIDDATA;
 }
 
+// Creates the shared device ahead of the first clip, so live playback does not wait for it.
+EXPORT void orbit_video_prepare_v1(void) {
+#ifdef _WIN32
+    enum AVHWDeviceType type = AV_HWDEVICE_TYPE_D3D11VA;
+#elif defined(__APPLE__)
+    enum AVHWDeviceType type = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+#else
+    enum AVHWDeviceType type = AV_HWDEVICE_TYPE_VAAPI;
+#endif
+    AVBufferRef *prepared = device(type);
+    av_buffer_unref(&prepared);
+}
+
 #define CHECK(call) do { ret = (call); if (ret < 0) goto done; } while (0)
 
 EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int hardware,
@@ -107,7 +157,7 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
     AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc(), *rgb = av_frame_alloc();
     struct SwsContext *scale = NULL;
     Hardware hw = {0};
-    int ret = AVERROR(ENOMEM);
+    int ret = AVERROR(ENOMEM), emitted = 0;
     if (!input || !packet || !frame || !cpu || !rgb) goto done;
     input->interrupt_callback.callback = cancel;
     input->interrupt_callback.opaque = token;
@@ -175,6 +225,7 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
             av_frame_unref(cpu);
             av_frame_unref(frame);
             sent = 1;
+            emitted = 1;
             if (!send(user, rgb->data[0], rgb->width, rgb->height, rgb->linesize[0],
                       seconds + offset, duration, turns)) { ret = 0; goto done; }
         }
@@ -184,6 +235,7 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
     }
 done:
     if (ret < 0) av_strerror(ret, error, capacity);
+    if (ret < 0 && hardware && !emitted) forget_device(hw.device);
     sws_freeContext(scale);
     av_frame_free(&rgb);
     av_frame_free(&cpu);

@@ -264,7 +264,7 @@ export async function verifyBundledFfmpeg(
     for (const option of [
       "--disable-autodetect",
       ...(playback
-        ? ["--disable-gpl", "--disable-encoders", "orbit_video_decode_v1"]
+        ? ["--disable-gpl", "--disable-encoders", "orbit_video_decode_v1", "orbit_video_prepare_v1"]
         : ["--enable-gpl", "--enable-libx264", "--enable-libaom", "--enable-libx265"]),
       "--enable-libdav1d",
       "--enable-zlib",

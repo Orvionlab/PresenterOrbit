@@ -130,6 +130,7 @@ mod program_monitor;
 pub use program_monitor::ProgramMonitor;
 mod native_props;
 mod native_render;
+pub use native_render::allow_hardware_decoding;
 mod native_soundtrack;
 mod native_text_animation;
 mod native_text_layout;
