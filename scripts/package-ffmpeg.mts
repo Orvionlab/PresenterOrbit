@@ -256,7 +256,7 @@ export async function verifyBundledFfmpeg(
   )
     throw new Error("Playback adapter source checksum is invalid.");
   const dependencies: Record<string, string[]> = {};
-  for (const name of ["ffmpeg", "ffprobe", videoLibraryName(platform)]) {
+  for (const name of ["ffmpeg", videoLibraryName(platform)]) {
     const playback = name === videoLibraryName(platform);
     const path = join(dirname(executablePath), playback ? name : `${name}${platform === "windows" ? ".exe" : ""}`);
     const binary = await readFile(path);
@@ -328,11 +328,6 @@ export async function verifyBundledFfmpeg(
         throw new Error(`${name} version or license/build configuration does not match the bundled build contract.`);
     }
   }
-  if (options.execute !== false)
-    await verifyRecordingEncoders(
-      executablePath,
-      join(dirname(executablePath), platform === "windows" ? "ffprobe.exe" : "ffprobe"),
-    );
   return {
     platform,
     architecture,
@@ -434,7 +429,7 @@ export async function preparePackageFfmpeg(
     } else await run("bash", [join(source, "build-package-ffmpeg.sh"), source, output, platform, architecture]);
     await writeFile(
       join(source, "NOTICE.txt"),
-      "Presenter Orbit loads orbit-video for playback with an LGPL-2.1-or-later FFmpeg build. It invokes FFmpeg and ffprobe as separate processes for other media tasks. These executables include x264, x265, Snappy, dav1d, libaom and zlib and are distributed under GPL-2.0-or-later. Builds with NVENC use nv-codec-headers, whose license notices are in the headers. Their complete corresponding source archives, license texts and build recipe are included in this directory. You may modify and redistribute these separate components under their licenses. See manifest.json for exact upstream revisions and source checksums.\n",
+      "Presenter Orbit loads orbit-video for playback with an LGPL-2.1-or-later FFmpeg build. It invokes FFmpeg as a separate process for other media tasks. That executable includes x264, x265, Snappy, dav1d, libaom and zlib and is distributed under GPL-2.0-or-later. Builds with NVENC use nv-codec-headers, whose license notices are in the headers. Their complete corresponding source archives, license texts and build recipe are included in this directory. You may modify and redistribute these separate components under their licenses. See manifest.json for exact upstream revisions and source checksums.\n",
     );
     await writeFile(
       join(source, "manifest.json"),
@@ -442,14 +437,15 @@ export async function preparePackageFfmpeg(
     );
     await verifyBundledFfmpeg(executable, platform, architecture, source, { execute });
   }
-  for (const name of ["ffmpeg", "ffprobe"])
-    await cp(join(output, `${name}${extension}`), join(output, `${name}-${target}${extension}`));
+  // The build also makes ffprobe, only to check the recording encoders here; packages ship FFmpeg alone.
+  if (execute) await verifyRecordingEncoders(executable, join(output, `ffprobe${extension}`));
+  await cp(executable, join(output, `ffmpeg-${target}${extension}`));
   return {
     output,
     source,
     executable,
     videoLibrary: videoLibraryName(platform),
-    externalBin: [join(output, "ffmpeg"), join(output, "ffprobe")],
+    externalBin: [join(output, "ffmpeg")],
     resources: { [source]: "ffmpeg-source/" },
   };
 }

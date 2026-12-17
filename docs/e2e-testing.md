@@ -1,6 +1,6 @@
 # End-to-end testing
 
-Run `npm run test:e2e` for the five core workflows or `npm run verify` for the full check. The runner checks for FFmpeg and ffprobe on `PATH` before compiling.
+Run `npm run test:e2e` for the five core workflows or `npm run verify` for the full check. The runner checks for FFmpeg on `PATH` before compiling.
 
 | Workflow | What must hold |
 | --- | --- |

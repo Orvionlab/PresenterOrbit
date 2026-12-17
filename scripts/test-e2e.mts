@@ -1,7 +1,7 @@
 import "./prepare-video.mts";
 import { spawnSync } from "node:child_process";
 
-for (const executable of ["ffmpeg", "ffprobe"]) {
+for (const executable of ["ffmpeg"]) {
   const result = spawnSync(executable, ["-version"], { stdio: "ignore", timeout: 5000 });
   if (result.status !== 0) {
     const detail = result.error?.message ?? `exit status ${result.status ?? result.signal}`;

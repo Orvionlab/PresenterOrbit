@@ -175,8 +175,7 @@ async function stageApplication(
     const ffmpeg = await preparePackageFfmpeg(projectRoot, platform as "windows" | "macos", architecture, rustTarget!);
     const extension = platform === "windows" ? ".exe" : "";
     await cp(join(ffmpeg.output, ffmpeg.videoLibrary), join(layout.ffmpegDirectory, ffmpeg.videoLibrary));
-    for (const name of ["ffmpeg", "ffprobe"])
-      await cp(join(ffmpeg.output, `${name}${extension}`), join(layout.ffmpegDirectory, `${name}${extension}`));
+    await cp(join(ffmpeg.output, `ffmpeg${extension}`), join(layout.ffmpegDirectory, `ffmpeg${extension}`));
     await cp(ffmpeg.source, layout.ffmpegSources!, { recursive: true });
     await verifyBundledFfmpeg(
       join(layout.ffmpegDirectory, `ffmpeg${extension}`),

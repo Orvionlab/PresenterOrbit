@@ -132,8 +132,7 @@ ${documents.map(([ext, title]) => `  <mime-type type="${mime(ext)}"><comment>Pre
   const ffmpeg = await preparePackageFfmpeg(projectRoot, "linux", architecture, target);
   const stageLinux = async (directory: string) => {
     await stageApplication(directory, { resources: directory });
-    for (const tool of ["ffmpeg", "ffprobe", ffmpeg.videoLibrary])
-      await cp(join(ffmpeg.output, tool), join(directory, tool));
+    for (const tool of ["ffmpeg", ffmpeg.videoLibrary]) await cp(join(ffmpeg.output, tool), join(directory, tool));
     const sources = join(directory, "ffmpeg-source");
     await cp(ffmpeg.source, sources, { recursive: true });
     await verifyBundledFfmpeg(join(directory, "ffmpeg"), "linux", architecture, sources);

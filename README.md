@@ -49,4 +49,4 @@ Presenter Orbit is an independent project. ProPresenter is a product of Renewed 
 ## License
 
 Presenter Orbit's source and original sample content are licensed under the GNU General Public License v3.0 only. See [LICENSE](LICENSE) for the full text.
-Bundled components retain their licenses. The app and release packages include third-party notices for Rust dependencies and Tabler Icons. The Companion module has [its own MIT license](integrations/companion-orbit/LICENSE). Windows and macOS packages include separate notices and corresponding source for FFmpeg and ffprobe, described in [Bundled FFmpeg](docs/bundled-ffmpeg.md).
+Bundled components retain their licenses. The app and release packages include third-party notices for Rust dependencies and Tabler Icons. The Companion module has [its own MIT license](integrations/companion-orbit/LICENSE). Windows and macOS packages include separate notices and corresponding source for FFmpeg, described in [Bundled FFmpeg](docs/bundled-ffmpeg.md).

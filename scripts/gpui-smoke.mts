@@ -23,13 +23,7 @@ const required = [
   join(directory, "resources", "Sample Content", "Themes", "index.json"),
   join(directory, "THIRD-PARTY-NOTICES.txt"),
   join(directory, "LICENSE"),
-  ...(process.platform === "linux"
-    ? []
-    : [
-        join(directory, `ffmpeg${extension}`),
-        join(directory, `ffprobe${extension}`),
-        join(directory, "ffmpeg-source"),
-      ]),
+  ...(process.platform === "linux" ? [] : [join(directory, `ffmpeg${extension}`), join(directory, "ffmpeg-source")]),
 ];
 const missing = required.filter((path) => !existsSync(path));
 if (missing.length) throw new Error(`Package files are missing:\n${missing.join("\n")}`);
