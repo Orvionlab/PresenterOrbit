@@ -607,14 +607,38 @@ impl NativeLayeredFrame {
 }
 
 impl NativeFrame {
-    /// Average source pixels before the atlas samples thin lines and other high-frequency detail.
+    /// Filter the whole pixel footprint so thin strokes survive fractional reductions.
     pub fn preview_thumbnail(self, width: u32, height: u32) -> Result<Self, String> {
-        let source = image::RgbaImage::from_raw(self.width as u32, self.height as u32, self.pixels)
-            .ok_or("Invalid preview frame dimensions.")?;
-        let pixels = image::imageops::thumbnail(&source, width, height).into_raw();
+        use pic_scale::{
+            ImageStore, ImageStoreMut, ImageStoreScaling, ResamplingFunction, ScalingOptions,
+            ThreadingPolicy,
+        };
+
+        if !frame_dimensions_allowed(width.into(), height.into()) {
+            return Err("Invalid preview frame dimensions.".into());
+        }
+        let (width, height) = (width as usize, height as usize);
+        if (width, height) == (self.width, self.height) {
+            return Ok(self);
+        }
+        let source = ImageStore::<u8, 4>::from_slice(&self.pixels, self.width, self.height)
+            .map_err(|error| error.to_string())?;
+        let mut pixels = vec![0; width * height * 4];
+        let mut target = ImageStoreMut::from_slice(&mut pixels, width, height)
+            .map_err(|error| error.to_string())?;
+        source
+            .scale(
+                &mut target,
+                ScalingOptions {
+                    resampling_function: ResamplingFunction::Lanczos2,
+                    premultiply_alpha: true,
+                    threading_policy: ThreadingPolicy::Single,
+                },
+            )
+            .map_err(|error| error.to_string())?;
         Ok(Self {
-            width: width as usize,
-            height: height as usize,
+            width,
+            height,
             pixels,
             dynamic_media: self.dynamic_media,
         })

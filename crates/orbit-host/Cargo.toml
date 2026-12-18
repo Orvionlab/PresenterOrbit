@@ -33,6 +33,7 @@ rfd = "0.15"
 arboard = "3"
 open = "5"
 ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
+pic-scale = { version = "0.7.12", default-features = false, features = ["sse", "avx", "neon", "rdm"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 png = "0.18"
 rasterlottie = { version = "0.3", default-features = false, features = ["images", "text"] }

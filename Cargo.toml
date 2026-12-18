@@ -19,6 +19,9 @@ debug = "line-tables-only"
 debug = false
 
 # Full-resolution native output needs optimized rasterization during development.
+[profile.dev.package.pic-scale]
+opt-level = 3
+
 [profile.dev.package.orbit-host]
 opt-level = 2
 

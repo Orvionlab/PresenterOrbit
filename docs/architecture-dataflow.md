@@ -41,9 +41,9 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   A framed BGRA reply carries one picture, a single zero byte signals an unchanged
   picture, and an empty packet requests local composition. A hidden display with
   a video background uses the output process's program clock and decoder at the
-  configured canvas resolution. It renders at the requested monitor size until
-  the display takes over. The UI composes other inactive screens and combined
-  canvases locally. Mirrored layouts use the first assigned device.
+  configured canvas resolution. Live and inactive previews use the same Lanczos2
+  filter to scale the composed canvas to the monitor size. The UI composes
+  other inactive screens and combined canvases locally. Mirrored layouts use the first assigned device.
 - The host keeps its `Value`-based dispatcher (`Host::invoke`, `crates/orbit-host/src/host_api.rs`);
   it validates every payload.
 - Native settings responses are normalized before they cross the bridge. The

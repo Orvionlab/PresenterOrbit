@@ -675,10 +675,9 @@ fn render(
     previous: Option<u64>,
     paint_delay: Duration,
 ) -> Result<Rendered, String> {
-    // Calibration needs exact source pixels. The program decoder and its preload cache
-    // should target the visible panel directly, avoiding a full-size copy and resize per frame.
+    // Keep glyph layout and rasterization at the same resolution as the live monitor.
     let size = match source {
-        Source::Pattern { .. } | Source::Calibration(_) => {
+        Source::Pattern { .. } | Source::Calibration(_) | Source::Output(_) => {
             resolution.ok_or("Missing output resolution.")?
         }
         _ => viewport,

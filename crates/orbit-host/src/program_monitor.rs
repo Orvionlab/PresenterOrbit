@@ -1,5 +1,5 @@
 //! One latest-frame slot per physical output. Presentation never waits for scaling or IPC.
-use crate::native_compositor::{blend_pixel, NativeLayerFrame, NativeLayeredFrame};
+use crate::native_compositor::{NativeLayerFrame, NativeLayeredFrame};
 use crate::{AppState, Host};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -79,73 +79,13 @@ impl ProgramMonitor {
             };
             (slot.0, frame)
         };
-        let pixels = if frame.width == width as usize && frame.height == height as usize {
-            frame.flatten().pixels
-        } else if frame.dynamic_media {
-            sample_layers(&frame, width as usize, height as usize)
-        } else {
-            frame.flatten().preview_thumbnail(width, height)?.pixels
-        };
+        let pixels = frame.flatten().preview_thumbnail(width, height)?.pixels;
         Ok(Some((serial, pixels)))
     }
 }
 
-// Read only pixels needed by the monitor, directly from the planes submitted to the GPU.
-fn sample_layers(frame: &NativeLayeredFrame, width: usize, height: usize) -> Vec<u8> {
-    let mut pixels = vec![0; width * height * 4];
-    let columns = (0..width)
-        .map(|x| (2 * x + 1) * frame.width / (2 * width))
-        .collect::<Vec<_>>();
-    // Replacement layers cover the whole frame. Earlier layers cannot contribute.
-    let first = frame
-        .layers
-        .iter()
-        .rposition(|layer| layer.replace)
-        .unwrap_or(0);
-    for layer in &frame.layers[first..] {
-        let (left, right, top, bottom) = if layer.replace {
-            (0, width, 0, frame.height)
-        } else if let Some(bounds) = layer.bounds {
-            (
-                columns.partition_point(|&x| x < bounds.x),
-                columns.partition_point(|&x| x < bounds.x.saturating_add(bounds.width)),
-                bounds.y,
-                bounds.y.saturating_add(bounds.height),
-            )
-        } else {
-            continue;
-        };
-        let source = layer.pixels.as_chunks::<4>().0;
-        for y in 0..height {
-            let sy = (2 * y + 1) * frame.height / (2 * height);
-            if sy < top || sy >= bottom {
-                continue;
-            }
-            let row = &source[sy * frame.width..][..frame.width];
-            if layer.replace {
-                let target = &mut pixels.as_chunks_mut::<4>().0[y * width..][..width];
-                for (pixel, &sx) in target.iter_mut().zip(&columns) {
-                    *pixel = row[sx];
-                }
-                continue;
-            }
-            for (dx, &sx) in columns[left..right].iter().enumerate() {
-                let x = left + dx;
-                let p = row[sx];
-                if p[3] == 255 {
-                    pixels.as_chunks_mut::<4>().0[y * width + x] = p;
-                } else if p[3] != 0 {
-                    blend_pixel(&mut pixels, width, x, y, p, 1.);
-                }
-            }
-        }
-    }
-    pixels
-}
-
 impl Host {
-    /// Keep the program decoder running while its display is hidden. Render only
-    /// the requested pixels, but decode at the size needed when Audience opens.
+    /// Keep the decoder and text layout at program resolution while the display is hidden.
     pub fn standby_video_frame(
         &self,
         id: &str,
@@ -193,13 +133,14 @@ impl Host {
             .lock()
             .map_err(|_| "Native compositor unavailable.")?;
         compositor.set_program_video_size((size.width as u32, size.height as u32));
-        let frame =
-            compositor.try_render_layered_for(id, &content, width as usize, height as usize)?;
+        let frame = compositor.try_render_layered_for(id, &content, size.width, size.height)?;
         if compositor.first_frame_pending() {
             return Ok(Some(vec![0]));
         }
         drop(compositor);
-        Ok(Some(frame.flatten().pixels))
+        Ok(Some(
+            frame.flatten().preview_thumbnail(width, height)?.pixels,
+        ))
     }
 
     pub fn program_monitor(&self, id: &str) -> Result<Option<Arc<ProgramMonitor>>, String> {
