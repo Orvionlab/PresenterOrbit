@@ -12288,6 +12288,14 @@
   "@screenTargets.newPlaceholder": {
     "description": "Output destination chooser: newPlaceholder"
   },
+  "screenTargets.ndiDestination": "NDI: {name}",
+  "@screenTargets.ndiDestination": {
+    "description": "NDI destination in the Audience and Stage screen list."
+  },
+  "screenTargets.placeholderSize": "Size",
+  "@screenTargets.placeholderSize": {
+    "description": "Label for the editable width and height of a placeholder output."
+  },
   "screenTargets.placeholder": "Placeholder",
   "@screenTargets.placeholder": {
     "description": "Output destination chooser: placeholder"

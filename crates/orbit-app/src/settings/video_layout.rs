@@ -280,6 +280,26 @@ impl SettingsView {
         }
     }
 
+    fn destination_names(&self, id: &str, config: &Value, cx: &gpui::App) -> String {
+        match OutputLayout::from_screen(id, config) {
+            Ok(layout) => layout
+                .outputs
+                .iter()
+                .map(|device| {
+                    let name = self.device_title(&device.target, cx);
+                    if device.target.kind == "ndi" {
+                        cx.global::<Translator>()
+                            .format("screenTargets.ndiDestination", &[("name", &name)])
+                    } else {
+                        name
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" + "),
+            Err(error) => error,
+        }
+    }
+
     fn layout_diagram(&self, layout: &OutputLayout, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let canvas = layout.canvas().ok();
@@ -528,14 +548,15 @@ impl SettingsView {
                     )
                 },
             );
-            let label_width = theme.metrics.space_lg * 5.;
+            let placeholder = target.kind == "placeholder";
+            let label_width = theme.metrics.space_lg * if placeholder { 4. } else { 5. };
             details = details.child(
                 Field::new(t.t("screenLayout.name"), name)
                     .inline()
                     .label_width(label_width),
             );
-            let size = if target.kind == "placeholder" {
-                let mut row = div().flex().gap(theme.metrics.space_sm);
+            if placeholder {
+                let mut row = div().flex().w_full().gap(theme.metrics.space_sm);
                 for (axis, value) in [("width", target.width), ("height", target.height)] {
                     let selection = selection.clone();
                     let control = self.number_control(
@@ -566,36 +587,36 @@ impl SettingsView {
                             ),
                     );
                 }
-                row.into_any_element()
-            } else {
-                ActionButton::new(
-                    SharedString::from(format!("output-size-{prefix}")),
-                    format!(
-                        "{} × {} · {} fps",
-                        target.width, target.height, target.frame_rate
-                    ),
+                details = details.max_w(theme.metrics.space_lg * 17.).child(
+                    Field::new(t.t("screenTargets.placeholderSize"), row)
+                        .inline()
+                        .label_width(label_width),
+                );
+                return body.child(details).into_any_element();
+            }
+            let size = ActionButton::new(
+                SharedString::from(format!("output-size-{prefix}")),
+                format!(
+                    "{} × {} · {} fps",
+                    target.width, target.height, target.frame_rate
+                ),
+            )
+            .variant(ButtonVariant::Secondary)
+            .compact()
+            .icon("edit")
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.open_target_format(
+                    selection.clone(),
+                    super::video_targets::TargetKind::Ndi,
+                    window,
+                    cx,
                 )
-                .variant(ButtonVariant::Secondary)
-                .compact()
-                .icon("edit")
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_target_format(
-                        selection.clone(),
-                        super::video_targets::TargetKind::Ndi,
-                        window,
-                        cx,
-                    )
-                }))
-                .into_any_element()
-            };
+            }));
             details = details.child(
                 Field::new(t.t("screenLayout.size"), size)
                     .inline()
                     .label_width(label_width),
             );
-        }
-        if target.kind == "placeholder" {
-            return body.child(details).into_any_element();
         }
         let delay = Some(self.layout_numeric(
             id,
@@ -1465,7 +1486,7 @@ impl SettingsView {
                 let row = Self::sidebar_item(
                     id.clone(),
                     config["label"].as_str().unwrap_or(&id).to_string(),
-                    self.describe_target(&config, cx),
+                    self.destination_names(&id, &config, cx),
                     enabled,
                     false,
                     toggle,
