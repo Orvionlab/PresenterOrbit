@@ -80,6 +80,14 @@ fn parsed(draft: &Value) -> Result<Vec<String>, String> {
 }
 
 impl ClipboardImport {
+    pub(super) fn window_size(&self, unit: gpui::Pixels) -> gpui::Size<gpui::Pixels> {
+        if self.editor.is_some() {
+            gpui::size(unit * 34., unit * 23.)
+        } else {
+            gpui::size(unit * 17., unit * 16.)
+        }
+    }
+
     pub(super) fn configure_mutation(
         &self,
         mutation: &mut Value,
@@ -121,7 +129,11 @@ impl ClipboardImport {
 }
 
 impl Imports {
-    pub(crate) fn load_clipboard(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_clipboard(
+        &mut self,
+        display: Option<gpui::DisplayId>,
+        cx: &mut Context<Self>,
+    ) {
         let clipboard = cx
             .read_from_clipboard()
             .and_then(|item| item.text())
@@ -146,6 +158,7 @@ impl Imports {
             picker: cx.new(|cx| ThemePicker::new(self.runtime.clone(), "clipboard-theme", cx)),
             editor: None,
         });
+        self.open_import_window(display, cx);
         cx.notify();
     }
 
@@ -178,6 +191,7 @@ impl Imports {
             });
         }
         self.status.clear();
+        self.open_import_window(window.display(cx).map(|display| display.id()), cx);
         cx.notify();
     }
 
@@ -269,8 +283,14 @@ impl Imports {
                 });
             })
         });
-        let theme_field = || Field::new(t.t("theme.theme"), picker.clone()).inline();
-        let close = self.close.clone();
+        let theme_field = || {
+            Field::new(
+                t.t("theme.theme"),
+                div().max_w(m.control_height * 8.).child(picker.clone()),
+            )
+            .inline()
+        };
+        let owner = cx.weak_entity();
         let busy = self.busy;
         let can_import = !busy
             && !selected.is_empty()
@@ -278,24 +298,22 @@ impl Imports {
             && clipboard_text(&self.form.draft).is_ok();
         let cancel = ActionButton::new("clipboard-cancel", t.t("common.cancel"))
             .disabled(busy)
-            .on_click(cx.listener(|this, _, _, cx| (this.close)(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.dismiss_import(cx)));
         let import = ActionButton::new("clipboard-import", t.t("appMenu.import"))
             .variant(ButtonVariant::Primary)
             .disabled(!can_import)
             .on_click(cx.listener(|this, _, window, cx| this.create_text(window, cx)));
-        let width = m.control_height * if editing { 34. } else { 17. };
         let mut dialog = Dialog::new(
             "clipboard-import",
             t.t("appMenu.import"),
             t.t("common.close"),
             move |_, _, cx| {
                 if !busy {
-                    close(cx);
+                    let _ = owner.update(cx, |this, cx| this.dismiss_import(cx));
                 }
             },
         )
-        .width(width.min(window.viewport_size().width - m.panel_padding * 2.))
-        .close_on_backdrop(false);
+        .standalone();
         if editing {
             let mut metadata = div().flex().gap(m.panel_padding);
             for (index, fields) in [

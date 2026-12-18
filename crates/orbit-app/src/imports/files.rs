@@ -134,7 +134,7 @@ impl Render for FileConflict {
         let cancel = {
             let import = self.import.clone();
             move |_: &mut Window, cx: &mut App| {
-                let _ = import.update(cx, |this, cx| this.dismiss_file(cx));
+                let _ = import.update(cx, |this, cx| this.dismiss_import(cx));
             }
         };
         let close = cancel.clone();
@@ -269,12 +269,12 @@ pub(super) fn text_fields(t: Translator) -> [Spec; 9] {
 }
 
 impl Imports {
-    pub fn file_active(&self) -> bool {
-        self.file.is_some()
+    pub fn uses_import_window(&self) -> bool {
+        self.file.is_some() || self.clipboard.is_some()
     }
 
-    pub fn file_window(&self) -> Option<AnyWindowHandle> {
-        self.file_window
+    pub fn import_window(&self) -> Option<AnyWindowHandle> {
+        self.import_window
     }
 
     pub fn file_conflict_window(&self) -> Option<AnyWindowHandle> {
@@ -287,7 +287,7 @@ impl Imports {
             let Some(entity) = import.upgrade() else {
                 return;
             };
-            let Some(parent) = entity.read(cx).file_window else {
+            let Some(parent) = entity.read(cx).import_window else {
                 return;
             };
             let Ok((display_id, width)) = parent.update(cx, |_, window, cx| {
@@ -304,7 +304,7 @@ impl Imports {
             let close = import.clone();
             let opened = cx.open_window(options, move |window, cx| {
                 window.on_window_should_close(cx, move |_, cx| {
-                    let _ = close.update(cx, |this, cx| this.dismiss_file(cx));
+                    let _ = close.update(cx, |this, cx| this.dismiss_import(cx));
                     false
                 });
                 let view = cx.new(|_| FileConflict {
@@ -335,7 +335,7 @@ impl Imports {
         let scope = content.workspace_path.clone();
         if scope.is_empty() {
             self.status = "status.import.chooseWorkspace".into();
-            self.open_file_window(display, cx);
+            self.open_import_window(display, cx);
             return;
         }
         let library = content
@@ -370,7 +370,7 @@ impl Imports {
                     return;
                 }
                 match picked {
-                    Ok(None) => return this.dismiss_file(cx),
+                    Ok(None) => return this.dismiss_import(cx),
                     Ok(Some(PickedFile::Text { file_path, text })) if !text.trim().is_empty() => {
                         let t = Runtime::translator(cx);
                         let title = file_path
@@ -387,14 +387,14 @@ impl Imports {
                         this.status = "status.import.textFileEmpty".into();
                     }
                     Ok(Some(PickedFile::Files { paths })) if paths.is_empty() => {
-                        return this.dismiss_file(cx)
+                        return this.dismiss_import(cx)
                     }
                     Ok(Some(PickedFile::Files { paths })) => {
                         this.file = Some(FileImport::Files(paths))
                     }
                     Err(error) => this.status = error,
                 }
-                this.open_file_window(display, cx);
+                this.open_import_window(display, cx);
                 cx.notify();
             });
         })
@@ -402,17 +402,19 @@ impl Imports {
         cx.notify();
     }
 
-    fn open_file_window(&self, display_id: Option<DisplayId>, cx: &mut Context<Self>) {
+    pub(super) fn open_import_window(&self, display_id: Option<DisplayId>, cx: &mut Context<Self>) {
         let entity = cx.entity();
         cx.defer(move |cx| {
             let import = entity.read(cx);
-            if !import.file_active() {
+            if !import.uses_import_window() {
                 return;
             }
-            let title = import.file_title(Runtime::translator(cx));
+            let title = import.import_title(Runtime::translator(cx));
             let text = matches!(import.file, Some(FileImport::Text(_)));
             let height = cx.theme().metrics.control_height;
-            let size = if import.powerpoint.is_some() {
+            let size = if let Some(clipboard) = &import.clipboard {
+                clipboard.window_size(height)
+            } else if import.powerpoint.is_some() {
                 gpui::size(height * 12., height * 8.)
             } else {
                 gpui::size(height * 17., height * if text { 17. } else { 8. })
@@ -422,29 +424,37 @@ impl Imports {
             let weak = view.downgrade();
             let opened = cx.open_window(options, move |window, cx| {
                 window.on_window_should_close(cx, move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.dismiss_file(cx));
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.clipboard.is_none() || !this.busy {
+                            this.dismiss_import(cx);
+                        }
+                    });
                     false
                 });
                 cx.new(|cx| Root::new(view, window, cx))
             });
             entity.update(cx, |this, cx| match opened {
-                Ok(handle) => this.file_window = Some(handle.into()),
+                Ok(handle) => {
+                    if let Some(previous) = this.import_window.replace(handle.into()) {
+                        let _ = previous.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
                 Err(error) => {
                     this.runtime.status.update(cx, |status, cx| {
                         status.message = error.to_string();
                         cx.notify();
                     });
-                    this.dismiss_file(cx);
+                    this.dismiss_import(cx);
                 }
             });
         });
     }
 
-    pub(super) fn dismiss_file(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_import(&mut self, cx: &mut Context<Self>) {
         if let Some(FileImport::Running(batch)) = self.file.take() {
             batch.cancelled.store(true, Ordering::Release);
         }
-        let windows = [self.file_conflict_window.take(), self.file_window.take()];
+        let windows = [self.file_conflict_window.take(), self.import_window.take()];
         let close = self.close.clone();
         cx.defer(move |cx| {
             for window in windows.into_iter().flatten() {
@@ -507,7 +517,7 @@ impl Imports {
         };
         if batch.pending.is_empty() {
             if batch.report.failures.is_empty() && batch.report.warnings.is_empty() {
-                self.dismiss_file(cx);
+                self.dismiss_import(cx);
             } else {
                 self.file = Some(FileImport::Done(std::mem::take(&mut batch.report)));
             }
@@ -665,8 +675,10 @@ impl Imports {
         .attached_to(bounds)
     }
 
-    fn file_title(&self, t: Translator) -> String {
-        t.t(if self.powerpoint.is_some() {
+    fn import_title(&self, t: Translator) -> String {
+        t.t(if self.clipboard.is_some() {
+            "appMenu.import"
+        } else if self.powerpoint.is_some() {
             "powerPoint.title"
         } else {
             "fileImport.title"
@@ -683,10 +695,10 @@ impl Imports {
         let owner = cx.weak_entity();
         let dialog = Dialog::new(
             "import-file",
-            self.file_title(t),
+            self.import_title(t),
             t.t("common.close"),
             move |_, _, cx| {
-                let _ = owner.update(cx, |this, cx| this.dismiss_file(cx));
+                let _ = owner.update(cx, |this, cx| this.dismiss_import(cx));
             },
         )
         .standalone();
@@ -914,7 +926,7 @@ impl Imports {
                 }),
             )
             .variant(ButtonVariant::Secondary)
-            .on_click(cx.listener(|this, _, _, cx| this.dismiss_file(cx))),
+            .on_click(cx.listener(|this, _, _, cx| this.dismiss_import(cx))),
         );
         if matches!(self.file, Some(FileImport::Text(_) | FileImport::Files(_))) {
             dialog = dialog.footer(
@@ -947,7 +959,7 @@ impl Imports {
                     && this.file_menu.is_none()
                     && this.custom_size.is_none()
                 {
-                    this.dismiss_file(cx);
+                    this.dismiss_import(cx);
                 }
             }))
             .child(dialog.child(body))

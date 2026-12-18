@@ -22,7 +22,7 @@ pub struct Imports {
     clipboard: Option<clipboard::ClipboardImport>,
     custom_size: Option<gpui::Entity<crate::resolution::SizeDialog>>,
     file: Option<files::FileImport>,
-    file_window: Option<gpui::AnyWindowHandle>,
+    import_window: Option<gpui::AnyWindowHandle>,
     file_conflict_window: Option<gpui::AnyWindowHandle>,
     file_menu: Option<(&'static str, gpui::Bounds<gpui::Pixels>)>,
     busy: bool,
@@ -168,8 +168,8 @@ impl Imports {
         let scope = runtime.content.read(cx).workspace_path.clone();
         cx.observe(&runtime.content, move |this, content, cx| {
             if content.read(cx).workspace_path != scope {
-                if this.file_active() {
-                    this.dismiss_file(cx);
+                if this.uses_import_window() {
+                    this.dismiss_import(cx);
                 } else {
                     closing(cx);
                 }
@@ -184,7 +184,7 @@ impl Imports {
             clipboard: None,
             custom_size: None,
             file: None,
-            file_window: None,
+            import_window: None,
             file_conflict_window: None,
             file_menu: None,
             busy: false,
@@ -249,7 +249,7 @@ impl Imports {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if answer.is_some() {
-                    (this.close)(cx);
+                    this.dismiss_import(cx);
                 } else {
                     this.status = runtime.status.read(cx).message.clone();
                     cx.notify();

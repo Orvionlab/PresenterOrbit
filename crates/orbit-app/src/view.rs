@@ -260,7 +260,7 @@ impl AppView {
         document: Option<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        if self.focus_file_import(cx) {
+        if self.focus_import_window(cx) {
             return;
         }
         let runtime = self.runtime.clone();
@@ -277,7 +277,7 @@ impl AppView {
                 cx,
             );
             if clipboard {
-                imports.load_clipboard(cx);
+                imports.load_clipboard(display, cx);
             } else if let Some(path) = document {
                 imports.bundle = Some(path);
             } else {
@@ -288,16 +288,16 @@ impl AppView {
         }));
         cx.notify();
     }
-    fn focus_file_import(&self, cx: &mut gpui::App) -> bool {
+    fn focus_import_window(&self, cx: &mut gpui::App) -> bool {
         let Some(import) = self
             .imports
             .as_ref()
             .map(|import| import.read(cx))
-            .filter(|import| import.file_active())
+            .filter(|import| import.uses_import_window())
         else {
             return false;
         };
-        if let Some(handle) = import.file_conflict_window().or(import.file_window()) {
+        if let Some(handle) = import.file_conflict_window().or(import.import_window()) {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
         }
         true
@@ -1112,7 +1112,7 @@ impl AppView {
         self.commands.register("open-bundles", false, move |_, cx| {
             let owner = weak.clone();
             let _ = weak.update(cx, |view, cx| {
-                if view.focus_file_import(cx) {
+                if view.focus_import_window(cx) {
                     return;
                 }
                 view.imports = Some(cx.new(|cx| {
@@ -3363,7 +3363,7 @@ impl Render for AppView {
                 .children(
                     self.imports
                         .clone()
-                        .filter(|import| !import.read(cx).file_active()),
+                        .filter(|import| !import.read(cx).uses_import_window()),
                 )
                 .children(self.charts.clone())
                 .child(self.cue_forms.clone())
