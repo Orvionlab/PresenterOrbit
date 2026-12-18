@@ -4094,6 +4094,59 @@ fn mutate_presentation_playlist(state: &AppState, args: &[Value]) -> Result<Valu
     Ok(response)
 }
 
+// A visibility switch changes routing, but the scenes for hidden screens already exist.
+// Audio input selection depends on enabled audience layers, so it still needs a rebuild.
+fn visibility_only(cached: &OutputSnapshotCache, next: &Value) -> bool {
+    let previous = &cached.snapshot;
+    if cached.dirty
+        || !previous["audioInputs"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    {
+        return false;
+    }
+    let (Some(before), Some(after)) = (
+        previous["screenConfig"].as_object(),
+        next["screenConfig"].as_object(),
+    ) else {
+        return false;
+    };
+    before.len() == after.len()
+        && after.iter().all(|(id, config)| {
+            let Some(old) = before.get(id) else {
+                return false;
+            };
+            if old == config {
+                return true;
+            }
+            if !old["enabled"].is_boolean() || !config["enabled"].is_boolean() {
+                return false;
+            }
+            let mut switched = old.clone();
+            switched["enabled"] = config["enabled"].clone();
+            switched == *config
+        })
+}
+
+fn commit_visibility(
+    state: &AppState,
+    snapshots: &mut OutputSnapshotState,
+    snapshot: Value,
+    hash: String,
+) -> Result<u64, String> {
+    key_fill::validate_screens(&output_layout::expand(&snapshot["screenConfig"])?)?;
+    update_remote_status_from_output_snapshot(state, &snapshot)?;
+    let revision = snapshots.advance_revision();
+    let cached = snapshots
+        .cache
+        .as_mut()
+        .expect("visibility change requires an accepted scene");
+    cached.revision = revision;
+    cached.hash = hash;
+    cached.snapshot = snapshot;
+    Ok(revision)
+}
+
 fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Value, String> {
     let update = output_scene::parse_output_scene_update(value)?;
     let (kind, session_id, client_sequence, base_revision, payload) = match update {
@@ -4176,6 +4229,10 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
         }
     }
 
+    let screen_patch = kind == "patch"
+        && payload
+            .as_object()
+            .is_some_and(|fields| fields.len() == 1 && fields.contains_key("screenConfig"));
     let mut snapshot = if kind == "full" {
         payload
     } else {
@@ -4202,9 +4259,34 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
         output_scene::snapshot_hash(&snapshot)
     };
 
-    // A changed snapshot is the only path that rebuilds native scenes and
-    // advances the native revision. Client sequence and native revision are
-    // intentionally independent clocks.
+    let visibility = screen_patch
+        && snapshot_state
+            .cache
+            .as_ref()
+            .is_some_and(|cached| visibility_only(cached, &snapshot));
+    if visibility
+        && !state
+            .native_automation
+            .lock()
+            .map_err(|_| "Native automation state is unavailable.")?
+            .presentation_requires_refresh()
+    {
+        let revision = commit_visibility(state, &mut snapshot_state, snapshot, hash)?;
+        advance_output_snapshot_protocol(
+            &mut snapshot_state.protocol,
+            session_id,
+            client_sequence,
+            fingerprint,
+        );
+        let _ = app.emit("output:scene-committed", revision);
+        return Ok(output_scene_ack(
+            snapshot_state
+                .cache
+                .as_ref()
+                .expect("visibility was committed"),
+            true,
+        ));
+    }
     if snapshot_state
         .cache
         .as_ref()
@@ -5684,6 +5766,7 @@ fn commit_output_with_cue(
         None
     };
     // Native takes use the same delta hash as protocol patches, without rehashing the unchanged theme catalog.
+    let mut visibility = false;
     let hash = match snapshot_state.cache.as_ref() {
         Some(cached)
             if cached.snapshot.as_object().is_some_and(|previous| {
@@ -5699,6 +5782,13 @@ fn commit_output_with_cue(
                 .filter(|(key, value)| cached.snapshot.get(*key) != Some(*value))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<serde_json::Map<_, _>>();
+            visibility = state.output_role == OutputRole::Controller
+                && transport_change.is_none()
+                && automation.is_none()
+                && cue_update.is_none()
+                && patch.len() == 1
+                && patch.contains_key("screenConfig")
+                && visibility_only(cached, &snapshot);
             if patch.is_empty() {
                 cached.hash.clone()
             } else {
@@ -5710,6 +5800,10 @@ fn commit_output_with_cue(
         }
         _ => output_scene::snapshot_hash(&snapshot),
     };
+    if visibility {
+        let revision = commit_visibility(state, snapshot_state, snapshot, hash)?;
+        return Ok((revision, Vec::new()));
+    }
     if let Some(cached) = snapshot_state.cache.as_ref() {
         if cached_output_hash_matches(cached, &hash) {
             let current_revision = cached.revision;

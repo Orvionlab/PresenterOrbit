@@ -43,7 +43,7 @@ pub fn group_screens(runtime: &Runtime, stage: bool, cx: &App) -> Vec<(String, V
 pub fn group_mutation(snapshot: &Value, stage: bool) -> Value {
     let entries = group_entries(snapshot, stage);
     json!({"type":"setGroupEnabled", "screenType": if stage {"stage"} else {"audience"},
-        "enabled": !entries.iter().all(|(_, config)| config["enabled"] == true)})
+        "enabled": !entries.iter().any(|(_, config)| config["enabled"] == true)})
 }
 
 /// `restoreStartupOutputs` with auto-enable off: every screen starts disabled instead of in its saved state.
