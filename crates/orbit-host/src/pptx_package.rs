@@ -150,7 +150,11 @@ impl Theme {
             .flat_map(|scheme| scheme.children().filter(Node::is_element))
             .filter_map(|node| {
                 let color = node.children().find(Node::is_element)?;
-                let value = color.attribute("val").or(color.attribute("lastClr"))?;
+                let value = if color.tag_name().name() == "sysClr" {
+                    color.attribute("lastClr")?
+                } else {
+                    color.attribute("val")?
+                };
                 Some((node.tag_name().name().to_string(), format!("#{value}")))
             })
             .collect();

@@ -259,6 +259,14 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
     Ok(response)
 }
 
+pub(super) fn select_powerpoint(mode: PowerPointMode) -> Result<Value, String> {
+    let extensions = mode.extensions();
+    let dialog = FileDialog::new()
+        .set_title("Import PowerPoint")
+        .add_filter("PowerPoint", extensions);
+    pick_files(dialog, extensions)
+}
+
 pub(super) fn select_files(pro_presenter_only: bool) -> Result<Value, String> {
     let extensions = if pro_presenter_only {
         presentation_files::pro_presenter_extensions()
@@ -280,10 +288,13 @@ pub(super) fn select_files(pro_presenter_only: bool) -> Result<Value, String> {
             dialog = dialog.add_filter(*label, kinds);
         }
     }
+    pick_files(dialog, &extensions)
+}
+fn pick_files(dialog: FileDialog, extensions: &[&str]) -> Result<Value, String> {
     let Some(paths) = dialog.pick_files() else {
         return Ok(json!({"canceled": true}));
     };
-    if paths.iter().any(|path| !has_extension(path, &extensions)) {
+    if paths.iter().any(|path| !has_extension(path, extensions)) {
         return Err("Unsupported presentation file type.".into());
     }
     if let [path] = paths.as_slice() {
@@ -300,6 +311,7 @@ pub(super) fn select_files(pro_presenter_only: bool) -> Result<Value, String> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PresentationFileImport {
     sources: Vec<PathBuf>,
+    powerpoint: Option<presentation_files::PowerPointOptions>,
     library_id: String,
     playlist_id: Option<String>,
     placeholder_id: Option<String>,
@@ -313,7 +325,7 @@ pub(super) fn import_files(
     app: &Host,
     state: &AppState,
     args: &[Value],
-    progress: impl Fn(usize) -> bool,
+    progress: impl Fn(usize, usize, usize) -> bool + Send + Sync + 'static,
 ) -> Result<Value, String> {
     use workspace::propresenter_archive::{prepare_import, Import};
 
@@ -321,12 +333,23 @@ pub(super) fn import_files(
     let request: PresentationFileImport =
         serde_json::from_value(argument(args, 1)?).map_err(|error| error.to_string())?;
     let extensions = presentation_files::extensions();
+    let extensions = request
+        .powerpoint
+        .as_ref()
+        .map_or(extensions.as_slice(), |options| options.mode.extensions());
     let pro_presenter = presentation_files::pro_presenter_extensions();
+    if request
+        .powerpoint
+        .as_ref()
+        .is_some_and(|options| !options.mode.supports_size(options.resolution))
+    {
+        return Err("Invalid PowerPoint slide dimensions.".into());
+    }
     if request.sources.is_empty()
         || request
             .sources
             .iter()
-            .any(|source| !source.is_absolute() || !has_extension(source, &extensions))
+            .any(|source| !source.is_absolute() || !has_extension(source, extensions))
         || request.text_draft.is_some()
             && !matches!(request.sources.as_slice(), [source] if is_text(source))
         || request.library_id.trim().is_empty()
@@ -394,9 +417,10 @@ pub(super) fn import_files(
     let mut warnings = Vec::new();
     let mut failures = Vec::new();
     let mut imported = 0;
+    let progress = std::sync::Arc::new(progress);
     let mut duplicates = None;
     for (index, source) in request.sources.iter().enumerate() {
-        if !progress(index) {
+        if !progress(index, 0, 0) {
             break;
         }
         let choice = first_duplicate.take().or(duplicate);
@@ -409,7 +433,14 @@ pub(super) fn import_files(
                 &current,
                 source,
                 &request.library_id,
-                request.playlist_id.as_deref(),
+                presentation_files::ImportTarget {
+                    playlist_id: request.playlist_id.as_deref(),
+                    powerpoint: request.powerpoint.as_ref(),
+                    progress: {
+                        let progress = progress.clone();
+                        std::sync::Arc::new(move |done, total| progress(index, done, total))
+                    },
+                },
                 choice,
             )
         } else {
@@ -455,7 +486,19 @@ pub(super) fn import_files(
                     .ok_or("Workspace must be an object.")?
                     .extend(patch);
                 roots.extend(assets);
-                warnings.extend(file_warnings);
+                if request.powerpoint.is_some() {
+                    let name = source
+                        .file_name()
+                        .ok_or("Missing PowerPoint file name.")?
+                        .to_string_lossy();
+                    warnings.extend(
+                        file_warnings
+                            .into_iter()
+                            .map(|message| format!("{name}: {message}")),
+                    );
+                } else {
+                    warnings.extend(file_warnings);
+                }
                 imported += 1;
             }
             Err(error) => failures.push(format!("{}: {error}", source.display())),

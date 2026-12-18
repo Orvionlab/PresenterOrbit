@@ -151,15 +151,15 @@ pub struct ExternalPresentationStatus {
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_EXPORT_SLIDES: i32 = 500;
 #[cfg(any(windows, target_os = "macos"))]
-const MAX_EXPORT_WIDTH: u32 = 1920;
-#[cfg(any(windows, target_os = "macos"))]
-const MAX_EXPORT_HEIGHT: u32 = 1080;
-#[cfg(any(windows, target_os = "macos"))]
 const MIN_EXPORT_DIMENSION: u32 = 16;
 
-/// The PNG size for a slide, fitted inside 1920×1080 with its aspect ratio kept.
+/// The PNG size for a slide, fitted inside the requested resolution with its aspect ratio kept.
 #[cfg(any(windows, target_os = "macos"))]
-fn fit_image_size(slide_width: f64, slide_height: f64) -> Result<(u32, u32), String> {
+fn fit_image_size(
+    slide_width: f64,
+    slide_height: f64,
+    bounds: (u32, u32),
+) -> Result<(u32, u32), String> {
     if !slide_width.is_finite()
         || !slide_height.is_finite()
         || slide_width <= 0.0
@@ -167,8 +167,7 @@ fn fit_image_size(slide_width: f64, slide_height: f64) -> Result<(u32, u32), Str
     {
         return Err("PowerPoint slide dimensions must be positive finite values.".into());
     }
-    let scale = (f64::from(MAX_EXPORT_WIDTH) / slide_width)
-        .min(f64::from(MAX_EXPORT_HEIGHT) / slide_height);
+    let scale = (f64::from(bounds.0) / slide_width).min(f64::from(bounds.1) / slide_height);
     let width = (slide_width * scale).round() as u32;
     let height = (slide_height * scale).round() as u32;
     if width < MIN_EXPORT_DIMENSION || height < MIN_EXPORT_DIMENSION {
@@ -273,6 +272,8 @@ pub(super) fn is_link_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// Platform controller for one external slideshow at a time.
+pub type SlideProgress = std::sync::Arc<dyn Fn(usize, usize) -> bool + Send + Sync>;
+
 pub trait Backend: Send {
     fn supports(&self, application: Application) -> Result<(), String>;
     fn start(&mut self, application: Application, path: &Path) -> Result<Position, String>;
@@ -282,7 +283,13 @@ pub trait Backend: Send {
     /// `None` means the slideshow ended outside Orbit and the backend released it.
     fn position(&mut self) -> Result<Option<Position>, String>;
     fn stop(&mut self) -> Result<(), String>;
-    fn export_images(&mut self, _: &Path, _: &Path) -> Result<ExportedSlideImages, String> {
+    fn export_images(
+        &mut self,
+        _: &Path,
+        _: &Path,
+        _: (u32, u32),
+        _: SlideProgress,
+    ) -> Result<ExportedSlideImages, String> {
         Err("PowerPoint slide image export is not supported by this backend.".into())
     }
 }
@@ -402,7 +409,13 @@ impl Backend for UnsupportedBackend {
     fn stop(&mut self) -> Result<(), String> {
         Ok(())
     }
-    fn export_images(&mut self, _: &Path, _: &Path) -> Result<ExportedSlideImages, String> {
+    fn export_images(
+        &mut self,
+        _: &Path,
+        _: &Path,
+        _: (u32, u32),
+        _: SlideProgress,
+    ) -> Result<ExportedSlideImages, String> {
         Err("PowerPoint slide image export is only supported on Windows.".into())
     }
 }
@@ -422,9 +435,13 @@ impl ExternalPresentationService {
         &self,
         source: &Path,
         destination: &Path,
+        bounds: (u32, u32),
+        progress: SlideProgress,
     ) -> Result<ExportedSlideImages, String> {
         let (source, destination) = validate_image_export_paths(source, destination)?;
-        self.lock()?.backend.export_images(&source, &destination)
+        self.lock()?
+            .backend
+            .export_images(&source, &destination, bounds, progress)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, String> {

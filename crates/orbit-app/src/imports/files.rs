@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use crate::resolution::{self, SizeDialog};
 use futures::StreamExt;
 use gpui::{
     div, prelude::*, AnyElement, AnyWindowHandle, App, Bounds, Context, DisplayId, Pixels,
@@ -49,6 +50,7 @@ enum PickedFile {
 #[serde(rename_all = "camelCase")]
 struct FileRequest<'a> {
     sources: &'a [PathBuf],
+    powerpoint: Option<Value>,
     library_id: &'a str,
     playlist_id: Option<&'a str>,
     placeholder_id: Option<&'a str>,
@@ -61,6 +63,7 @@ struct FileRequest<'a> {
 pub(super) struct Batch {
     pending: VecDeque<PathBuf>,
     active: usize,
+    slides: (usize, usize),
     cancelled: Arc<AtomicBool>,
     library_id: String,
     playlist_id: Option<String>,
@@ -345,24 +348,23 @@ impl Imports {
         } else {
             self.form.draft["playlistId"] = json!("");
         }
+        let (picker, filter) = if let Some(mode) = self.powerpoint {
+            ("selectPowerPointFiles", json!(mode))
+        } else {
+            ("selectPresentationImportFiles", json!(false))
+        };
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
-            let picked = call(
-                &runtime,
-                cx,
-                "selectPresentationImportFiles",
-                vec![json!(false)],
-                false,
-            )
-            .await
-            .and_then(|value| {
-                if value["canceled"] == true {
-                    return Ok(None);
-                }
-                serde_json::from_value::<PickedFile>(value)
-                    .map(Some)
-                    .map_err(|error| error.to_string())
-            });
+            let picked = call(&runtime, cx, picker, vec![filter], false)
+                .await
+                .and_then(|value| {
+                    if value["canceled"] == true {
+                        return Ok(None);
+                    }
+                    serde_json::from_value::<PickedFile>(value)
+                        .map(Some)
+                        .map_err(|error| error.to_string())
+                });
             let _ = this.update(cx, |this, cx| {
                 if runtime.content.read(cx).workspace_path != scope {
                     return;
@@ -407,10 +409,14 @@ impl Imports {
             if !import.file_active() {
                 return;
             }
-            let title = Runtime::translator(cx).t("fileImport.title");
+            let title = import.file_title(Runtime::translator(cx));
             let text = matches!(import.file, Some(FileImport::Text(_)));
             let height = cx.theme().metrics.control_height;
-            let size = gpui::size(height * 17., height * if text { 17. } else { 8. });
+            let size = if import.powerpoint.is_some() {
+                gpui::size(height * 12., height * 8.)
+            } else {
+                gpui::size(height * 17., height * if text { 17. } else { 8. })
+            };
             let options = window_options(title, display_id, size, cx);
             let view = entity.clone();
             let weak = view.downgrade();
@@ -484,6 +490,7 @@ impl Imports {
             },
             pending: paths.into(),
             active: 0,
+            slides: (0, 0),
             cancelled: Arc::default(),
             library_id: library_id.to_string(),
             playlist_id,
@@ -508,8 +515,12 @@ impl Imports {
             return;
         }
         batch.active = 0;
+        batch.slides = (0, 0);
         let request = json!(FileRequest {
             sources: batch.pending.make_contiguous(),
+            powerpoint: self
+                .powerpoint
+                .map(|mode| json!({"mode":mode,"resolution":self.powerpoint_size})),
             library_id: &batch.library_id,
             playlist_id: batch.playlist_id.as_deref(),
             placeholder_id: self.form.draft["placeholderId"].as_str(),
@@ -527,17 +538,19 @@ impl Imports {
             let import = crate::services::call_workspace(&runtime, cx, move |host, revision| {
                 host.import_presentation_files_with_progress(
                     &[json!(path), request, json!(revision)],
-                    |index| {
-                        !cancelled.load(Ordering::Acquire) && sender.unbounded_send(index).is_ok()
+                    move |index, done, total| {
+                        !cancelled.load(Ordering::Acquire)
+                            && sender.unbounded_send((index, done, total)).is_ok()
                     },
                 )
             });
             let mut progress_cx = cx.clone();
             let progress = async {
-                while let Some(index) = events.next().await {
+                while let Some((index, done, total)) = events.next().await {
                     let _ = this.update(&mut progress_cx, |this, cx| {
                         if let Some(FileImport::Running(batch)) = &mut this.file {
                             batch.active = index;
+                            batch.slides = (done, total);
                             cx.notify();
                         }
                     });
@@ -652,6 +665,13 @@ impl Imports {
         .attached_to(bounds)
     }
 
+    fn file_title(&self, t: Translator) -> String {
+        t.t(if self.powerpoint.is_some() {
+            "powerPoint.title"
+        } else {
+            "fileImport.title"
+        })
+    }
     pub(super) fn file_dialog(
         &mut self,
         window: &mut Window,
@@ -663,7 +683,7 @@ impl Imports {
         let owner = cx.weak_entity();
         let dialog = Dialog::new(
             "import-file",
-            t.t("fileImport.title"),
+            self.file_title(t),
             t.t("common.close"),
             move |_, _, cx| {
                 let _ = owner.update(cx, |this, cx| this.dismiss_file(cx));
@@ -681,7 +701,18 @@ impl Imports {
                     let completed = batch.report.total - batch.pending.len() + batch.active;
                     let index = (completed + 1).to_string();
                     let progress = t.format("fileImport.progress", &[("name", &file)]);
-                    let position = format!("{index} / {total}");
+                    let (done, slide_count) = batch.slides;
+                    let fraction = if slide_count > 0 {
+                        done as f32 / slide_count as f32
+                    } else {
+                        0.
+                    };
+                    let overall = (completed as f32 + fraction) / batch.report.total as f32;
+                    let position = if self.powerpoint.is_some() {
+                        format!("{index} / {total} · {}%", (overall * 100.).floor() as u32)
+                    } else {
+                        format!("{index} / {total}")
+                    };
                     body = body
                         .child(
                             div()
@@ -694,8 +725,17 @@ impl Imports {
                         .child(ProgressBar::new(
                             "file-import-progress",
                             format!("{progress} ({position})"),
-                            completed as f32 / batch.report.total as f32,
-                        ));
+                            overall,
+                        ))
+                        .when(self.powerpoint.is_some() && slide_count > 0, |body| {
+                            body.child(t.format(
+                                "powerPoint.slides",
+                                &[
+                                    ("done", &done.to_string()),
+                                    ("total", &slide_count.to_string()),
+                                ],
+                            ))
+                        });
                 }
             }
             Some(FileImport::Done(report)) => {
@@ -750,6 +790,62 @@ impl Imports {
                         cx,
                     ));
                 }
+                if let Some(mode) = self.powerpoint {
+                    let current = self.powerpoint_size;
+                    let owner = cx.weak_entity();
+                    let picker = resolution::select_with(
+                        "powerpoint-size",
+                        Some(current),
+                        &self.runtime,
+                        cx,
+                        &[(3840, 2160)],
+                        |size| mode.supports_size(size),
+                    )
+                    .on_change(move |size, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if size == resolution::CUSTOM {
+                                let owner = cx.weak_entity();
+                                let (supports, error): (fn(resolution::Size) -> bool, _) =
+                                    match mode {
+                                        orbit_host::PowerPointMode::Images => (
+                                            |size| {
+                                                orbit_host::PowerPointMode::Images
+                                                    .supports_size(size)
+                                            },
+                                            "powerPoint.invalidSize",
+                                        ),
+                                        orbit_host::PowerPointMode::Presentation => {
+                                            (|_| true, "resolution.invalid")
+                                        }
+                                    };
+                                this.custom_size = Some(SizeDialog::new_validated(
+                                    current,
+                                    window,
+                                    cx,
+                                    supports,
+                                    error,
+                                    move |size, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.custom_size = None;
+                                            if let Some(size) = size {
+                                                this.powerpoint_size = size;
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            } else {
+                                this.powerpoint_size = size;
+                            }
+                            cx.notify();
+                        });
+                    });
+                    body = body.child(
+                        Field::new(t.t("powerPoint.size"), picker)
+                            .inline()
+                            .label_width(m.control_height * 4.),
+                    );
+                }
                 if let Some((key, bounds)) = self.file_menu {
                     menu = Some(self.destination_menu(
                         key,
@@ -762,31 +858,39 @@ impl Imports {
                         cx,
                     ));
                 }
-                if let Some(FileImport::Files(paths)) = &self.file {
-                    let summary = match paths.as_slice() {
-                        [path] => file_name(path),
-                        _ => t.format(
-                            "fileImport.selection",
-                            &[("count", &paths.len().to_string())],
-                        ),
-                    };
-                    body = body.child(
-                        div()
-                            .text_color(theme.colors.text_muted)
-                            .truncate()
-                            .child(summary),
-                    );
-                } else {
-                    for spec in text_fields(t) {
-                        if linking
-                            && (spec.path == "createPlaylist" || spec.path == "playlistTitle")
-                        {
-                            continue;
-                        }
-                        if spec.path != "playlistTitle" || self.form.draft["createPlaylist"] == true
-                        {
-                            body =
-                                body.child(self.form.field("file-import", &spec, form, window, cx));
+                if self.powerpoint.is_none() {
+                    if let Some(FileImport::Files(paths)) = &self.file {
+                        let summary = match paths.as_slice() {
+                            [path] => file_name(path),
+                            _ => t.format(
+                                "fileImport.selection",
+                                &[("count", &paths.len().to_string())],
+                            ),
+                        };
+                        body = body.child(
+                            div()
+                                .text_color(theme.colors.text_muted)
+                                .truncate()
+                                .child(summary),
+                        );
+                    } else {
+                        for spec in text_fields(t) {
+                            if linking
+                                && (spec.path == "createPlaylist" || spec.path == "playlistTitle")
+                            {
+                                continue;
+                            }
+                            if spec.path != "playlistTitle"
+                                || self.form.draft["createPlaylist"] == true
+                            {
+                                body = body.child(self.form.field(
+                                    "file-import",
+                                    &spec,
+                                    form,
+                                    window,
+                                    cx,
+                                ));
+                            }
                         }
                     }
                 }
@@ -814,8 +918,15 @@ impl Imports {
         );
         if matches!(self.file, Some(FileImport::Text(_) | FileImport::Files(_))) {
             dialog = dialog.footer(
-                ActionButton::new("file-import-confirm", t.t("fileImport.confirm"))
-                    .on_click(cx.listener(|this, _, _, cx| this.import_file(cx))),
+                ActionButton::new(
+                    "file-import-confirm",
+                    t.t(if self.powerpoint.is_some() {
+                        "common.ok"
+                    } else {
+                        "fileImport.confirm"
+                    }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.import_file(cx))),
             );
         }
         let focus = window
@@ -832,12 +943,16 @@ impl Imports {
             .track_focus(&focus)
             .size_full()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.file_menu.is_none() {
+                if event.keystroke.key == "escape"
+                    && this.file_menu.is_none()
+                    && this.custom_size.is_none()
+                {
                     this.dismiss_file(cx);
                 }
             }))
             .child(dialog.child(body))
             .children(menu)
+            .children(self.custom_size.clone())
             .into_any_element()
     }
 }

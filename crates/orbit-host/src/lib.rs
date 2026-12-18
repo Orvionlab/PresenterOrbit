@@ -166,6 +166,7 @@ pub mod mcp_endpoint;
 mod portable_bundle;
 mod portable_bundle_commands;
 mod powerpoint_import;
+pub use powerpoint_import::PowerPointMode;
 mod powerpoint_import_commands;
 mod presentation_export;
 mod presentation_settings;
@@ -439,13 +440,21 @@ fn bridge_invoke_inner(
             export_pro_presenter_workspace(app, state, argument(&args, 0)?)
         }
         "selectPresentationTextFile" => select_presentation_text_file(),
+        "selectPowerPointFiles" => {
+            let [mode] = args.as_slice() else {
+                return Err("Expected one PowerPoint import mode.".into());
+            };
+            portable_bundle_commands::select_powerpoint(
+                serde_json::from_value(mode.clone()).map_err(|error| error.to_string())?,
+            )
+        }
         "selectPresentationImportFiles" => portable_bundle_commands::select_files(
             argument(&args, 0)?
                 .as_bool()
                 .ok_or("ProPresenter-only file selection must be a boolean.")?,
         ),
         "importPresentationFiles" => {
-            portable_bundle_commands::import_files(app, state, &args, |_| true)
+            portable_bundle_commands::import_files(app, state, &args, |_, _, _| true)
         }
         "startLocalTextWatch" => {
             let workspace = args

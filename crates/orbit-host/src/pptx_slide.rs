@@ -3,6 +3,8 @@
 
 use super::pptx_package::{child, parse, related, Package, Relationship, Report, Theme, REL_NS};
 use super::pptx_text::{self, Inherited};
+#[path = "pptx_shapes.rs"]
+mod shapes;
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
 use std::{
@@ -11,8 +13,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const SLIDE_WIDTH: f64 = 1920.0;
-pub const SLIDE_HEIGHT: f64 = 1080.0;
 const EMU_PER_POINT: f64 = 12700.0;
 const IMAGE_EXTENSIONS: [&str; 9] = [
     "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg",
@@ -20,18 +20,23 @@ const IMAGE_EXTENSIONS: [&str; 9] = [
 
 /// Maps slide EMU to workspace pixels with one scale and centred letterboxing.
 pub struct Deck {
+    width: f64,
+    height: f64,
     pub scale: f64,
     pub offset_x: f64,
     pub offset_y: f64,
 }
 
 impl Deck {
-    pub fn new(width: f64, height: f64) -> Self {
-        let scale = (SLIDE_WIDTH / width).min(SLIDE_HEIGHT / height);
+    pub fn new(width: f64, height: f64, size: (u32, u32)) -> Self {
+        let (target_width, target_height) = (f64::from(size.0), f64::from(size.1));
+        let scale = (target_width / width).min(target_height / height);
         Self {
+            width: target_width,
+            height: target_height,
             scale,
-            offset_x: (SLIDE_WIDTH - width * scale) / 2.0,
-            offset_y: (SLIDE_HEIGHT - height * scale) / 2.0,
+            offset_x: (target_width - width * scale) / 2.0,
+            offset_y: (target_height - height * scale) / 2.0,
         }
     }
 }
@@ -197,7 +202,7 @@ impl<'a> Walker<'_, 'a> {
     fn walk(&mut self, parent: Node<'a, 'a>, transform: Affine) {
         for node in parent.children().filter(Node::is_element) {
             match node.tag_name().name() {
-                "sp" => self.text_shape(node, transform),
+                "sp" | "cxnSp" => self.shape(node, transform),
                 "pic" => self.picture(node, transform),
                 "grpSp" => self.group(node, transform),
                 "graphicFrame" => {
@@ -214,7 +219,6 @@ impl<'a> Walker<'_, 'a> {
                     };
                     self.lose(format!("{kind} {} is not imported", shape_name(node)));
                 }
-                "cxnSp" => self.lose(format!("connector {} is not imported", shape_name(node))),
                 "nvGrpSpPr" | "grpSpPr" | "extLst" => {}
                 other => self.lose(format!("{other} content is not imported")),
             }
@@ -258,7 +262,7 @@ impl<'a> Walker<'_, 'a> {
         self.layers.push(layer);
     }
 
-    fn text_shape(&mut self, shape: Node<'a, 'a>, t: Affine) {
+    fn shape(&mut self, shape: Node<'a, 'a>, t: Affine) {
         let name = shape_name(shape);
         let found = placeholder(shape);
         let (layout, master) = self.inherit(found.as_ref());
@@ -285,25 +289,30 @@ impl<'a> Walker<'_, 'a> {
             self.report,
             &at,
         );
-        let Some(content) = content else {
-            if found.is_none() {
-                self.lose(format!(
-                    "shape {name} without text (geometry and fill) is not imported"
-                ));
-            }
+        if content.is_none() && found.is_some() {
             return;
-        };
-        if styled(shape) {
-            self.lose(format!(
-                "fill, outline or geometry of text box {name} is not imported"
-            ));
         }
         let Some(rect) = self.geometry(shape, (layout, master)) else {
-            self.lose(format!(
-                "text box {name} has no position and is not imported"
-            ));
+            self.lose(format!("shape {name} has no position and is not imported"));
             return;
         };
+        if content.is_none() || styled(shape) {
+            match shapes::layers(
+                shape,
+                &rect,
+                self.bounds(&rect, t),
+                self.theme,
+                self.deck.scale,
+            ) {
+                Ok(layers) => {
+                    for layer in layers {
+                        self.push(layer);
+                    }
+                }
+                Err(reason) => self.lose(format!("shape {name}: {reason}")),
+            }
+        }
+        let Some(content) = content else { return };
         let mut layer = json!({
             "name": name, "type": "Text", "role": "custom",
             "bounds": self.bounds(&rect, t), "text": content.text,
@@ -535,7 +544,7 @@ pub fn convert_slide(
         .map(|layer| layer["id"].clone())
         .collect::<Vec<_>>();
     let mut item = json!({
-        "id": format!("slide-{number}"), "name": format!("Slide {number}"), "width": SLIDE_WIDTH, "height": SLIDE_HEIGHT,
+        "id": format!("slide-{number}"), "name": format!("Slide {number}"), "width": deck.width, "height": deck.height,
         "content": "", "text": "",
     });
     if let Some(layer) = layers.iter_mut().find(|layer| layer["type"] == "Text") {

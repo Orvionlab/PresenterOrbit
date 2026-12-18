@@ -126,18 +126,23 @@ fn write_slide_images(
     pdf: &[u8],
     slides: &[ExportSlide],
     destination: &Path,
+    bounds: (u32, u32),
+    progress: super::SlideProgress,
 ) -> Result<ExportedSlideImages, String> {
     let visible = slides
         .iter()
         .filter(|slide| !slide.hidden)
         .collect::<Vec<_>>();
     let mut exported = Vec::new();
-    crate::chord_chart_pdf::for_each_pdf_page(
+    let pages = crate::chord_chart_pdf::for_each_pdf_page(
         pdf,
         "PowerPoint PDF export",
         MAX_EXPORT_SLIDES as usize,
-        |width, height| fit_image_size(width.into(), height.into()),
+        |width, height| fit_image_size(width.into(), height.into(), bounds),
         |index, page_count, image| {
+            if !progress(index, page_count) {
+                return Err("PowerPoint import cancelled.".into());
+            }
             let slide = if page_count == visible.len() {
                 visible[index]
             } else if page_count == slides.len() {
@@ -166,6 +171,9 @@ fn write_slide_images(
             Ok(())
         },
     )?;
+    if !progress(pages, pages) {
+        return Err("PowerPoint import cancelled.".into());
+    }
     Ok(ExportedSlideImages {
         slides: exported,
         hidden_slide_count: (slides.len() - visible.len()) as u32,
@@ -491,6 +499,8 @@ impl Backend for ScriptingBackend {
         &mut self,
         source: &Path,
         destination: &Path,
+        bounds: (u32, u32),
+        progress: super::SlideProgress,
     ) -> Result<ExportedSlideImages, String> {
         let launched = run_script(&running_script(Application::PowerPoint))? != "true";
         let pdf = destination.join("PowerPoint-export.pdf");
@@ -498,7 +508,7 @@ impl Backend for ScriptingBackend {
             let slides = parse_export_listing(&output)?;
             let bytes = std::fs::read(&pdf)
                 .map_err(|error| format!("PowerPoint did not create the PDF export: {error}"))?;
-            write_slide_images(&bytes, &slides, destination)
+            write_slide_images(&bytes, &slides, destination, bounds, progress)
         });
         // The intermediate PDF must not stay behind in the managed import folder.
         let cleanup = match std::fs::remove_file(&pdf) {

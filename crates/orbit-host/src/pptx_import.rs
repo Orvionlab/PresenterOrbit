@@ -102,7 +102,7 @@ pub fn import(
     let root = container.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&root).map_err(|error| error.to_string())?;
     let result = (|| {
-        let (slides, report) = convert(source, &root)?;
+        let (slides, report) = convert(source, &root, (1920, 1080), &|_, _| true)?;
         // Slide graphics live in theme layouts, as for every other imported presentation.
         let mut items =
             vec![json!({ "id": id, "title": title, "libraryId": library_id, "slides": slides })];
@@ -139,24 +139,36 @@ pub fn import(
     result
 }
 
-pub(super) fn convert(source: &Path, root: &Path) -> Result<(Vec<Value>, Report), String> {
+pub(super) fn convert(
+    source: &Path,
+    root: &Path,
+    size: (u32, u32),
+    progress: &dyn Fn(usize, usize) -> bool,
+) -> Result<(Vec<Value>, Report), String> {
     let mut package = Package::open(source)?;
     let (parts, width, height) = presentation(&mut package)?;
-    let deck = Deck::new(width, height);
+    let deck = Deck::new(width, height, size);
     let mut media = Media::new(root.to_owned());
     let mut report = Report::default();
+    if !progress(0, parts.len()) {
+        return Err("PowerPoint import cancelled.".into());
+    }
     let slides = parts
         .iter()
         .enumerate()
         .map(|(index, part)| {
-            convert_slide(
+            let slide = convert_slide(
                 &mut package,
                 part,
                 index + 1,
                 &deck,
                 &mut media,
                 &mut report,
-            )
+            )?;
+            if !progress(index + 1, parts.len()) {
+                return Err("PowerPoint import cancelled.".to_string());
+            }
+            Ok(slide)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((slides, report))

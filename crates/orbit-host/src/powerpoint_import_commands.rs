@@ -38,7 +38,12 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
     let mut directory = powerpoint_import::ImportDirectory::create(&path)?;
     let images = app
         .state::<external_presentation::ExternalPresentationService>()
-        .export_images(&import.source, &directory.path)?;
+        .export_images(
+            &import.source,
+            &directory.path,
+            (1920, 1080),
+            std::sync::Arc::new(|_, _| true),
+        )?;
     let mut io = lock_workspace_io(state)?;
     io.require_revision(&path, expected_revision)?;
     let before = workspace::shared_workspace(&path)?;

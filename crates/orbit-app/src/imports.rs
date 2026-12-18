@@ -15,6 +15,8 @@ mod clipboard;
 mod files;
 
 pub struct Imports {
+    pub powerpoint: Option<orbit_host::PowerPointMode>,
+    powerpoint_size: crate::resolution::Size,
     runtime: Runtime,
     form: Form,
     clipboard: Option<clipboard::ClipboardImport>,
@@ -177,6 +179,8 @@ impl Imports {
         Self {
             runtime,
             form,
+            powerpoint: None,
+            powerpoint_size: crate::resolution::COMMON[0],
             clipboard: None,
             custom_size: None,
             file: None,
@@ -480,7 +484,6 @@ impl Render for Imports {
                 "importKeynotePresentation",
                 "appMenu.importKeynotePresentation",
             ),
-            ("importPowerPointImages", "appMenu.importPowerPointImages"),
         ] {
             if asking || self.bundle.is_some() && method != "importPresentationBundle" {
                 break;
@@ -490,9 +493,7 @@ impl Render for Imports {
                     .disabled(
                         self.busy
                             || (method == "importKeynotePresentation"
-                                && !cfg!(target_os = "macos"))
-                            || (method == "importPowerPointImages"
-                                && !cfg!(any(target_os = "windows", target_os = "macos"))),
+                                && !cfg!(target_os = "macos")),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.run(method, None, cx))),
             );

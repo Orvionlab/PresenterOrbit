@@ -255,10 +255,12 @@ use super::{fit_image_size, MAX_EXPORT_SLIDES};
 fn export_with_powerpoint(
     source: &Path,
     destination: &Path,
+    bounds: (u32, u32),
+    progress: super::SlideProgress,
 ) -> Result<ExportedSlideImages, String> {
     reject_encrypted_ooxml(source)?;
     let (application, launched) = attach()?;
-    let result = export_with_application(&application, source, destination);
+    let result = export_with_application(&application, source, destination, bounds, progress);
     let quit_result = if launched {
         match application
             .get("Presentations")
@@ -307,6 +309,8 @@ fn export_with_application(
     application: &Dispatch,
     source: &Path,
     destination: &Path,
+    bounds: (u32, u32),
+    progress: super::SlideProgress,
 ) -> Result<ExportedSlideImages, String> {
     let presentations = application.get("Presentations")?;
     for index in 1..=presentations.int("Count")? {
@@ -370,7 +374,7 @@ fn export_with_application(
         }
     };
 
-    let export = export_presentation(&presentation, destination);
+    let export = export_presentation(&presentation, destination, bounds, progress);
     let close = presentation.call("Close", vec![]).map(|_| ());
     match (export, close) {
         (Ok(images), Ok(())) => Ok(images),
@@ -387,6 +391,8 @@ fn export_with_application(
 fn export_presentation(
     presentation: &Dispatch,
     destination: &Path,
+    bounds: (u32, u32),
+    progress: super::SlideProgress,
 ) -> Result<ExportedSlideImages, String> {
     let slides = presentation.get("Slides")?;
     let count = slides.int("Count")?;
@@ -402,12 +408,16 @@ fn export_presentation(
     let (width, height) = fit_image_size(
         page_setup.float("SlideWidth")?,
         page_setup.float("SlideHeight")?,
+        bounds,
     )?;
     let mut exported = Vec::new();
     let mut touched_paths = Vec::new();
     let mut hidden_slide_count = 0;
     let result = (|| {
         for slide_number in 1..=count {
+            if !progress((slide_number - 1) as usize, count as usize) {
+                return Err("PowerPoint import cancelled.".into());
+            }
             let slide = slides.get_with("Item", vec![VARIANT::from(slide_number)])?;
             if slide.get("SlideShowTransition")?.int("Hidden")? != 0 {
                 hidden_slide_count += 1;
@@ -446,6 +456,9 @@ fn export_presentation(
                 height,
                 notes,
             });
+        }
+        if !progress(count as usize, count as usize) {
+            return Err("PowerPoint import cancelled.".into());
         }
         if exported.is_empty() {
             return Err("PowerPoint presentation contains no visible slides to export.".into());
@@ -548,6 +561,8 @@ enum Request {
     Export {
         source: PathBuf,
         destination: PathBuf,
+        bounds: (u32, u32),
+        progress: super::SlideProgress,
         reply: Sender<Result<ExportedSlideImages, String>>,
     },
     Next,
@@ -574,9 +589,16 @@ fn serve(requests: mpsc::Receiver<(Request, Sender<Reply>)>) {
             Request::Export {
                 source,
                 destination,
+                bounds,
+                progress,
                 reply: export_reply,
             } => {
-                let _ = export_reply.send(export_with_powerpoint(&source, &destination));
+                let _ = export_reply.send(export_with_powerpoint(
+                    &source,
+                    &destination,
+                    bounds,
+                    progress,
+                ));
                 Ok(None)
             }
             request => handle(&mut session, request),
@@ -669,12 +691,20 @@ impl PowerPointBackend {
             .ok_or_else(|| "The PowerPoint slideshow has ended.".to_string())
     }
 
-    fn export(&mut self, source: &Path, destination: &Path) -> Result<ExportedSlideImages, String> {
+    fn export(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        bounds: (u32, u32),
+        progress: super::SlideProgress,
+    ) -> Result<ExportedSlideImages, String> {
         let (sender, reply) = mpsc::channel();
         if self
             .send(Request::Export {
                 source: source.to_path_buf(),
                 destination: destination.to_path_buf(),
+                bounds,
+                progress,
                 reply: sender,
             })?
             .is_some()
@@ -736,7 +766,9 @@ impl Backend for PowerPointBackend {
         &mut self,
         source: &Path,
         destination: &Path,
+        bounds: (u32, u32),
+        progress: super::SlideProgress,
     ) -> Result<ExportedSlideImages, String> {
-        self.export(source, destination)
+        self.export(source, destination, bounds, progress)
     }
 }

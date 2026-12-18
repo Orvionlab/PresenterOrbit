@@ -48,7 +48,7 @@ impl Host {
     pub fn import_presentation_files_with_progress(
         &self,
         args: &[Value],
-        progress: impl Fn(usize) -> bool,
+        progress: impl Fn(usize, usize, usize) -> bool + Send + Sync + 'static,
     ) -> Result<Value, String> {
         portable_bundle_commands::import_files(self, self.state::<AppState>(), args, progress)
     }

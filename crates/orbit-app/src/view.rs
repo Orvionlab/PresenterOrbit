@@ -238,7 +238,7 @@ impl AppView {
             if self.imports.is_some() {
                 return false;
             }
-            self.start_import(false, None, None, Some(path.to_owned()), cx);
+            self.start_import(false, None, None, None, Some(path.to_owned()), cx);
             return true;
         }
         match crate::auxiliary::AuxiliaryWindows::open_document(cx, path) {
@@ -254,6 +254,7 @@ impl AppView {
     fn start_import(
         &mut self,
         clipboard: bool,
+        powerpoint: Option<orbit_host::PowerPointMode>,
         display: Option<gpui::DisplayId>,
         target: Option<(String, String)>,
         document: Option<std::path::PathBuf>,
@@ -280,6 +281,7 @@ impl AppView {
             } else if let Some(path) = document {
                 imports.bundle = Some(path);
             } else {
+                imports.powerpoint = powerpoint;
                 imports.pick_file(display, target, cx);
             }
             imports
@@ -596,6 +598,7 @@ impl AppView {
             |view, _, event: &crate::cues::ImportPlaceholder, cx| {
                 view.start_import(
                     false,
+                    None,
                     event.display,
                     Some((event.playlist.clone(), event.entry.clone())),
                     None,
@@ -970,12 +973,26 @@ impl AppView {
                 crate::output::windows::toggle_group(&runtime, stage, cx);
             });
         }
-        for (id, clipboard) in [("import-files", false), ("import-clipboard", true)] {
+        for (id, clipboard, powerpoint) in [
+            ("import-files", false, None),
+            ("import-clipboard", true, None),
+            (
+                "import-powerpoint",
+                false,
+                Some(orbit_host::PowerPointMode::Presentation),
+            ),
+            (
+                "import-powerpoint-images",
+                false,
+                Some(orbit_host::PowerPointMode::Images),
+            ),
+        ] {
             let weak = cx.weak_entity();
             self.commands.register(id, false, move |window, cx| {
                 let _ = weak.update(cx, |view, cx| {
                     view.start_import(
                         clipboard,
+                        powerpoint,
                         window.display(cx).map(|display| display.id()),
                         None,
                         None,
@@ -1985,14 +2002,18 @@ impl AppView {
                     entries: vec![
                         command(t.t("appMenu.importFiles"), "import-files", None),
                         command(t.t("appMenu.importClipboard"), "import-clipboard", None),
-                        command(t.t("appMenu.importPowerPoint"), "open-bundles", None),
+                        command(t.t("appMenu.importPowerPoint"), "import-powerpoint", None),
+                        command(
+                            t.t("appMenu.importPowerPointImages"),
+                            "import-powerpoint-images",
+                            None,
+                        ),
                         command(t.t("portableBundle.import"), "open-bundles", None),
                         command(
                             t.t("appMenu.importKeynotePresentation"),
                             "open-bundles",
                             None,
                         ),
-                        command(t.t("appMenu.importPowerPointImages"), "open-bundles", None),
                     ],
                 },
                 MenuEntry::Separator,

@@ -102,15 +102,33 @@ pub(crate) fn read_text(path: &Path) -> Result<String, String> {
     Ok(paragraphs.join("\n\n"))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PowerPointOptions {
+    pub mode: crate::PowerPointMode,
+    pub resolution: (u32, u32),
+}
+pub(crate) struct ImportTarget<'a> {
+    pub playlist_id: Option<&'a str>,
+    pub powerpoint: Option<&'a PowerPointOptions>,
+    pub progress: crate::external_presentation::SlideProgress,
+}
+
 pub(crate) fn prepare(
     app: &Host,
     path: &Path,
     workspace: &Value,
     source: &Path,
     library_id: &str,
-    playlist_id: Option<&str>,
+    destination: ImportTarget<'_>,
     choice: Option<Duplicate>,
 ) -> Result<Import, String> {
+    let ImportTarget {
+        playlist_id,
+        powerpoint,
+        progress,
+    } = destination;
+    let size = powerpoint.map_or((1920, 1080), |options| options.resolution);
     let title = source
         .file_stem()
         .and_then(|s| s.to_str())
@@ -145,18 +163,34 @@ pub(crate) fn prepare(
         let destination = Destination::reserve(&root.join("assets"))?;
         let slides = if has_extension(source, &["pdf"]) {
             pdf_slides(source, &root)?
-        } else if has_extension(source, &["pptx", "ppsx"]) {
-            let (slides, report) = pptx_import::convert(source, &root)?;
+        } else if has_extension(source, &["pptx", "ppsx"])
+            && !powerpoint.is_some_and(|options| options.mode == crate::PowerPointMode::Images)
+        {
+            let (slides, report) = pptx_import::convert(source, &root, size, &*progress)?;
             warnings = report.0;
             slides
-        } else if has_extension(source, &["ppt", "pps"]) {
+        } else if has_extension(source, crate::PowerPointMode::Images.extensions()) {
             let export = app
                 .state::<crate::external_presentation::ExternalPresentationService>()
-                .export_images(source, &root)?;
+                .export_images(source, &root, size, progress)?;
+            if powerpoint.is_some() {
+                crate::powerpoint_import::validate_export(&root, &export)?;
+            }
             export
                 .slides
                 .iter()
-                .map(|slide| media_slide(&slide.path, "image", &slide.notes))
+                .map(|slide| {
+                    media_slide(
+                        &slide.path,
+                        "image",
+                        &slide.notes,
+                        if powerpoint.is_some() {
+                            (slide.width, slide.height)
+                        } else {
+                            size
+                        },
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             vec![import_media(source, &root)?]
@@ -299,14 +333,19 @@ fn pdf_slides(source: &Path, root: &Path) -> Result<Vec<Value>, String> {
         |index, _, image| {
             let target = root.join(format!("page-{}.png", index + 1));
             image.save(&target).map_err(|e| e.to_string())?;
-            slides.push(media_slide(&target, "image", "")?);
+            slides.push(media_slide(&target, "image", "", (1920, 1080))?);
             Ok(())
         },
     )?;
     Ok(slides)
 }
 
-fn media_slide(path: &Path, kind: &str, notes: &str) -> Result<Value, String> {
+fn media_slide(
+    path: &Path,
+    kind: &str,
+    notes: &str,
+    (width, height): (u32, u32),
+) -> Result<Value, String> {
     let url = url::Url::from_file_path(path).map_err(|_| "Invalid media URL.")?;
     let name = path
         .file_name()
@@ -314,9 +353,9 @@ fn media_slide(path: &Path, kind: &str, notes: &str) -> Result<Value, String> {
         .ok_or("Invalid media name.")?;
     Ok(
         json!({"id":uuid::Uuid::new_v4().to_string(),"content":"","notes":notes,"name":name,
-        "width":1920,"height":1080,"background":"#000000","backgroundEnabled":true,
+        "width":width,"height":height,"background":"#000000","backgroundEnabled":true,
         "layers":[{"id":uuid::Uuid::new_v4().to_string(),"name":name,"type":"Shape","shape":"rectangle",
-        "bounds":{"x":0,"y":0,"width":1920,"height":1080},"fillType":"media","fill":"Media",
+        "bounds":{"x":0,"y":0,"width":width,"height":height},"fillType":"media","fill":"Media",
         "sourcePath":path,"sourceUrl":url.as_str(),"mediaUrl":url.as_str(),"mediaType":kind,
         "mediaScale":"Scale to Fit","strokeEnabled":false}]}),
     )
@@ -401,7 +440,12 @@ fn import_media(source: &Path, root: &Path) -> Result<Value, String> {
         target
     };
     crate::portable_bundle::validate_asset(&target)?;
-    media_slide(&target, if video { "video" } else { "image" }, "")
+    media_slide(
+        &target,
+        if video { "video" } else { "image" },
+        "",
+        (1920, 1080),
+    )
 }
 
 fn lottie(source: &Path, target: &Path) -> Result<(), String> {

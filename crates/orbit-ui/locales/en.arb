@@ -1995,7 +1995,15 @@
   "@appMenu.importFiles": {
     "description": "File import menu item for text and ProPresenter presentations."
   },
-  "appMenu.importPowerPoint": "PowerPoint (.pptx)...",
+  "powerPoint.slides": "Slides processed: {done} / {total}",
+  "@powerPoint.slides": {"description": "Completed and total slide counts for the active PowerPoint file."},
+  "powerPoint.invalidSize": "Choose a width of 16–3840 pixels and a height of 16–2160 pixels.",
+  "@powerPoint.invalidSize": {"description": "Bounds for PowerPoint image export."},
+  "powerPoint.title": "Import presentation",
+  "@powerPoint.title": {"description": "Title of the PowerPoint import window."},
+  "powerPoint.size": "Size",
+  "@powerPoint.size": {"description": "Slide dimensions for PowerPoint import."},
+  "appMenu.importPowerPoint": "PowerPoint as Presentation...",
   "@appMenu.importPowerPoint": {
     "description": "User-facing import editable PowerPoint deck text in the app menu interface."
   },

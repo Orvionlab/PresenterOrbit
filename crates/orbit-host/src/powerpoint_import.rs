@@ -6,6 +6,27 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PowerPointMode {
+    Presentation,
+    Images,
+}
+impl PowerPointMode {
+    pub fn supports_size(self, (width, height): (u32, u32)) -> bool {
+        match self {
+            Self::Presentation => (1..=16384).contains(&width) && (1..=16384).contains(&height),
+            Self::Images => (16..=3840).contains(&width) && (16..=2160).contains(&height),
+        }
+    }
+    pub(crate) fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Presentation => &["pptx", "ppsx"],
+            Self::Images => &["pptx", "ppt", "ppsx", "pps"],
+        }
+    }
+}
+
 pub struct ImportDirectory {
     pub path: PathBuf,
     committed: bool,
@@ -139,14 +160,6 @@ fn validate_images(
     directory: &ImportDirectory,
     images: &ExportedSlideImages,
 ) -> Result<(), String> {
-    if images.slides.is_empty()
-        || images.slides.len() > 500
-        || images.hidden_slide_count as usize + images.slides.len() > 500
-    {
-        return Err(
-            "PowerPoint import requires 1–500 visible slides and at most 500 total slides.".into(),
-        );
-    }
     let assets = workspace_path
         .parent()
         .ok_or("Workspace folder is required.")?
@@ -165,7 +178,19 @@ fn validate_images(
     {
         return Err("PowerPoint export directory must stay in the managed asset folder.".into());
     }
-    let dimensions = (images.slides[0].width, images.slides[0].height);
+    validate_export(&root, images)
+}
+pub(crate) fn validate_export(root: &Path, images: &ExportedSlideImages) -> Result<(), String> {
+    if images.slides.is_empty()
+        || images.slides.len() > 500
+        || images.hidden_slide_count as usize + images.slides.len() > 500
+    {
+        return Err(
+            "PowerPoint import requires 1–500 visible slides and at most 500 total slides.".into(),
+        );
+    }
+    let first = &images.slides[0];
+    let dimensions = (first.width, first.height);
     let mut previous = 0;
     for slide in &images.slides {
         if slide.slide_number <= previous
@@ -190,7 +215,7 @@ fn validate_images(
         if !metadata.is_file()
             || metadata.file_type().is_symlink()
             || metadata.len() > 32 * 1024 * 1024
-            || path.parent() != Some(root.as_path())
+            || path.parent() != Some(root)
             || path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str())
         {
             return Err(
