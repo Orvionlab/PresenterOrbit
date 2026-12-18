@@ -136,6 +136,11 @@ static int convert(struct SwsContext **scale, AVFrame *rgb, const AVFrame *src,
     return ret == h ? 0 : AVERROR_INVALIDDATA;
 }
 
+// Keeps FFmpeg's configure line in this binary, where packaging verifies the shipped build options.
+EXPORT const char *orbit_video_configuration_v1(void) {
+    return avutil_configuration();
+}
+
 // Creates the shared device ahead of the first clip, so live playback does not wait for it.
 EXPORT void orbit_video_prepare_v1(void) {
 #ifdef _WIN32
