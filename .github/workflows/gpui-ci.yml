@@ -110,3 +110,33 @@ jobs:
         run: npm run test:e2e
         env:
           NDI_RUNTIME_PATH: ${{ runner.temp }}/presenter-orbit-no-ndi-runtime
+
+  # A new Cargo.lock or FFmpeg recipe saves a cache under a new key while the old one keeps its space.
+  # Above the 10 GB allowance the FFmpeg action skips its save, so keep only the newest cache per key family.
+  prune-caches:
+    name: Prune superseded caches
+    needs: [windows, other-systems]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete all but the newest main cache per key family
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          seen=" "
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" \
+            --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' |
+            sort -t $'\t' -k3,3r |
+            while IFS=$'\t' read -r id key _created; do
+              # Key families end before their content hashes: v0-rust-Linux-gpui-Linux-x64, ffmpeg-windows-x64.
+              family=$(sed -E 's/(-[0-9a-f]{8,})+$//' <<<"$key")
+              if [[ "$seen" == *" $family "* ]]; then
+                echo "Deleting $key"
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+              else
+                seen="$seen$family "
+              fi
+            done
