@@ -145,7 +145,7 @@ pub struct TransitionDefaults {
     pub inspector: bool,
     pub preview: Option<Value>,
     preview_workspace: Option<String>,
-    save_request: u64,
+
     pub on_change: Option<InspectorChange>,
     runtime: Runtime,
     duration: Entity<SliderState>,
@@ -169,7 +169,10 @@ impl TransitionDefaults {
                     let mut next = this.transition(cx);
                     if mode(&next) != Mode::Cut {
                         next["durationSeconds"] = json!(seconds);
-                        this.begin_preview(next, cx);
+                        this.preview_workspace =
+                            Some(this.runtime.content.read(cx).workspace_path.clone());
+                        this.preview = Some(next);
+                        cx.notify();
                     }
                 }
                 SliderEvent::Release(_) => this.save_duration(seconds, cx),
@@ -217,7 +220,7 @@ impl TransitionDefaults {
             inspector: false,
             preview: None,
             preview_workspace: None,
-            save_request: 0,
+
             on_change: None,
             picker: picker::Picker::new(cx),
             runtime,
@@ -295,6 +298,8 @@ impl TransitionDefaults {
     /// Saves `transition` (`Null` for a cut) as the default of this kind, or as the presentation's own transition
     /// (`Null` removes it).
     pub fn save(&mut self, transition: Value, cx: &mut Context<Self>) {
+        self.preview = None;
+        self.preview_workspace = None;
         if let Some(on_change) = self.on_change.clone() {
             self.preview =
                 (self.prop_id.is_none() && self.media_id.is_none()).then(|| transition.clone());
@@ -306,7 +311,6 @@ impl TransitionDefaults {
             return;
         }
         if let Some(id) = self.item_id.clone() {
-            let (request, workspace) = self.begin_preview(transition.clone(), cx);
             let slide_ids = self.slide_ids.clone();
             let mut operation = json!({"type":"setTransition","transition":transition});
             match slide_ids.as_slice() {
@@ -315,40 +319,9 @@ impl TransitionDefaults {
                 _ => operation["slideIds"] = json!(slide_ids),
             }
             let mutation = json!({"type":"mutateItem","itemId":id,"operation":operation});
-            let saved = self.runtime.save_preview_checked(
-                cx,
-                crate::state::runtime::Kind::Library,
-                mutation,
-                move |content| {
-                    crate::collections::arrangements::edit_item(content, &id, |item| {
-                        let apply = |target: &mut Value| {
-                            if let Some(target) = target.as_object_mut() {
-                                if transition.is_null() {
-                                    target.remove("transition");
-                                } else {
-                                    target.insert("transition".into(), transition.clone());
-                                }
-                            }
-                        };
-                        if slide_ids.is_empty() {
-                            apply(item);
-                        } else if let Some(slides) = item["slides"].as_array_mut() {
-                            for slide in slides
-                                .iter_mut()
-                                .filter(|slide| slide_ids.iter().any(|id| slide["id"] == *id))
-                            {
-                                apply(slide);
-                            }
-                        }
-                    });
-                },
-            );
-            cx.spawn(async move |this, cx| {
-                saved.await;
-                this.update(cx, |this, cx| this.finish_preview(request, &workspace, cx))
-                    .ok();
-            })
-            .detach();
+            self.runtime
+                .save_mutation(cx, crate::state::runtime::Kind::Library, mutation)
+                .detach();
             return;
         }
         let patch = patch(
@@ -395,47 +368,15 @@ impl TransitionDefaults {
     }
 
     fn save_patch(&mut self, patch: Value, cx: &mut Context<Self>) {
-        let pending = match self.kind {
-            Kind::Slide => patch.get("slideTransition"),
-            Kind::Media | Kind::Props | Kind::Messages => patch.get("layerTransitions"),
-        }
-        .map(|_| self.begin_preview(current(&patch, self.kind), cx));
         let runtime = self.runtime.clone();
-        let completion = pending.clone();
-        if let Err(error) = crate::automation::save::optimistic_content(
-            &runtime,
-            patch,
-            cx,
-            move |this, result, cx| {
+        if let Err(error) =
+            crate::automation::save::save_content(&runtime, patch, cx, |this, result, cx| {
                 if let Err(error) = result {
                     crate::cues::actions::error(&this.runtime, cx, error);
                 }
-                if let Some((request, workspace)) = completion {
-                    this.finish_preview(request, &workspace, cx);
-                }
-            },
-        ) {
+            })
+        {
             crate::cues::actions::error(&self.runtime, cx, error);
-            if let Some((request, workspace)) = pending {
-                self.finish_preview(request, &workspace, cx);
-            }
-        }
-    }
-
-    fn begin_preview(&mut self, transition: Value, cx: &mut Context<Self>) -> (u64, String) {
-        self.save_request += 1;
-        let workspace = self.runtime.content.read(cx).workspace_path.clone();
-        self.preview_workspace = Some(workspace.clone());
-        self.preview = Some(transition);
-        cx.notify();
-        (self.save_request, workspace)
-    }
-
-    fn finish_preview(&mut self, request: u64, workspace: &str, cx: &mut Context<Self>) {
-        if request == self.save_request && self.preview_workspace.as_deref() == Some(workspace) {
-            self.preview = None;
-            self.preview_workspace = None;
-            cx.notify();
         }
     }
 

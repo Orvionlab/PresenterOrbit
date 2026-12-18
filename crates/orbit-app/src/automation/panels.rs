@@ -459,7 +459,7 @@ impl Panels {
     }
 
     fn save_messages(&mut self, messages: Vec<Value>, cx: &mut Context<Self>) -> bool {
-        let result = super::save::optimistic_content(
+        let result = super::save::save_content(
             &self.runtime,
             json!({"messages": messages}),
             cx,
@@ -566,17 +566,14 @@ impl Panels {
         match change {
             Ok(change) => {
                 let patch = change.patch();
-                if let Err(error) = super::save::optimistic_content(
-                    &self.runtime,
-                    patch,
-                    cx,
-                    |this, outcome, cx| {
+                if let Err(error) =
+                    super::save::save_content(&self.runtime, patch, cx, |this, outcome, cx| {
                         if let Err(error) = outcome {
                             this.status = error;
                         }
                         cx.notify();
-                    },
-                ) {
+                    })
+                {
                     self.status = error;
                 }
                 cx.notify();

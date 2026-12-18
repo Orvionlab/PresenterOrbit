@@ -101,19 +101,21 @@ impl MediaBin {
                 media.push(copy);
             }
         }
-        if !backgrounds.is_empty() {
-            let mut combined = self.backgrounds.clone();
-            combined.extend(backgrounds);
-            self.runtime.output.update(cx, |output, cx| {
-                output.edit_live(|live| live["backgrounds"] = json!(combined));
-                cx.notify();
-            });
-        }
-        if !media.is_empty() {
+        let combined = (!media.is_empty()).then(|| {
             let mut combined = self.media.clone();
             combined.extend(media);
-            self.stage_media_edit(Some(combined), None, cx);
-        }
+            combined
+        });
+        self.save_media_edit(combined, None, cx, move |this, cx| {
+            if !backgrounds.is_empty() {
+                let mut combined = this.backgrounds.clone();
+                combined.extend(backgrounds);
+                this.runtime.output.update(cx, |output, cx| {
+                    output.edit_live(|live| live["backgrounds"] = json!(combined));
+                    cx.notify();
+                });
+            }
+        });
     }
 
     fn request_delete(&mut self, cx: &mut Context<Self>) {
@@ -263,17 +265,17 @@ impl MediaBin {
 
     /// Removes the items from the media bin only; their files stay where they are.
     fn remove_media(&mut self, targets: &DeleteTargets, cx: &mut Context<Self>) {
-        self.remove_backgrounds(&targets.backgrounds, cx);
-        if targets.media.is_empty() {
-            return;
-        }
-        let media = self
-            .media
-            .iter()
-            .filter(|item| !targets.contains(item))
-            .cloned()
-            .collect();
-        self.stage_media_edit(Some(media), None, cx);
+        let media = (!targets.media.is_empty()).then(|| {
+            self.media
+                .iter()
+                .filter(|item| !targets.contains(item))
+                .cloned()
+                .collect()
+        });
+        let backgrounds = targets.backgrounds.clone();
+        self.save_media_edit(media, None, cx, move |this, cx| {
+            this.remove_backgrounds(&backgrounds, cx)
+        });
     }
 
     pub(super) fn render_delete_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {
@@ -331,7 +333,6 @@ impl MediaBin {
                                     };
                                     let ids = json!(targets.media);
                                     this.pending_trash = Some(targets);
-                                    this.hide_pending_trash();
                                     this.mutate_saved("trashMedia", vec![ids], cx);
                                     cx.notify();
                                 })),

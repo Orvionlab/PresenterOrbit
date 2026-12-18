@@ -386,7 +386,7 @@ impl ThemePicker {
             let recent = known_recents(&recent, &content.themes);
             if recent != previous {
                 let runtime = self.runtime.clone();
-                if let Err(error) = crate::automation::save::optimistic_content(
+                if let Err(error) = crate::automation::save::save_content(
                     &runtime,
                     serde_json::json!({"recentPresentationThemeIds": recent}),
                     cx,

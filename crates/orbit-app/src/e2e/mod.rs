@@ -30,9 +30,9 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
     });
 
     let release = support::hold_workspace_writes(&app, cx);
-    for tile in ["cue-thumbnail-2", "cue-thumbnail-3"] {
+    for _ in 0..2 {
         click(&mut visual, "button-cue-new-slide");
-        app.wait(cx, |app, cx| app.visual(cx).debug_bounds(tile).is_some());
+        assert!(visual.debug_bounds("cue-thumbnail-2").is_none());
     }
     assert_eq!(
         app.snapshot()["library"][0]["slides"]
@@ -48,6 +48,9 @@ fn library_authoring_saves_and_reopens_the_workspace(cx: &mut TestAppContext) {
             .unwrap()
             .len()
             == 4
+    });
+    app.wait(cx, |app, cx| {
+        app.visual(cx).debug_bounds("cue-thumbnail-3").is_some()
     });
     let saved = app.snapshot();
     let slides = &saved["library"][0]["slides"];
@@ -197,9 +200,7 @@ fn presentation_take_next_and_clear_reach_a_real_output_process(cx: &mut TestApp
 
     let release = support::hold_workspace_writes(&app, cx);
     click(&mut visual, "button-cue-new-slide");
-    app.wait(cx, |app, cx| {
-        app.visual(cx).debug_bounds("cue-thumbnail-2").is_some()
-    });
+    assert!(visual.debug_bounds("cue-thumbnail-2").is_none());
     click(&mut visual, "cue-thumbnail-1");
     visual.simulate_keystrokes("enter");
     app.wait(cx, |app, _| output(app)["text"] == "Closing line");

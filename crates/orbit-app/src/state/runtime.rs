@@ -1,11 +1,4 @@
-//! The composition root of the state runtime: the slice entities, the persistence lanes, and the optimistic then
-//! canonical persistence flow of `workspace-content-persistence.ts`.
-//!
-//! Every semantic mutation goes through [`Runtime::persist`]. It applies the optimistic change to the slices, sends
-//! the mutation through the workspace lane with the revision accepted so far, and replaces the optimistic data
-//! with the canonical workspace the host returns. A stale revision refreshes the slices from
-//! `readWorkspaceSnapshot`, never `loadWorkspace`, and replays the mutation once only if it addresses stable ids.
-
+//! Workspace mutations publish host-confirmed content and preserve newer selections.
 use gpui::{App, AppContext, AsyncApp, Entity};
 use orbit_host::Host;
 use orbit_ui::Translator;
@@ -13,14 +6,15 @@ use serde_json::{json, Value};
 use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering};
 
 use super::lane::Lanes;
-use super::slices::{Content, ContentPreview, Status, Ui};
+use super::slices::{Content, Status, Ui};
 use crate::collections::model::Snapshot;
 use crate::collections::search::Search;
 
 /// The host's message for a revision conflict. A conflict is the only error that is refreshed and replayed.
 const STALE_REVISION: &str = "Workspace changed since revision";
 
-type PreviewWrites = Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>;
+type MutationWrites =
+    Rc<RefCell<Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -37,35 +31,25 @@ impl Kind {
     }
 }
 
-/// The optimistic change of one mutation, applied to the content and the transient state before the host answers.
-pub type Optimistic = Box<dyn FnOnce(&mut Content, &mut Ui)>;
+pub type SelectionChange = Box<dyn FnOnce(&Content, &mut Ui)>;
 
 pub struct Persist {
     pub kind: Kind,
     pub mutation: Value,
-    pub optimistic: Optimistic,
-    pub content_preview: Option<u64>,
-    preview: Option<ContentPreview>,
+    pub selection_change: SelectionChange,
 }
 
 impl Persist {
     pub fn new(
         kind: Kind,
         mutation: Value,
-        optimistic: impl FnOnce(&mut Content, &mut Ui) + 'static,
+        selection_change: impl FnOnce(&Content, &mut Ui) + 'static,
     ) -> Self {
         Self {
             kind,
             mutation,
-            optimistic: Box::new(optimistic),
-            content_preview: None,
-            preview: None,
+            selection_change: Box::new(selection_change),
         }
-    }
-
-    pub fn with_content_preview(mut self, change: impl Fn(&mut Content) + 'static) -> Self {
-        self.preview = Some(Rc::new(change));
-        self
     }
 }
 
@@ -147,7 +131,7 @@ pub fn control_playback(host: &Host, command: Value) -> Result<Value, String> {
 pub struct Runtime {
     pub host: Host,
     pub lanes: Lanes,
-    preview_writes: PreviewWrites,
+    mutation_writes: MutationWrites,
     selection: Rc<RefCell<super::selection::Store>>,
     pub content: Entity<Content>,
     pub ui: Entity<Ui>,
@@ -292,58 +276,39 @@ enum Canonical {
 }
 
 struct Answer {
+    queued: std::time::Duration,
+    host_time: std::time::Duration,
     response: Value,
     canonical: Canonical,
 }
 
 impl Runtime {
-    /// Keep an edit visible over earlier workspace snapshots while its write is queued.
-    pub fn save_preview(
-        &self,
-        cx: &mut App,
-        kind: Kind,
-        mutation: Value,
-        change: impl Fn(&mut Content) + 'static,
-    ) -> gpui::Task<()> {
-        let task = self.save_preview_checked(cx, kind, mutation, change);
+    pub fn save_mutation(&self, cx: &mut App, kind: Kind, mutation: Value) -> gpui::Task<()> {
+        let task = self.save_checked(cx, kind, mutation);
         cx.spawn(async move |_| {
             task.await;
         })
     }
 
-    pub fn save_preview_checked(
-        &self,
-        cx: &mut App,
-        kind: Kind,
-        mutation: Value,
-        change: impl Fn(&mut Content) + 'static,
-    ) -> gpui::Task<bool> {
-        let (id, load) = self.content.update(cx, |content, cx| {
-            let id = content.preview_content(
-                Rc::new(change),
-                kind == Kind::Library && mutation["type"] == "mutateItem",
-            );
-            cx.notify();
-            (id, content.load_generation)
-        });
-        let mut request = Persist::new(kind, mutation, |_, _| {});
-        request.content_preview = Some(id);
-        self.queue_preview_write(cx, request, load)
-    }
-
-    fn queue_preview_write(&self, cx: &mut App, request: Persist, load: u64) -> gpui::Task<bool> {
-        let (finished, next) = futures::channel::oneshot::channel();
-        let previous = self.preview_writes.replace(Some(next));
+    pub fn save_checked(&self, cx: &mut App, kind: Kind, mutation: Value) -> gpui::Task<bool> {
+        let load = self.content.read(cx).load_generation;
         let runtime = self.clone();
         cx.spawn(async move |cx| {
-            if let Some(previous) = previous {
-                let _ = previous.await;
-            }
-            let saved = cx.update(|cx| runtime.content.read(cx).load_generation) == load
-                && runtime.persist(cx, request).await.is_some();
-            let _ = finished.send(());
-            saved
+            cx.update(|cx| runtime.content.read(cx).load_generation) == load
+                && runtime
+                    .persist(cx, Persist::new(kind, mutation, |_, _| {}))
+                    .await
+                    .is_some()
         })
+    }
+
+    pub fn mutation_pending(&self) -> bool {
+        use futures::FutureExt;
+        // `peek` only sees a result once the future was polled, so poll a clone.
+        self.mutation_writes
+            .borrow()
+            .as_ref()
+            .is_some_and(|last| last.clone().now_or_never().is_none())
     }
 
     pub fn new(host: Host, lanes: Lanes, cx: &mut App) -> Self {
@@ -352,7 +317,7 @@ impl Runtime {
         let runtime = Self {
             host,
             lanes,
-            preview_writes: Default::default(),
+            mutation_writes: Default::default(),
             selection: Default::default(),
             content,
             theme_previews,
@@ -447,8 +412,7 @@ impl Runtime {
         *cx.global::<Translator>()
     }
 
-    /// Runs one host call on a lane thread and parses its answer on a background thread. An edit of one
-    /// presentation answers with the saved presentation only.
+    /// Build the confirmed changes on the same worker as the write, without another UI round trip.
     async fn run(
         &self,
         cx: &AsyncApp,
@@ -462,66 +426,67 @@ impl Runtime {
             .push((kind.method(), mutation.clone()));
         let (host, path_for_call, mutation_for_call) =
             (self.host.clone(), path.to_string(), mutation.clone());
-        let answer = self.lanes.workspace(path, move |revision| {
-            host.invoke(
-                kind.method(),
-                vec![
-                    json!(path_for_call),
-                    mutation_for_call,
-                    json!(revision),
-                    json!("records"),
-                ],
-            )
-        });
-        let mut response = answer
-            .await
-            .map_err(|_| "The workspace queue stopped.".to_string())??;
-        if response.get("workspace").is_some() {
-            let accepted = parse_response(cx, response).await?;
-            return Ok(Answer {
-                response: accepted.response,
-                canonical: Canonical::Workspace(accepted.snapshot),
-            });
-        }
-        if response.get("keys").is_some() {
-            let (keys, library) = (response["keys"].take(), response["library"].take());
-            let (base, items, generation) = cx.update(|cx| {
-                let content = self.content.read(cx);
-                (
-                    content.confirmed_workspace(),
-                    content.committed_items(),
-                    content.confirmed_generation,
-                )
-            });
-            let snapshot = cx
-                .background_spawn(async move { changed_snapshot(base, items, keys, library) })
-                .await?;
-            return Ok(Answer {
-                response,
-                canonical: Canonical::Keys {
-                    generation,
-                    snapshot,
-                },
-            });
-        }
-        let record = response["record"].take();
-        if record.is_null() {
-            return Ok(Answer {
-                response,
-                canonical: Canonical::Unchanged,
-            });
-        }
-        let (library, version) = cx.update(|cx| {
-            let workspace = &self.content.read(cx).workspace;
+        let (base, items, generation) = cx.update(|cx| {
+            let content = self.content.read(cx);
             (
-                workspace.presentations().cloned(),
-                workspace.version("library"),
+                content.confirmed_workspace(),
+                content.committed_items(),
+                content.confirmed_generation,
             )
         });
-        let keys = response["keys"].take();
-        let path = path.to_string();
-        let saved = cx
-            .background_spawn(async move {
+        let revisions = self.lanes.revisions().clone();
+        let start = std::time::Instant::now();
+        self.lanes
+            .task(path, move || {
+                let wait = start.elapsed();
+                let revision = revisions.workspace(&path_for_call);
+                let mut response = host.invoke(
+                    kind.method(),
+                    vec![
+                        json!(path_for_call),
+                        mutation_for_call,
+                        json!(revision),
+                        json!("records"),
+                    ],
+                )?;
+                revisions.remember(&path_for_call, &response);
+                let host_time = start.elapsed() - wait;
+                if response.get("workspace").is_some() {
+                    let snapshot = Snapshot::parse(&response["workspace"].take())?;
+                    return Ok(Answer {
+                        queued: wait,
+                        host_time,
+                        response,
+                        canonical: Canonical::Workspace(snapshot),
+                    });
+                }
+                // A presentation record also carries keys. Only collection answers use a library delta.
+                if response.get("record").is_none() && response.get("keys").is_some() {
+                    let (keys, library) = (response["keys"].take(), response["library"].take());
+                    let snapshot = changed_snapshot(base, items, keys, library)?;
+                    return Ok(Answer {
+                        queued: wait,
+                        host_time,
+                        response,
+                        canonical: Canonical::Keys {
+                            generation,
+                            snapshot,
+                        },
+                    });
+                }
+                let record = response["record"].take();
+                if record.is_null() {
+                    return Ok(Answer {
+                        queued: wait,
+                        host_time,
+                        response,
+                        canonical: Canonical::Unchanged,
+                    });
+                }
+                let keys = response["keys"].take();
+                let library = base.presentations().cloned();
+                let version = base.version("library");
+                let path = path_for_call;
                 let index = record["index"]
                     .as_u64()
                     .ok_or("The saved presentation has no position.")?
@@ -539,18 +504,20 @@ impl Runtime {
                     Value::Object(keys) => keys,
                     _ => return Err("The saved presentation has no keys.".to_string()),
                 };
-                Ok::<_, String>(SavedRecord {
-                    version,
-                    library,
-                    id,
-                    keys,
+                Ok(Answer {
+                    queued: wait,
+                    host_time,
+                    response,
+                    canonical: Canonical::Record(SavedRecord {
+                        version,
+                        library,
+                        id,
+                        keys,
+                    }),
                 })
             })
-            .await?;
-        Ok(Answer {
-            response,
-            canonical: Canonical::Record(saved),
-        })
+            .await
+            .map_err(|_| "The workspace queue stopped.".to_string())?
     }
 
     /// Shows what the host confirmed. A record built on a library that changed meanwhile reads the workspace instead.
@@ -822,90 +789,87 @@ impl Runtime {
         });
     }
 
-    /// The optimistic then canonical flow. Returns the host's response (without its workspace) when it accepted
-    /// the mutation, and `None` when there is no workspace, the workspace changed meanwhile, or the host rejected
-    /// the mutation; a rejection is reported in the status line.
     pub async fn persist(&self, cx: &AsyncApp, request: Persist) -> Option<Value> {
+        use futures::FutureExt;
+        let start = std::time::Instant::now();
+        let (finished, next) = futures::channel::oneshot::channel();
+        let previous = self.mutation_writes.replace(Some(next.shared()));
         let Persist {
             kind,
             mutation,
-            optimistic,
-            mut content_preview,
-            preview,
+            selection_change,
         } = request;
-        let (path, before, requested) = cx.update(|cx| {
-            let before = self.ui.read(cx).clone();
-            self.content.update(cx, |content, cx| {
-                if let Some(preview) = preview {
-                    content_preview = Some(content.preview_content(preview, false));
-                }
-                self.ui.update(cx, |ui, cx| {
-                    optimistic(content, ui);
-                    // `applyRequestedWorkspaceState` closes the context menu and the item rename on every request.
-                    ui.document_menu = None;
-                    ui.rename_item_id.clear();
-                    cx.notify();
-                });
-                cx.notify();
-            });
-            let requested = self.ui.read(cx).clone();
+        let (path, load, before) = cx.update(|cx| {
+            let content = self.content.read(cx);
             (
-                self.content.read(cx).workspace_path.clone(),
-                before,
-                requested,
+                content.workspace_path.clone(),
+                content.load_generation,
+                self.ui.read(cx).clone(),
             )
         });
         if path.is_empty() {
             return None;
         }
 
+        if let Some(previous) = previous {
+            let _ = previous.await;
+            if cx.update(|cx| self.content.read(cx).load_generation) != load {
+                return None;
+            }
+        }
+        let previous_wait = start.elapsed();
         let result = self.run_with_replay(cx, kind, &path, &mutation).await;
-        match result {
+
+        let outcome = match result {
             Ok(None) => None,
             Ok(Some(accepted)) => {
                 if self.current_path(cx) != path {
                     return None;
-                }
-                if let Some(id) = content_preview {
-                    cx.update(|cx| {
-                        self.content
-                            .update(cx, |content, _| content.finish_content_preview(id))
-                    });
                 }
                 if accepted.response["revision"]
                     .as_u64()
                     .is_none_or(|revision| revision >= self.lanes.revisions().workspace(&path))
                 {
                     self.apply_answer(cx, &path, accepted.canonical).await;
+                } else {
+                    self.refresh_after_answer(cx, &path).await;
                 }
-                Some(accepted.response)
+                cx.update(|cx| {
+                    let content = self.content.read(cx);
+                    if content.load_generation != load {
+                        return None;
+                    }
+                    let mut requested = before.clone();
+                    selection_change(content, &mut requested);
+                    requested.document_menu = None;
+                    requested.rename_item_id.clear();
+                    self.ui.update(cx, |ui, cx| {
+                        if ui.apply_selection(&before, &requested) {
+                            cx.notify();
+                        }
+                    });
+                    let action = mutation["operation"]["type"]
+                        .as_str()
+                        .or_else(|| mutation["type"].as_str())
+                        .unwrap_or(kind.method());
+                    super::lane::report_slow_save(
+                        action,
+                        start.elapsed(),
+                        previous_wait + accepted.queued,
+                        accepted.host_time,
+                    );
+                    Some(accepted.response)
+                })
             }
             Err(error) => {
                 if self.current_path(cx) == path {
-                    if let Some(id) = content_preview {
-                        cx.update(|cx| {
-                            self.content
-                                .update(cx, |content, _| content.finish_content_preview(id))
-                        });
-                        if let Ok(snapshot) = self.read_snapshot(cx, &path).await {
-                            if self.current_path(cx) == path {
-                                self.apply_canonical(cx, snapshot);
-                            }
-                        }
-                    }
-                    if kind == Kind::Playlist || mutation["type"] == "createPresentation" {
-                        cx.update(|cx| {
-                            self.ui.update(cx, |ui, cx| {
-                                ui.restore_unchanged(&before, &requested);
-                                cx.notify();
-                            });
-                        });
-                    }
                     self.set_status(cx, "status.workspace.saveFailed", &[("error", &error)]);
                 }
                 None
             }
-        }
+        };
+        let _ = finished.send(());
+        outcome
     }
 
     /// `Ok(None)` means the active workspace changed while the mutation ran.

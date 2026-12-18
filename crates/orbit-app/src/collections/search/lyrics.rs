@@ -11,8 +11,7 @@ pub(super) use orbit_host::lyrics::{arrangement, Slide};
 
 fn enabled_sources(runtime: &Runtime, cx: &App) -> Vec<Provider> {
     let output = runtime.output.read(cx);
-    let settings = output.settings_drafts.shown(&output.settings);
-    Provider::enabled(&settings)
+    Provider::enabled(&output.settings)
 }
 
 struct Dimensions {

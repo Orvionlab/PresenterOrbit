@@ -163,11 +163,9 @@ impl SlideCanvas {
     }
 
     pub(super) fn mask_documents<'a>(&'a self, cx: &'a App) -> &'a [Value] {
-        self.editor.mask_preview.as_deref().unwrap_or_else(|| {
-            self.runtime.content.read(cx).workspace["masks"]
-                .as_array()
-                .map_or(&[], Vec::as_slice)
-        })
+        self.runtime.content.read(cx).workspace["masks"]
+            .as_array()
+            .map_or(&[], Vec::as_slice)
     }
     pub(super) fn layout_choices(&self, cx: &App) -> Vec<SelectOption<String>> {
         let content = self.runtime.content.read(cx);
@@ -444,65 +442,58 @@ impl SlideCanvas {
             return;
         }
         let runtime = self.runtime.clone();
-        let workspace = runtime.content.read(cx).workspace.clone();
-        let plan = match orbit_host::plan_props_mutation(&workspace, &mutation) {
-            Ok(plan) if plan.changed => plan,
-            Ok(_) => return,
-            Err(error) => {
-                self.status = error;
-                cx.notify();
-                return;
-            }
-        };
+        let load = runtime.content.read(cx).load_generation;
         let current = self.selected_prop_collection(cx);
-        let target_folder = plan.created_folder.clone().or_else(|| {
-            if mutation["folder"] != current {
-                return None;
-            }
+        let selected = self.theme_id.clone();
+        let rename = if mutation["folder"] == current {
             match mutation["type"].as_str() {
                 Some("deleteFolder") => Some(String::new()),
-                Some("renameFolder") if self.theme_id.is_empty() => {
+                Some("renameFolder") if selected.is_empty() => {
                     mutation["title"].as_str().map(str::to_owned)
                 }
                 _ => None,
             }
-        });
-        let created = plan.created_prop_id.as_ref().and_then(|id| {
-            let prop = plan.workspace["props"]
-                .as_array()?
-                .iter()
-                .find(|prop| prop["id"] == *id)?;
-            Some((id.clone(), prop["slide"]["id"].as_str()?.to_owned()))
-        });
-        if let Err(error) = crate::automation::save::optimistic_content(
-            &runtime,
-            plan.workspace,
-            cx,
-            |view, outcome, cx| {
-                if let Err(error) = outcome {
-                    if view.kind == DocumentKind::Prop
-                        && !view.theme_id.is_empty()
-                        && !view
-                            .document_choices(cx)
-                            .iter()
-                            .any(|(id, _, _)| id == &view.theme_id)
+        } else {
+            None
+        };
+        cx.spawn(async move |owner, cx| {
+            if cx.update(|cx| runtime.content.read(cx).load_generation) != load {
+                return;
+            }
+            let result =
+                crate::automation::save::mutation(&runtime, cx, "mutateProps", mutation).await;
+            let _ = owner.update(cx, |view, cx| {
+                if runtime.content.read(cx).load_generation != load {
+                    return;
+                }
+                match result {
+                    Ok(response)
+                        if view.kind == DocumentKind::Prop && view.theme_id == selected =>
                     {
-                        let folder = view.selected_prop_collection(cx);
-                        view.open_prop_collection(&folder, cx);
+                        if let Some(id) = response["createdPropId"].as_str() {
+                            let slide = response["workspace"]["props"]
+                                .as_array()
+                                .and_then(|props| props.iter().find(|prop| prop["id"] == id))
+                                .and_then(|prop| prop["slide"]["id"].as_str());
+                            if let Some(slide) = slide {
+                                view.open_kind(DocumentKind::Prop, id, slide, cx);
+                            }
+                        } else if let Some(folder) =
+                            response["createdFolder"].as_str().or(rename.as_deref())
+                        {
+                            view.open_prop_collection(folder, cx);
+                        }
                     }
-                    view.status = error;
-                    view.report_background_save_error(cx);
+                    Ok(_) => {}
+                    Err(error) => {
+                        view.status = error;
+                        view.report_background_save_error(cx);
+                    }
                 }
                 cx.notify();
-            },
-        ) {
-            self.status = error;
-        } else if let Some((id, slide)) = created {
-            self.open_kind(DocumentKind::Prop, &id, &slide, cx);
-        } else if let Some(folder) = target_folder {
-            self.open_prop_collection(&folder, cx);
-        }
-        cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn move_slide(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -615,16 +606,6 @@ impl SlideCanvas {
             },
             cx,
         );
-    }
-
-    pub(super) fn selected_mask_removed(&self) -> bool {
-        self.kind == DocumentKind::Mask
-            && !self.theme_id.is_empty()
-            && self
-                .editor
-                .mask_preview
-                .as_ref()
-                .is_some_and(|masks| !masks.iter().any(|mask| mask["id"] == self.theme_id))
     }
 
     pub(super) fn mutate_mask(&mut self, mutation: Value, cx: &mut Context<Self>) {
@@ -1470,7 +1451,12 @@ impl SlideCanvas {
             if !self.accepts_mask_list_changes() {
                 return;
             }
-            let mut masks = self.mask_documents(cx).to_vec();
+            // Resolve queued IDs against earlier operations without publishing unconfirmed masks.
+            let mut masks = self
+                .editor
+                .mask_preview
+                .clone()
+                .unwrap_or_else(|| self.mask_documents(cx).to_vec());
             let removed_selection = (operation.mutation["type"] == "delete")
                 .then(|| {
                     self.editor
@@ -1522,19 +1508,7 @@ impl SlideCanvas {
         let kind = operation.mutation["operation"]["type"].as_str();
         if operation.method == "mutatePresentationLibrary"
             && operation.created.is_none()
-            && matches!(
-                kind,
-                Some(
-                    "setPresentationSetting"
-                        | "setSlideDocument"
-                        | "setSlideEnabled"
-                        | "setSlideGroup"
-                        | "setSlideName"
-                        | "setSlideShortcut"
-                        | "setTransition"
-                )
-            )
-            && operation.mutation["operation"]["field"] != "artwork"
+            && kind == Some("setSlideDocument")
         {
             self.preview_document_operation(operation, cx);
         } else {
@@ -1855,116 +1829,9 @@ fn store_editor_slide(
 }
 
 fn preview_item_operation(root: &mut Value, operation: &Value) -> Result<(), String> {
-    let kind = operation["type"]
-        .as_str()
-        .ok_or("Document operation type is required.")?;
-    if kind == "setPresentationSetting" {
-        return orbit_host::authoring::patch_presentation_setting(
-            root,
-            operation["field"]
-                .as_str()
-                .ok_or("Presentation setting field is required.")?,
-            operation
-                .get("value")
-                .ok_or("Presentation setting value is required.")?,
-        );
-    }
-    if kind == "setSlideDocument" {
-        let slides = operation["slides"]
-            .as_array()
-            .ok_or("Presentation slides must be an array.")?;
-        root["slides"] = json!(slides);
-        return Ok(());
-    }
-    if kind == "setTransition" {
-        let transition = operation
-            .get("transition")
-            .ok_or("Transition is required.")?;
-        if !transition.is_null() {
-            orbit_host::native_transitions::validate(transition)?;
-        }
-        let target = if let Some(id) = operation.get("slideId") {
-            root["slides"]
-                .as_array_mut()
-                .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == *id))
-                .ok_or("Transition slide was removed.")?
-        } else {
-            root
-        };
-        let target = target
-            .as_object_mut()
-            .ok_or("Transition target must be an object.")?;
-        if transition.is_null() {
-            target.remove("transition");
-        } else {
-            target.insert("transition".into(), transition.clone());
-        }
-        return Ok(());
-    }
-    if kind == "setSlideGroup" {
-        return orbit_host::authoring::preview_slide_group(root, operation);
-    }
-    let slides = root["slides"]
-        .as_array_mut()
+    let slides = operation["slides"]
+        .as_array()
         .ok_or("Presentation slides must be an array.")?;
-    let index = slides
-        .iter()
-        .position(|slide| slide["id"] == operation["slideId"])
-        .ok_or("The authoring slide was removed.")?;
-    if kind == "setSlideShortcut" {
-        let shortcut = operation["shortcut"]
-            .as_str()
-            .ok_or("Slide shortcut must be text.")?
-            .trim()
-            .to_ascii_uppercase();
-        if !shortcut.is_empty()
-            && !(shortcut.len() == 1 && shortcut.bytes().all(|key| key.is_ascii_alphabetic()))
-        {
-            return Err("Slide shortcut must be a single letter from A to Z.".into());
-        }
-        if !shortcut.is_empty()
-            && slides.iter().enumerate().any(|(i, slide)| {
-                i != index
-                    && slide["shortcut"]
-                        .as_str()
-                        .is_some_and(|key| key.eq_ignore_ascii_case(&shortcut))
-            })
-        {
-            return Err("Another slide already uses this shortcut.".into());
-        }
-        let slide = slides[index]
-            .as_object_mut()
-            .ok_or("Slide must be an object.")?;
-        if shortcut.is_empty() {
-            slide.remove("shortcut");
-        } else {
-            slide.insert("shortcut".into(), json!(shortcut));
-        }
-        return Ok(());
-    }
-    let slide = slides[index]
-        .as_object_mut()
-        .ok_or("Slide must be an object.")?;
-    match kind {
-        "setSlideName" => {
-            let name = operation["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .ok_or("Slide name is required.")?;
-            slide.insert("name".into(), json!(name));
-        }
-        "setSlideEnabled" => {
-            let enabled = operation["enabled"]
-                .as_bool()
-                .ok_or("Slide enabled state must be a boolean.")?;
-            if enabled {
-                slide.remove("disabled");
-            } else {
-                slide.insert("disabled".into(), json!(true));
-            }
-        }
-        _ => return Err("Unsupported document preview operation.".into()),
-    }
+    root["slides"] = json!(slides);
     Ok(())
 }

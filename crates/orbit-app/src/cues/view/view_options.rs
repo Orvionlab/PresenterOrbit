@@ -13,7 +13,7 @@ pub(super) struct ViewOptions {
 impl CueView {
     pub(super) fn sync_view_options(&mut self, cx: &mut Context<Self>) {
         let settings = self.runtime.output.read(cx);
-        let shown = settings.settings_drafts.shown(&settings.settings);
+        let shown = &settings.settings;
         let options = CueViewOptions::read(
             &shown["generalSettings"]["cueViewOptions"],
             self.view_mode(),

@@ -210,12 +210,22 @@ impl MediaBin {
         }
         cx.notify();
     }
-    /// Shows the edited lists at once and saves the change as record operations.
+    /// Saves the change as record operations.
     pub(super) fn stage_media_edit(
         &mut self,
         media: Option<Vec<Value>>,
         libraries: Option<Vec<Value>>,
         cx: &mut Context<Self>,
+    ) {
+        self.save_media_edit(media, libraries, cx, |_, _| {});
+    }
+
+    pub(super) fn save_media_edit(
+        &mut self,
+        media: Option<Vec<Value>>,
+        libraries: Option<Vec<Value>>,
+        cx: &mut Context<Self>,
+        saved: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         let edits = [
             ("media", &self.media, media.as_ref()),
@@ -229,33 +239,12 @@ impl MediaBin {
             .collect::<Result<Vec<_>, _>>()
             .map(|ops| ops.concat());
         let runtime = self.runtime.clone();
-        let token = ops.and_then(|ops| {
-            if ops.is_empty() {
-                return Ok(None);
-            }
-            let token = runtime.content.update(cx, |content, cx| {
-                let token = content.push_ops(ops.clone());
-                cx.notify();
-                token
-            })?;
-            Ok(Some((token, ops)))
-        });
-        let (token, ops) = match token {
-            Ok(Some(pending)) => pending,
-            Ok(None) => return,
-            Err(error) => {
-                self.media_edit_failed(error, cx);
-                return;
-            }
+        let ops = match ops {
+            Ok(ops) if ops.is_empty() => return saved(self, cx),
+            Ok(ops) => ops,
+            Err(error) => return self.media_edit_failed(error, cx),
         };
-        if let Some(media) = media {
-            self.media = media;
-        }
-        if let Some(libraries) = libraries {
-            self.libraries = libraries;
-        }
-        self.rebuild();
-        cx.notify();
+        let generation = runtime.content.read(cx).load_generation;
         let (host, path) = (runtime.host.clone(), self.workspace.clone());
         let answer = runtime.lanes.workspace(&path.clone(), move |_| {
             host.invoke("applyWorkspaceOps", vec![json!(path), json!(ops)])
@@ -269,21 +258,20 @@ impl MediaBin {
                     serde_json::from_value::<Vec<workspace_ops::Op>>(response["ops"].take())
                         .map_err(|error| format!("Invalid confirmed operations: {error}"))
                 });
-            let _ = this.update(cx, |this, cx| {
-                let outcome = runtime.content.update(cx, |content, cx| {
-                    let outcome = match confirmed {
-                        Ok(confirmed) => content.confirm_ops(token, &confirmed),
-                        Err(error) => {
-                            content.reject_ops(token);
-                            Err(error)
-                        }
-                    };
+            let outcome = cx.update(|cx| {
+                runtime.content.update(cx, |content, cx| {
+                    if content.load_generation != generation {
+                        return None;
+                    }
+                    let result = confirmed.and_then(|ops| content.confirm_ops(&ops));
                     cx.notify();
-                    outcome
-                });
-                if let Err(error) = outcome {
-                    this.media_edit_failed(error, cx);
-                }
+                    Some(result)
+                })
+            });
+            let _ = this.update(cx, |this, cx| match outcome {
+                Some(Ok(())) => saved(this, cx),
+                Some(Err(error)) => this.media_edit_failed(error, cx),
+                None => {}
             });
         })
         .detach();

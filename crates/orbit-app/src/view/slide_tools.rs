@@ -141,7 +141,7 @@ impl Selection {
                 .filter_map(|slide| slide["id"].as_str().map(str::to_owned))
                 .collect();
             if !slides.is_empty() {
-                cues::actions::preview_context_edit(
+                cues::actions::save_context_edit(
                     runtime,
                     id,
                     json!({"type":"setSlidesTheme","slideIds":slides,"assignment":assignment}),

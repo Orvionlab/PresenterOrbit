@@ -32,7 +32,6 @@ impl PreviewPreferences {
 
 pub struct Output {
     pub settings: Arc<Value>,
-    pub(crate) settings_drafts: crate::settings::drafts::Drafts,
     pub live: Arc<Value>,
     pub(crate) announcement_clock_running: bool,
     pub audience_look: Option<super::looks::LiveLook>,
@@ -71,7 +70,6 @@ impl Default for Output {
         // The cleared runtime state of `initial-state.ts`, independent of the selected authoring document.
         Self {
             settings: Arc::new(Value::Null),
-            settings_drafts: Default::default(),
             audience_look: None,
             live: Arc::new(json!({
                 "outputFrozen": false,
@@ -259,7 +257,6 @@ struct SceneInput {
     focused: String,
     focused_playlist: String,
     focused_index: Option<usize>,
-    screen_config_draft: Map<String, Value>,
     pattern_target: String,
     pattern_draft: Option<Value>,
     audio_input_overrides: std::collections::HashMap<String, Value>,
@@ -487,13 +484,6 @@ impl SceneInput {
             .get_mut("screenConfig")
             .and_then(Value::as_object_mut)
             .ok_or("Output screen configuration is not an object.")?;
-        for (id, config) in self.screen_config_draft {
-            if config.is_null() {
-                screens.remove(&id);
-            } else {
-                screens.insert(id, config);
-            }
-        }
         for (id, config) in screens.iter_mut() {
             let selected = !self.pattern_target.is_empty()
                 && (self.pattern_target == "all"
@@ -706,9 +696,6 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
         focused_index: index,
         pattern_target: output.pattern_target.clone(),
         pattern_draft: output.pattern_draft.clone(),
-        screen_config_draft: output
-            .settings_drafts
-            .section_patch(&content.workspace_path, "screenConfig"),
         audio_input_overrides: cx
             .try_global::<crate::settings::audio_routing::AudioInputState>()
             .filter(|state| state.workspace == content.workspace_path)

@@ -402,13 +402,7 @@ pub(crate) fn edit_slides(
     let mutation = json!({"type":"mutateItem","itemId":id,"operation":{
         "type":"setSlideDocument","slides":slides,"expectedSlides":before
     }});
-    runtime
-        .save_preview(cx, Kind::Library, mutation, move |content| {
-            crate::collections::arrangements::edit_item(content, &id, |item| {
-                item["slides"] = json!(slides)
-            });
-        })
-        .detach();
+    runtime.save_mutation(cx, Kind::Library, mutation).detach();
 }
 
 fn edit_slide(
@@ -553,13 +547,7 @@ impl SlideShortcut {
         }
         let item = self.item.clone();
         let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
-        let task = self
-            .runtime
-            .save_preview_checked(cx, Kind::Library, mutation, move |content| {
-                arrangements::edit_item(content, &item, |item| {
-                    let _ = orbit_host::authoring::preview_slide_shortcut(item, &operation);
-                });
-            });
+        let task = self.runtime.save_checked(cx, Kind::Library, mutation);
         let runtime = self.runtime.clone();
         let workspace = self.workspace.clone();
         cx.spawn(async move |_, cx| {

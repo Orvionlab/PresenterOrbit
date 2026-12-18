@@ -36,41 +36,10 @@ pub fn stage_screens(config: &Value) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// The saved assignments with one screen's layout set.
-fn with_assignment(assignments: &Value, screen_id: &str, layout_id: &str) -> Value {
-    let mut next: Vec<Value> = assignments
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry["screenId"] != screen_id)
-        .cloned()
-        .collect();
-    next.push(json!({"screenId": screen_id, "layoutId": layout_id}));
-    Value::Array(next)
-}
-
-/// Shows the layout at once in the row and the stage output, then saves it; a rejected save restores the old list.
 fn assign_layout(runtime: &Runtime, screen_id: &str, layout_id: &str, cx: &mut gpui::App) {
-    let previous = runtime.content.read(cx).workspace["stageScreenAssignments"].clone();
-    let next = with_assignment(&previous, screen_id, layout_id);
-    let set = |value: Value| {
-        let runtime = runtime.clone();
-        move |cx: &mut gpui::App| {
-            // An automation stage action keeps its own copy in the live state, which wins over the workspace.
-            runtime.output.update(cx, |output, cx| {
-                if output.live.get("stageScreenAssignments").is_some() {
-                    output.edit_live(|live| live["stageScreenAssignments"] = value.clone());
-                    cx.notify();
-                }
-            });
-            runtime.set_workspace_keys(vec![("stageScreenAssignments".into(), value)], cx);
-        }
-    };
-    set(next)(cx);
-    crate::output::windows::mutate_config_with(
+    crate::output::windows::mutate_config(
         runtime,
         json!({"type": "setStageAssignment", "screenId": screen_id, "layoutId": layout_id}),
-        Some(Box::new(set(previous))),
         cx,
     );
 }

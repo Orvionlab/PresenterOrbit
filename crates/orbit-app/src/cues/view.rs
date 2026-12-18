@@ -251,7 +251,7 @@ pub struct CueView {
     media_drop: Option<MediaDrop>,
     arrangements_bar: ArrangementBar,
     arrangement_manager: Option<arrangement_manager::Manager>,
-    /// Slide reorders sent to the host and not answered yet; their snapshots must not overwrite the optimistic order.
+    /// A live take during a reorder addresses the slide by ID.
     pending_reorders: HashMap<String, usize>,
     suppress_click: bool,
     scroll: ListState,
@@ -564,12 +564,6 @@ impl CueView {
                 .iter()
                 .zip(&seeds)
                 .all(|(document, seed)| document.item.id == seed.item.id);
-        // A reorder is still in flight: its optimistic order stays until the last answer reconciles.
-        if same_documents && !self.pending_reorders.is_empty() {
-            self.key = key;
-            return;
-        }
-        // The host confirmed what an optimistic edit already shows: adopt the generation without reloading.
         if same_documents
             && self.documents.iter().zip(&seeds).all(|(document, seed)| {
                 document.item.value == seed.item.value
@@ -1328,8 +1322,7 @@ impl CueView {
                     if reflow {
                         self.reflow_run(operation, None, cx);
                     } else {
-                        actions::preview_context_edit(&self.runtime, &item.id, operation, cx)
-                            .detach();
+                        actions::save_context_edit(&self.runtime, &item.id, operation, cx).detach();
                     }
                     cx.notify();
                     return;
@@ -1350,8 +1343,7 @@ impl CueView {
                     if reflow {
                         self.reflow_run(operation, None, cx);
                     } else {
-                        actions::preview_context_edit(&self.runtime, &item.id, operation, cx)
-                            .detach();
+                        actions::save_context_edit(&self.runtime, &item.id, operation, cx).detach();
                     }
                 }
             }
@@ -1487,19 +1479,6 @@ impl CueView {
                         .iter()
                         .map(|source| item.value["slides"][*source]["id"].clone())
                         .collect();
-                    if let Some(next) =
-                        model::reordered(&self.documents[press.document], &press.sources, index)
-                    {
-                        if self.selection_item == next.item.id && self.selection_entry == next.entry
-                        {
-                            self.anchor = self.anchor.and_then(|old| {
-                                let id = &self.documents[press.document].cues.get(old)?["id"];
-                                next.cues.iter().position(|cue| cue["id"] == *id)
-                            });
-                        }
-                        self.documents[press.document] = Arc::new(next);
-                        self.rebuild_rows(cx);
-                    }
                     let item = self.documents[press.document].item.id.clone();
                     *self.pending_reorders.entry(item.clone()).or_default() += 1;
                     let saved = actions::mutate_checked(
@@ -1519,7 +1498,7 @@ impl CueView {
                                     count.remove();
                                 }
                             }
-                            // The last answer reconciles with the host's content; a rejection restores its order.
+
                             if view.pending_reorders.is_empty() || !accepted {
                                 view.key.0 = u64::MAX;
                                 cx.notify();
@@ -2883,12 +2862,10 @@ impl CueView {
             return;
         }
         let item = notes.item.clone();
-        let local = text.clone();
-        actions::mutate_optimistic(
+        actions::mutate(
             &self.runtime,
             &item,
             json!({"type":"setOperatorNotes","operatorNotes":text}),
-            move |value| value["operatorNotes"] = json!(local),
             cx,
         );
     }
@@ -3167,26 +3144,7 @@ impl CueView {
         let operation = json!({"type":"setSlideContents","changes":changes.iter().map(|(id, content)| json!({"slideId":id,"content":content})).collect::<Vec<_>>()});
         self.push_reflow_history(stored);
         let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
-        Some(
-            self.runtime
-                .save_preview_checked(cx, Kind::Library, mutation, move |content| {
-                    arrangements::edit_item(content, &item, |item| {
-                        if let Some(slides) = item["slides"].as_array_mut() {
-                            for slide in slides {
-                                if let Some((_, text)) =
-                                    changes.iter().find(|(id, _)| slide["id"] == *id)
-                                {
-                                    if let Ok(updated) =
-                                        orbit_host::authoring::with_raw_content(slide, text)
-                                    {
-                                        *slide = updated;
-                                    }
-                                }
-                            }
-                        }
-                    });
-                }),
-        )
+        Some(self.runtime.save_checked(cx, Kind::Library, mutation))
     }
 
     fn reflow_run(&mut self, operation: Value, cursor: Option<usize>, cx: &mut Context<Self>) {
@@ -3215,7 +3173,7 @@ impl CueView {
             0
         };
         let preview = (!merge && text_save.is_none())
-            .then(|| actions::preview_context_edit(&self.runtime, &item, operation.clone(), cx));
+            .then(|| actions::save_context_edit(&self.runtime, &item, operation.clone(), cx));
         let runtime = self.runtime.clone();
         cx.spawn(async move |view, cx| {
             let ready = match text_save {
@@ -3365,23 +3323,7 @@ impl CueView {
             "beforeContent":before,"afterContent":after,
         }});
         let source = id.to_string();
-        let (preview_source, preview_created) = (source.clone(), created.clone());
-        let (preview_before, preview_after) = (before.clone(), after.clone());
-        let task = self
-            .runtime
-            .save_preview_checked(cx, Kind::Library, mutation, move |content| {
-                arrangements::edit_item(content, &item, |item| {
-                    if let Some(slides) = item["slides"].as_array_mut() {
-                        let _ = orbit_host::authoring::preview_slide_split(
-                            slides,
-                            &preview_source,
-                            &preview_created,
-                            &preview_before,
-                            &preview_after,
-                        );
-                    }
-                });
-            });
+        let task = self.runtime.save_checked(cx, Kind::Library, mutation);
 
         let (new_row, event) = Self::reflow_row(&created, after, window, cx);
         if let Some(form) = self.form.as_mut() {
@@ -3631,12 +3573,10 @@ impl CueView {
             form.rows = rows;
             form._observers = events;
         }
-        let local = target.clone();
-        actions::mutate_optimistic(
+        actions::mutate(
             &self.runtime,
             &item,
             json!({"type":"setSlideDocument","title":title,"slides":target}),
-            move |value| value["slides"] = Value::Array(local),
             cx,
         );
         self.clear_reflow_selection();
@@ -4393,7 +4333,7 @@ impl CueView {
                                 cx.notify();
                             });
                         },
-                        move |assignment, _, cx| actions::preview_context_edit(&runtime, &item,
+                        move |assignment, _, cx| actions::save_context_edit(&runtime, &item,
                             json!({"type":"setSlidesTheme","slideIds":slides,"assignment":assignment}), cx).detach(),
                         cx,
                     ));

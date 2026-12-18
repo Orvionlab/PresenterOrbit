@@ -41,11 +41,7 @@ pub fn handle_message(cx: &mut App, main: &MainWindow, message: ForegroundMessag
 }
 
 fn handle_event(cx: &mut App, main: &MainWindow, event: String, payload: Value) {
-    let appearance_payload =
-        (event == "settings-changed").then(|| main.view.read(cx).settings_preview(&payload, cx));
-    if let Err(error) =
-        appearance::apply_host_event(cx, &event, appearance_payload.as_ref().unwrap_or(&payload))
-    {
+    if let Err(error) = appearance::apply_host_event(cx, &event, &payload) {
         eprintln!("Presenter Orbit ignored the '{event}' event: {error}");
     }
     main.view.update(cx, |view, cx| {

@@ -318,30 +318,6 @@ pub fn adjacent_document(
         .map(|(id, index)| (id, index, playlist, library))
 }
 
-/// The document with the selected slides moved to `target`, as `reorderSlides` does. `None` when the cues
-/// are not in master order (an arrangement), where the host decides the visible order.
-pub fn reordered(document: &Document, sources: &[usize], target: usize) -> Option<Document> {
-    let mut value = (*document.item.value).clone();
-    let slides = value["slides"].as_array_mut()?;
-    let in_master_order = slides.len() == document.cues.len()
-        && slides
-            .iter()
-            .zip(document.cues.iter())
-            .all(|(a, b)| a["id"] == b["id"]);
-    if !in_master_order {
-        return None;
-    }
-    *slides = orbit_host::authoring::reordered_slides(std::mem::take(slides), sources, target);
-    let mut next = document.clone();
-    next.cues = Arc::new(orbit_host::authoring::reordered_slides(
-        (*document.cues).clone(),
-        sources,
-        target,
-    ));
-    next.item.value = crate::collections::model::ItemValue::new(value);
-    Some(next)
-}
-
 /// Final index after removing the selected slides. A contiguous block dropped in place has no target.
 pub fn drop_index(sources: &[usize], gap: usize) -> Option<usize> {
     let target = gap - sources.partition_point(|source| *source < gap);

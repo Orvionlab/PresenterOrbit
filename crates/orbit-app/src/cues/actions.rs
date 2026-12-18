@@ -1,5 +1,4 @@
 use super::model::{self, Document};
-use crate::collections::arrangements::edit_item;
 use crate::state::runtime::{Kind, Persist, Runtime};
 use gpui::{App, AppContext};
 use serde_json::{json, Value};
@@ -180,25 +179,8 @@ pub(crate) fn run_native(
 ) {
     let content = runtime.content.read(cx);
     let path = content.workspace_path.clone();
-    let live_item = &runtime.output.read(cx).live["liveItemId"];
     let selection = runtime.ui.read(cx).selected_library_item_id.clone();
-    let target_item = payload["presentationId"]
-        .as_str()
-        .or_else(|| cross_documents.then(|| live_item.as_str().unwrap_or(&selection)));
-    let edits_pending = content.presentation_edit_pending();
-    let presentation_preview = target_item.and_then(|id| {
-        let current = content.items.get(id)?;
-        let committed = content.committed_item(id)?;
-        (edits_pending || current.value["slides"] != committed.value["slides"])
-            .then(|| current.value.clone())
-    });
-    let slide_transition = content.pending_slide_transition.clone();
-    let before_save = slide_transition.is_some()
-        || timing == CueTiming::Reordering
-        || presentation_preview.is_some()
-        || (timing == CueTiming::Latest
-            && target_item.is_some_and(|item| content.cue_flags_pending(item)))
-        || (cross_documents && edits_pending);
+    let before_save = timing == CueTiming::Reordering || runtime.mutation_pending();
     let workspace_revision = runtime.lanes.revisions().workspace(&path);
     let host = runtime.host.clone();
     let occurrence = selected_occurrence(runtime, cx);
@@ -230,8 +212,8 @@ pub(crate) fn run_native(
                 command,
                 &payload,
                 workspace_revision,
-                presentation_preview.as_deref(),
-                slide_transition.as_deref(),
+                None,
+                None,
             )?
         } else {
             host.execute_cue_command(command, &payload)?
@@ -256,7 +238,7 @@ pub(crate) fn run_native(
                         &payload,
                         workspace_revision,
                         Some(document.item.value.as_ref()),
-                        slide_transition.as_deref(),
+                        None,
                     )
                 } else {
                     host.execute_cue_command(command, &payload)
@@ -716,30 +698,7 @@ pub fn set_slide_labels(
         "type":"mutateItem","itemId":item,
         "operation":{"type":"setSlidesLabel","slideIds":slides,"label":value}
     });
-    let item = item.to_string();
-    runtime
-        .save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &item, |item| {
-                for slide in item["slides"].as_array_mut().into_iter().flatten() {
-                    if !slide["id"]
-                        .as_str()
-                        .is_some_and(|id| slides.iter().any(|slide| slide == id))
-                    {
-                        continue;
-                    }
-                    if let Some(fields) = slide.as_object_mut() {
-                        if let Some((name, color)) = &label {
-                            fields.insert("label".into(), json!(name));
-                            fields.insert("labelColor".into(), json!(color));
-                        } else {
-                            fields.remove("label");
-                            fields.remove("labelColor");
-                        }
-                    }
-                }
-            });
-        })
-        .detach();
+    runtime.save_mutation(cx, Kind::Library, mutation).detach();
 }
 
 pub fn set_local_slide_group(
@@ -751,7 +710,7 @@ pub fn set_local_slide_group(
     color: &str,
     cx: &mut App,
 ) {
-    preview_context_edit(
+    save_context_edit(
         runtime,
         item,
         json!({"type":"setLocalSlideGroup","slideId":slide,"groupId":id,"name":name,"color":color}),
@@ -771,11 +730,11 @@ pub fn set_slide_group(
         Some(group) => json!({"type":"setSlideGroup","slideId":slide,"groupId":group}),
         None => json!({"type":"ungroupSlide","slideId":slide}),
     };
-    preview_context_edit(runtime, item, operation, cx).detach();
+    save_context_edit(runtime, item, operation, cx).detach();
 }
 
 pub fn delete_selected(runtime: &Runtime, item: &str, ids: Vec<String>, cx: &mut App) {
-    preview_context_edit(
+    save_context_edit(
         runtime,
         item,
         json!({"type":"deleteSlides","slideIds":ids}),
@@ -797,39 +756,17 @@ pub fn set_selected_enabled(
     };
     let item = item.to_string();
     let mutation = json!({"type":"mutateItem","itemId":item,"operation":operation});
-    runtime
-        .save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &item, |value| {
-                if let Some(slides) = value["slides"].as_array_mut() {
-                    for slide in slides
-                        .iter_mut()
-                        .filter(|slide| ids.iter().any(|id| slide["id"] == *id))
-                    {
-                        if let Some(object) = slide.as_object_mut() {
-                            if enabled {
-                                object.remove("disabled");
-                            } else {
-                                object.insert("disabled".into(), json!(true));
-                            }
-                        }
-                    }
-                }
-            });
-        })
-        .detach();
+    runtime.save_mutation(cx, Kind::Library, mutation).detach();
 }
 
-/// `mutate` that first applies `change` to the item's local value, and puts the previous value back when the host
-/// rejects the mutation.
 pub fn drop_media(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut App) {
-    preview_slide_edit(
-        runtime,
-        item_id,
-        operation,
-        orbit_host::authoring::preview_media_edit,
-        cx,
-    )
-    .detach();
+    runtime
+        .save_checked(
+            cx,
+            Kind::Library,
+            json!({"type":"mutateItem","itemId":item_id,"operation":operation}),
+        )
+        .detach();
 }
 
 pub fn add_blank_slide(runtime: &Runtime, item_id: &str, after: Option<&str>, cx: &mut App) {
@@ -838,14 +775,13 @@ pub fn add_blank_slide(runtime: &Runtime, item_id: &str, after: Option<&str>, cx
     if let Some(after) = after {
         operation["afterSlideId"] = json!(after);
     }
-    preview_slide_edit(
-        runtime,
-        item_id,
-        operation,
-        orbit_host::authoring::preview_blank_slide,
-        cx,
-    )
-    .detach();
+    runtime
+        .save_checked(
+            cx,
+            Kind::Library,
+            json!({"type":"mutateItem","itemId":item_id,"operation":operation}),
+        )
+        .detach();
 }
 
 pub fn paste_operation(after: &Value, slides: &[Value]) -> Value {
@@ -855,92 +791,21 @@ pub fn paste_operation(after: &Value, slides: &[Value]) -> Value {
     json!({"type":"pasteSlides","afterSlideId":after,"slides":slides,"newSlideIds":ids})
 }
 
-pub fn preview_context_edit(
+pub fn save_context_edit(
     runtime: &Runtime,
     item: &str,
     operation: Value,
     cx: &mut App,
 ) -> gpui::Task<bool> {
-    preview_slide_edit(
-        runtime,
-        item,
-        operation,
-        orbit_host::authoring::preview_context_slide_edit,
+    runtime.save_checked(
         cx,
+        Kind::Library,
+        json!({"type":"mutateItem","itemId":item,"operation":operation}),
     )
 }
 
-fn preview_slide_edit(
-    runtime: &Runtime,
-    item_id: &str,
-    operation: Value,
-    apply: fn(&crate::state::workspace::Workspace, &mut Value, &Value) -> Result<(), String>,
-    cx: &mut App,
-) -> gpui::Task<bool> {
-    let id = item_id.to_string();
-    let mutation = json!({"type":"mutateItem","itemId":id,"operation":operation});
-    runtime.save_preview_checked(cx, Kind::Library, mutation, move |content| {
-        let workspace = content.workspace.clone();
-        let Some(item) = content.items.get(&id) else {
-            return;
-        };
-        let mut preview = item.value.as_ref().clone();
-        if apply(&workspace, &mut preview, &operation).is_ok() {
-            edit_item(content, &id, |item| *item = preview);
-        }
-    })
-}
-
-pub fn mutate_optimistic(
-    runtime: &Runtime,
-    item_id: &str,
-    operation: Value,
-    change: impl FnOnce(&mut Value) + 'static,
-    cx: &mut App,
-) {
-    mutate_optimistic_checked(runtime, item_id, operation, change, cx).detach();
-}
-
-/// `mutate_optimistic` that reports whether the host accepted the mutation.
-pub fn mutate_optimistic_checked(
-    runtime: &Runtime,
-    item_id: &str,
-    operation: Value,
-    change: impl FnOnce(&mut Value) + 'static,
-    cx: &mut App,
-) -> gpui::Task<bool> {
-    let Some(before) = runtime
-        .content
-        .read(cx)
-        .items
-        .get(item_id)
-        .map(|item| (*item.value).clone())
-    else {
-        return cx.spawn(async move |_| false);
-    };
-    let id = item_id.to_string();
-    runtime.content.update(cx, |content, cx| {
-        edit_item(content, &id, change);
-        cx.notify();
-    });
-    let request = Persist::new(
-        Kind::Library,
-        json!({"type":"mutateItem","itemId":id,"operation":operation}),
-        |_, _| {},
-    );
-    let runtime = runtime.clone();
-    cx.spawn(async move |cx| {
-        if runtime.persist(cx, request).await.is_some() {
-            return true;
-        }
-        cx.update(|cx| {
-            runtime.content.update(cx, |content, cx| {
-                edit_item(content, &id, |value| *value = before);
-                cx.notify();
-            })
-        });
-        false
-    })
+pub fn mutate(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut App) {
+    mutate_checked(runtime, item_id, operation, cx).detach();
 }
 
 /// `None` when the host rejected the mutation or the workspace changed meanwhile.

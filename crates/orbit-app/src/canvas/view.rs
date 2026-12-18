@@ -1799,64 +1799,58 @@ impl Render for SlideCanvas {
                     .justify_center()
                     .child(tools),
             )
-            .when(
-                self.document.is_some() && !self.selected_mask_removed(),
-                |surface| {
-                    let inset = if self.editor.guides_hidden {
-                        gpui::Point::default()
-                    } else {
-                        gpui::point(
-                            gpui::px(super::surface::RULER_LEFT),
-                            gpui::px(super::surface::RULER_TOP),
-                        )
-                    };
-                    surface.child(
-                        div()
-                            .absolute()
-                            .top(inset.y)
-                            .left(inset.x)
-                            .right_0()
-                            .bottom_0()
-                            .debug_selector(|| "canvas-scrollbar-overlay".into())
-                            .child(self.scrollbars.render(self.view, inset, cx)),
+            .when(self.document.is_some(), |surface| {
+                let inset = if self.editor.guides_hidden {
+                    gpui::Point::default()
+                } else {
+                    gpui::point(
+                        gpui::px(super::surface::RULER_LEFT),
+                        gpui::px(super::surface::RULER_TOP),
                     )
-                },
-            )
-            .when(
-                self.document.is_none() || self.selected_mask_removed(),
-                |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .size_full()
-                            .bg(theme.colors.canvas_bg)
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(theme.metrics.space_sm)
-                            .p(theme.metrics.panel_padding)
-                            .child(EmptyState::new(t.t("gpui.editor.empty")))
-                            .when(self.kind != DocumentKind::Slide, |empty| {
-                                empty.child(
-                                    ActionButton::new("canvas-create-document", t.t("common.new"))
-                                        .variant(ButtonVariant::Primary)
-                                        .disabled(
-                                            (self.saving && !self.accepts_mask_list_changes())
-                                                || self
-                                                    .runtime
-                                                    .content
-                                                    .read(cx)
-                                                    .workspace_path
-                                                    .is_empty(),
-                                        )
-                                        .on_click(cx.listener(|view, _, window, cx| {
-                                            view.new_document(window, cx)
-                                        })),
-                                )
-                            }),
-                    )
-                },
-            );
+                };
+                surface.child(
+                    div()
+                        .absolute()
+                        .top(inset.y)
+                        .left(inset.x)
+                        .right_0()
+                        .bottom_0()
+                        .debug_selector(|| "canvas-scrollbar-overlay".into())
+                        .child(self.scrollbars.render(self.view, inset, cx)),
+                )
+            })
+            .when(self.document.is_none(), |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .bg(theme.colors.canvas_bg)
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(theme.metrics.space_sm)
+                        .p(theme.metrics.panel_padding)
+                        .child(EmptyState::new(t.t("gpui.editor.empty")))
+                        .when(self.kind != DocumentKind::Slide, |empty| {
+                            empty.child(
+                                ActionButton::new("canvas-create-document", t.t("common.new"))
+                                    .variant(ButtonVariant::Primary)
+                                    .disabled(
+                                        (self.saving && !self.accepts_mask_list_changes())
+                                            || self
+                                                .runtime
+                                                .content
+                                                .read(cx)
+                                                .workspace_path
+                                                .is_empty(),
+                                    )
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.new_document(window, cx)
+                                    })),
+                            )
+                        }),
+                )
+            });
         div()
             .relative()
             .size_full()

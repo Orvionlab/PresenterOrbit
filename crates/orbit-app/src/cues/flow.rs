@@ -41,17 +41,6 @@ pub fn set_destination(destination: &str) -> Value {
     json!({"type":"setDestination","destination":destination})
 }
 
-/// The local value after `setDestination`: presentation is the absence of the field, as the host stores it.
-fn with_destination(item: &mut Value, destination: &str) {
-    if let Some(fields) = item.as_object_mut() {
-        if destination == ANNOUNCEMENTS {
-            fields.insert("destination".into(), json!(ANNOUNCEMENTS));
-        } else {
-            fields.remove("destination");
-        }
-    }
-}
-
 pub fn open_looks(runtime: &Runtime, cx: &mut App) {
     let (host, runtime) = (runtime.host.clone(), runtime.clone());
     cx.spawn(async move |cx| {
@@ -113,14 +102,10 @@ impl Destination {
         self.menu = None;
         let destination = destination.to_string();
         let item = self.item_id.clone();
-        self.runtime.save_preview(
+        self.runtime.save_mutation(
             cx,
             MutationKind::Library,
-            json!({"type":"mutateItem","itemId":item,"operation":set_destination(&destination)}),
-            move |content| crate::collections::arrangements::edit_item(content, &item, |item| {
-                with_destination(item, &destination)
-            }),
-        ).detach();
+            json!({"type":"mutateItem","itemId":item,"operation":set_destination(&destination)})).detach();
         cx.notify();
     }
 
@@ -250,16 +235,8 @@ impl AutoAdvance {
         let id = self.item_id.clone();
         let field = "slideShowDurationSeconds";
         let value = json!(seconds);
-        self.runtime.save_preview(cx, MutationKind::Library,
-            json!({"type":"mutateItem","itemId":id,"operation":{"type":"setPresentationSetting","field":field,"value":value}}),
-            move |content| crate::collections::arrangements::edit_item(content, &id, |item| {
-                if let Some(seconds) = seconds {
-                    item[field] = json!(seconds);
-                } else if let Some(fields) = item.as_object_mut() {
-                    fields.remove(field);
-                }
-            }),
-        ).detach();
+        self.runtime.save_mutation(cx, MutationKind::Library,
+            json!({"type":"mutateItem","itemId":id,"operation":{"type":"setPresentationSetting","field":field,"value":value}})).detach();
         cx.notify();
     }
 

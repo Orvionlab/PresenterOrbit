@@ -1,7 +1,6 @@
 //! Library and playlist tree actions: create, rename, reorder, collapse, duplicate, and delete.
 //! Ports of `collection-actions-controller.ts`, `collection-library-*.ts`, `collection-playlist-*.ts`,
-//! `playlist-copy-delete-controller.ts`, and `collection-theme-assignment-actions.ts`. Each action applies its
-//! optimistic change, sends one semantic mutation, and adopts the identities the host allocated.
+//! `playlist-copy-delete-controller.ts`, and `collection-theme-assignment-actions.ts`.
 
 use std::collections::HashSet;
 
@@ -10,8 +9,7 @@ use orbit_ui::Translator;
 use serde_json::{json, Value};
 
 use super::model::{
-    copy_name, descendant_ids, insertion_anchor, is_descendant, unique_collection_id, unique_title,
-    visible_ids, DropMode, Library, Playlist, ThemeAssignment,
+    descendant_ids, insertion_anchor, is_descendant, visible_ids, DropMode, Library, Playlist,
 };
 use crate::state::runtime::{Kind, Persist, Runtime};
 use crate::state::slices::{Content, Ui};
@@ -71,62 +69,43 @@ fn id_of(response: &Option<Value>, field: &str) -> Option<String> {
 /// `createPresentationLibrary`.
 pub fn create_library(runtime: &Runtime, cx: &mut App) -> Task<()> {
     let base_title = translator(cx).t("collections.default.newLibrary");
-    let (title, id, position, after) = {
-        let content = runtime.content.read(cx);
-        let title = super::model::available_title(&base_title, |title| {
-            content
-                .libraries
-                .iter()
-                .any(|l| super::names::same(&l.title, title))
-        });
-        let ids: Vec<&str> = content.libraries.iter().map(|l| l.id.as_str()).collect();
-        let ui = runtime.ui.read(cx);
-        let active = content
-            .libraries
-            .iter()
-            .position(|l| ui.selected_playlist_id.is_empty() && l.id == ui.selected_library_id);
-        (
-            title.clone(),
-            unique_collection_id("library", &title, &ids),
-            active.map_or(ids.len(), |i| i + 1),
-            active.map(|i| ids[i].to_owned()),
-        )
-    };
-    let provisional = id.clone();
+    let ui = runtime.ui.read(cx);
+    let before = (
+        ui.selected_library_id.clone(),
+        ui.selected_playlist_id.clone(),
+        ui.rename_library_id.clone(),
+    );
+    let after = runtime
+        .content
+        .read(cx)
+        .library(&ui.selected_library_id)
+        .filter(|_| ui.selected_playlist_id.is_empty())
+        .map(|l| l.id.clone());
     let mut mutation = json!({ "type": "create", "baseTitle": base_title });
     if let Some(after) = after {
         mutation["afterId"] = json!(after);
     }
-    let request = Persist::new(
-        Kind::Library,
-        mutation,
-        move |content: &mut Content, ui: &mut Ui| {
-            content.libraries.insert(
-                position,
-                Library {
-                    id: id.clone(),
-                    title,
-                    item_ids: Vec::new(),
-                    theme: ThemeAssignment::Inherit,
-                },
-            );
-            ui.selected_library_id = id.clone();
-            ui.selected_library_ids = vec![id.clone()];
-            ui.library_anchor = Some(position);
-            ui.selected_playlist_id.clear();
-            ui.rename_playlist_id.clear();
-            ui.selected_playlist_ids.clear();
-            ui.rename_library_id = id;
-            ui.create_menu = None;
-        },
-    );
+    let request = Persist::new(Kind::Library, mutation, |_, _| {});
     spawn_persist(runtime, cx, request, move |runtime, response, cx| {
         let Some(created) = id_of(&response, "createdLibraryId") else {
             return;
         };
         runtime.ui.update(cx, |ui, cx| {
-            // A newer selection or rename wins over the allocated identity.
-            if ui.selected_library_id == provisional && ui.rename_library_id == provisional {
+            if (
+                ui.selected_library_id.clone(),
+                ui.selected_playlist_id.clone(),
+                ui.rename_library_id.clone(),
+            ) == before
+            {
+                ui.library_anchor = runtime
+                    .content
+                    .read(cx)
+                    .libraries
+                    .iter()
+                    .position(|l| l.id == created);
+                ui.selected_playlist_id.clear();
+                ui.selected_playlist_ids.clear();
+                ui.rename_playlist_id.clear();
                 ui.selected_library_id = created.clone();
                 ui.selected_library_ids = vec![created.clone()];
                 ui.rename_library_id = created;
@@ -171,16 +150,11 @@ pub fn commit_library_title(
         super::names::error(runtime, "names.libraryExists", cx);
         return None;
     }
-    let id = library_id.to_string();
     let request = Persist::new(
         Kind::Library,
         json!({ "type": "rename", "libraryId": library_id, "title": title }),
         {
-            let title = title.clone();
-            move |content: &mut Content, ui: &mut Ui| {
-                if let Some(library) = content.libraries.iter_mut().find(|l| l.id == id) {
-                    library.title = title;
-                }
+            move |_: &Content, ui: &mut Ui| {
                 ui.rename_library_id.clear();
                 ui.library_menu = None;
             }
@@ -221,7 +195,7 @@ pub fn reorder_libraries(
 ) -> Option<Task<()>> {
     reordered_libraries(&runtime.content.read(cx).libraries, dragged, target, after)?;
     let (dragged, target) = (dragged.to_string(), target.to_string());
-    Some(runtime.save_preview(
+    Some(runtime.save_mutation(
         cx,
         Kind::Library,
         json!({
@@ -230,13 +204,6 @@ pub fn reorder_libraries(
             "targetLibraryId": target,
             "placement": if after { "after" } else { "before" },
         }),
-        move |content| {
-            if let Some(reordered) =
-                reordered_libraries(&content.libraries, &dragged, &target, after)
-            {
-                content.libraries = reordered;
-            }
-        },
     ))
 }
 
@@ -272,13 +239,12 @@ pub fn deleted_item_ids(content: &Content, library_ids: &[String]) -> HashSet<St
 
 /// `deleteLibraries` after the user confirmed.
 pub fn delete_libraries(runtime: &Runtime, cx: &mut App, library_ids: Vec<String>) -> Task<()> {
-    let deleted_libraries: HashSet<String> = library_ids.iter().cloned().collect();
     let deleted_items = deleted_item_ids(runtime.content.read(cx), &library_ids);
-    let optimistic_items = deleted_items.clone();
+
     let request = Persist::new(
         Kind::Library,
         json!({ "type": "delete", "libraryIds": library_ids }),
-        move |content: &mut Content, ui: &mut Ui| {
+        move |content: &Content, ui: &mut Ui| {
             let selected_library =
                 if deleted_libraries_contains(&ui.selected_library_id, &content.libraries) {
                     ui.selected_library_id.clone()
@@ -289,14 +255,14 @@ pub fn delete_libraries(runtime: &Runtime, cx: &mut App, library_ids: Vec<String
                         .map(|l| l.id.clone())
                         .unwrap_or_default()
                 };
-            let selected_item = if optimistic_items.contains(&ui.selected_library_item_id) {
+            let selected_item = if deleted_items.contains(&ui.selected_library_item_id) {
                 content
                     .library(&selected_library)
                     .and_then(|library| {
                         library
                             .item_ids
                             .iter()
-                            .find(|id| !optimistic_items.contains(*id))
+                            .find(|id| !deleted_items.contains(*id))
                     })
                     .cloned()
                     .unwrap_or_default()
@@ -317,17 +283,7 @@ pub fn delete_libraries(runtime: &Runtime, cx: &mut App, library_ids: Vec<String
             ui.library_menu = None;
             ui.rename_library_id.clear();
         },
-    )
-    .with_content_preview(move |content| {
-        content
-            .libraries
-            .retain(|library| !deleted_libraries.contains(&library.id));
-        for library in &mut content.libraries {
-            library.item_ids.retain(|id| !deleted_items.contains(id));
-        }
-        content.replace_items(content.items.without(&deleted_items));
-        remove_items_from_playlists(content, &deleted_items);
-    });
+    );
     spawn_persist(runtime, cx, request, |runtime, response, cx| {
         if response.is_none() {
             return;
@@ -380,14 +336,6 @@ fn deleted_libraries_contains(id: &str, remaining: &[Library]) -> bool {
     remaining.iter().any(|library| library.id == id)
 }
 
-fn remove_items_from_playlists(content: &mut Content, removed: &HashSet<String>) {
-    for playlist in &mut content.playlists {
-        playlist
-            .entries
-            .retain(|entry| entry.item_id.is_empty() || !removed.contains(&entry.item_id));
-    }
-}
-
 /// `isKnownPresentationThemeId`: `<theme id>::<slide id>` names a slide of a theme.
 pub fn theme_is_known(content: &Content, selection: &str) -> bool {
     let Some((theme_id, slide_id)) = selection
@@ -412,27 +360,17 @@ pub fn create_playlist(
     base_title: String,
     kind: Option<&str>,
 ) -> Task<()> {
-    let (title, id, position, after, parent_id) = {
-        let content = runtime.content.read(cx);
-        let titles: Vec<&str> = content.playlists.iter().map(|p| p.title.as_str()).collect();
-        let title = unique_title(&base_title, &titles);
-        let ids: Vec<&str> = content.playlists.iter().map(|p| p.id.as_str()).collect();
-        let active_id = &runtime.ui.read(cx).selected_playlist_id;
-        let active = super::trees::playlist_rows(&content.playlists)
-            .into_iter()
-            .find(|(i, _)| ids[*i] == active_id)
-            .map(|(i, _)| i);
-        (
-            title.clone(),
-            unique_collection_id("playlist", &title, &ids),
-            active.map_or(ids.len(), |i| i + 1),
-            active.map(|i| ids[i].to_owned()),
-            active
-                .map(|i| content.playlists[i].parent_id.clone())
-                .unwrap_or_default(),
-        )
-    };
-    let provisional = id.clone();
+    let ui = runtime.ui.read(cx);
+    let before = (
+        ui.selected_library_id.clone(),
+        ui.selected_playlist_id.clone(),
+        ui.rename_playlist_id.clone(),
+    );
+    let playlists = &runtime.content.read(cx).playlists;
+    let after = super::trees::playlist_rows(playlists)
+        .into_iter()
+        .find(|(i, _)| playlists[*i].id == ui.selected_playlist_id)
+        .map(|(i, _)| playlists[i].id.clone());
     let mut mutation = json!({ "type": "create", "baseTitle": base_title });
     if let Some(after) = after {
         mutation["afterId"] = json!(after);
@@ -444,32 +382,7 @@ pub fn create_playlist(
         template["type"] = json!(kind);
     }
     mutation["template"] = template;
-    let kind_name = kind.unwrap_or("playlist").to_string();
-    let request = Persist::new(
-        Kind::Playlist,
-        mutation,
-        move |content: &mut Content, ui: &mut Ui| {
-            content.playlists.insert(
-                position,
-                Playlist {
-                    id: id.clone(),
-                    title,
-                    kind: kind_name,
-                    parent_id,
-                    collapsed: false,
-                    theme: ThemeAssignment::Inherit,
-                    entries: Vec::new(),
-                },
-            );
-            ui.selected_playlist_id = id.clone();
-            ui.selected_playlist_ids = vec![id.clone()];
-            ui.playlist_anchor = Some(position);
-            ui.rename_library_id.clear();
-            ui.selected_library_ids.clear();
-            ui.rename_playlist_id = id;
-            ui.create_menu = None;
-        },
-    );
+    let request = Persist::new(Kind::Playlist, mutation, |_, _| {});
     spawn_persist(runtime, cx, request, move |runtime, response, cx| {
         let Some(created) = ids_of(&response, "createdPlaylistIds").into_iter().next() else {
             return;
@@ -480,7 +393,20 @@ pub fn create_playlist(
             .playlist(&created)
             .and_then(|playlist| playlist.visible_item_ids().into_iter().next());
         runtime.ui.update(cx, |ui, cx| {
-            if ui.selected_playlist_id == provisional && ui.rename_playlist_id == provisional {
+            if (
+                ui.selected_library_id.clone(),
+                ui.selected_playlist_id.clone(),
+                ui.rename_playlist_id.clone(),
+            ) == before
+            {
+                ui.playlist_anchor = runtime
+                    .content
+                    .read(cx)
+                    .playlists
+                    .iter()
+                    .position(|p| p.id == created);
+                ui.rename_library_id.clear();
+                ui.selected_library_ids.clear();
                 ui.selected_playlist_id = created.clone();
                 ui.selected_playlist_ids = vec![created.clone()];
                 if let Some(item) = first_item {
@@ -514,16 +440,11 @@ pub fn commit_playlist_title(
         });
         return None;
     }
-    let id = playlist_id.to_string();
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "rename", "playlistId": playlist_id, "title": title }),
         {
-            let title = title.clone();
-            move |content: &mut Content, ui: &mut Ui| {
-                if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                    playlist.title = title;
-                }
+            move |_: &Content, ui: &mut Ui| {
                 ui.rename_playlist_id.clear();
             }
         },
@@ -584,16 +505,10 @@ pub fn reorder_playlists(
 ) -> Option<Task<()>> {
     reordered_playlists(&runtime.content.read(cx).playlists, dragged, target, mode)?;
     let (dragged, target) = (dragged.to_string(), target.to_string());
-    Some(runtime.save_preview(
+    Some(runtime.save_mutation(
         cx,
         Kind::Playlist,
-        json!({ "type": "reorder", "playlistId": dragged, "targetPlaylistId": target, "placement": mode.as_str() }),
-        move |content| {
-            if let Some(next) = reordered_playlists(&content.playlists, &dragged, &target, mode) {
-                content.playlists = next;
-            }
-        },
-    ))
+        json!({ "type": "reorder", "playlistId": dragged, "targetPlaylistId": target, "placement": mode.as_str() })))
 }
 
 /// `movePlaylistToParent`: an empty `parent_id` moves it to the root.
@@ -612,18 +527,10 @@ pub fn move_playlist_to_parent(
             return None;
         }
     }
-    let (id, parent) = (playlist_id.to_string(), parent_id.to_string());
-    Some(runtime.save_preview(
+    Some(runtime.save_mutation(
         cx,
         Kind::Playlist,
         json!({ "type": "moveParent", "playlistId": playlist_id, "parentId": parent_id }),
-        move |content| {
-            if !is_descendant(&content.playlists, &parent, &id) {
-                if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                    playlist.parent_id.clone_from(&parent);
-                }
-            }
-        },
     ))
 }
 
@@ -633,15 +540,10 @@ pub fn toggle_playlist_collapsed(
     playlist_id: &str,
 ) -> Option<Task<()>> {
     let collapsed = !runtime.content.read(cx).playlist(playlist_id)?.collapsed;
-    let id = playlist_id.to_string();
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "setCollapsed", "playlistId": playlist_id, "collapsed": collapsed }),
-        move |content: &mut Content, _ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                playlist.collapsed = collapsed;
-            }
-        },
+        move |_: &Content, _ui: &mut Ui| {},
     );
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
@@ -653,73 +555,17 @@ pub fn duplicate_playlists(
     playlist_ids: Vec<String>,
 ) -> Option<Task<()>> {
     let fallback = translator(cx).t("collections.default.playlist");
-    let (next, copies) = {
-        let playlists = &runtime.content.read(cx).playlists;
-        if playlist_ids
-            .iter()
-            .all(|id| !playlists.iter().any(|p| &p.id == id))
-        {
-            return None;
-        }
-        let mut next = playlists.clone();
-        let mut copies: Vec<(String, String)> = Vec::new();
-        let sources: Vec<Playlist> = playlists
-            .iter()
-            .filter(|p| playlist_ids.contains(&p.id))
-            .cloned()
-            .collect();
-        for source in sources {
-            let titles: Vec<&str> = next.iter().map(|p| p.title.as_str()).collect();
-            let title = copy_name(
-                if source.title.is_empty() {
-                    &fallback
-                } else {
-                    &source.title
-                },
-                &titles,
-            );
-            let ids: Vec<&str> = next.iter().map(|p| p.id.as_str()).collect();
-            let id = unique_collection_id("playlist", &title, &ids);
-            let mut copy = source.clone();
-            copy.id = id.clone();
-            copy.title = title;
-            let at = next
-                .iter()
-                .position(|p| p.id == source.id)
-                .map_or(next.len(), |i| i + 1);
-            next.insert(at, copy);
-            copies.push((source.id.clone(), id));
-        }
-        (next, copies)
-    };
-    // The copies in the order the user asked for them.
-    let copy_ids: Vec<String> = playlist_ids
+    if !playlist_ids
         .iter()
-        .filter_map(|id| {
-            copies
-                .iter()
-                .find(|(source, _)| source == id)
-                .map(|(_, copy)| copy.clone())
-        })
-        .collect();
-    let provisional = copy_ids.clone();
-    let first_item = next
-        .iter()
-        .find(|p| copy_ids.first() == Some(&p.id))
-        .and_then(|p| p.visible_item_ids().into_iter().next());
+        .any(|id| runtime.content.read(cx).playlist(id).is_some())
+    {
+        return None;
+    }
+    let before = runtime.ui.read(cx).selected_playlist_id.clone();
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "duplicate", "playlistIds": playlist_ids, "fallbackTitle": fallback }),
-        move |content: &mut Content, ui: &mut Ui| {
-            content.playlists = next;
-            if let Some(first) = copy_ids.first() {
-                ui.selected_playlist_id = first.clone();
-            }
-            if let Some(item) = first_item {
-                ui.selected_library_item_id = item;
-            }
-            ui.selected_playlist_ids = copy_ids;
-            ui.playlist_anchor = None;
+        move |_: &Content, ui: &mut Ui| {
             ui.playlist_menu = None;
         },
     );
@@ -738,9 +584,10 @@ pub fn duplicate_playlists(
                 .playlist(&created[0])
                 .and_then(|p| p.visible_item_ids().into_iter().next());
             runtime.ui.update(cx, |ui, cx| {
-                if !provisional.contains(&ui.selected_playlist_id) {
+                if before != ui.selected_playlist_id {
                     return;
                 }
+                ui.playlist_anchor = None;
                 ui.selected_playlist_id = created[0].clone();
                 ui.selected_playlist_ids = created;
                 if let Some(item) = first_item {
@@ -761,13 +608,12 @@ pub fn delete_playlists(runtime: &Runtime, cx: &mut App, playlist_ids: Vec<Strin
             .flat_map(|id| descendant_ids(playlists, id))
             .collect()
     };
-    let remaining_preview = deleted.clone();
-    let optimistic = deleted.clone();
+
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "delete", "playlistIds": playlist_ids }),
         move |_, ui: &mut Ui| {
-            if optimistic.contains(&ui.selected_playlist_id) {
+            if deleted.contains(&ui.selected_playlist_id) {
                 ui.selected_playlist_id.clear();
             }
             ui.selected_playlist_ids = if ui.selected_playlist_id.is_empty() {
@@ -780,28 +626,8 @@ pub fn delete_playlists(runtime: &Runtime, cx: &mut App, playlist_ids: Vec<Strin
             ui.document_anchor = None;
             ui.playlist_menu = None;
         },
-    )
-    .with_content_preview(move |content| {
-        content
-            .playlists
-            .retain(|playlist| !remaining_preview.contains(&playlist.id));
-    });
-    spawn_persist(runtime, cx, request, move |runtime, response, cx| {
-        if response.is_none() {
-            return;
-        }
-        let mut deleted_ids = ids_of(&response, "deletedPlaylistIds");
-        if deleted_ids.is_empty() {
-            deleted_ids = deleted.into_iter().collect();
-        }
-        runtime.ui.update(cx, |ui, cx| {
-            if deleted_ids.contains(&ui.selected_playlist_id) {
-                ui.selected_playlist_id.clear();
-                ui.selected_playlist_ids.clear();
-                cx.notify();
-            }
-        });
-    })
+    );
+    spawn_persist(runtime, cx, request, |_, _, _| {})
 }
 
 /// The ids a library context menu acts on (`getLibraryMenuIds`).

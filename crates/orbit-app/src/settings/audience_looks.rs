@@ -202,38 +202,52 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Reflect edits before the ordered workspace write completes.
+    /// Update the active output only after the preset is stored.
     pub(super) fn looks_persist(
         &mut self,
         list: Vec<Value>,
         keep: Option<Value>,
         cx: &mut Context<Self>,
     ) {
-        self.looks.draft = keep;
+        let before = self.looks.draft.clone();
         self.looks.error = None;
         let runtime = self.runtime.clone();
-        let result = crate::automation::save::optimistic_content(
+        let result = crate::automation::save::save_content(
             &runtime,
-            json!({"audienceLooks": list}),
+            json!({"audienceLooks":list}),
             cx,
-            |view, result, cx| {
+            move |view, result, cx| {
                 if let Err(error) = result {
                     view.looks.error = Some(error);
-                    let selected = view.looks.draft.as_ref().map(|d| d["id"].clone());
-                    view.looks.draft = view
-                        .look_list(cx)
-                        .into_iter()
-                        .find(|l| Some(&l["id"]) == selected.as_ref());
+                    if view.looks.draft == before {
+                        let selected = before.as_ref().map(|d| &d["id"]);
+                        view.looks.draft = view
+                            .look_list(cx)
+                            .into_iter()
+                            .find(|look| Some(&look["id"]) == selected);
+                    }
+                } else {
+                    let live = crate::output::looks::live_id(&view.runtime, cx);
+                    if let Some(id) = live.as_deref() {
+                        if !view.look_list(cx).iter().any(|look| look["id"] == id) {
+                            view.runtime.output.update(cx, |output, cx| {
+                                output.audience_look = None;
+                                output.edit_live(|live| live["activeAudienceLookId"] = Value::Null);
+                                cx.notify();
+                            });
+                        } else if let Some(look) = keep.as_ref().filter(|look| look["id"] == id) {
+                            view.look_activate(look, cx);
+                        }
+                    }
+                    if view.looks.draft == before {
+                        view.looks.draft = keep;
+                    }
                 }
                 cx.notify();
             },
         );
         if let Err(error) = result {
             self.looks.error = Some(error);
-        } else if let Some(look) = self.looks.draft.clone().filter(|look| {
-            crate::output::looks::live_id(&runtime, cx).as_deref() == look["id"].as_str()
-        }) {
-            self.look_activate(&look, cx);
         }
         cx.notify();
     }
@@ -320,13 +334,6 @@ impl SettingsView {
             self.looks.error = Some("Audience Look is unavailable.".into());
             cx.notify();
             return;
-        }
-        if crate::output::looks::live_id(&self.runtime, cx).as_deref() == Some(id) {
-            self.runtime.output.update(cx, |output, cx| {
-                output.audience_look = None;
-                output.edit_live(|live| live["activeAudienceLookId"] = Value::Null);
-                cx.notify();
-            });
         }
         let list: Vec<Value> = list.into_iter().filter(|l| l["id"] != id).collect();
         let keep = list.first().cloned().map(|mut look| {

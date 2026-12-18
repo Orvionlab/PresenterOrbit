@@ -16,126 +16,14 @@ pub fn shown(runtime: &Runtime, cx: &App) -> Value {
         settings["screenConfig"] =
             orbit_host::effective_workspace_screens(&content.workspace, &settings);
     }
-    let mut shown = output.settings_drafts.shown(&settings);
-    for section in ["screenConfig", "groupSettings", "keyMappings"] {
-        let base = content
-            .workspace
-            .get(section)
-            .filter(|value| {
-                section == "groupSettings"
-                    || (section == "keyMappings"
-                        && value.as_object().is_some_and(|fields| !fields.is_empty()))
-            })
-            .unwrap_or(&shown[section]);
-        shown[section] = output
-            .settings_drafts
-            .section(&content.workspace_path, section, base);
-    }
-    shown
-}
-
-pub(crate) fn begin_mutation(
-    runtime: &Runtime,
-    cx: &mut App,
-    method: &str,
-    mutation: &Value,
-) -> Result<Option<u64>, String> {
-    if method == "mutateSlideLabels" {
-        let path = runtime.content.read(cx).workspace_path.clone();
-        return Ok(Some(runtime.output.update(cx, |output, cx| {
-            let request = output.settings_drafts.begin_section_patch(
-                &path,
-                "slideLabels",
-                Map::from_iter([("slideLabels".into(), mutation.clone())]),
-            );
-            cx.notify();
-            request
-        })));
-    }
-    let (section, desired) = match (method, mutation["type"].as_str()) {
-        ("mutateScreenConfig", Some("update" | "toggleGroup" | "setGroupEnabled" | "delete")) => (
-            "screenConfig",
-            orbit_host::mutate_screen_config_value(&shown(runtime, cx)["screenConfig"], mutation)?
-                .screen_config,
-        ),
-        ("mutateGroupSettings", Some("update")) => (
-            "groupSettings",
-            orbit_host::mutate_group_settings_value(
-                &shown(runtime, cx)["groupSettings"],
-                mutation,
-            )?
-            .group_settings,
-        ),
-        ("mutateKeyMappings", Some("set")) => (
-            "keyMappings",
-            orbit_host::mutate_key_mappings_value(&shown(runtime, cx)["keyMappings"], mutation)?.0,
-        ),
-        _ => return Ok(None),
-    };
-    let before = shown(runtime, cx);
-    let path = runtime.content.read(cx).workspace_path.clone();
-    let activation = section == "screenConfig"
-        && (mutation["type"] == "setGroupEnabled" || mutation["patch"].get("enabled").is_some());
-    let activation_patch = if activation {
-        let output = runtime.output.read(cx);
-        let active = output.snapshot.as_ref().map_or_else(
-            || before[section].clone(),
-            |snapshot| {
-                output
-                    .settings_drafts
-                    .section(&path, section, &snapshot[section])
-            },
-        );
-        let next = orbit_host::mutate_screen_config_value(&active, mutation)?.screen_config;
-        // A switch can change the saved state, the runtime state, or both (for example after launch).
-        Some(
-            next.as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(id, value)| {
-                    active.get(*id) != Some(*value) || before[section].get(*id) != desired.get(*id)
-                })
-                .map(|(id, value)| (id.clone(), value.clone()))
-                .collect(),
-        )
-    } else {
-        None
-    };
-    let group_switch = section == "screenConfig" && mutation["type"] == "setGroupEnabled";
-    let request = runtime.output.update(cx, |output, cx| {
-        let request = match activation_patch {
-            Some(patch) => output
-                .settings_drafts
-                .begin_section_patch(&path, section, patch),
-            None => {
-                output
-                    .settings_drafts
-                    .begin_section(&path, section, &before[section], &desired)
-            }
-        };
-        if section == "screenConfig" {
-            output.invalidate_scene();
+    for section in ["groupSettings", "keyMappings"] {
+        if let Some(value) = content.workspace.get(section).filter(|v| {
+            section == "groupSettings" || v.as_object().is_some_and(|fields| !fields.is_empty())
+        }) {
+            settings[section] = value.clone();
         }
-        if !group_switch {
-            cx.notify();
-        }
-        request
-    });
-    if group_switch {
-        // Send the switch immediately. The acknowledged scene will notify the program views.
-        crate::output::scene::sync(runtime, cx);
     }
-    Ok(Some(request))
-}
-
-pub(crate) fn finish_mutation(runtime: &Runtime, cx: &mut App, request: Option<u64>) {
-    if let Some(request) = request {
-        runtime.output.update(cx, |output, cx| {
-            output.settings_drafts.finish(request);
-            output.invalidate_scene();
-            cx.notify();
-        });
-    }
+    settings
 }
 
 /// The settings `createSettingsSaver` sends: the global sections the settings panels edit. Screen, group, key
@@ -220,8 +108,7 @@ pub fn apply(runtime: &Runtime, settings: Value, cx: &mut App) {
     {
         return;
     }
-    let shown = runtime.output.read(cx).settings_drafts.shown(&settings);
-    if let Err(error) = crate::appearance::apply_host_event(cx, "settings-changed", &shown) {
+    if let Err(error) = crate::appearance::apply_host_event(cx, "settings-changed", &settings) {
         eprintln!("Presenter Orbit ignored the saved settings: {error}");
     }
     runtime.output.update(cx, |output, cx| {
@@ -237,31 +124,18 @@ pub fn save(runtime: &Runtime, cx: &mut App, payload: Value) -> Task<Result<Valu
         .sent
         .borrow_mut()
         .push(("saveSettings", payload.clone()));
-    save_preview(runtime, cx, payload, "saveSettings")
+    save_patch(runtime, cx, payload, "saveSettings")
 }
 
-fn save_preview(
+fn save_patch(
     runtime: &Runtime,
     cx: &mut App,
     payload: Value,
     method: &'static str,
 ) -> Task<Result<Value, String>> {
     let path = runtime.content.read(cx).workspace_path.clone();
-    let (request, patch, shown) = runtime.output.update(cx, |output, cx| {
-        let canonical = output.settings.clone();
-        let (request, patch) = output.settings_drafts.begin(&canonical, &payload);
-        let shown = output.settings_drafts.shown(&canonical);
-        cx.notify();
-        (request, patch, shown)
-    });
-    if let Err(error) = crate::appearance::apply_host_event(cx, "settings-changed", &shown) {
-        runtime.output.update(cx, |output, cx| {
-            output.settings_drafts.finish(request);
-            cx.notify();
-        });
-        return Task::ready(Err(error));
-    }
-    let task = run(runtime, cx, true, move |host, revision| {
+    let patch = super::drafts::changes(&runtime.output.read(cx).settings, &payload);
+    run(runtime, cx, true, move |host, revision| {
         let current = host.invoke("getSettings", vec![])?;
         let scope = (!path.is_empty()).then_some(path.as_str());
         let mut payload = json!({});
@@ -281,19 +155,6 @@ fn save_preview(
         } else {
             host.invoke(method, vec![payload, json!(revision)])
         }
-    });
-    let runtime = runtime.clone();
-    cx.spawn(async move |cx| {
-        let result = task.await;
-        cx.update(|cx| {
-            let shown = runtime.output.update(cx, |output, cx| {
-                output.settings_drafts.finish(request);
-                cx.notify();
-                output.settings_drafts.shown(&output.settings)
-            });
-            crate::appearance::apply_host_event(cx, "settings-changed", &shown)
-        })?;
-        result
     })
 }
 
@@ -306,7 +167,7 @@ pub fn apply_audio(runtime: &Runtime, cx: &mut App, audio: Value) -> Task<Result
         .sent
         .borrow_mut()
         .push(("applyAudioSettings", audio.clone()));
-    save_preview(
+    save_patch(
         runtime,
         cx,
         json!({"audioSettings":audio}),
@@ -324,10 +185,6 @@ pub fn mutate(
     method: &'static str,
     mutation: Value,
 ) -> Task<Result<Value, String>> {
-    let preview = match begin_mutation(runtime, cx, method, &mutation) {
-        Ok(request) => request,
-        Err(error) => return Task::ready(Err(error)),
-    };
     #[cfg(test)]
     runtime.sent.borrow_mut().push((method, mutation.clone()));
     let path = runtime.content.read(cx).workspace_path.clone();
@@ -437,7 +294,7 @@ pub fn mutate(
             }
             Err(_) => {}
         }
-        cx.update(|cx| finish_mutation(&runtime, cx, preview));
+
         result
     })
 }

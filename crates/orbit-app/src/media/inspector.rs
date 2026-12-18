@@ -651,18 +651,7 @@ impl MediaBin {
                     .into_any_element(),
             ));
         if matches!(item["type"].as_str(), Some("image" | "video")) {
-            let image = self
-                .queued_thumbnail
-                .as_ref()
-                .filter(|capture| capture.id == self.selected)
-                .and_then(|capture| capture.frame.as_ref().map(|frame| frame.image.clone()))
-                .or_else(|| {
-                    self.pending_thumbnail
-                        .as_ref()
-                        .filter(|(id, _)| id == &self.selected)
-                        .and_then(|(_, image)| image.clone())
-                })
-                .or_else(|| details.and_then(|details| details.image.clone()));
+            let image = details.and_then(|details| details.image.clone());
             let mut thumbnail = div().flex().flex_col().gap(m.space_xs).child(
                 div()
                     .relative()

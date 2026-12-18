@@ -1,7 +1,7 @@
 //! The library, playlist, and presentation data the collection panels show, and the pure helpers of
 //! `collection-data-utils.ts`, `collection-identity-utils.ts`, and `playlist-tree-utils.ts`.
 //!
-//! The host stays the owner of the full JSON. These types keep only what the panels and the optimistic updates
+//! The host stays the owner of the full JSON. These types keep only what the panels
 //! need, plus the raw JSON of what a later semantic mutation has to quote back (playlist entry anchors and
 //! clipboard snapshots).
 
@@ -296,16 +296,6 @@ impl Item {
             _ => self.title.clone(),
         }
     }
-
-    pub fn with_title(&self, title: &str) -> Self {
-        let mut value = (*self.value).clone();
-        value["title"] = json!(title);
-        Self {
-            title: title.to_string(),
-            value: ItemValue::new(value),
-            ..self.clone()
-        }
-    }
 }
 
 /// The presentations with an index by id. Cloning is cheap, so a background thread can take the whole list.
@@ -368,16 +358,6 @@ impl Items {
                         item.clone()
                     }
                 })
-                .collect(),
-        )
-    }
-
-    pub fn without(&self, removed: &HashSet<String>) -> Self {
-        Self::new(
-            self.list
-                .iter()
-                .filter(|item| !removed.contains(&item.id))
-                .cloned()
                 .collect(),
         )
     }
@@ -578,18 +558,6 @@ pub fn slug_id(value: &str) -> String {
     slug
 }
 
-pub fn unique_collection_id(prefix: &str, title: &str, ids: &[&str]) -> String {
-    let slug = slug_id(title);
-    let base = format!("{prefix}-{}", if slug.is_empty() { "item" } else { &slug });
-    let mut id = base.clone();
-    let mut index = 2;
-    while ids.contains(&id.as_str()) {
-        id = format!("{base}-{index}");
-        index += 1;
-    }
-    id
-}
-
 pub fn unique_title(base: &str, titles: &[&str]) -> String {
     available_title(base, |title| {
         titles.iter().any(|existing| existing.trim() == title)
@@ -625,20 +593,6 @@ pub fn available_copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
         index += 1;
     }
     format!("{base} {index}")
-}
-
-pub fn unique_entry_title(base: &str, entries: &[Entry]) -> String {
-    let titles: Vec<&str> = entries
-        .iter()
-        .map(|entry| entry.title.trim())
-        .filter(|title| !title.is_empty())
-        .collect();
-    unique_title(base, &titles)
-}
-
-pub fn unique_entry_id(kind: EntryKind, title: &str, entries: &[Entry]) -> String {
-    let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-    unique_collection_id(kind.as_str(), title, &ids)
 }
 
 // ---- Playlist tree (`playlist-tree-utils.ts`) ----

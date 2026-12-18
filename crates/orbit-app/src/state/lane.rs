@@ -124,10 +124,13 @@ impl Lanes {
     ) -> Answer {
         let (reply, answer) = oneshot::channel();
         let (revisions, path) = (self.revisions.clone(), path.to_string());
+        let start = std::time::Instant::now();
         self.submit(
             &path.clone(),
             Box::new(move || {
+                let wait = start.elapsed();
                 let result = operation(revisions.workspace(&path));
+                report_slow_save("workspace", start.elapsed(), wait, start.elapsed() - wait);
                 if let Ok(value) = &result {
                     revisions.remember(&path, value);
                 }
@@ -156,5 +159,16 @@ impl Lanes {
             }),
         );
         answer
+    }
+}
+
+pub(super) fn report_slow_save(
+    action: &str,
+    total: std::time::Duration,
+    queued: std::time::Duration,
+    host: std::time::Duration,
+) {
+    if total.as_millis() >= 100 {
+        eprintln!("Presenter Orbit slow save ({action}) total={total:?} queued={queued:?} host={host:?} remaining={:?}",total.saturating_sub(queued+host));
     }
 }

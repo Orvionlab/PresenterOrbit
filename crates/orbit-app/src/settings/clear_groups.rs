@@ -116,7 +116,9 @@ impl SettingsView {
     ) {
         let mut groups = self.clear_list(cx);
         let before = groups.clone();
-        change(&mut groups, &mut self.clear_groups.active);
+        let before_active = self.clear_groups.active.clone();
+        let mut active = before_active.clone();
+        change(&mut groups, &mut active);
         if groups == before {
             return;
         }
@@ -125,12 +127,15 @@ impl SettingsView {
         state.request += 1;
         let request = state.request;
         let runtime = self.runtime.clone();
-        if let Err(error) = crate::automation::save::optimistic_content(
+        if let Err(error) = crate::automation::save::save_content(
             &runtime,
             json!({"clearGroups": groups}),
             cx,
             move |view, result, cx| {
                 if view.clear_groups.request == request {
+                    if result.is_ok() && view.clear_groups.active == before_active {
+                        view.clear_groups.active = active;
+                    }
                     view.clear_groups.error = result.err();
                     cx.notify();
                 }

@@ -657,14 +657,6 @@ impl MediaBin {
                 model::sort_by_order(&mut self.rows, order, |item| text(item, "id"));
             }
         }
-        self.hide_pending_trash();
-    }
-
-    fn hide_pending_trash(&mut self) {
-        if let Some(targets) = &self.pending_trash {
-            self.rows.retain(|item| !targets.contains(item));
-            self.audio_rows.retain(|item| !targets.contains(item));
-        }
         self.filter_audio_rows();
         self.filter_rows();
     }
@@ -999,6 +991,31 @@ impl MediaBin {
                                 })
                                 .map(|library| library["id"].clone())
                                 .collect();
+                            if !removed.is_empty() {
+                                let family = removed
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .flat_map(|id| model::library_family(&previous_libraries, id))
+                                    .collect();
+                                let mut media = this.media.clone();
+                                media.extend(this.backgrounds.clone());
+                                runtime.output.update(cx, |output, cx| {
+                                    output.edit_live(|live| {
+                                        for (layer, key) in
+                                            [("media", "backgroundId"), ("music", "audioId")]
+                                        {
+                                            if model::in_family(&media, &family, &live[key]) {
+                                                crate::cues::actions::clear_patch(live, layer);
+                                            }
+                                        }
+                                    });
+                                    cx.notify();
+                                });
+                                if model::in_family(&this.media, &family, &json!(this.selected)) {
+                                    this.playlist.stop();
+                                    this.audition(false, cx);
+                                }
+                            }
                             let mut backgrounds = this.backgrounds.clone();
                             backgrounds
                                 .retain(|background| !removed.contains(&background["libraryId"]));

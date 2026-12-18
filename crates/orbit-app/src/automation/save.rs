@@ -4,15 +4,14 @@
 
 use gpui::{App, AsyncApp, Context};
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 use crate::state::runtime::Runtime;
 use gpui::AppContext;
 
 const STALE_REVISION: &str = "Workspace changed since revision";
 
-/// Applies a prepared edit immediately and queues its write in gesture order. Older answers cannot replace newer edits.
-pub fn optimistic_content<T: 'static>(
+/// Publish the saved keys before notifying the editor.
+pub fn save_content<T: 'static>(
     runtime: &Runtime,
     patch: Value,
     cx: &mut Context<T>,
@@ -24,74 +23,17 @@ pub fn optimistic_content<T: 'static>(
     if path.is_empty() {
         return Err("automation.macros.workspaceRequired".into());
     }
-    let keys: Vec<String> = patch
-        .as_object()
-        .ok_or("Workspace content patch must be an object.")?
-        .keys()
-        .cloned()
-        .collect();
-    let slide_transition = patch.get("slideTransition").cloned().map(Arc::new);
-    if let Some(transition) = &slide_transition {
-        runtime.content.update(cx, |content, _| {
-            content.pending_slide_transition = Some(transition.clone());
-        });
+    if !patch.is_object() {
+        return Err("Workspace content patch must be an object.".into());
     }
-    // The next edit is built from what is shown, so an optimistic edit is shown at once.
-    runtime.set_workspace_keys(saved_keys(&patch).collect(), cx);
-    let (host, scope, submitted) = (runtime.host.clone(), path.clone(), patch.clone());
-    let answer = runtime.lanes.workspace(&path, move |revision| {
-        host.invoke(
-            "saveWorkspaceContent",
-            vec![json!(scope), submitted, json!(revision)],
-        )
-    });
     let runtime = runtime.clone();
     cx.spawn(async move |owner, cx| {
-        let result = answer
-            .await
-            .map_err(|_| "The workspace queue stopped.".to_string())
-            .and_then(|response| response);
-        let (canonical, outcome) = match result {
-            Ok(mut response) => (
-                Some(crate::state::workspace::Workspace::from_value(
-                    response["workspace"].take(),
-                )),
-                Ok(()),
-            ),
-            Err(error) => match runtime.read_snapshot(cx, &path).await {
-                Ok(snapshot) => (Some(snapshot.raw), Err(error)),
-                Err(refresh) => (None, Err(format!("{error}; {refresh}"))),
-            },
-        };
-        let current = cx.update(|cx| {
-            let content = runtime.content.read(cx);
-            if content.workspace_path != path || content.load_generation != generation {
-                return false;
-            }
-            let shown = runtime.content.update(cx, |content, _| {
-                let owns_transition = slide_transition
-                    .as_ref()
-                    .zip(content.pending_slide_transition.as_ref())
-                    .is_some_and(|(submitted, pending)| Arc::ptr_eq(submitted, pending));
-                if owns_transition {
-                    content.pending_slide_transition = None;
-                }
-                canonical.map(|canonical| {
-                    keys.iter()
-                        .filter(|key| {
-                            (*key != "slideTransition" || owns_transition)
-                                && Some(&content.workspace[key.as_str()]) == patch.get(key.as_str())
-                        })
-                        .map(|key| (key.clone(), canonical[key].clone()))
-                        .collect::<Vec<_>>()
-                })
-            });
-            if let Some(entries) = shown {
-                runtime.set_workspace_keys(entries, cx);
-            }
-            true
-        });
-        if current {
+        if cx.update(|cx| runtime.content.read(cx).load_generation) != generation {
+            return;
+        }
+        let outcome = self::content(&runtime, cx, patch).await;
+        if cx.update(|cx| runtime.content.read(cx).load_generation) == generation {
+            let outcome = outcome.map(|_| ());
             owner
                 .update(cx, |owner, cx| finished(owner, outcome, cx))
                 .ok();

@@ -616,7 +616,7 @@ impl SlideAuthoring {
                         }
                     }
                 } else {
-                    crate::cues::actions::preview_context_edit(
+                    crate::cues::actions::save_context_edit(
                         &self.runtime,
                         &self.item_id,
                         operation.clone(),
@@ -627,17 +627,8 @@ impl SlideAuthoring {
                 (self.on_close.clone())(cx);
             }
             Ok(Some(mutation)) => {
-                let id = self.item_id.clone();
-                let before = mutation["operation"]["expectedSlides"].clone();
-                let slides = mutation["operation"]["slides"].clone();
                 self.runtime
-                    .save_preview(cx, Collection::Library, mutation, move |content| {
-                        crate::collections::arrangements::edit_item(content, &id, |item| {
-                            if item["slides"] == before {
-                                item["slides"] = slides.clone();
-                            }
-                        });
-                    })
+                    .save_mutation(cx, Collection::Library, mutation)
                     .detach();
                 (self.on_close.clone())(cx);
             }

@@ -1468,10 +1468,6 @@ impl AppView {
     }
 
     /// A host event for the shell itself. The state runtime of Phase 6 takes the rest.
-    pub(crate) fn settings_preview(&self, settings: &Value, cx: &App) -> Value {
-        self.runtime.output.read(cx).settings_drafts.shown(settings)
-    }
-
     pub fn on_host_event(&mut self, event: &str, payload: &Value, cx: &mut Context<Self>) {
         crate::automation::timecode::event(&self.runtime, event, payload, cx);
         crate::automation::inputs::event(&self.runtime, event, payload, cx);

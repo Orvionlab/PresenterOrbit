@@ -10,7 +10,7 @@ Before this change, ProPresenter workspace decoding retained `arrangement` and `
 
 Keep logical screen IDs stable. An optional strict `outputLayout` contains device targets, arrangement, uniform canvas tile dimensions, per-device calibration, alpha targets, and per-seam blend parameters. Expand it into temporary physical followers at the host output boundary; do not store those generated records as independent user screens. Reuse canvas viewport rendering for grouped and overlapping outputs. Looks, stage layouts and presentation selection remain on the logical source.
 
-The settings view shows a screen sidebar, a selectable device/overlap diagram, and compact Hardware, Color, Corner Pin and Alpha Key tabs. Selecting an overlap shows blend controls for its two edges. Edits appear through the existing optimistic settings lane before persistence finishes. Placeholders remain explicitly unconfigured, including on import; another computer's display ID must never select an arbitrary local monitor.
+The settings view shows a screen sidebar, a selectable device/overlap diagram, and compact Hardware, Color, Corner Pin and Alpha Key tabs. Selecting an overlap shows blend controls for its two edges. The saved screen configuration appears after the host confirms the write. Placeholders remain explicitly unconfigured, including on import; another computer's display ID must never select an arbitrary local monitor.
 
 Hardware settings show output and target side by side. Selecting a physical monitor copies its detected pixel dimensions; those dimensions are read-only in the inspector. NDI dimensions and frame rate remain editable. SDR/HDR signal format is separate from pixel dimensions. Corner controls follow a 2×2 arrangement, and both sides of an edge blend have adjacent control columns.
 
@@ -40,4 +40,4 @@ The GPUI workflow uses temporary workspaces, real host mutations and a real iner
 
 ## Destination chooser
 
-System destinations show their monitor number, friendly name, resolution, and physical desktop arrangement. New NDI and named placeholder destinations use the shared video format presets or a custom-size dialog. Dimensions and frame rate are validated before the optimistic screen edit is submitted. Physical display dimensions remain determined by hardware selection; named placeholders reserve a canvas without enabling a physical destination.
+System destinations show their monitor number, friendly name, resolution, and physical desktop arrangement. New NDI and named placeholder destinations use the shared video format presets or a custom-size dialog. Dimensions and frame rate are validated before the screen edit is submitted. Physical display dimensions remain determined by hardware selection; named placeholders reserve a canvas without enabling a physical destination.

@@ -251,18 +251,10 @@ impl AudioEdit {
     }
 }
 
-struct PendingWrite {
-    request: u64,
-    path: String,
-    inputs: Vec<Value>,
-    audio: Option<AudioEdit>,
-}
-
 #[derive(Default)]
 pub struct VideoInputWrites {
     request: u64,
     applied: u64,
-    pending: Vec<PendingWrite>,
 }
 
 pub struct VideoInputs {
@@ -394,14 +386,6 @@ impl VideoInputs {
 
     pub(super) fn inputs(&self, cx: &gpui::App) -> Vec<Value> {
         let content = self.runtime.content.read(cx);
-        let writes = self.runtime.video_input_writes.read(cx);
-        if let Some(write) =
-            writes.pending.iter().rev().find(|write| {
-                write.path == content.workspace_path && write.request > writes.applied
-            })
-        {
-            return write.inputs.clone();
-        }
         content.workspace["videoInputs"]
             .as_array()
             .cloned()
@@ -411,20 +395,10 @@ impl VideoInputs {
     pub(super) fn linked_audio_inputs(&self, cx: &gpui::App) -> Vec<Value> {
         let content = self.runtime.content.read(cx);
         let output = self.runtime.output.read(cx);
-        let mut inputs =
-            orbit_host::effective_workspace_audio_inputs(&content.workspace, &output.settings)
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-        let writes = self.runtime.video_input_writes.read(cx);
-        for write in &writes.pending {
-            if write.path == content.workspace_path && write.request > writes.applied {
-                if let Some(audio) = &write.audio {
-                    let _ = audio.apply(&mut inputs, &write.inputs);
-                }
-            }
-        }
-        inputs
+        orbit_host::effective_workspace_audio_inputs(&content.workspace, &output.settings)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub(super) fn live_id(&self, cx: &gpui::App) -> Option<String> {
@@ -556,15 +530,8 @@ impl VideoInputs {
                 return;
             }
         };
-        let request = self.runtime.video_input_writes.update(cx, |writes, cx| {
+        let request = self.runtime.video_input_writes.update(cx, |writes, _| {
             writes.request += 1;
-            writes.pending.push(PendingWrite {
-                request: writes.request,
-                path: path.clone(),
-                inputs: next.clone(),
-                audio: audio.clone(),
-            });
-            cx.notify();
             writes.request
         });
         self.pending += 1;
@@ -616,7 +583,6 @@ impl VideoInputs {
             let error = cx.update(|cx| {
                 let current = runtime.content.read(cx).workspace_path == path;
                 let apply = runtime.video_input_writes.update(cx, |writes, cx| {
-                    writes.pending.retain(|write| write.request != request);
                     let apply = current && request > writes.applied;
                     if apply && parsed.is_ok() {
                         writes.applied = request;

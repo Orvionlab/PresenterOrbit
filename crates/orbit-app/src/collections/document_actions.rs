@@ -1,17 +1,15 @@
 //! Actions on documents and playlist entries: rename, duplicate, delete, add to, move to, copy and paste, entry
 //! creation, reorder, arrangement choice, and placeholder links. Ports of `document-*-actions-controller.ts`,
 //! `library-item-persistence-controller.ts`, `playlist-entry-*.ts`, and `playlist-document-reorder-controller.ts`.
-//!
-//! Song creation previews the same document and playlist entry that the host prepares for storage.
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, AppContext, Task};
+use gpui::{App, Task};
 use serde_json::{json, Value};
 
 use orbit_ui::controls::DEFAULT_HEADER_COLOR;
 
-use super::model::{unique_entry_id, unique_entry_title, Entry, EntryKind};
+use super::model::{Entry, EntryKind};
 use super::tree_actions::{spawn_persist, translator, DetachExt};
 use crate::state::runtime::{Kind, Persist, Runtime};
 pub use crate::state::slices::NewPresentation;
@@ -170,7 +168,6 @@ pub fn commit_item_title(
         super::names::error(runtime, "names.presentationExists", cx);
         return None;
     }
-    let id = item_id.to_string();
     let request = Persist::new(
         Kind::Library,
         json!({
@@ -179,10 +176,7 @@ pub fn commit_item_title(
             "operation": { "type": "setTitle", "title": title },
         }),
         {
-            let title = title.clone();
-            move |content: &mut Content, ui: &mut Ui| {
-                let items = content.items.map_item(&id, |item| item.with_title(&title));
-                content.replace_items(items);
+            move |_: &Content, ui: &mut Ui| {
                 ui.rename_item_id.clear();
             }
         },
@@ -277,7 +271,7 @@ pub fn duplicate_documents(
     let request = Persist::new(
         Kind::Library,
         mutation,
-        move |_content: &mut Content, ui: &mut Ui| {
+        move |_content: &Content, ui: &mut Ui| {
             ui.selected_library_id = library;
             ui.selected_playlist_id.clear();
         },
@@ -309,25 +303,10 @@ pub fn set_entries_hidden(
     if entry_ids.is_empty() {
         return close_document_menu(runtime, cx);
     }
-    let playlist = playlist_id.to_string();
-    let entries: HashSet<_> = entry_ids.iter().cloned().collect();
     let request = Persist::new(
         Kind::Playlist,
         json!({"type":"setEntriesHidden", "playlistId":playlist_id, "entryIds":entry_ids, "hidden":hidden}),
-        move |content, ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == playlist) {
-                for entry in playlist
-                    .entries
-                    .iter_mut()
-                    .filter(|entry| entries.contains(&entry.id))
-                {
-                    if hidden {
-                        entry.raw["hidden"] = json!(true);
-                    } else if let Some(raw) = entry.raw.as_object_mut() {
-                        raw.remove("hidden");
-                    }
-                }
-            }
+        move |_, ui| {
             ui.document_menu = None;
             ui.selected_documents.clear();
             ui.document_anchor = None;
@@ -353,41 +332,7 @@ pub fn add_entries(
     let request = Persist::new(
         Kind::Playlist,
         json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": false, "useSelectedArrangement": use_selected }),
-        move |content: &mut Content, ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                for item_id in &item_ids {
-                    let base = format!("presentation-{item_id}");
-                    let mut entry_id = base.clone();
-                    let mut suffix = 2;
-                    while playlist.entries.iter().any(|entry| entry.id == entry_id) {
-                        entry_id = format!("{base}-{suffix}");
-                        suffix += 1;
-                    }
-                    let mut raw =
-                        json!({ "id": entry_id, "type": "presentation", "itemId": item_id });
-                    let arrangement_id = content
-                        .items
-                        .get(item_id)
-                        .filter(|_| use_selected)
-                        .map_or("", |item| {
-                            orbit_host::authoring::selected_arrangement_id(&item.value)
-                        })
-                        .to_owned();
-                    if !arrangement_id.is_empty() {
-                        raw["arrangementId"] = json!(arrangement_id);
-                    }
-                    playlist.entries.push(Entry {
-                        id: entry_id.clone(),
-                        kind: EntryKind::Presentation,
-                        item_id: item_id.clone(),
-                        title: String::new(),
-                        linked_item_id: String::new(),
-                        arrangement_id,
-                        color: String::new(),
-                        raw,
-                    });
-                }
-            }
+        move |_: &Content, ui: &mut Ui| {
             ui.selected_playlist_id = id;
         },
     );
@@ -458,7 +403,7 @@ pub fn add_documents_to_library(
             "sourceItemIds": ids.iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "targetLibraryId": library_id,
         }),
-        |_: &mut Content, _: &mut Ui| {},
+        |_: &Content, _: &mut Ui| {},
     );
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
@@ -502,14 +447,7 @@ pub fn move_documents_to_library(
     let request = Persist::new(
         Kind::Library,
         json!({ "type": "moveItems", "itemIds": ids, "targetLibraryId": library_id }),
-        move |content: &mut Content, ui: &mut Ui| {
-            let moved_set: HashSet<&String> = moved.iter().collect();
-            for library in &mut content.libraries {
-                library.item_ids.retain(|id| !moved_set.contains(id));
-                if library.id == target {
-                    library.item_ids.extend(moved.iter().cloned());
-                }
-            }
+        move |_: &Content, ui: &mut Ui| {
             ui.selected_library_id = target;
             ui.selected_playlist_id.clear();
             ui.selected_library_item_id = moved.first().cloned().unwrap_or_default();
@@ -547,7 +485,7 @@ pub fn delete_documents(
     let request = Persist::new(
         Kind::Library,
         json!({ "type": "deleteItems", "itemIds": ids }),
-        |content: &mut Content, ui: &mut Ui| {
+        |content: &Content, ui: &mut Ui| {
             ui.selected_library_item_id = content
                 .library(&ui.selected_library_id)
                 .and_then(|library| library.item_ids.first().cloned())
@@ -556,19 +494,7 @@ pub fn delete_documents(
             ui.selected_documents.clear();
             ui.document_anchor = None;
         },
-    )
-    .with_content_preview(move |content| {
-        for library in &mut content.libraries {
-            library.item_ids.retain(|id| !deleted.contains(id));
-        }
-        let items = content.items.without(&deleted);
-        content.replace_items(items);
-        for playlist in &mut content.playlists {
-            playlist
-                .entries
-                .retain(|entry| entry.item_id.is_empty() || !deleted.contains(&entry.item_id));
-        }
-    });
+    );
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
@@ -580,7 +506,7 @@ pub fn delete_entries_at(
     playlist_id: &str,
     indexes: &[usize],
 ) -> Option<Task<()>> {
-    let (entries, anchors, selected) = {
+    let (entries, anchors) = {
         let playlist = runtime.content.read(cx).playlist(playlist_id)?;
         if indexes.is_empty() || indexes.iter().any(|index| *index >= playlist.entries.len()) {
             close_document_menu(runtime, cx);
@@ -606,7 +532,7 @@ pub fn delete_entries_at(
             .filter(|(index, _)| selected.contains_key(index))
             .map(|(_, entry)| entry.id.clone())
             .collect();
-        (ids, anchors, selected)
+        (ids, anchors)
     };
     let id = playlist_id.to_owned();
     let selected_playlist = id.clone();
@@ -618,17 +544,7 @@ pub fn delete_entries_at(
             ui.selected_documents.clear();
             ui.document_anchor = None;
         },
-    )
-    .with_content_preview(move |content| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                let mut index = 0;
-                playlist.entries.retain(|entry| {
-                    let keep = selected.get(&index) != Some(&entry.raw);
-                    index += 1;
-                    keep
-                });
-            }
-    });
+    );
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
@@ -640,26 +556,13 @@ pub(super) fn resize_documents(
 ) {
     let size = json!({"width":width,"height":height});
     for (id, _) in documents {
-        let Some(mut item) = runtime
-            .content
-            .read(cx)
-            .items
-            .get(id)
-            .map(|item| (*item.value).clone())
-        else {
+        if !runtime.content.read(cx).items.contains(id) {
             continue;
-        };
-        if let Err(error) =
-            orbit_host::authoring::patch_presentation_setting(&mut item, "size", &size)
-        {
-            crate::cues::actions::error(runtime, cx, error);
-            return;
         }
-        crate::cues::actions::mutate_optimistic(
+        crate::cues::actions::mutate(
             runtime,
             id,
             json!({"type":"setPresentationSetting","field":"size","value":size}),
-            move |current| *current = item,
             cx,
         );
     }
@@ -710,17 +613,10 @@ pub fn handle_document_menu_action(runtime: &Runtime, cx: &mut App, action: &str
     if let Some(destination) = action.strip_prefix("destination:") {
         for (id, _) in &documents {
             let destination = destination.to_string();
-            crate::cues::actions::mutate_optimistic(
+            crate::cues::actions::mutate(
                 runtime,
                 id,
                 crate::cues::flow::set_destination(&destination),
-                move |item| {
-                    if destination == crate::cues::flow::ANNOUNCEMENTS {
-                        item["destination"] = json!(destination);
-                    } else if let Some(item) = item.as_object_mut() {
-                        item.remove("destination");
-                    }
-                },
                 cx,
             );
         }
@@ -865,7 +761,7 @@ pub fn paste_documents(runtime: &Runtime, cx: &mut App, fallback_item: &str) -> 
     let request = Persist::new(
         Kind::Library,
         json!({ "type": "copyItems", "items": clipboard, "targetLibraryId": library_id }),
-        move |_: &mut Content, ui: &mut Ui| {
+        move |_: &Content, ui: &mut Ui| {
             ui.selected_library_id = target;
             ui.selected_playlist_id.clear();
         },
@@ -904,8 +800,6 @@ pub fn create_entry(runtime: &Runtime, cx: &mut App, kind: EntryKind) -> Option<
         });
         return None;
     };
-    let title = unique_entry_title(&base_title, &playlist.entries);
-    let id = unique_entry_id(kind, &title, &playlist.entries);
     let color = (kind == EntryKind::Header).then_some(DEFAULT_HEADER_COLOR);
     let mut mutation = json!({
         "type": "createEntry", "playlistId": playlist.id, "entryType": kind.as_str(), "title": base_title,
@@ -914,33 +808,13 @@ pub fn create_entry(runtime: &Runtime, cx: &mut App, kind: EntryKind) -> Option<
         mutation["color"] = json!(color);
     }
     let playlist_id = playlist.id.clone();
-    let request = Persist::new(
-        Kind::Playlist,
-        mutation,
-        move |content: &mut Content, ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == playlist_id) {
-                let mut raw = json!({ "id": id, "type": kind.as_str(), "title": title });
-                if let Some(color) = color {
-                    raw["color"] = json!(color);
-                }
-                playlist.entries.push(Entry {
-                    id,
-                    kind,
-                    item_id: String::new(),
-                    title,
-                    linked_item_id: String::new(),
-                    arrangement_id: String::new(),
-                    color: color.unwrap_or("").to_string(),
-                    raw,
-                });
-            }
-            ui.selected_playlist_id = playlist_id.clone();
-            ui.selected_playlist_ids = vec![playlist_id];
-            ui.selected_documents.clear();
-            ui.document_anchor = None;
-            ui.create_menu = None;
-        },
-    );
+    let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, ui: &mut Ui| {
+        ui.selected_playlist_id = playlist_id.clone();
+        ui.selected_playlist_ids = vec![playlist_id];
+        ui.selected_documents.clear();
+        ui.document_anchor = None;
+        ui.create_menu = None;
+    });
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
@@ -987,17 +861,7 @@ pub fn commit_entry_title(
             "entryIndex": index, "expectedTitle": current, "title": title,
         }),
         {
-            let title = title.clone();
-            move |content: &mut Content, ui: &mut Ui| {
-                if let Some(entry) = content
-                    .playlists
-                    .iter_mut()
-                    .find(|p| p.id == playlist_id)
-                    .and_then(|p| p.entries.get_mut(index))
-                {
-                    entry.title = title.clone();
-                    entry.raw["title"] = json!(title);
-                }
+            move |_: &Content, ui: &mut Ui| {
                 ui.rename_entry_id.clear();
                 let _ = &id;
             }
@@ -1033,29 +897,11 @@ pub fn set_entry_arrangement(
         (index, playlist.entries[index].raw.clone())
     };
     let (index, expected) = target;
-    let (id, arrangement) = (playlist_id.to_string(), arrangement_id.to_string());
     let mutation = json!({
         "type": "setEntryArrangement", "playlistId": playlist_id, "entryId": entry_id,
         "entryIndex": index, "expectedEntry": expected, "arrangementId": arrangement_id,
     });
-    let entry_id = entry_id.to_string();
-    Some(
-        runtime.save_preview(cx, Kind::Playlist, mutation, move |content| {
-            if let Some(entry) = content
-                .playlists
-                .iter_mut()
-                .find(|p| p.id == id)
-                .and_then(|p| p.entries.iter_mut().find(|entry| entry.id == entry_id))
-            {
-                entry.arrangement_id = arrangement.clone();
-                if arrangement.is_empty() {
-                    entry.raw.as_object_mut().map(|o| o.remove("arrangementId"));
-                } else {
-                    entry.raw["arrangementId"] = json!(arrangement);
-                }
-            }
-        }),
-    )
+    Some(runtime.save_mutation(cx, Kind::Playlist, mutation))
 }
 
 /// `commitPlaylistDocumentReorder`: moves the entries at `sources` so they start at `drop_index` in the list
@@ -1105,7 +951,7 @@ pub fn reorder_entries(
     drop_index: usize,
 ) -> Option<Task<()>> {
     let playlist = runtime.content.read(cx).playlist(playlist_id)?.clone();
-    let (next, next_index) = reordered_entries(&playlist.entries, sources, drop_index)?;
+    let (_, next_index) = reordered_entries(&playlist.entries, sources, drop_index)?;
     let mut valid: Vec<usize> = sources
         .iter()
         .copied()
@@ -1155,34 +1001,27 @@ pub fn reorder_entries(
         "targetEntryIndex": target_index, "targetExpectedEntry": target.raw,
     });
     let id = playlist_id.to_string();
-    let request = Persist::new(
-        Kind::Playlist,
-        mutation,
-        move |content: &mut Content, ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                playlist.entries = next;
-            }
-            ui.selected_playlist_id = id.clone();
-            if let Some(first) = moved_items.first() {
-                ui.selected_library_item_id = first.clone();
-            }
-            ui.selected_documents = moved_items
-                .iter()
-                .enumerate()
-                .map(|(offset, item)| Selected {
-                    item_id: item.clone(),
-                    index: Some(next_index + offset),
-                })
-                .collect();
-            ui.selected_document_source = Some(Source::Playlist);
-            ui.selected_document_playlist_id = id.clone();
-            ui.document_anchor = Some(Anchor {
-                source: Source::Playlist,
-                playlist_id: id,
-                index: next_index,
-            });
-        },
-    );
+    let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, ui: &mut Ui| {
+        ui.selected_playlist_id = id.clone();
+        if let Some(first) = moved_items.first() {
+            ui.selected_library_item_id = first.clone();
+        }
+        ui.selected_documents = moved_items
+            .iter()
+            .enumerate()
+            .map(|(offset, item)| Selected {
+                item_id: item.clone(),
+                index: Some(next_index + offset),
+            })
+            .collect();
+        ui.selected_document_source = Some(Source::Playlist);
+        ui.selected_document_playlist_id = id.clone();
+        ui.document_anchor = Some(Anchor {
+            source: Source::Playlist,
+            playlist_id: id,
+            index: next_index,
+        });
+    });
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
@@ -1210,29 +1049,6 @@ fn merge(mut base: Value, extra: Value) -> Value {
     base
 }
 
-fn copy_of(entry: &Entry, existing: &[Entry]) -> Entry {
-    let fallback = if entry.kind == EntryKind::Header {
-        "Header"
-    } else {
-        "Placeholder"
-    };
-    let title = unique_entry_title(
-        if entry.title.is_empty() {
-            fallback
-        } else {
-            &entry.title
-        },
-        existing,
-    );
-    let id = unique_entry_id(entry.kind, &title, existing);
-    let mut copy = entry.clone();
-    copy.raw["id"] = json!(id);
-    copy.raw["title"] = json!(title);
-    copy.id = id;
-    copy.title = title;
-    copy
-}
-
 /// `duplicatePlaylistEntry`: the copy goes directly after its source.
 pub fn duplicate_entry(
     runtime: &Runtime,
@@ -1250,26 +1066,18 @@ pub fn duplicate_entry(
         close_document_menu(runtime, cx);
         return None;
     };
-    let copy = copy_of(source, &playlist.entries);
     let mutation = json!({
         "type": "copyEntry", "sourcePlaylistId": playlist_id, "targetPlaylistId": playlist_id,
         "entryId": entry_id, "sourceEntryIndex": index, "expectedSourceEntry": source.raw,
     });
     let id = playlist_id.to_string();
-    let request = Persist::new(
-        Kind::Playlist,
-        mutation,
-        move |content: &mut Content, ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                playlist.entries.insert(index + 1, copy);
-            }
-            ui.selected_playlist_id = id.clone();
-            ui.selected_documents.clear();
-            ui.selected_document_source = Some(Source::Playlist);
-            ui.selected_document_playlist_id = id;
-            ui.document_anchor = None;
-        },
-    );
+    let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, ui: &mut Ui| {
+        ui.selected_playlist_id = id.clone();
+        ui.selected_documents.clear();
+        ui.selected_document_source = Some(Source::Playlist);
+        ui.selected_document_playlist_id = id;
+        ui.document_anchor = None;
+    });
     let playlist_id = playlist_id.to_string();
     Some(spawn_persist(
         runtime,
@@ -1328,26 +1136,18 @@ pub fn paste_entry(runtime: &Runtime, cx: &mut App, playlist_id: &str) -> Option
         return None;
     };
     let insert_at = ((menu_index.unwrap_or(-1) + 1).max(0) as usize).min(playlist.entries.len());
-    let copy = copy_of(&clipboard, &playlist.entries);
     let mutation = merge(
         json!({ "type": "copyEntry", "targetPlaylistId": playlist_id, "entry": clipboard.raw }),
         entry_copy_anchor(&playlist.entries, insert_at),
     );
     let id = playlist_id.to_string();
-    let request = Persist::new(
-        Kind::Playlist,
-        mutation,
-        move |content: &mut Content, ui: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == id) {
-                playlist.entries.insert(insert_at, copy);
-            }
-            ui.selected_playlist_id = id.clone();
-            ui.selected_documents.clear();
-            ui.selected_document_source = Some(Source::Playlist);
-            ui.selected_document_playlist_id = id;
-            ui.document_anchor = None;
-        },
-    );
+    let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, ui: &mut Ui| {
+        ui.selected_playlist_id = id.clone();
+        ui.selected_documents.clear();
+        ui.selected_document_source = Some(Source::Playlist);
+        ui.selected_document_playlist_id = id;
+        ui.document_anchor = None;
+    });
     let playlist_id = playlist_id.to_string();
     Some(spawn_persist(
         runtime,
@@ -1373,7 +1173,6 @@ pub fn add_entry_to_playlist(runtime: &Runtime, cx: &mut App, target_id: &str) -
         close_document_menu(runtime, cx);
         return None;
     };
-    let copy = copy_of(&entry, &target.entries);
     let anchored = source_index
         .and_then(|index| {
             runtime
@@ -1396,16 +1195,7 @@ pub fn add_entry_to_playlist(runtime: &Runtime, cx: &mut App, target_id: &str) -
             entry_copy_anchor(&target.entries, target.entries.len()),
         ),
     };
-    let target_id = target.id.clone();
-    let request = Persist::new(
-        Kind::Playlist,
-        mutation,
-        move |content: &mut Content, _: &mut Ui| {
-            if let Some(playlist) = content.playlists.iter_mut().find(|p| p.id == target_id) {
-                playlist.entries.push(copy);
-            }
-        },
-    );
+    let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, _: &mut Ui| {});
     Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
 }
 
@@ -1562,96 +1352,13 @@ pub fn create_presentation(
     };
     let before = selection(runtime.ui.read(cx));
     let runtime = runtime.clone();
-    let workspace = runtime.content.read(cx).workspace.clone();
-    let path = runtime.content.read(cx).workspace_path.clone();
     cx.spawn(async move |cx| {
-        let mut request = Persist::new(Kind::Library, mutation, |_, ui| ui.create_menu = None);
-        let mut preview_id = None;
-        if !draft.lyrics.is_empty() {
-            let mutation = request.mutation.clone();
-            let preview = cx
-                .background_spawn(async move {
-                    let (item, entry) = orbit_host::authoring::preview_presentation_creation(
-                        &workspace, &mutation,
-                    )?;
-                    let item = super::model::Item::parse(&item)?;
-                    let entry = entry
-                        .map(|v| Entry::normalize(&v).ok_or("Invalid created playlist entry."))
-                        .transpose()?;
-                    Ok::<_, String>((item, entry))
-                })
-                .await;
-            if cx.update(|cx| runtime.content.read(cx).workspace_path != path) {
-                cx.update(|cx| after(false, cx));
-                return;
-            }
-            let (item, entry) = match preview {
-                Ok(data) => data,
-                Err(error) => {
-                    cx.update(|cx| {
-                        crate::cues::actions::error(&runtime, cx, error);
-                        after(false, cx)
-                    });
-                    return;
-                }
-            };
-            let library = draft.library_id.clone();
-            let playlist = draft.playlist_id.clone();
-            let id = item.id.clone();
-            request = request.with_content_preview(move |content| {
-                if let Some(target) = content.libraries.iter_mut().find(|l| l.id == library) {
-                    if !target.item_ids.contains(&item.id) {
-                        target.item_ids.push(item.id.clone());
-                    }
-                }
-                let items = if content.items.contains(&item.id) {
-                    content.items.map_item(&item.id, |_| item.clone())
-                } else {
-                    super::model::Items::new(
-                        content
-                            .items
-                            .iter()
-                            .cloned()
-                            .chain([item.clone()])
-                            .collect(),
-                    )
-                };
-                content.replace_items(items);
-                if let Some((target, entry)) = content
-                    .playlists
-                    .iter_mut()
-                    .find(|p| p.id == playlist)
-                    .zip(entry.as_ref())
-                {
-                    if let Some(row) = target.entries.iter_mut().find(|e| e.id == entry.id) {
-                        *row = entry.clone();
-                    } else {
-                        target.entries.push(entry.clone());
-                    }
-                }
-            });
-            if cx.update(|cx| selection(runtime.ui.read(cx)) == before) {
-                let draft = draft.clone();
-                preview_id = Some(id.clone());
-                request.optimistic = Box::new(move |content, ui| {
-                    ui.create_menu = None;
-                    select_created(content, ui, &draft, &id);
-                });
-            }
-        }
+        let request = Persist::new(Kind::Library, mutation, |_, ui| ui.create_menu = None);
         let response = runtime.persist(cx, request).await;
         cx.update(|cx| {
             let created = response.as_ref().and_then(|r| r["createdItemId"].as_str());
             let ui = runtime.ui.read(cx);
-            let unchanged = match preview_id {
-                Some(id) => {
-                    created != Some(id.as_str())
-                        && ui.selected_library_item_id == id
-                        && ui.selected_playlist_id == draft.playlist_id
-                        && ui.selected_library_id == draft.library_id
-                }
-                None => selection(ui) == before,
-            };
+            let unchanged = selection(ui) == before;
             if let Some(id) = created.filter(|_| unchanged) {
                 runtime.ui.update(cx, |ui, cx| {
                     select_created(runtime.content.read(cx), ui, &draft, id);

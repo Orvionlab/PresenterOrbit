@@ -401,36 +401,25 @@ impl PropsPanel {
         cx: &mut Context<Self>,
     ) {
         self.status.clear();
-        let plan = match orbit_host::plan_props_mutation(&self.workspace(cx), &mutation) {
-            Ok(plan) => plan,
-            Err(error) => {
-                self.status = error;
-                cx.notify();
+        let runtime = self.runtime.clone();
+        let load = runtime.content.read(cx).load_generation;
+        cx.spawn(async move |owner, cx| {
+            if cx.update(|cx| runtime.content.read(cx).load_generation) != load {
                 return;
             }
-        };
-        let response = json!({"workspace":plan.workspace.clone(), "createdPropId":plan.created_prop_id, "createdFolder":plan.created_folder, "deletedPropId":plan.deleted_prop_id});
-        if !plan.changed {
-            then(self, response);
-            cx.notify();
-            return;
-        }
-        if let Err(error) = super::save::optimistic_content(
-            &self.runtime,
-            plan.workspace,
-            cx,
-            |this, outcome, cx| {
-                if let Err(error) = outcome {
-                    this.status = error;
+            let result = super::save::mutation(&runtime, cx, "mutateProps", mutation).await;
+            let _ = owner.update(cx, |this, cx| {
+                if runtime.content.read(cx).load_generation != load {
+                    return;
+                }
+                match result {
+                    Ok(response) => then(this, response),
+                    Err(error) => this.status = error,
                 }
                 cx.notify();
-            },
-        ) {
-            self.status = error;
-        } else {
-            then(self, response);
-        }
-        cx.notify();
+            });
+        })
+        .detach();
     }
     fn send(&mut self, mutation: Value, cx: &mut Context<Self>) {
         self.mutate(mutation, |_, _| {}, cx);

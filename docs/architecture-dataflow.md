@@ -216,8 +216,7 @@ anchor. `moveItems` validates every item and target before removing all stale
 memberships and appending one canonical target membership. `deleteItems`
 removes the documents, every library membership, and every presentation
 playlist occurrence together while preserving headers, placeholders, and
-placeholder links. Rust returns copied, moved, and deleted IDs; The UI keeps
-only optimistic fallback snapshots and transient selection/live cleanup.
+placeholder links. Rust returns copied, moved, and deleted IDs. The UI applies selection and live cleanup after confirmation.
 
 Text-import presentation creation is one native lifecycle mutation too. The
 UI sends the target library, source text, split configuration, optional
@@ -230,7 +229,7 @@ Edits within a presentation document cross the same bridge as a nested
 batched slide contents, enabled state, media/theme/group assignment, reorder,
 deletion, split, merge, paste, blank-slide insertion, and media-slide insertion, then
 returns the canonical workspace. Rust allocates structural slide IDs and returns
-created/selected metadata for optimistic UI reconciliation. Stable field
+created/selected metadata for selection after the write. Stable field
 edits may be replayed after a revision refresh; content, structural, delete, and
 position-based reorder intents stop on the refreshed workspace so stale content
 or anchors cannot be applied to a different slide. The UI retains
@@ -240,7 +239,7 @@ Presentation-theme assignment for libraries and playlist nodes is a native
 stable-ID batch mutation. The bridge sends all selected collection IDs plus an
 explicit theme, `null` for no theme, or `inherit`; Rust validates the complete
 batch against the accepted theme collection and writes it in one revision.
-The UI retains only the optimistic context-menu and selection patch.
+The UI updates the context menu and selection after the host confirms the change.
 
 Presentation arrangements and their ordered section occurrences use this same
 transaction. Create, duplicate, rename, reorder, default selection, delete,
@@ -256,8 +255,7 @@ Top-level presentation-playlist creation, rename, tree reorder/reparent,
 collapsed state, duplication, and descendant deletion use the same semantic
 intent boundary. Rust allocates collision-free identities against the accepted
 workspace, applies the tree mutation transactionally, and returns canonical
-playlist data plus created/deleted IDs. The UI retains only optimistic
-selection, menu, and inline-rename state.
+playlist data plus created/deleted IDs. The UI uses those IDs for selection and inline rename after the save.
 
 Presentation-playlist entries use that native semantic boundary as well.
 `mutatePresentationPlaylist` handles `createEntry`, `renameEntry`, `addEntry`,
@@ -305,7 +303,7 @@ owns mask and slide identity; native layer insertion owns the final layer ID.
 Document edits carry only the changed title, size, and/or slide fields, and
 Rust validates the stable mask/slide targets plus unique layer IDs before one
 workspace transaction. The UI keeps a per-mask debounce and operation
-lane solely for optimistic editor state and response ordering; the persisted
+lane for editor drafts and response ordering. the persisted
 mask collection and its identities remain Rust-owned. Conflict recovery uses a
 non-activating native workspace snapshot, so an old request cannot reactivate a
 workspace after the user switches. Mask filenames are disambiguated

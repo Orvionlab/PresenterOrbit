@@ -1,8 +1,7 @@
 //! Arrangements of a presentation and their ordered sections: `arrangement-controller.ts`,
 //! `arrangement-section-controller.ts`, and the section and title helpers of `arrangement-utils.ts`.
 //!
-//! The cue editor owns the surface. Runtime canonical commits refresh the pinned live presentation;
-//! optimistic changes here touch only the document and the editor.
+//! Confirmed edits refresh the pinned live presentation.
 
 use gpui::{App, Task};
 use orbit_host::authoring::{effective_slide_group_id, NO_GROUP};
@@ -11,7 +10,7 @@ use serde_json::{json, Value};
 use super::document_actions::set_entry_arrangement;
 use super::model::Item;
 use crate::state::runtime::{Kind, Runtime};
-use crate::state::slices::{ArrangementEditor, Content};
+use crate::state::slices::ArrangementEditor;
 
 /// One section of a presentation: a run of slides with one group, or one slide without a group.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,28 +69,6 @@ pub(crate) fn unique_arrangement_name(item: &Item, base: &str) -> String {
     format!("{base} {suffix}")
 }
 
-/// Applies `change` to the item's JSON and keeps the typed view in step.
-pub(crate) fn edit_item(content: &mut Content, item_id: &str, change: impl FnOnce(&mut Value)) {
-    let Some(item) = content.items.get(item_id) else {
-        return;
-    };
-    let mut value = (*item.value).clone();
-    change(&mut value);
-    if let Ok(next) = Item::parse(&value) {
-        let items = content.items.map_item(item_id, |_| next.clone());
-        content.replace_items(items);
-    }
-}
-
-fn arrangements_mut(value: &mut Value) -> &mut Vec<Value> {
-    if !value["arrangements"].is_array() {
-        value["arrangements"] = json!([]);
-    }
-    value["arrangements"]
-        .as_array_mut()
-        .expect("arrangements is an array")
-}
-
 /// `openArrangementEditor`.
 pub fn open_arrangement_editor(runtime: &Runtime, cx: &mut App, item_id: &str) {
     runtime.edit_ui(cx, |content, ui| {
@@ -130,11 +107,7 @@ pub fn create_arrangement(
     };
     let id = uuid::Uuid::new_v4().to_string();
     let mutation = json!({ "type": "createArrangement", "itemId": item_id, "name": unique, "sectionIds": sections, "newArrangementId": id });
-    let target = item_id.to_string();
-    let arrangement = json!({ "id": id, "name": unique, "sectionIds": sections });
-    let task = runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-        preview_created(content, &target, &arrangement);
-    });
+    let task = runtime.save_mutation(cx, Kind::Library, mutation);
     Some((id, task))
 }
 
@@ -146,33 +119,11 @@ pub fn duplicate_arrangement(
     arrangement_id: &str,
 ) -> Option<(String, Task<()>)> {
     let item = runtime.content.read(cx).items.get(item_id)?;
-    let mut copy = item.value["arrangements"]
-        .as_array()?
-        .iter()
-        .find(|arrangement| arrangement["id"] == arrangement_id)?
-        .clone();
-    let name = unique_arrangement_name(item, &format!("{} Copy", copy["name"].as_str()?));
+    item.arrangements.iter().find(|a| a.id == arrangement_id)?;
     let id = uuid::Uuid::new_v4().to_string();
     let mutation = json!({ "type": "duplicateArrangement", "itemId": item_id, "arrangementId": arrangement_id, "newArrangementId": id });
-    copy["id"] = json!(id);
-    copy["name"] = json!(name);
-    let target = item_id.to_string();
-    let task = runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-        preview_created(content, &target, &copy);
-    });
+    let task = runtime.save_mutation(cx, Kind::Library, mutation);
     Some((id, task))
-}
-
-fn preview_created(content: &mut Content, target: &str, arrangement: &Value) {
-    edit_item(content, target, |value| {
-        let arrangements = arrangements_mut(value);
-        if !arrangements
-            .iter()
-            .any(|existing| existing["id"] == arrangement["id"])
-        {
-            arrangements.push(arrangement.clone());
-        }
-    });
 }
 
 /// `moveArrangement`: a position-based intent.
@@ -195,18 +146,7 @@ pub fn move_arrangement(
     }
     let mutation =
         json!({ "type": "moveArrangement", "itemId": item_id, "fromIndex": from, "toIndex": to });
-    let target = item_id.to_string();
-    Some(
-        runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &target, |value| {
-                let list = arrangements_mut(value);
-                if from < list.len() {
-                    let moved = list.remove(from);
-                    list.insert(to.min(list.len()), moved);
-                }
-            });
-        }),
-    )
+    Some(runtime.save_mutation(cx, Kind::Library, mutation))
 }
 
 /// `renameArrangement`.
@@ -222,19 +162,7 @@ pub fn rename_arrangement(
         return None;
     }
     let mutation = json!({ "type": "renameArrangement", "itemId": item_id, "arrangementId": arrangement_id, "name": name });
-    let (target, id) = (item_id.to_string(), arrangement_id.to_string());
-    Some(
-        runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &target, |value| {
-                for arrangement in arrangements_mut(value)
-                    .iter_mut()
-                    .filter(|a| a["id"] == id.as_str())
-                {
-                    arrangement["name"] = json!(name);
-                }
-            });
-        }),
-    )
+    Some(runtime.save_mutation(cx, Kind::Library, mutation))
 }
 
 /// `selectActiveArrangement` for a presentation outside a playlist entry: the document's default. For a playlist
@@ -264,22 +192,7 @@ pub fn select_arrangement(
     }
     runtime.content.read(cx).items.get(item_id)?;
     let mutation = json!({ "type": "setSelectedArrangement", "itemId": item_id, "arrangementId": arrangement_id });
-    let (target, id) = (item_id.to_string(), arrangement_id.to_string());
-    Some(
-        runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &target, |value| set_selected(value, &id));
-        }),
-    )
-}
-
-fn set_selected(value: &mut Value, arrangement_id: &str) {
-    if arrangement_id.is_empty() {
-        value
-            .as_object_mut()
-            .map(|object| object.remove("selectedArrangementId"));
-    } else {
-        value["selectedArrangementId"] = json!(arrangement_id);
-    }
+    Some(runtime.save_mutation(cx, Kind::Library, mutation))
 }
 
 /// `deleteArrangement`: also clears the default and every playlist entry that chose it.
@@ -292,28 +205,7 @@ pub fn delete_arrangement(
     runtime.content.read(cx).items.get(item_id)?;
     let mutation =
         json!({ "type": "deleteArrangement", "itemId": item_id, "arrangementId": arrangement_id });
-    let (target, id) = (item_id.to_string(), arrangement_id.to_string());
-    Some(
-        runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &target, |value| {
-                arrangements_mut(value).retain(|a| a["id"] != id.as_str());
-                if value["selectedArrangementId"] == id.as_str() {
-                    set_selected(value, "");
-                }
-            });
-            for playlist in &mut content.playlists {
-                for entry in playlist.entries.iter_mut().filter(|e| {
-                    e.linked_document() == Some(target.as_str()) && e.arrangement_id == id
-                }) {
-                    entry.arrangement_id.clear();
-                    entry
-                        .raw
-                        .as_object_mut()
-                        .map(|object| object.remove("arrangementId"));
-                }
-            }
-        }),
-    )
+    Some(runtime.save_mutation(cx, Kind::Library, mutation))
 }
 
 /// One edit of an arrangement's section list.
@@ -398,22 +290,9 @@ pub fn edit_sections(
         .arrangements
         .iter()
         .find(|arrangement| arrangement.id == arrangement_id)?;
-    let next = edit.apply(&arrangement.section_ids);
     let mut mutation = edit.mutation(item_id, arrangement_id);
     if !matches!(edit, SectionEdit::Add(_)) {
         mutation["expectedSectionIds"] = json!(arrangement.section_ids);
     }
-    let (target, id) = (item_id.to_string(), arrangement_id.to_string());
-    Some(
-        runtime.save_preview(cx, Kind::Library, mutation, move |content| {
-            edit_item(content, &target, |value| {
-                for arrangement in arrangements_mut(value)
-                    .iter_mut()
-                    .filter(|a| a["id"] == id.as_str())
-                {
-                    arrangement["sectionIds"] = json!(next);
-                }
-            });
-        }),
-    )
+    Some(runtime.save_mutation(cx, Kind::Library, mutation))
 }

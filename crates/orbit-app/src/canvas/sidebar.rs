@@ -1385,11 +1385,7 @@ impl SlideCanvas {
     pub(super) fn object_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
-        let layers = self.slide["layers"]
-            .as_array()
-            .filter(|_| !self.selected_mask_removed())
-            .cloned()
-            .unwrap_or_default();
+        let layers = self.slide["layers"].as_array().cloned().unwrap_or_default();
         let count = layers.len();
         let shapes: HashSet<_> = layers.iter().filter_map(shape_thumbnail_id).collect();
         self.editor

@@ -20,9 +20,7 @@ pub fn group_live(runtime: &Runtime, stage: bool, cx: &App) -> bool {
 fn group_snapshot(runtime: &Runtime, cx: &App) -> Option<Value> {
     let output = runtime.output.read(cx);
     let snapshot = output.snapshot.as_ref()?;
-    Some(json!({"screenConfig": output.settings_drafts.section(
-        &runtime.content.read(cx).workspace_path, "screenConfig", &snapshot["screenConfig"]
-    )}))
+    Some(json!({"screenConfig":snapshot["screenConfig"]}))
 }
 
 fn group_entries(snapshot: &Value, stage: bool) -> Vec<(String, Value)> {
@@ -207,18 +205,6 @@ fn acknowledge_screens(
 }
 
 pub fn mutate_config(runtime: &Runtime, mutation: Value, cx: &mut App) {
-    mutate_config_with(runtime, mutation, None, cx);
-}
-
-pub type Revert = Box<dyn FnOnce(&mut App)>;
-
-/// Like [`mutate_config`]; `revert` runs on the UI thread when the host rejects the mutation.
-pub fn mutate_config_with(
-    runtime: &Runtime,
-    mutation: Value,
-    revert: Option<Revert>,
-    cx: &mut App,
-) {
     let path = runtime.content.read(cx).workspace_path.clone();
     if path.is_empty() {
         return;
@@ -230,26 +216,6 @@ pub fn mutate_config_with(
         mutation["type"].as_str(),
         Some("setStageAssignment" | "clearStageAssignment")
     );
-    let preview = match crate::settings::persist::begin_mutation(
-        runtime,
-        cx,
-        "mutateScreenConfig",
-        &mutation,
-    ) {
-        Ok(request) => request,
-        Err(error) => {
-            runtime.output.update(cx, |output, cx| {
-                output.device_error = Some(error);
-                cx.notify();
-            });
-            return;
-        }
-    };
-    if stage_assignment {
-        runtime
-            .content
-            .update(cx, |content, _| content.pending_stage_assignments += 1);
-    }
     let host = runtime.host.clone();
     let revisions = runtime.lanes.revisions().clone();
     let requested_path = path.clone();
@@ -284,12 +250,6 @@ pub fn mutate_config_with(
             (response, saved)
         });
         cx.update(|cx| {
-            crate::settings::persist::finish_mutation(&runtime, cx, preview);
-            let newer_pick = stage_assignment
-                && runtime.content.update(cx, |content, _| {
-                    content.pending_stage_assignments -= 1;
-                    content.pending_stage_assignments > 0
-                });
             if runtime.content.read(cx).workspace_path != path {
                 return;
             }
@@ -298,7 +258,6 @@ pub fn mutate_config_with(
                     if let Some(settings) = response.get("settings") {
                         crate::settings::persist::apply(&runtime, settings.clone(), cx);
                     }
-                    // A newer pick is still saving and its answer carries this one too.
                     let stale = response["revision"].as_u64().is_some_and(|revision| {
                         revision < runtime.lanes.revisions().workspace(&path)
                     });
@@ -306,7 +265,7 @@ pub fn mutate_config_with(
                     let screens_changed = deleted_screen.is_some()
                         || workspace["screenConfig"] != saved["screenConfig"]
                         || workspace["stageScreenAssignments"] != saved["stageScreenAssignments"];
-                    if !newer_pick && !stale && screens_changed {
+                    if !stale && screens_changed {
                         // A screen acknowledgement must not replace newer edits to presets or other content.
                         runtime.content.update(cx, |content, cx| {
                             acknowledge_screens(
@@ -318,6 +277,15 @@ pub fn mutate_config_with(
                         });
                     }
                     runtime.output.update(cx, |output, cx| {
+                        if stage_assignment
+                            && !stale
+                            && output.live.get("stageScreenAssignments").is_some()
+                        {
+                            output.edit_live(|live| {
+                                live["stageScreenAssignments"] =
+                                    saved["stageScreenAssignments"].clone()
+                            });
+                        }
                         if response["nativeOutputPatch"]["revision"]
                             .as_u64()
                             .is_some_and(|revision| revision >= output.committed_revision)
@@ -332,17 +300,11 @@ pub fn mutate_config_with(
                         cx.notify();
                     });
                 }
-                Err(error) => {
-                    if let Some(revert) = revert {
-                        revert(cx);
-                    }
-                    runtime.output.update(cx, |output, cx| {
-                        output.device_error = Some(error);
-                        cx.notify();
-                    })
-                }
+                Err(error) => runtime.output.update(cx, |output, cx| {
+                    output.device_error = Some(error);
+                    cx.notify();
+                }),
             }
-            // Keep newer pending edits active; a rejected save returns to the canonical configuration.
             let config = crate::settings::persist::shown(&runtime, cx)["screenConfig"].clone();
             runtime.output.update(cx, |output, cx| {
                 if output.live.get("screenConfig") != Some(&config) {

@@ -26,14 +26,7 @@ pub struct SlideLabel {
 
 pub fn slide_labels(runtime: &Runtime, cx: &gpui::App) -> Vec<SlideLabel> {
     let content = runtime.content.read(cx);
-    let draft = runtime
-        .output
-        .read(cx)
-        .settings_drafts
-        .section_patch(&content.workspace_path, "slideLabels");
-    draft
-        .get("slideLabels")
-        .unwrap_or(&content.workspace["slideLabels"])
+    content.workspace["slideLabels"]
         .as_array()
         .into_iter()
         .flatten()

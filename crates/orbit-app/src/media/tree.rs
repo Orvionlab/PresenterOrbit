@@ -246,42 +246,18 @@ impl MediaBin {
             ids.extend(order.into_iter().filter(|id| seen.insert(id.clone())));
             library["graphicsOrder"] = json!(ids);
         }
-        if !copies.is_empty() {
-            self.backgrounds.extend(copies);
-            self.runtime.output.update(cx, |output, cx| {
-                output.edit_live(|live| live["backgrounds"] = json!(self.backgrounds));
-                cx.notify();
-            });
-        }
-        self.open_media_library(target, drag.audio, cx);
-        self.stage_media_edit(None, Some(libraries), cx);
-    }
-
-    fn mutate_library(&mut self, mutation: Value, audio: bool, cx: &mut Context<Self>) {
-        if !audio && mutation["type"] != "deleteMany" {
-            self.mutate("mutateMediaLibrary", vec![mutation], cx);
-            return;
-        }
-        if self.workspace.is_empty() {
-            return;
-        }
-        let current = json!({"media": self.media, "mediaLibraries": self.libraries});
-        match orbit_host::plan_media_library_mutation(&current, &mutation) {
-            Ok(plan) => {
-                if let Some(id) = plan.selected_library_id {
-                    self.audio_library = id;
-                }
-                self.stage_media_edit(
-                    plan.workspace["media"].as_array().cloned(),
-                    plan.workspace["mediaLibraries"].as_array().cloned(),
-                    cx,
-                );
+        let audio = drag.audio;
+        let target = target.to_owned();
+        self.save_media_edit(None, Some(libraries), cx, move |this, cx| {
+            if !copies.is_empty() {
+                this.backgrounds.extend(copies);
+                this.runtime.output.update(cx, |output, cx| {
+                    output.edit_live(|live| live["backgrounds"] = json!(this.backgrounds));
+                    cx.notify();
+                });
             }
-            Err(error) => self.runtime.status.update(cx, |status, cx| {
-                status.message = error;
-                cx.notify();
-            }),
-        }
+            this.open_media_library(&target, audio, cx);
+        });
     }
 
     pub(super) fn file_unassigned(&mut self, cx: &mut Context<Self>) {
@@ -328,7 +304,22 @@ impl MediaBin {
         let patch = json!({"media":media,"mediaLibraries":libraries});
         let runtime = self.runtime.clone();
         let result =
-            crate::automation::save::optimistic_content(&runtime, patch, cx, |this, result, cx| {
+            crate::automation::save::save_content(&runtime, patch, cx, |this, result, cx| {
+                if result.is_ok() {
+                    let mut backgrounds = this.backgrounds.clone();
+                    for background in &mut backgrounds {
+                        if text(background, "libraryId").is_empty() {
+                            background["libraryId"] = json!("default-graphics");
+                        }
+                    }
+                    if backgrounds != this.backgrounds {
+                        this.backgrounds = backgrounds.clone();
+                        this.runtime.output.update(cx, |output, cx| {
+                            output.edit_live(|live| live["backgrounds"] = json!(backgrounds));
+                            cx.notify();
+                        });
+                    }
+                }
                 if let Err(error) = result {
                     this.runtime.status.update(cx, |status, cx| {
                         status.message = error;
@@ -339,22 +330,6 @@ impl MediaBin {
         if let Err(error) = result {
             self.runtime.status.update(cx, |status, cx| {
                 status.message = error;
-                cx.notify();
-            });
-            return;
-        }
-        self.media = media;
-        self.libraries = libraries;
-        let mut backgrounds = self.backgrounds.clone();
-        for background in &mut backgrounds {
-            if text(background, "libraryId").is_empty() {
-                background["libraryId"] = json!("default-graphics");
-            }
-        }
-        if backgrounds != self.backgrounds {
-            self.backgrounds = backgrounds.clone();
-            self.runtime.output.update(cx, |output, cx| {
-                output.edit_live(|live| live["backgrounds"] = json!(backgrounds));
                 cx.notify();
             });
         }
@@ -416,10 +391,23 @@ impl MediaBin {
             "mediaType": if self.audio { "audio" } else { "graphics" },
             "parentId": "", "collapsed": false, "itemFiles": []
         }));
-        *self.library_for_mut(self.audio) = id;
-        self.mutate("saveMediaLibraries", vec![json!(libraries)], cx);
-        self.begin_library_rename(self.library_for(self.audio).clone(), window, cx);
-        cx.notify();
+        let audio = self.audio;
+        let before = self.library_for(audio).clone();
+        let handle = window.window_handle();
+        self.save_media_edit(None, Some(libraries), cx, move |this, cx| {
+            if this.audio != audio || this.library_for(audio) != &before {
+                return;
+            }
+            this.refresh(cx);
+            *this.library_for_mut(audio) = id.clone();
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| this.begin_library_rename(id, window, cx));
+                });
+            });
+            cx.notify();
+        });
     }
 
     pub(super) fn begin_library_rename(
@@ -479,28 +467,11 @@ impl MediaBin {
         }
         let order = library_order(&self.libraries, audio);
         let ids = self.library_selection(audio).targets(library, &order);
-        // Output must not keep pointing at media this delete removes.
-        let family = ids
-            .iter()
-            .flat_map(|id| model::library_family(&self.libraries, id))
-            .collect();
-        let mut media = self.media.clone();
-        media.extend(self.backgrounds.clone());
-        self.runtime.output.update(cx, |output, cx| {
-            output.edit_live(|live| {
-                for (layer, key) in [("media", "backgroundId"), ("music", "audioId")] {
-                    if model::in_family(&media, &family, &live[key]) {
-                        crate::cues::actions::clear_patch(live, layer);
-                    }
-                }
-            });
-            cx.notify();
-        });
-        if model::in_family(&self.media, &family, &json!(self.selected)) {
-            self.playlist.stop();
-            self.audition(false, cx);
-        }
-        self.mutate_library(json!({"type":"deleteMany","libraryIds":ids}), audio, cx);
+        self.mutate(
+            "mutateMediaLibrary",
+            vec![json!({"type":"deleteMany","libraryIds":ids})],
+            cx,
+        );
     }
     pub(super) fn library_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (position, create) = self.library_menu?;
@@ -568,9 +539,9 @@ impl MediaBin {
                             } else if action == "delete" {
                                 this.delete_libraries(&library, audio, cx);
                             } else {
-                                this.mutate_library(
-                                    json!({"type":action,"libraryId":library}),
-                                    this.audio,
+                                this.mutate(
+                                    "mutateMediaLibrary",
+                                    vec![json!({"type":action,"libraryId":library})],
                                     cx,
                                 );
                             }
