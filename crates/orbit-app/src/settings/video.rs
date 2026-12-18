@@ -170,6 +170,7 @@ impl SettingsView {
             json!({"type": "setGroupEnabled", "screenType": group, "enabled": enabled}),
             cx,
         );
+        cx.notify();
     }
 
     /// Deleting the last screen of a group needs no confirmation, as in React.

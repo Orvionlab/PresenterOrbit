@@ -735,92 +735,92 @@ pub fn sync(runtime: &Runtime, cx: &mut App) {
     });
     let files = runtime.text_files.read(cx).entries.clone();
     let runtime = runtime.clone();
-    cx.spawn(async move |cx| {
-        let host = runtime.host.clone();
-        let answer = cx
-            .background_spawn(async move {
-                let mut snapshot = input.snapshot()?;
-                crate::state::text_files::overlay(Arc::make_mut(&mut snapshot.state), &files);
-                if files.as_array().is_some_and(|entries| !entries.is_empty()) {
-                    if let Some(themes) = &snapshot.theme_source {
-                        let mut themes = (**themes).clone();
-                        crate::state::text_files::overlay(&mut themes, &files);
-                        snapshot.theme_source = Some(Arc::new(themes));
-                    }
-                }
-                let mut protocol = protocol
+    // Submit before the foreground processes redraws caused by this same edit.
+    let host = runtime.host.clone();
+    let delivery = cx.background_spawn(async move {
+        let mut snapshot = input.snapshot()?;
+        crate::state::text_files::overlay(Arc::make_mut(&mut snapshot.state), &files);
+        if files.as_array().is_some_and(|entries| !entries.is_empty()) {
+            if let Some(themes) = &snapshot.theme_source {
+                let mut themes = (**themes).clone();
+                crate::state::text_files::overlay(&mut themes, &files);
+                snapshot.theme_source = Some(Arc::new(themes));
+            }
+        }
+        let mut protocol = protocol
+            .lock()
+            .map_err(|_| "The output scene protocol is unavailable.")?;
+        let pending = std::mem::take(
+            &mut *patches
+                .lock()
+                .map_err(|_| "The output patch queue is unavailable.")?,
+        );
+        for (revision, patch) in pending {
+            protocol.accept_native_patch(revision, &patch);
+        }
+        // The output process takes the scene first. Its answer carries what is on air there, and the
+        // local host, which feeds the previews and the model, then follows it.
+        let mut program_video_clocks = None;
+        let (snapshot, mut adopted, link_error) = match &link {
+            Some(Some(link)) => {
+                let mut remote = remote
                     .lock()
-                    .map_err(|_| "The output scene protocol is unavailable.")?;
-                let pending = std::mem::take(
-                    &mut *patches
-                        .lock()
-                        .map_err(|_| "The output patch queue is unavailable.")?,
-                );
-                for (revision, patch) in pending {
-                    protocol.accept_native_patch(revision, &patch);
-                }
-                // The output process takes the scene first. Its answer carries what is on air there, and the
-                // local host, which feeds the previews and the model, then follows it.
-                let mut program_video_clocks = None;
-                let (snapshot, mut adopted, link_error) = match &link {
-                    Some(Some(link)) => {
-                        let mut remote = remote
-                            .lock()
-                            .map_err(|_| "The output link protocol is unavailable.")?;
-                        match remote.send(&**link, snapshot.clone()) {
-                            Ok(protocol::Delivery::Accepted(accepted)) => {
-                                program_video_clocks = accepted.program_video_clocks;
-                                (accepted.snapshot, accepted.native_patch, None)
-                            }
-                            Ok(protocol::Delivery::Contended(patch)) => return Ok((None, patch)),
-                            Err(error) => {
-                                orbit_host::record_diagnostic(
-                                    &host,
-                                    "output-scene-sync-failed",
-                                    orbit_host::diagnostics::LogLevel::Error,
-                                    "output",
-                                    Some(&error),
-                                );
-                                (snapshot, Map::new(), Some(error))
-                            }
-                        }
+                    .map_err(|_| "The output link protocol is unavailable.")?;
+                match remote.send(&**link, snapshot.clone()) {
+                    Ok(protocol::Delivery::Accepted(accepted)) => {
+                        program_video_clocks = accepted.program_video_clocks;
+                        (accepted.snapshot, accepted.native_patch, None)
                     }
-                    _ => (snapshot, Map::new(), None),
-                };
-                let delivery = protocol.send(&host, snapshot).inspect_err(|error| {
-                    orbit_host::record_diagnostic(
-                        &host,
-                        "output-scene-sync-failed",
-                        orbit_host::diagnostics::LogLevel::Error,
-                        "output",
-                        Some(error),
-                    );
-                })?;
-                let mut accepted = match delivery {
-                    protocol::Delivery::Accepted(accepted) => accepted,
-                    protocol::Delivery::Contended(patch) => {
-                        adopted.extend(patch);
-                        return Ok((None, adopted));
+                    Ok(protocol::Delivery::Contended(patch)) => return Ok((None, patch)),
+                    Err(error) => {
+                        orbit_host::record_diagnostic(
+                            &host,
+                            "output-scene-sync-failed",
+                            orbit_host::diagnostics::LogLevel::Error,
+                            "output",
+                            Some(&error),
+                        );
+                        (snapshot, Map::new(), Some(error))
                     }
-                };
-                if let Some(clocks) = program_video_clocks {
-                    host.align_preview_video(clocks)?;
                 }
-                adopted.extend(std::mem::take(&mut accepted.native_patch));
-                if restore_routing {
-                    host.invoke(
-                        "setDisplayOutputVisibility",
-                        vec![
-                            json!([]),
-                            json!(true),
-                            accepted.snapshot.state["screenConfig"].clone(),
-                        ],
-                    )?;
-                }
-                let snapshot = Arc::new(accepted.snapshot.materialize());
-                Ok::<_, String>((Some((accepted, snapshot, link_error)), adopted))
-            })
-            .await;
+            }
+            _ => (snapshot, Map::new(), None),
+        };
+        let delivery = protocol.send(&host, snapshot).inspect_err(|error| {
+            orbit_host::record_diagnostic(
+                &host,
+                "output-scene-sync-failed",
+                orbit_host::diagnostics::LogLevel::Error,
+                "output",
+                Some(error),
+            );
+        })?;
+        let mut accepted = match delivery {
+            protocol::Delivery::Accepted(accepted) => accepted,
+            protocol::Delivery::Contended(patch) => {
+                adopted.extend(patch);
+                return Ok((None, adopted));
+            }
+        };
+        if let Some(clocks) = program_video_clocks {
+            host.align_preview_video(clocks)?;
+        }
+        adopted.extend(std::mem::take(&mut accepted.native_patch));
+        if restore_routing {
+            host.invoke(
+                "setDisplayOutputVisibility",
+                vec![
+                    json!([]),
+                    json!(true),
+                    accepted.snapshot.state["screenConfig"].clone(),
+                ],
+            )?;
+        }
+        let snapshot = Arc::new(accepted.snapshot.materialize());
+        Ok::<_, String>((Some((accepted, snapshot, link_error)), adopted))
+    });
+    cx.spawn(async move |cx| {
+        let answer = delivery.await;
         cx.update(|cx| {
             let content = runtime.content.read(cx);
             let current =

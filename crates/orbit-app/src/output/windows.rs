@@ -302,7 +302,11 @@ pub fn mutate_config_with(
                     let stale = response["revision"].as_u64().is_some_and(|revision| {
                         revision < runtime.lanes.revisions().workspace(&path)
                     });
-                    if !newer_pick && !stale {
+                    let workspace = &runtime.content.read(cx).workspace;
+                    let screens_changed = deleted_screen.is_some()
+                        || workspace["screenConfig"] != saved["screenConfig"]
+                        || workspace["stageScreenAssignments"] != saved["stageScreenAssignments"];
+                    if !newer_pick && !stale && screens_changed {
                         // A screen acknowledgement must not replace newer edits to presets or other content.
                         runtime.content.update(cx, |content, cx| {
                             acknowledge_screens(

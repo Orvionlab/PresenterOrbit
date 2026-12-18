@@ -9,9 +9,11 @@ pub fn apply_host_event(cx: &mut App, event: &str, payload: &Value) -> Result<()
         let language = payload["generalSettings"]["appLanguage"]
             .as_str()
             .ok_or("The settings have no valid generalSettings.appLanguage.")?;
-        cx.set_global(Translator::for_setting(Some(language)));
-        // Views read the translator while rendering, so every window draws again with the new language.
-        cx.refresh_windows();
+        let translator = Translator::for_setting(Some(language));
+        if cx.try_global::<Translator>() != Some(&translator) {
+            cx.set_global(translator);
+            cx.refresh_windows();
+        }
     }
     Ok(())
 }

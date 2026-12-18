@@ -86,6 +86,12 @@ pub struct Translator {
 
 impl Global for Translator {}
 
+impl PartialEq for Translator {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.messages, other.messages)
+    }
+}
+
 impl Translator {
     pub fn new(language: &str) -> Self {
         Self {

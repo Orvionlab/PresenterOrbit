@@ -1516,10 +1516,13 @@ impl AppView {
             "settings-changed" => {
                 if revisions.accept_settings_event(payload) {
                     self.mappings = KeyMappings::from_settings(payload);
-                    self.runtime.output.update(cx, |output, cx| {
-                        output.set_settings(payload.clone());
-                        cx.notify();
-                    });
+                    // The save response may have already installed this settings event.
+                    if self.runtime.output.read(cx).settings.as_ref() != payload {
+                        self.runtime.output.update(cx, |output, cx| {
+                            output.set_settings(payload.clone());
+                            cx.notify();
+                        });
+                    }
                     cx.notify();
                 }
             }
@@ -1534,9 +1537,8 @@ impl AppView {
             "output:scene-committed" => {
                 self.runtime.output.update(cx, |output, cx| {
                     match payload.as_u64().filter(|revision| *revision > 0) {
-                        Some(revision) => {
-                            output.committed_revision = output.committed_revision.max(revision)
-                        }
+                        Some(revision) if revision <= output.committed_revision => return,
+                        Some(revision) => output.committed_revision = revision,
                         None => {
                             output.error =
                                 Some("The output scene event has no positive revision.".into())

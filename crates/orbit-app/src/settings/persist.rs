@@ -101,7 +101,8 @@ pub(crate) fn begin_mutation(
     } else {
         None
     };
-    Ok(Some(runtime.output.update(cx, |output, cx| {
+    let group_switch = section == "screenConfig" && mutation["type"] == "setGroupEnabled";
+    let request = runtime.output.update(cx, |output, cx| {
         let request = match activation_patch {
             Some(patch) => output
                 .settings_drafts
@@ -115,9 +116,16 @@ pub(crate) fn begin_mutation(
         if section == "screenConfig" {
             output.invalidate_scene();
         }
-        cx.notify();
+        if !group_switch {
+            cx.notify();
+        }
         request
-    })))
+    });
+    if group_switch {
+        // Send the switch immediately. The acknowledged scene will notify the program views.
+        crate::output::scene::sync(runtime, cx);
+    }
+    Ok(Some(request))
 }
 
 pub(crate) fn finish_mutation(runtime: &Runtime, cx: &mut App, request: Option<u64>) {
@@ -207,7 +215,9 @@ pub fn run(
 
 /// Makes a host answer the settings of this process, unless a newer one is already known.
 pub fn apply(runtime: &Runtime, settings: Value, cx: &mut App) {
-    if !runtime.lanes.revisions().accept_settings_event(&settings) {
+    if !runtime.lanes.revisions().accept_settings_event(&settings)
+        || runtime.output.read(cx).settings.as_ref() == &settings
+    {
         return;
     }
     let shown = runtime.output.read(cx).settings_drafts.shown(&settings);

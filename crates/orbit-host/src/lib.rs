@@ -1409,6 +1409,9 @@ fn mutate_screen_config(
         } else {
             io.revision(path)
         };
+        if changed {
+            remote_controls::prime_workspace_cache(path, revision)?;
+        }
         let workspace = saved_workspace.ok_or("Saved workspace is unavailable.")?;
         response["revision"] = json!(revision);
         response["stageScreenAssignments"] = workspace["stageScreenAssignments"].clone();
@@ -7590,10 +7593,11 @@ fn display_screen_configs(value: &Value) -> Result<Vec<(String, String, String)>
                     .filter(|label| !label.trim().is_empty())
                     .unwrap_or(screen_id),
             );
+            // An unassigned screen is a placeholder, including before its first layout edit.
             let target_id = config
                 .get("targetId")
                 .and_then(target_id_string)
-                .unwrap_or_default();
+                .filter(|id| !id.is_empty())?;
             Some((screen_id.clone(), label, target_id))
         })
         .collect())
@@ -8035,6 +8039,9 @@ fn synchronize_display_outputs_inner(
         clear_native_audio_source(state, &screen_id)?;
     }
 
+    if desired.is_empty() {
+        return Ok(());
+    }
     let monitors = app
         .available_monitors()
         .map_err(|error| error.to_string())?;
