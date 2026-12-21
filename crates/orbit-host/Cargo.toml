@@ -28,7 +28,7 @@ sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 url = "2"
 html5ever = "0.38"
-uuid = { version = "1", features = ["v4", "v5"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 rfd = "0.15"
 arboard = "3"
 open = "5"
@@ -67,6 +67,8 @@ midir = "0.11.1"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 # mDNS/DNS-SD advertisement for the current ProPresenter Remote service.
 mdns-sd = { version = "0.21.6", default-features = false }
+iroh = "1.7.0"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

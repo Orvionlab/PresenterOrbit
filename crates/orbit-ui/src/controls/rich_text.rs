@@ -156,6 +156,7 @@ pub struct RichText {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     composition: Option<Snapshot>,
+    shared_history: Option<Vec<bool>>,
     last_typing: Option<usize>,
     committed: Value,
     disabled: bool,
@@ -417,6 +418,7 @@ impl RichText {
             undo: Vec::new(),
             redo: Vec::new(),
             composition: None,
+            shared_history: None,
             last_typing: None,
             committed,
             disabled: false,
@@ -514,6 +516,59 @@ impl RichText {
 
     pub fn canvas_selection(&self, cx: &App) -> Range<usize> {
         self.input.read(cx).selected_range()
+    }
+
+    pub fn composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
+    pub fn history_pending(&self) -> bool {
+        self.shared_history
+            .as_ref()
+            .is_some_and(|requests| !requests.is_empty())
+    }
+
+    pub fn share_history(&mut self, enabled: bool) {
+        self.shared_history = enabled.then(Vec::new);
+        self.undo.clear();
+        self.redo.clear();
+        self.last_typing = None;
+    }
+
+    pub fn take_shared_history(&mut self) -> Vec<bool> {
+        self.shared_history
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub fn apply_shared_document(
+        &mut self,
+        document: RunDocument,
+        [anchor, head]: [usize; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let body = document.text();
+        {
+            let mut buffer = self.buffer.borrow_mut();
+            buffer.document = document;
+            buffer.before = None;
+            buffer.edit = None;
+        }
+        self.input.update(cx, |input, cx| {
+            input.set_value(body, window, cx);
+            input.set_selected_range_with_direction(
+                anchor.min(head)..anchor.max(head),
+                head < anchor,
+                cx,
+            );
+        });
+        self.revision += 1;
+        self.last_typing = None;
+        self.undo.clear();
+        self.redo.clear();
+        cx.notify();
     }
 
     pub fn select_canvas_range(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
@@ -689,6 +744,10 @@ impl RichText {
             return;
         }
         self.finish_composition();
+        if let Some(requests) = &mut self.shared_history {
+            requests.push(redo);
+            return;
+        }
         let target = if redo {
             self.redo.pop()
         } else {

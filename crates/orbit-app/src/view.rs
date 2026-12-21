@@ -2316,6 +2316,9 @@ impl AppView {
                     .collect();
                 let workspaces = self.workspaces.clone();
                 entries.push(MenuEntry::Separator);
+                if let Some(status) = workspaces.read(cx).collaboration_status() {
+                    entries.push(MenuItem::new(status.to_owned()).disabled(true).into());
+                }
                 entries.push(
                     MenuItem::new(t.t("workspace.manageMenu"))
                         .on_click(move |_, _, cx| {
@@ -2462,7 +2465,11 @@ impl AppView {
         let weak = cx.weak_entity();
         ToolButton::new(
             "tool-workspace",
-            "folder",
+            if self.workspaces.read(cx).collaboration_status().is_some() {
+                "arrows-exchange"
+            } else {
+                "folder"
+            },
             truncated(&name, WORKSPACE_LABEL_CHARS),
         )
         .active(open)

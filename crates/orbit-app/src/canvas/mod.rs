@@ -3,6 +3,7 @@
 
 mod builds;
 pub(crate) mod catalog;
+mod collaboration;
 mod content_document;
 mod document;
 mod document_inspector;

@@ -10,8 +10,10 @@ use serde_json::{json, Value};
 use crate::collections::model::Snapshot;
 use crate::state::runtime::Runtime;
 
+pub(crate) mod collaboration;
 pub mod manage;
 pub mod prompt;
+mod room;
 
 /// One registered workspace, as `OrbitWorkspaceListItem`.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +60,7 @@ fn parse_items(list: &Value) -> Result<Vec<Item>, String> {
 }
 
 pub struct Workspaces {
+    collaboration: collaboration::Collaboration,
     runtime: Runtime,
     pub items: Vec<Item>,
     /// The failure of the last list read.
@@ -76,6 +79,7 @@ impl Global for SharedWorkspaces {}
 impl Workspaces {
     pub fn new(runtime: Runtime) -> Self {
         Self {
+            collaboration: Default::default(),
             runtime,
             items: Vec::new(),
             error: None,
@@ -105,6 +109,7 @@ impl Workspaces {
                     Ok(items) => {
                         this.items = items;
                         this.error = None;
+                        this.restore_devices(cx);
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -201,7 +206,7 @@ impl Workspaces {
             "renameOrbitWorkspace",
             vec![json!(path), json!(name)],
             cx,
-            done,
+            |_, result, cx| done(result, cx),
         );
     }
 
@@ -209,14 +214,31 @@ impl Workspaces {
         &mut self,
         path: &str,
         name: &str,
+        open_copy: bool,
         cx: &mut Context<Self>,
         done: impl FnOnce(Result<(), String>, &mut App) + 'static,
     ) {
+        let source = path.to_owned();
+        let name = name.trim().to_owned();
         self.change(
             "duplicateOrbitWorkspace",
             vec![json!(path), json!(name)],
             cx,
-            done,
+            move |this, result, cx| {
+                let outcome = result.and_then(|()| {
+                    if open_copy && this.active().is_some_and(|item| item.path == source) {
+                        // The registry validates unique names before returning the new list.
+                        let target = this
+                            .items
+                            .iter()
+                            .find(|item| item.name == name && item.path != source)
+                            .ok_or_else(|| cx.global::<Translator>().t("workspace.missing"))?;
+                        this.switch(&target.path.clone(), cx);
+                    }
+                    Ok(())
+                });
+                done(outcome, cx);
+            },
         );
     }
 
@@ -227,7 +249,12 @@ impl Workspaces {
         cx: &mut Context<Self>,
         done: impl FnOnce(Result<(), String>, &mut App) + 'static,
     ) {
-        self.change("deleteOrbitWorkspace", vec![json!(path)], cx, done);
+        self.change(
+            "deleteOrbitWorkspace",
+            vec![json!(path)],
+            cx,
+            |_, result, cx| done(result, cx),
+        );
     }
 
     /// The commands that answer with the changed list.
@@ -236,7 +263,7 @@ impl Workspaces {
         method: &'static str,
         args: Vec<Value>,
         cx: &mut Context<Self>,
-        done: impl FnOnce(Result<(), String>, &mut App) + 'static,
+        done: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
     ) {
         self.call(method, args, cx, |this, result, cx| {
             let changed = result.and_then(|result| parse_items(&result["workspaces"]));
@@ -247,9 +274,9 @@ impl Workspaces {
                     this.items = items;
                     this.error = None;
                     cx.notify();
-                    done(Ok(()), cx);
+                    done(this, Ok(()), cx);
                 }
-                Err(error) => done(Err(error), cx),
+                Err(error) => done(this, Err(error), cx),
             }
         });
     }
@@ -399,6 +426,7 @@ pub enum Prompt {
     New,
     Rename(String),
     Duplicate(String),
+    Independent(String),
     Delete(String),
 }
 
@@ -408,6 +436,7 @@ impl Prompt {
             Self::New => "new".into(),
             Self::Rename(path) => format!("rename:{path}"),
             Self::Duplicate(path) => format!("duplicate:{path}"),
+            Self::Independent(path) => format!("independent:{path}"),
             Self::Delete(path) => format!("delete:{path}"),
         }
     }
@@ -425,6 +454,7 @@ impl Prompt {
         match mode {
             "rename" => Ok(Self::Rename(path.into())),
             "duplicate" => Ok(Self::Duplicate(path.into())),
+            "independent" => Ok(Self::Independent(path.into())),
             "delete" => Ok(Self::Delete(path.into())),
             _ => Err(unknown()),
         }

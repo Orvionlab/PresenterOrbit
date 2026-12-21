@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(super) struct ObjectText {
+    pub(super) session: Option<super::collaboration::Sharing>,
     pub(super) layer: String,
     pub(super) text: Entity<RichText>,
     layout: CanvasTextLayout,
@@ -169,6 +170,7 @@ impl SlideCanvas {
         self.select_only(Some(index));
         self.gesture = super::geometry::Gesture::Idle;
         self.editor.object_text = Some(ObjectText {
+            session: None,
             layer: id,
             text,
             layout: CanvasTextLayout::default(),
@@ -180,13 +182,14 @@ impl SlideCanvas {
             drag_anchor: None,
             _subscriptions: [change, caret_changed],
         });
+        self.follow_workspace(window, cx);
         self.request_raster(cx);
         cx.notify();
         input_focus.focus(window, cx);
         true
     }
 
-    fn change_object_text(&mut self, runs: &Value, cx: &mut Context<Self>) {
+    pub(super) fn change_object_text(&mut self, runs: &Value, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor.object_text else {
             return;
         };
@@ -384,13 +387,88 @@ impl SlideCanvas {
                 y * self.view.slide.y / editor.caret_size.height as f32,
             ))
         };
-        Some(Self::text_marks(
+        let local = Self::text_marks(
             &editor.text,
             &editor.layout,
             editor.text.read(cx).canvas_caret(cx).0,
             to_view,
             cx,
-        ))
+        );
+        let Some(session) = &editor.session else {
+            return Some(local);
+        };
+        let theme = *cx.theme();
+        let colors = [
+            theme.colors.focus_ring,
+            theme.colors.slide_guide,
+            theme.colors.object_guide,
+            theme.colors.text_strong,
+        ];
+        let mut root = div().absolute().size_full().child(local);
+        for (index, cursor) in session.cursors.iter().enumerate() {
+            let [anchor, head] = cursor.selection;
+            let color = colors[index % colors.len()];
+            let label = cursor.label.clone();
+            let highlights = editor
+                .layout
+                .spans
+                .iter()
+                .filter(|s| s.start.offset < anchor.max(head) && s.end.offset > anchor.min(head))
+                .map(|s| [s.start.top, s.end.top, s.end.bottom, s.start.bottom].map(to_view))
+                .collect::<Vec<_>>();
+            let caret = editor
+                .layout
+                .carets
+                .iter()
+                .find(|c| c.offset == head)
+                .map(|c| [to_view(c.top), to_view(c.bottom)]);
+            root = root
+                .when_some(caret.zip(label), |root, ([top, _], name)| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .left(px(top.x))
+                            .top(px(top.y) - theme.metrics.row_height)
+                            .bg(theme.colors.surface_raised_bg)
+                            .text_color(theme.colors.text_strong)
+                            .text_size(theme.metrics.font_sm)
+                            .px(theme.metrics.space_xs)
+                            .border_l_1()
+                            .border_color(color)
+                            .child(name),
+                    )
+                })
+                .child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let position = |p: Point| bounds.origin + gpui::point(px(p.x), px(p.y));
+                            for [a, b, c, d] in highlights {
+                                let mut path = gpui::PathBuilder::fill();
+                                path.move_to(position(a));
+                                for p in [b, c, d] {
+                                    path.line_to(position(p));
+                                }
+                                path.close();
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, color.opacity(0.32));
+                                }
+                            }
+                            if let Some([top, bottom]) = caret {
+                                let mut line = gpui::PathBuilder::stroke(px(2.));
+                                line.move_to(position(top));
+                                line.line_to(position(bottom));
+                                if let Ok(path) = line.build() {
+                                    window.paint_path(path, color);
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+        }
+        Some(root.into_any_element())
     }
     pub(super) fn text_marks(
         entity: &Entity<RichText>,
@@ -641,6 +719,7 @@ impl SlideCanvas {
                         self.editor.live_edit,
                     )
                     .compact()
+                    .disabled(self.sharing())
                     .on_change(move |enabled, _, cx| {
                         weak.update(cx, |view, cx| {
                             view.editor.live_edit = enabled;

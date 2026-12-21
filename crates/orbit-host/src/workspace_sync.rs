@@ -7,6 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
+pub(crate) mod shared;
 
 const MANIFEST_NAME: &str = ".presenter-orbit-sync.json";
 const MANIFEST_SCHEMA: &str = "presenter-orbit.sync";
@@ -848,6 +849,7 @@ fn capture_workspace(
     }
     detach_smart_folders(&mut content)?;
     let mut scan = AssetScan {
+        cache: None,
         assets: HashMap::new(),
         paths: HashMap::new(),
         progress,
@@ -885,6 +887,7 @@ fn capture_workspace(
 }
 
 struct AssetScan<'a> {
+    cache: Option<&'a mut shared::Cache>,
     assets: HashMap<String, PathBuf>,
     paths: HashMap<PathBuf, String>,
     progress: &'a mut dyn FnMut(usize),
@@ -1041,7 +1044,10 @@ fn capture_reference(
         *value = json!(marker);
         return Ok(());
     }
-    let (marker, _) = asset_fingerprint(&path)?;
+    let marker = match &mut assets.cache {
+        Some(cache) => cache.fingerprint(&path)?,
+        None => asset_fingerprint(&path)?.0,
+    };
     assets.paths.insert(path.clone(), marker.clone());
     (assets.progress)(assets.paths.len());
     if let Some(previous) = assets.assets.get(&marker) {

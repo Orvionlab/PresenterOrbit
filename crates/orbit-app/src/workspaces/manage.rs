@@ -1,12 +1,18 @@
 //! The Manage Workspaces window, a port of `ManageWorkspacesDialog.tsx`: the registered workspaces with the tools
 //! of a ProPresenter list footer. Naming and deleting open the prompt window.
 
+use super::collaboration::role_label;
 use gpui::{
     div, prelude::*, px, Context, Entity, FontWeight, MouseButton, Pixels, Point, SharedString,
     Subscription, WeakEntity, Window,
 };
+use orbit_host::collaboration::{Access, Role};
 use orbit_host::Host;
-use orbit_ui::controls::{list_row, ContextMenu, IconButton, MenuEntry, MenuItem};
+use orbit_ui::controls::{input_state, Field, InputState, TextInput};
+use orbit_ui::controls::{
+    list_row, ActionButton, ButtonVariant, ContextMenu, IconButton, MenuEntry, MenuItem,
+};
+use orbit_ui::controls::{Select, SelectOption};
 use orbit_ui::{icon, ActiveTheme, Translator};
 
 use super::{request_prompt, Item, Prompt, SharedWorkspaces, Workspaces};
@@ -23,6 +29,7 @@ struct Menu {
 }
 
 pub struct ManageView {
+    access: Option<(Entity<InputState>, Entity<InputState>)>,
     host: Host,
     workspaces: Entity<Workspaces>,
     selected: String,
@@ -31,10 +38,252 @@ pub struct ManageView {
 }
 
 impl ManageView {
+    fn connect(&mut self, resume: Option<bool>, cx: &mut Context<Self>) {
+        let Some((code, relay)) = self.access.as_ref() else {
+            return;
+        };
+        let access = Access {
+            code: code.read(cx).value().to_string(),
+            relay: relay.read(cx).value().trim().to_owned(),
+        };
+        self.workspaces
+            .update(cx, |w, cx| w.connect_workspace(resume, access, cx));
+        if !self.workspaces.read(cx).collaboration.can_invite() {
+            self.access = None;
+        }
+    }
+
+    fn collaboration_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *cx.global::<Translator>();
+        let m = cx.theme().metrics;
+        let workspaces = self.workspaces.read(cx);
+        let state = &workspaces.collaboration;
+        let active = workspaces.active().map(|item| item.name.clone());
+        let button = |key: &'static str| {
+            ActionButton::new(key, t.t(key))
+                .compact()
+                .variant(ButtonVariant::Secondary)
+        };
+        let roles = || {
+            [
+                Role::Editor,
+                Role::Presentations,
+                Role::Playlists,
+                Role::Viewer,
+            ]
+            .into_iter()
+            .map(|r| SelectOption::new(r, t.t(role_label(r))))
+            .collect()
+        };
+        let mut members = div()
+            .id("workspace-members")
+            .max_h(m.row_height * 5.)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(m.space_xs);
+        for (&id, member) in &state.members {
+            let owner = self.workspaces.clone();
+            let mut row = div()
+                .id(SharedString::from(format!("collab-{id}")))
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .gap(m.space_xs)
+                .items_center();
+            if let Some(device) = &member.device {
+                let mut identity = device.peer.to_string().chars().take(8).collect::<String>();
+                if !device.name.trim().is_empty() {
+                    identity.push_str(&format!(" · {}", device.name));
+                }
+                row = row.child(div().flex_1().min_w_0().truncate().child(identity));
+                if let Some(end) = device
+                    .expires
+                    .and_then(|ts| i64::try_from(ts).ok())
+                    .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                {
+                    row = row.child(
+                        end.with_timezone(&chrono::Local)
+                            .format("%d/%m %H:%M")
+                            .to_string(),
+                    );
+                } else if member.remember {
+                    row = row.child(t.t("collab.always"));
+                }
+            }
+            row = row.child(member.status.clone());
+            if member.hosting && member.remember {
+                row = row.child(div().flex_1().min_w_0().child(
+                    Select::new("role", roles(), member.role).on_change(move |role, _, cx| {
+                        owner.update(cx, |w, cx| w.update_device(id, Some(role), cx))
+                    }),
+                ));
+            } else if member.hosting || member.device.is_some() {
+                row = row.child(t.t(role_label(member.role)));
+            }
+            if let Some(ticket) = member.ticket.clone() {
+                row = row.child(
+                    button(if member.copied {
+                        "collab.copied"
+                    } else {
+                        "collab.copy"
+                    })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(ticket.clone()));
+                        v.workspaces.update(cx, |w, cx| {
+                            if let Some(member) = w.collaboration.members.get_mut(&id) {
+                                member.copied = true;
+                                cx.notify();
+                            }
+                        });
+                    })),
+                );
+            }
+            if let Some(key) = member.conflict.clone() {
+                row = row.child(key);
+                for (label, local) in [("collab.local", true), ("collab.remote", false)] {
+                    row = row.child(button(label).on_click(cx.listener(move |v, _, _, cx| {
+                        v.workspaces
+                            .update(cx, |w, cx| w.resolve_workspace(id, local, cx))
+                    })));
+                }
+            }
+            let stop = if !member.remember {
+                "collab.stop"
+            } else if member.hosting {
+                "collab.revoke"
+            } else {
+                "collab.forget"
+            };
+            members = members.child(row.child(button(stop).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    v.workspaces
+                        .update(cx, |w, cx| w.update_device(id, None, cx))
+                },
+            ))));
+        }
+        let disabled = active.is_none() || workspaces.switching.is_some();
+        let owner = self.workspaces.clone();
+        let duration_owner = self.workspaces.clone();
+        let durations = [
+            (None, "collab.session"),
+            (Some(1), "collab.hour"),
+            (Some(24), "collab.day"),
+            (Some(0), "collab.always"),
+        ]
+        .into_iter()
+        .map(|(h, key)| SelectOption::new(h, t.t(key)))
+        .collect();
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .gap(m.space_xs)
+            .items_center()
+            .child(div().flex_1().min_w_0().child(
+                Select::new("invite-role", roles(), state.role).on_change(move |role, _, cx| {
+                    owner.update(cx, |w, cx| {
+                        w.collaboration.role = role;
+                        cx.notify();
+                    })
+                }),
+            ))
+            .child(div().flex_1().min_w_0().child(
+                Select::new("invite-duration", durations, Some(state.hours)).on_change(
+                    move |hours, _, cx| {
+                        duration_owner.update(cx, |w, cx| {
+                            w.collaboration.hours = hours;
+                            cx.notify();
+                        })
+                    },
+                ),
+            ))
+            .child(
+                button("collab.share")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|v, _, _, cx| v.connect(None, cx))),
+            );
+        let join = div()
+            .flex()
+            .flex_wrap()
+            .gap(m.space_xs)
+            .items_center()
+            .when(state.members.is_empty(), |row| {
+                row.child(
+                    button("collab.join")
+                        .disabled(disabled)
+                        .on_click(cx.listener(|v, _, _, cx| v.connect(Some(false), cx))),
+                )
+                .child(
+                    button("collab.resume")
+                        .disabled(disabled)
+                        .on_click(cx.listener(|v, _, _, cx| v.connect(Some(true), cx))),
+                )
+            });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mx(m.panel_padding)
+            .mt(m.space_md)
+            .gap(m.space_xs)
+            .child(
+                div()
+                    .truncate()
+                    .child(t.t("collab.title"))
+                    .child(" · ")
+                    .children(active),
+            )
+            .child(members)
+            .when_some(
+                workspaces.active().filter(|_| {
+                    !state.loading
+                        && state
+                            .members
+                            .values()
+                            .all(|member| !member.hosting && member.device.is_some())
+                }),
+                |root, source| {
+                    let path = source.path.clone();
+                    root.child(
+                        div().flex().child(
+                            button("collab.independent")
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.prompt(Prompt::Independent(path.clone()), cx)
+                                })),
+                        ),
+                    )
+                },
+            )
+            .when_some(
+                self.access.as_ref().filter(|_| state.can_invite()),
+                |root, (code, relay)| {
+                    root.child(
+                        div()
+                            .flex()
+                            .gap(m.space_sm)
+                            .child(div().flex_1().min_w_0().child(Field::new(
+                                t.t("collab.code"),
+                                TextInput::new("workspace-access", code),
+                            )))
+                            .child(div().flex_1().min_w_0().child(Field::new(
+                                t.t("collab.relay"),
+                                TextInput::new("workspace-relay", relay),
+                            ))),
+                    )
+                },
+            )
+            .when(state.can_invite(), |root| {
+                root.child(controls)
+                    .when(state.members.is_empty(), |root| root.child(join))
+            })
+    }
+
     pub fn new(host: Host, cx: &mut Context<Self>) -> Self {
         let workspaces = cx.global::<SharedWorkspaces>().0.clone();
         workspaces.update(cx, |workspaces, cx| workspaces.refresh(cx));
         Self {
+            access: None,
             host,
             _observe: cx.observe(&workspaces, |_, _, cx| cx.notify()),
             workspaces,
@@ -132,7 +381,13 @@ impl ManageView {
 }
 
 impl Render for ManageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.access.is_none() && self.workspaces.read(cx).collaboration.can_invite() {
+            let code = input_state(String::new(), window, cx);
+            code.update(cx, |s, cx| s.set_masked(true, window, cx));
+            self.access = Some((code, input_state(String::new(), window, cx)));
+        }
+        let collaboration = self.collaboration_controls(cx);
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let (items, error) = {
@@ -223,6 +478,7 @@ impl Render for ManageView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .child(collaboration)
             .child(
                 div()
                     .id("manage-workspaces-list")

@@ -52,7 +52,7 @@ impl PromptView {
         let t = *cx.global::<Translator>();
         let parsed = Prompt::parse(value).and_then(|request| {
             let path = match &request {
-                Prompt::New => None,
+                Prompt::New | Prompt::Independent(_) => None,
                 Prompt::Rename(path) | Prompt::Duplicate(path) | Prompt::Delete(path) => Some(path),
             };
             let name = match path {
@@ -127,7 +127,8 @@ impl PromptView {
         self.workspaces.update(cx, |workspaces, cx| match &request {
             Prompt::New => workspaces.create(&name, cx, done),
             Prompt::Rename(path) => workspaces.rename(path, &name, cx, done),
-            Prompt::Duplicate(path) => workspaces.duplicate(path, &name, cx, done),
+            Prompt::Duplicate(path) => workspaces.duplicate(path, &name, false, cx, done),
+            Prompt::Independent(path) => workspaces.duplicate(path, &name, true, cx, done),
             Prompt::Delete(path) => workspaces.delete(path, cx, done),
         });
     }
@@ -185,6 +186,7 @@ impl Render for PromptView {
             Prompt::New => (t.t("workspace.newTitle"), t.t("workspace.create")),
             Prompt::Rename(_) => (t.t("workspace.renameTitle"), t.t("common.rename")),
             Prompt::Duplicate(_) => (t.t("workspace.duplicateTitle"), t.t("workspace.duplicate")),
+            Prompt::Independent(_) => (t.t("collab.independent"), t.t("collab.createOpen")),
             Prompt::Delete(_) => (t.t("workspace.remove"), t.t("workspace.remove")),
         };
         let deleting = matches!(request, Prompt::Delete(_));
@@ -192,10 +194,18 @@ impl Render for PromptView {
             div().child(t.format("workspace.removeConfirm", &[("name", &self.name)]))
         } else {
             let state = self.name_field(window, cx);
-            div().child(Field::new(
-                t.t("workspace.name"),
-                TextInput::new("workspace-name", &state),
-            ))
+            div()
+                .when(matches!(request, Prompt::Independent(_)), |body| {
+                    body.child(
+                        div()
+                            .mb(cx.theme().metrics.space_sm)
+                            .child(t.t("collab.copyInfo")),
+                    )
+                })
+                .child(Field::new(
+                    t.t("workspace.name"),
+                    TextInput::new("workspace-name", &state),
+                ))
         };
         let empty = !deleting
             && self
