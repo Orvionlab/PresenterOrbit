@@ -24,6 +24,7 @@ type Decode = unsafe extern "C" fn(
     *const AtomicBool,
     unsafe extern "C" fn(*const AtomicBool) -> c_int,
     Receive,
+    unsafe extern "C" fn(*mut c_void, f64) -> c_int,
     *mut c_char,
     usize,
 ) -> c_int;
@@ -86,7 +87,7 @@ fn load() -> Result<DecoderLibrary, String> {
         let library = Library::new(&path);
         let library = library.map_err(|e| format!("Cannot load {}: {e}", path.display()))?;
         let decode = *library
-            .get::<Decode>(b"orbit_video_decode_v1\0")
+            .get::<Decode>(b"orbit_video_decode_v2\0")
             .map_err(|e| e.to_string())?;
         let prepare = *library
             .get::<unsafe extern "C" fn()>(b"orbit_video_prepare_v1\0")
@@ -185,6 +186,7 @@ pub(super) fn probe(path: &Path) -> Result<serde_json::Value, String> {
 struct Sink<'a> {
     duration: &'a AtomicU64,
     send: &'a mut dyn FnMut(DecodedVideoFrame) -> bool,
+    late: &'a dyn Fn(f64) -> bool,
     emitted: bool,
     error: Option<String>,
 }
@@ -192,6 +194,12 @@ struct Sink<'a> {
 unsafe extern "C" fn cancelled(token: *const AtomicBool) -> c_int {
     // The calling worker holds the token until avformat_close_input returns.
     unsafe { (*token).load(Ordering::Acquire).into() }
+}
+
+unsafe extern "C" fn late(user: *mut c_void, end: f64) -> c_int {
+    // The adapter invokes this synchronously on the calling thread, never during `receive`.
+    let sink = unsafe { &*user.cast::<Sink<'_>>() };
+    (sink.late)(end).into()
 }
 
 unsafe extern "C" fn receive(
@@ -256,6 +264,8 @@ unsafe extern "C" fn receive(
     }
 }
 
+/// `late` tells whether a frame ending at the given position may be skipped before its costly conversion.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn decode(
     path: &Path,
     start: f64,
@@ -264,6 +274,7 @@ pub(super) fn decode(
     cancellation: &AtomicBool,
     duration: &AtomicU64,
     mut send: impl FnMut(DecodedVideoFrame) -> bool,
+    late_frame: impl Fn(f64) -> bool,
 ) -> Result<(), String> {
     if !start.is_finite() || start < 0. {
         return Err("Invalid video start position.".into());
@@ -278,6 +289,7 @@ pub(super) fn decode(
     let mut sink = Sink {
         duration,
         send: &mut send,
+        late: &late_frame,
         emitted: false,
         error: None,
     };
@@ -300,6 +312,7 @@ pub(super) fn decode(
                 cancellation,
                 cancelled,
                 receive,
+                late,
                 error.as_mut_ptr(),
                 error.len(),
             )

@@ -54,6 +54,8 @@ static void forget_device(const AVBufferRef *failed) {
 }
 
 typedef int (*Send)(void *, const uint8_t *, int, int, int, double, double, int);
+// Whether playback is already past a frame that ends at this position, so it need not be converted.
+typedef int (*Late)(void *, double);
 
 typedef struct {
     enum AVPixelFormat format;
@@ -224,17 +226,18 @@ EXPORT int orbit_video_probe_v1(const char *path, MediaInfo *info, char *error, 
 
 #define CHECK(call) do { ret = (call); if (ret < 0) goto done; } while (0)
 
-EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int hardware,
-    int max_w, int max_h, void *user, void *token, int (*cancel)(void *), Send send, char *error, size_t capacity) {
+EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int hardware,
+    int max_w, int max_h, void *user, void *token, int (*cancel)(void *), Send send, Late late, char *error, size_t capacity) {
     AVFormatContext *input = avformat_alloc_context();
     AVCodecContext *ctx = NULL;
     const AVCodec *codec = NULL;
     AVPacket *packet = av_packet_alloc();
     AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc(), *rgb = av_frame_alloc();
+    AVFrame *held = av_frame_alloc();
     struct SwsContext *scale = NULL;
     Hardware hw = {0};
     int ret = AVERROR(ENOMEM), emitted = 0;
-    if (!input || !packet || !frame || !cpu || !rgb) goto done;
+    if (!input || !packet || !frame || !cpu || !rgb || !held) goto done;
     input->interrupt_callback.callback = cancel;
     input->interrupt_callback.opaque = token;
     input->probesize = 32768;
@@ -251,6 +254,7 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
     ctx->thread_type = FF_THREAD_SLICE;
     ctx->thread_count = 4;
     ctx->max_pixels = 8192LL * 8192;
+    ctx->extra_hw_frames = 1; // held keeps a surface out of the decoder's fixed pool.
     if (hardware) CHECK(enable_hardware(ctx, codec, &hw));
     CHECK(avcodec_open2(ctx, codec, NULL));
     double unit = av_q2d(stream->time_base);
@@ -272,7 +276,14 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
         int draining = 0, sent = 0;
         while (!cancel(token)) {
             ret = avcodec_receive_frame(ctx, frame);
-            if (ret == AVERROR_EOF) break;
+            int final = 0;
+            if (ret == AVERROR_EOF) {
+                // The clip must end on its real last frame, even when that frame came too late.
+                if (loop || !held->buf[0]) break;
+                av_frame_move_ref(frame, held);
+                final = 1;
+                ret = 0;
+            }
             if (ret == AVERROR(EAGAIN)) {
                 if (draining) { ret = AVERROR_INVALIDDATA; goto done; }
                 ret = av_read_frame(input, packet);
@@ -291,6 +302,12 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
             if (pts == AV_NOPTS_VALUE) { ret = AVERROR_INVALIDDATA; goto done; }
             double seconds = ((double)pts - (double)origin) * unit;
             if (seconds + 0.000001 < start) { av_frame_unref(frame); continue; }
+            av_frame_unref(held);
+            if (!final && frame->duration > 0 && late(user, seconds + offset + frame->duration * unit)) {
+                av_frame_move_ref(held, frame);
+                sent = 1;
+                continue;
+            }
             AVFrame *src = frame;
             if (frame->hw_frames_ctx) {
                 CHECK(av_hwframe_transfer_data(cpu, frame, 0));
@@ -306,6 +323,7 @@ EXPORT int orbit_video_decode_v1(const char *path, double start, int loop, int h
                       seconds + offset, duration, turns)) { ret = 0; goto done; }
         }
         if (cancel(token) || !loop || !sent || duration <= 0) { ret = 0; break; }
+        av_frame_unref(held);
         offset += duration;
         start = 0;
     }
@@ -313,6 +331,7 @@ done:
     if (ret < 0) av_strerror(ret, error, capacity);
     if (ret < 0 && hardware && !emitted) forget_device(hw.device);
     sws_freeContext(scale);
+    av_frame_free(&held);
     av_frame_free(&rgb);
     av_frame_free(&cpu);
     av_frame_free(&frame);

@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
     io::Cursor,
@@ -60,6 +61,7 @@ pub(crate) fn video_still(
             still = Some(frame.image);
             false
         },
+        |_| false,
     )?;
     still
         .map(Arc::unwrap_or_clone)
@@ -632,6 +634,8 @@ struct VideoDecoder {
     local_clock: Option<(Instant, f64)>,
     /// The source duration in seconds as `f64` bits; zero until FFmpeg reports it.
     duration: Arc<AtomicU64>,
+    /// The transport position in seconds as `f64` bits, from which the worker skips frames that come too late.
+    target: Arc<AtomicU64>,
     ended: bool,
     latest: Option<Arc<DynamicImage>>,
     prepared_frame: bool,
@@ -780,6 +784,8 @@ const REVERSE_VIDEO_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 
 const MAX_ACTIVE_VIDEO_DECODERS: usize = 4;
 const VIDEO_BUFFER_FRAMES: usize = 3;
+/// A worker that cannot keep up still shows a picture this often.
+const LATE_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 const STANDBY_BUFFER_SECONDS: f64 = 1.0;
 const MAX_ACTIVE_IMAGE_ASSETS: usize = 64;
 pub(crate) const MAX_ANIMATED_IMAGE_FRAMES: usize = 512;
@@ -1604,6 +1610,9 @@ impl NativeRenderRuntime {
                     })
                 };
                 forward_target = target;
+                if let Some(target) = target {
+                    decoder.target.store(target.to_bits(), Ordering::Release);
+                }
                 while decoder
                     .prepared
                     .front()
@@ -4421,6 +4430,8 @@ fn spawn_video_decoder(
     video::available()?;
     let duration = Arc::new(AtomicU64::new(0));
     let decoder_duration = duration.clone();
+    let target = Arc::new(AtomicU64::new(start_time.to_bits()));
+    let decoder_target = target.clone();
 
     let cancellation = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::sync_channel(VIDEO_BUFFER_FRAMES - 1);
@@ -4433,6 +4444,7 @@ fn spawn_video_decoder(
     let worker = thread::Builder::new()
         .name("presenter-orbit-video-decoder".to_string())
         .spawn(move || {
+            let last_sent = Cell::new(None::<Instant>);
             let result = video::decode(
                 &path,
                 start_time,
@@ -4440,7 +4452,17 @@ fn spawn_video_decoder(
                 options,
                 &thread_cancellation,
                 &decoder_duration,
-                |frame| sender.send(frame).is_ok(),
+                |frame| {
+                    let sent = sender.send(frame).is_ok();
+                    last_sent.set(Some(Instant::now()));
+                    sent
+                },
+                |end| {
+                    end <= f64::from_bits(decoder_target.load(Ordering::Acquire))
+                        && last_sent
+                            .get()
+                            .is_some_and(|sent| sent.elapsed() < LATE_FRAME_INTERVAL)
+                },
             );
             if thread_cancellation.load(Ordering::Acquire) {
                 return;
@@ -4465,6 +4487,7 @@ fn spawn_video_decoder(
         next_frame: None,
         local_clock: None,
         duration,
+        target,
         ended: false,
         latest: None,
         prepared_frame: false,
@@ -4499,7 +4522,7 @@ fn spawn_reverse_video_decoder(
     // A rendezvous channel holds no decoded-frame backlog. The worker can own
     // at most one sample while the renderer keeps its last displayed frame.
     let (sender, receiver) = mpsc::sync_channel(0);
-    let target = Arc::new(ReverseVideoControl {
+    let control = Arc::new(ReverseVideoControl {
         target_seconds: Mutex::new(initial_position),
         changed: Condvar::new(),
     });
@@ -4508,7 +4531,7 @@ fn spawn_reverse_video_decoder(
     let duration = Arc::new(AtomicU64::new(0));
     let decode_error = Arc::new(Mutex::new(None));
 
-    let thread_target = Arc::clone(&target);
+    let thread_target = Arc::clone(&control);
     let thread_cancellation = Arc::clone(&cancellation);
 
     let thread_duration = Arc::clone(&duration);
@@ -4536,6 +4559,7 @@ fn spawn_reverse_video_decoder(
         next_frame: None,
         local_clock: None,
         duration,
+        target: Arc::default(),
         ended: false,
         latest: None,
         prepared_frame: false,
@@ -4551,7 +4575,7 @@ fn spawn_reverse_video_decoder(
         started_at: Instant::now(),
         successful_eof: Arc::new(AtomicBool::new(false)),
         completion_published: false,
-        reverse_control: Some(target),
+        reverse_control: Some(control),
         decode_error,
     })
 }
@@ -4646,6 +4670,7 @@ fn decode_reverse_video_frame(
             sample = Some(frame);
             false
         },
+        |_| false,
     )?;
     Ok(sample)
 }

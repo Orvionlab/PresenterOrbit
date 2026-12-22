@@ -267,7 +267,7 @@ export async function verifyBundledFfmpeg(
         ? [
             "--disable-gpl",
             "--disable-encoders",
-            "orbit_video_decode_v1",
+            "orbit_video_decode_v2",
             "orbit_video_prepare_v1",
             "orbit_video_probe_v1",
           ]

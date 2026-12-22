@@ -172,7 +172,7 @@ make -j "$jobs" install-libs install-headers
 case "$platform" in
   windows) suffix=dll; link=(-shared) ;;
   linux) suffix=so; link=(-shared -Wl,-z,defs -Wl,--exclude-libs,ALL) ;;
-  macos) suffix=dylib; link=(-dynamiclib -Wl,-install_name,@rpath/orbit-video.dylib -Wl,-exported_symbol,_orbit_video_decode_v1 -Wl,-exported_symbol,_orbit_video_prepare_v1 -Wl,-exported_symbol,_orbit_video_probe_v1 -Wl,-exported_symbol,_orbit_video_configuration_v1) ;;
+  macos) suffix=dylib; link=(-dynamiclib -Wl,-install_name,@rpath/orbit-video.dylib -Wl,-exported_symbol,_orbit_video_decode_v2 -Wl,-exported_symbol,_orbit_video_prepare_v1 -Wl,-exported_symbol,_orbit_video_probe_v1 -Wl,-exported_symbol,_orbit_video_configuration_v1) ;;
 esac
 "$CC" "${cflags[@]}" -std=c11 -O3 -c "$source_dir/decoder.c" -o decoder.o
 libs=$(pkg-config --static --libs libavformat libavcodec libswscale libavutil)
