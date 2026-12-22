@@ -231,11 +231,7 @@ pub fn mutate_config(runtime: &Runtime, mutation: Value, cx: &mut App) {
         )?;
         revisions.remember_settings(&response);
         let config = response["screenConfig"].clone();
-        response["nativeOutputPatch"] =
-            host.edit_operator_output(&requested_path, move |snapshot| {
-                snapshot["screenConfig"] = config;
-                Ok(())
-            })?;
+        response["nativeOutputPatch"] = host.set_operator_screens(&requested_path, config)?;
         Ok(response)
     });
     let runtime = runtime.clone();

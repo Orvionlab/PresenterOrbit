@@ -206,6 +206,31 @@ impl Host {
         self.edit_operator_output_inner(workspace, false, edit)
     }
 
+    /// Puts saved screens in the output. A switched screen is already there, so the scene is not copied for it.
+    pub fn set_operator_screens(
+        &self,
+        workspace: &str,
+        screen_config: Value,
+    ) -> Result<Value, String> {
+        let state = self.state::<AppState>();
+        {
+            let guard = lock_workspace_io(state)?;
+            guard.require_active(std::path::Path::new(workspace))?;
+            let output = lock_output_snapshot_state(&state.output_snapshot)?;
+            if let Some(cached) = output.cache.as_ref().filter(|cached| {
+                !cached.dirty && cached.snapshot.get("screenConfig") == Some(&screen_config)
+            }) {
+                return Ok(
+                    json!({"ok":true,"changed":false,"revision":cached.revision,"patch":{}}),
+                );
+            }
+        }
+        self.edit_operator_output(workspace, |snapshot| {
+            snapshot["screenConfig"] = screen_config;
+            Ok(())
+        })
+    }
+
     pub fn edit_operator_output_before_save(
         &self,
         workspace: &str,
@@ -235,12 +260,11 @@ impl Host {
             .map_err(|_| "Output RSS state is unavailable.")?
             .snapshot();
         let mut output = lock_output_snapshot_state(&state.output_snapshot)?;
-        let previous = output
+        let previous = &output
             .cache
             .as_ref()
             .ok_or("Native output is not ready.")?
-            .snapshot
-            .clone();
+            .snapshot;
         if before_save && previous["playbackWorkspacePath"].as_str() != Some(workspace) {
             return Err("The output is switching workspaces.".into());
         }
@@ -253,7 +277,7 @@ impl Host {
             .filter(|(key, value)| previous.get(*key) != Some(*value))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<serde_json::Map<_, _>>();
-        let changed = next != previous;
+        let changed = next != *previous;
         let (revision, pending) =
             commit_native_output_snapshot(state, &mut output, next, &rss, None, None)?;
         drop(output);
