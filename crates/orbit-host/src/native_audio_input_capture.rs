@@ -10,6 +10,7 @@ use std::sync::{
 };
 
 pub(super) struct Shared {
+    input_id: Option<String>,
     pub samples: Mutex<VecDeque<f32>>,
     pub error: Mutex<Option<String>>,
     pub running: AtomicBool,
@@ -36,6 +37,7 @@ impl Capture {
     pub fn start(
         config: crate::audio_input_config::CaptureConfig,
         main_delay_ms: u32,
+        input_id: Option<String>,
     ) -> Result<Self, String> {
         config.validate()?;
         if main_delay_ms > 10_000 {
@@ -47,6 +49,7 @@ impl Capture {
             * 48
             * bus_channels;
         let shared = Arc::new(Shared {
+            input_id,
             samples: Mutex::new(VecDeque::with_capacity(capacity)),
             error: Mutex::new(None),
             running: AtomicBool::new(false),
@@ -118,6 +121,7 @@ fn run_ndi(
         .expect("validated NDI source")
         .clone();
     let mut processor = Processor {
+        spectrum: shared.spectrum(config.routing_plan().bus_channels),
         writer,
         phase: 0,
         ndi_mode: 1,
@@ -218,6 +222,7 @@ fn open(
         Err(error) => return Err((error, writer)),
     };
     let state = Arc::new(Mutex::new(Some(Processor {
+        spectrum: shared.spectrum(routing.bus_channels),
         writer,
         phase: 0,
         ndi_mode: 1,
@@ -300,6 +305,15 @@ fn open(
 }
 
 impl Shared {
+    fn spectrum(&self, channels: usize) -> Option<program_levels::Tap> {
+        self.input_id.as_ref().map(|id| {
+            program_levels::Tap::new(
+                Some(crate::motion_background::AudioSource::Input(id.clone())),
+                channels,
+                48000,
+            )
+        })
+    }
     fn publish_channel_peaks(&self, peaks: &[f32; MAX_AUDIO_SOURCE_CHANNELS]) {
         for (slot, peak) in self.channel_peaks.iter().zip(peaks) {
             slot.store(peak.to_bits(), Ordering::Relaxed);
@@ -308,6 +322,7 @@ impl Shared {
 }
 
 struct Processor {
+    spectrum: Option<program_levels::Tap>,
     writer: PcmTapWriter,
     phase: u64,
     ndi_mode: u64,
@@ -358,6 +373,9 @@ impl Processor {
             self.phase += 48_000;
             while self.phase >= u64::from(rate) {
                 self.phase -= u64::from(rate);
+                if let Some(tap) = &mut self.spectrum {
+                    tap.push(&frame[..channels]);
+                }
                 for sample in frame.iter().take(channels) {
                     let sample = if sample.is_finite() {
                         *sample * gain

@@ -3,7 +3,7 @@ mod preview;
 pub use preview::PreviewAudio;
 #[path = "native_program_levels.rs"]
 mod program_levels;
-pub use program_levels::program_audio_levels;
+pub use program_levels::{motion_spectrum, program_audio_levels};
 #[path = "native_audio_crossfade.rs"]
 mod crossfade;
 use std::{
@@ -1215,6 +1215,15 @@ impl NativeAudioRegistry {
         // has been applied. Otherwise a failing/non-zero seek can leak samples
         // from the beginning before the temporary player is dropped.
         player.pause();
+        let meter_source = if layer == PlaybackLayer::Music {
+            loop_settings
+                .and_then(|settings| settings["audioId"].as_str())
+                .map_or(crate::motion_background::AudioSource::Music, |id| {
+                    crate::motion_background::AudioSource::Track(id.to_owned())
+                })
+        } else {
+            crate::motion_background::AudioSource::Program
+        };
         if let Some(limit) = loop_limit.filter(|_| looping) {
             let source = BoundedLoopSource::new(
                 decoder,
@@ -1223,7 +1232,7 @@ impl NativeAudioRegistry {
             )?;
             let tapped = TappedSource::new(source.speed(rate), tap_writer);
             let asset = RoutedSource::new(tapped, asset_routing).amplify(asset_gain);
-            let routed = RoutedSource::new(asset, routing).metered();
+            let routed = RoutedSource::new(asset, routing).metered(meter_source);
             if delay.is_zero() {
                 player.append(routed);
             } else {
@@ -1232,7 +1241,7 @@ impl NativeAudioRegistry {
         } else if looping && layer == PlaybackLayer::Music {
             let tapped = TappedSource::new(decoder.repeat_infinite().speed(rate), tap_writer);
             let asset = RoutedSource::new(tapped, asset_routing).amplify(asset_gain);
-            let routed = RoutedSource::new(asset, routing).metered();
+            let routed = RoutedSource::new(asset, routing).metered(meter_source);
             if delay.is_zero() {
                 player.append(routed);
             } else {
@@ -1241,7 +1250,7 @@ impl NativeAudioRegistry {
         } else {
             let tapped = TappedSource::new(decoder.speed(rate), tap_writer);
             let asset = RoutedSource::new(tapped, asset_routing).amplify(asset_gain);
-            let routed = RoutedSource::new(asset, routing).metered();
+            let routed = RoutedSource::new(asset, routing).metered(meter_source);
             if delay.is_zero() {
                 player.append(routed);
             } else {
@@ -1615,7 +1624,8 @@ pub(crate) fn connect_soundtrack_player(
             duration.ok_or("Reverse soundtrack playback requires a known audio duration.")?;
         let source = ReverseAudioSource::new(decoder, Duration::from_secs_f64(duration))?;
         let error = source.error.clone();
-        let routed = RoutedSource::new(source, routing).metered();
+        let routed = RoutedSource::new(source, routing)
+            .metered(crate::motion_background::AudioSource::Music);
         if delay.is_zero() {
             player.append(routed);
         } else {
@@ -1623,7 +1633,8 @@ pub(crate) fn connect_soundtrack_player(
         }
         Some(error)
     } else {
-        let routed = RoutedSource::new(decoder, routing).metered();
+        let routed = RoutedSource::new(decoder, routing)
+            .metered(crate::motion_background::AudioSource::Music);
         if delay.is_zero() {
             player.append(routed);
         } else {
@@ -3144,8 +3155,9 @@ where
     }
 
     /// Publishes the routed output levels for the program meters.
-    fn metered(mut self) -> Self {
+    fn metered(mut self, source: impl Into<Option<crate::motion_background::AudioSource>>) -> Self {
         self.tap = Some(program_levels::Tap::new(
+            source.into(),
             self.routing.output_channels as usize,
             self.input.sample_rate().get(),
         ));

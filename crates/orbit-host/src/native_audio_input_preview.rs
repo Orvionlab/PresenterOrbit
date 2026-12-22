@@ -7,6 +7,7 @@ use crate::audio_input_config::CaptureConfig;
 pub(super) struct InputPreview {
     capture: Capture,
     config: CaptureConfig,
+    input_id: Option<String>,
     inspector: Option<Value>,
     playback: Option<Result<(MixerDeviceSink, Player), String>>,
     expires: Instant,
@@ -17,6 +18,7 @@ impl NativeAudioRegistry {
         &mut self,
         config: Option<CaptureConfig>,
         inspector: Option<Value>,
+        input_id: Option<String>,
     ) -> Result<Value, String> {
         let Some(config) = config else {
             self.input_preview = None;
@@ -28,14 +30,15 @@ impl NativeAudioRegistry {
         if self
             .input_preview
             .as_ref()
-            .is_none_or(|preview| preview.config != config)
+            .is_none_or(|preview| preview.config != config || preview.input_id != input_id)
         {
             self.input_preview = None;
-            let capture = Capture::start(config.clone(), 0)?;
+            let capture = Capture::start(config.clone(), 0, input_id.clone())?;
             capture.shared.ndi_mode.store(0, Ordering::Release);
             self.input_preview = Some(InputPreview {
                 capture,
                 config,
+                input_id,
                 playback: None,
                 inspector: None,
                 expires,

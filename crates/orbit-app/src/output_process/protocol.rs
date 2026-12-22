@@ -34,6 +34,7 @@ pub const INVOKE_ALLOWED: &[&str] = &[
     "getAudioInputStatus",
     // Read-only: the live per-channel level of the program audio, which plays in this process.
     "getProgramAudioLevels",
+    "getMotionSpectrum",
     // Read-only: the marker positions the output process measured, for the UI scheduler (phase 15).
     "getMarkerPositions",
     // The playback clock lives here, so the transport controls cross the link. Never a marker jump or a command

@@ -35,6 +35,8 @@ struct Track {
 pub(super) struct Inputs {
     tracks: HashMap<String, Track>,
     errors: HashMap<String, String>,
+    /// Silent captures that only drive a live motion background.
+    meters: HashMap<String, (crate::audio_input_config::CaptureConfig, Capture)>,
 }
 
 impl Inputs {
@@ -78,12 +80,24 @@ impl Inputs {
                 .min(10_000),
         );
         let main_gain = gain_from_settings(main);
+        let studio = &content["backgroundMotionDesign"]["studio"];
+        let metered = studio["audioSource"]["input"]
+            .as_str()
+            .filter(|_| studio["sensitivity"].as_f64().is_some_and(|v| v > 0.0));
+        let mut meters = std::collections::HashSet::new();
         for input in inputs.as_array().unwrap() {
             let id = input["id"].as_str().unwrap();
             let key = format!("{prefix}{id}");
             if !crate::audio_input_config::enabled(input, content)
                 || (!main_enabled && !ndi_enabled)
             {
+                if metered == Some(id) && input.get("capture").is_some() {
+                    meters.insert(key.clone());
+                    match self.meter(&key, id, &input["capture"]) {
+                        Ok(()) => self.errors.remove(&key),
+                        Err(error) => self.errors.insert(key, error),
+                    };
+                }
                 continue;
             }
             active.insert(key.clone());
@@ -99,7 +113,8 @@ impl Inputs {
                     self.tracks.remove(&key);
                 }
                 if !self.tracks.contains_key(&key) {
-                    let capture = Capture::start(config.clone(), main_delay_ms)?;
+                    let capture =
+                        Capture::start(config.clone(), main_delay_ms, Some(id.to_owned()))?;
                     self.tracks.insert(
                         key.clone(),
                         Track {
@@ -211,8 +226,11 @@ impl Inputs {
             }
             track.gain.at(now) > 0.0
         });
-        self.errors
-            .retain(|key, _| !key.starts_with(&prefix) || active.contains(key));
+        self.errors.retain(|key, _| {
+            !key.starts_with(&prefix) || active.contains(key) || meters.contains(key)
+        });
+        self.meters
+            .retain(|key, _| !key.starts_with(&prefix) || meters.contains(key));
         match self.errors.iter().find(|(key, _)| key.starts_with(&prefix)) {
             Some((_, error)) => Err(error.clone()),
             None => match self
@@ -234,6 +252,22 @@ impl Inputs {
         }
     }
 
+    fn meter(&mut self, key: &str, id: &str, capture: &Value) -> Result<(), String> {
+        let config: crate::audio_input_config::CaptureConfig =
+            serde_json::from_value(capture.clone()).map_err(|error| error.to_string())?;
+        if self
+            .meters
+            .get(key)
+            .is_none_or(|(running, _)| *running != config)
+        {
+            self.meters.remove(key);
+            let capture = Capture::start(config.clone(), 0, Some(id.to_owned()))?;
+            capture.shared.ndi_mode.store(0, Ordering::Release);
+            self.meters.insert(key.to_owned(), (config, capture));
+        }
+        Ok(())
+    }
+
     pub fn tick(&mut self, now: Instant) {
         self.tracks.retain(|_, track| {
             let gain = track.gain.at(now);
@@ -247,6 +281,7 @@ impl Inputs {
     pub fn clear(&mut self, source: &str) {
         let prefix = format!("{source}\0");
         self.tracks.retain(|key, _| !key.starts_with(&prefix));
+        self.meters.retain(|key, _| !key.starts_with(&prefix));
         self.errors.retain(|key, _| !key.starts_with(&prefix));
     }
 

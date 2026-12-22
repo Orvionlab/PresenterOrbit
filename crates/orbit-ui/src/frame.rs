@@ -256,10 +256,31 @@ impl Render for FrameView {
                     }
                     return;
                 };
-                // The image already has the device size, so it maps one to one onto the snapped bounds.
-                if let Err(error) =
-                    window.paint_image(bounds, bounds, Corners::default(), image.clone(), 0, false)
+                // An image at device size maps one to one onto the snapped bounds. A smaller one is
+                // enlarged with linear sampling, which reads past its atlas tile and makes the edges
+                // flicker with neighbouring images, so its outermost pixels are cropped.
+                let pixels = image.size(0);
+                let (columns, rows) = (pixels.width.0 as f32, pixels.height.0 as f32);
+                let mut image_bounds = bounds;
+                if columns > 2.
+                    && rows > 2.
+                    && f32::from(bounds.size.width) * window.scale_factor() > columns + 1.
                 {
+                    image_bounds = bounds.extend(gpui::Edges {
+                        left: bounds.size.width / (columns - 2.),
+                        right: bounds.size.width / (columns - 2.),
+                        top: bounds.size.height / (rows - 2.),
+                        bottom: bounds.size.height / (rows - 2.),
+                    });
+                }
+                if let Err(error) = window.paint_image(
+                    bounds,
+                    image_bounds,
+                    Corners::default(),
+                    image.clone(),
+                    0,
+                    false,
+                ) {
                     eprintln!("Presenter Orbit could not paint a frame: {error}");
                     return;
                 }

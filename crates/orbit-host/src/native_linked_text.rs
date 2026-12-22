@@ -549,7 +549,11 @@ pub(crate) fn visibility_link_visible(
     }
 }
 
-fn timer_milliseconds(timer: &Value, run: Option<&Value>, now: chrono::DateTime<Local>) -> i64 {
+pub(super) fn timer_milliseconds(
+    timer: &Value,
+    run: Option<&Value>,
+    now: chrono::DateTime<Local>,
+) -> i64 {
     let timer_type = timer
         .get("type")
         .and_then(Value::as_str)

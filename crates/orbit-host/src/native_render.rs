@@ -652,6 +652,99 @@ struct VideoDecoder {
     decode_error: Arc<Mutex<Option<String>>>,
 }
 
+/// Sequential frame sampling for generated backgrounds, including offline encoding.
+pub(crate) struct MotionVideo {
+    decoder: VideoDecoder,
+    path: PathBuf,
+    size: (u32, u32),
+    previous: f64,
+}
+impl MotionVideo {
+    pub(crate) fn new(path: PathBuf, size: (u32, u32), start: f64) -> Result<Self, String> {
+        let decoder = spawn_video_decoder(
+            path.clone(),
+            start,
+            false,
+            0,
+            0,
+            Arc::new(Mutex::new(None)),
+            VideoDecodeOptions {
+                max_size: Some(size),
+                hardware_disabled: true,
+            },
+        )?;
+        Ok(Self {
+            decoder,
+            path,
+            size,
+            previous: start,
+        })
+    }
+    pub(crate) fn sample(
+        &mut self,
+        seconds: f64,
+        wait: bool,
+    ) -> Result<Option<Arc<DynamicImage>>, String> {
+        let duration = f64::from_bits(self.decoder.duration.load(Ordering::Acquire));
+        let position = if duration > 0. {
+            seconds.rem_euclid(duration)
+        } else {
+            seconds
+        };
+        if position + 0.001 < self.previous || position - self.previous > 1.0 {
+            *self = Self::new(self.path.clone(), self.size, position)?;
+        }
+        self.previous = position;
+        let decoder = &mut self.decoder;
+        let mut changed = None;
+        loop {
+            let frame = if let Some(frame) = decoder.next_frame.take() {
+                frame
+            } else if decoder.ended {
+                break;
+            } else {
+                let received = if wait {
+                    decoder.receiver.recv_timeout(Duration::from_secs(8))
+                } else {
+                    decoder.receiver.try_recv().map_err(|error| match error {
+                        mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+                        mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+                    })
+                };
+                match received {
+                    Ok(frame) => frame,
+                    Err(mpsc::RecvTimeoutError::Timeout) if !wait => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        return Err("Timed out decoding background video.".into())
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Some(error) = decoder
+                            .decode_error
+                            .lock()
+                            .map_err(|_| "Decoder state unavailable.")?
+                            .clone()
+                        {
+                            return Err(error);
+                        }
+                        if !decoder.decoded_frame {
+                            return Err("Background video has no decodable frames.".into());
+                        }
+                        decoder.ended = true;
+                        break;
+                    }
+                }
+            };
+            if frame.position > position + 0.001 && decoder.decoded_frame {
+                decoder.next_frame = Some(frame);
+                break;
+            }
+            decoder.decoded_frame = true;
+            changed = Some(frame.image);
+        }
+        Ok(changed)
+    }
+}
+
 struct LoopVideoDecoder {
     decoder: VideoDecoder,
     selection: Option<Value>,

@@ -50,6 +50,7 @@ struct Automation {
     build_clock: build_clock::Clock,
     adoption: due::Adoption,
     positions_running: bool,
+    motion_generation: u64,
     /// How a job asks the operator a question; set by `start`.
     confirmer: Option<confirm::Confirmer>,
 }
@@ -155,7 +156,16 @@ fn synchronize(runtime: &Runtime, cx: &mut App) {
         });
         let host = runtime.host.clone();
         let marker_context = context(runtime, state);
+        if position == 0 {
+            state.motion_generation = state.motion_generation.wrapping_add(1);
+        }
+        let generation = state.motion_generation;
         let media = runtime.content.read(cx).workspace["media"].clone();
+        if position == 0 {
+            if let Some(timer) = motion_timer(&media, &live).cloned() {
+                follow_motion_timer(runtime, generation, timer, cx);
+            }
+        }
         let asset_markers = markers::layer_fields(layer);
         let asset = media.as_array().and_then(|assets| {
             assets
@@ -541,4 +551,88 @@ pub fn adopted(runtime: &Runtime, cx: &mut App) {
     cx.global_mut::<Automation>()
         .adoption
         .adopt(&key, Instant::now());
+}
+
+fn motion_timer<'a>(media: &'a Value, live: &Value) -> Option<&'a Value> {
+    let item = media
+        .as_array()?
+        .iter()
+        .find(|m| m["id"] == live["backgroundId"] && m["motionBackgroundLive"] == true)?;
+    let timer = &item["motionBackground"]["studio"]["timer"];
+    timer["endMacro"].as_str().map(|_| timer)
+}
+
+fn follow_motion_timer(runtime: &Runtime, generation: u64, timer: Value, cx: &mut App) {
+    let (Some(seconds), Some(action)) = (
+        timer["seconds"]
+            .as_u64()
+            .filter(|s| (1..=86400).contains(s)),
+        timer["endMacro"].as_str().map(str::to_owned),
+    ) else {
+        return;
+    };
+    let epoch = Instant::now();
+    let runtime = runtime.clone();
+    let session = cx.global::<Automation>().session.clone();
+    cx.spawn(async move |cx| {
+        let mut previous = None;
+        loop {
+            let keep = cx.update(|cx| {
+                let state = cx.global::<Automation>();
+                if generation != state.motion_generation || session != state.session {
+                    return false;
+                }
+                let live = runtime.output.read(cx).live.clone();
+                let workspace = &runtime.content.read(cx).workspace;
+                if motion_timer(&workspace["media"], &live) != Some(&timer) {
+                    return false;
+                }
+                let duration = seconds as f64 * 1000.;
+                let (remaining, clock) = if let Some(id) = timer["source"].as_str() {
+                    let Some(source) = workspace["countdownTimers"]
+                        .as_array()
+                        .and_then(|list| list.iter().find(|t| t["id"] == id))
+                    else {
+                        return false;
+                    };
+                    let value = countdown::milliseconds(
+                        source,
+                        &live["countdownTimerRuns"][id],
+                        announcements::now_ms(),
+                    );
+                    let value = if timer["countUp"] == true {
+                        duration - value
+                    } else {
+                        value
+                    };
+                    (value, source["type"] == "countdown-to-time")
+                } else {
+                    (duration - epoch.elapsed().as_secs_f64() * 1000., false)
+                };
+                // Wall clocks roll to tomorrow as soon as the target passes.
+                let rolled = clock
+                    && previous.is_some_and(|last: f64| {
+                        last > 0. && last < 1000. && remaining > 86_399_000.
+                    });
+                if rolled || (remaining <= 0. && previous.is_some_and(|last| last > 0.)) {
+                    let command = json!({
+                        "id": format!("background-end-{generation}"),
+                        "type": "macro",
+                        "targetId": action,
+                    });
+                    run(&runtime, vec![command], 0, cx);
+                    return false;
+                }
+                previous = Some(remaining);
+                true
+            });
+            if !keep {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    })
+    .detach();
 }

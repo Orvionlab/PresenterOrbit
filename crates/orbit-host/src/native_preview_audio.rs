@@ -1,4 +1,5 @@
-//! An operator audition owns its own decoder, player, sink, and meter. It never joins the program registry.
+//! An operator audition owns its own decoder, player, sink, and meter. It never joins the
+//! program meters; motion backgrounds in the editor may react to it.
 use super::*;
 use std::{
     io::Read,
@@ -73,8 +74,9 @@ impl PreviewAudio {
             None => (audio_routing(&Value::Null), 1.),
         };
         let decoder = RoutedSource::new(decoder, route).amplify(gain);
-        let source =
-            RoutedSource::new(decoder, audio_routing(main)).amplify(gain_from_settings(main));
+        let source = RoutedSource::new(decoder, audio_routing(main))
+            .metered(None)
+            .amplify(gain_from_settings(main));
         let meter = Meter {
             input: source,
             level: self.level.clone(),

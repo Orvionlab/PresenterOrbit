@@ -288,11 +288,22 @@ fn bridge_invoke_inner(
                     })
                 })
                 .transpose()?;
+            let input_id = match args.get(2) {
+                None => None,
+                Some(id) => Some(
+                    id.as_str()
+                        .filter(|id| {
+                            motion_background::AudioSource::Input((*id).to_owned()).valid()
+                        })
+                        .ok_or("The audio input ID is invalid.")?
+                        .to_owned(),
+                ),
+            };
             state
                 .native_audio
                 .lock()
                 .map_err(|_| "Native audio state is unavailable.")?
-                .preview_audio_input(capture, inspector)
+                .preview_audio_input(capture, inspector, input_id)
         }
         "openSettingsWindow" => open_settings_window(app, argument(&args, 0)?),
         "openAuxiliaryWindow" => app.windows().open_auxiliary_window(argument(&args, 0)?),
@@ -391,6 +402,17 @@ fn bridge_invoke_inner(
         }
         "getNativeMusicPlayback" => {
             get_native_media_playback(state, argument(&args, 0)?, true, false)
+        }
+        "getMotionSpectrum" => {
+            if args.len() != 1 {
+                return Err("Expected one motion audio source.".into());
+            }
+            let source: motion_background::AudioSource =
+                serde_json::from_value(argument(&args, 0)?).map_err(|e| e.to_string())?;
+            if !source.valid() {
+                return Err("Invalid motion audio source.".into());
+            }
+            Ok(json!(native_audio::motion_spectrum(&source)?))
         }
         "getProgramAudioLevels" => Ok(json!(native_audio::program_audio_levels())),
         "getMarkerPositions" => Ok(native_render::marker_positions()),
@@ -3620,11 +3642,70 @@ fn save_motion_background(
         request.design.style().format.extension()
     };
     let asset = temporary.path().join(format!("background.{extension}"));
-    let (patch, id) = {
+    let (patch, id, sources) = {
         let mut workspace_io = lock_workspace_io(state)?;
         workspace_io.require_revision(&path, expected)?;
         let workspace = workspace::read_workspace(&path)?;
-        motion_background::media_patch(
+        if let Some(id) = request
+            .design
+            .studio
+            .timer
+            .as_ref()
+            .and_then(|timer| timer.source.as_ref())
+        {
+            if !request.live
+                || !workspace["countdownTimers"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|timer| timer["id"] == id.as_str()))
+            {
+                return Err(
+                    "A linked background timer requires live output and an existing timer.".into(),
+                );
+            }
+        }
+        if let Some(id) = request
+            .design
+            .studio
+            .timer
+            .as_ref()
+            .and_then(|t| t.end_macro.as_ref())
+        {
+            if !request.live
+                || !workspace["macros"]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == id.as_str()))
+            {
+                return Err("A timer end action requires live mode and a workspace macro.".into());
+            }
+        }
+        if let motion_background::AudioSource::Input(id) = &request.design.studio.audio_source {
+            if !workspace["audioInputs"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|input| input["id"] == id.as_str()))
+            {
+                return Err("Select a configured audio input for the background.".into());
+            }
+        }
+        let media = workspace["media"]
+            .as_array()
+            .ok_or("Missing workspace media.")?;
+        if let motion_background::AudioSource::Track(id) = &request.design.studio.audio_source {
+            if !media
+                .iter()
+                .any(|entry| entry["type"] == "audio" && entry["id"] == id.as_str())
+            {
+                return Err("Select an existing audio track for the background.".into());
+            }
+        }
+        let sources = request.design.studio.sources(media);
+        if request
+            .id
+            .as_ref()
+            .is_some_and(|id| sources.iter().any(|source| source["id"] == id.as_str()))
+        {
+            return Err("A background cannot reference itself.".into());
+        }
+        let (patch, id) = motion_background::media_patch(
             &workspace,
             request.id.as_deref(),
             title,
@@ -3632,12 +3713,13 @@ fn save_motion_background(
             request.live,
             request.still_phase.is_some(),
             &asset,
-        )?
+        )?;
+        (patch, id, sources)
     };
     if image {
-        motion_background::save_image(&request.design, &asset, request.still_phase)?;
+        motion_background::save_image(&request.design, &sources, &asset, request.still_phase)?;
     } else {
-        motion_background::encode(&request.design, &asset, &progress)?;
+        motion_background::encode(&request.design, &sources, &asset, &progress)?;
     }
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected)?;

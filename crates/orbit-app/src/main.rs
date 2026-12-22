@@ -364,6 +364,8 @@ fn main() {
         let link_sender = sender.clone();
         let main = open_main_window(cx, host, arguments.workspace, services)
             .expect("the main window opens");
+        // The graphics driver takes seconds over this shader after an update, so start before the editor opens.
+        orbit_host::motion_background::warm_up();
         let view = main.view.downgrade();
         cx.spawn(async move |cx| {
             let answer = cx

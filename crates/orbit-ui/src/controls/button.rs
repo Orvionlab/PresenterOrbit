@@ -120,6 +120,7 @@ pub struct ActionButton {
     icon: Option<SharedString>,
     variant: ButtonVariant,
     compact: bool,
+    wrapped: bool,
     menu_trigger: MenuTrigger,
     disabled: bool,
     selected: bool,
@@ -160,6 +161,7 @@ impl ActionButton {
             icon: None,
             variant: ButtonVariant::Primary,
             compact: false,
+            wrapped: false,
             menu_trigger: MenuTrigger::None,
             disabled: false,
             selected: false,
@@ -179,6 +181,12 @@ impl ActionButton {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Grow to more lines when the label does not fit the available width.
+    pub fn wrapped(mut self) -> Self {
+        self.wrapped = true;
         self
     }
 
@@ -233,10 +241,17 @@ impl RenderOnce for ActionButton {
             .selected(self.selected)
             .styles(|styles| styles.selected(|style| style.bg(theme.colors.selected)))
             .gap(theme.metrics.space_snug)
-            .h(if self.compact {
-                theme.metrics.control_height_compact
-            } else {
-                theme.metrics.control_height
+            .map(|button| {
+                let height = if self.compact {
+                    theme.metrics.control_height_compact
+                } else {
+                    theme.metrics.control_height
+                };
+                if self.wrapped {
+                    button.min_h(height).min_w_0().text_center()
+                } else {
+                    button.h(height)
+                }
             })
             .px(theme.metrics.field_padding_x)
             .flex_none()
@@ -268,7 +283,13 @@ impl RenderOnce for ActionButton {
             .when_else(
                 self.menu_trigger != MenuTrigger::None,
                 |button| button.child(div().min_w_0().truncate().child(self.label.clone())),
-                |button| button.child(self.label.clone()),
+                |button| {
+                    if self.wrapped {
+                        button.child(div().min_w_0().child(self.label.clone()))
+                    } else {
+                        button.child(self.label.clone())
+                    }
+                },
             )
             .when(self.menu_trigger == MenuTrigger::FullWidth, |button| {
                 button.child(

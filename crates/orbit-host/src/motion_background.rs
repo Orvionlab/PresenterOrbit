@@ -9,8 +9,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 mod gpu;
+mod media;
+mod studio;
+pub use studio::*;
 pub mod presets;
-pub(crate) use gpu::warm_up;
+pub use gpu::warm_up;
 pub use gpu::Renderer;
 
 pub const LIBRARY_ID: &str = "orbit-content";
@@ -35,6 +38,8 @@ pub struct Design {
     pub light_color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mid_colors: Option<[String; 3]>,
+    #[serde(default, skip_serializing_if = "Studio::is_empty")]
+    pub studio: Studio,
     pub speed: f32,
     pub intensity: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,6 +52,7 @@ impl Default for Design {
             dark_color: "#080d28".into(),
             light_color: "#7252d1".into(),
             mid_colors: None,
+            studio: Studio::default(),
             speed: 1.0,
             intensity: 0.65,
             style: None,
@@ -77,6 +83,23 @@ pub enum Look {
     Beams,
     Chrome,
     Horizon,
+    Lava,
+    Velvet,
+    Candles,
+    Bethlehem,
+    Disco,
+    Mountains,
+    Ocean,
+    Window,
+    Silk,
+    Galaxy,
+    DanceFloor,
+    Pines,
+    Sunrise,
+    Clouds,
+    Cathedral,
+    Fireworks,
+    SnowVillage,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -272,22 +295,44 @@ impl Design {
     }
 
     pub fn preset(look: Look) -> Self {
-        let (dark, light, scale, warp, angle) = match look {
-            Look::Wave => ("#080d28", "#7252d1", 1.0, 0.45, 0.0),
-            Look::Aurora => ("#03181f", "#56e9b3", 1.4, 0.8, -24.0),
-            Look::Ripple => ("#200e29", "#ff8e69", 2.0, 0.2, 0.0),
-            Look::Grid => ("#081e35", "#76cfff", 2.4, 0.15, 27.0),
-            _ => ("#090f25", "#82bfdf", 1.0, 0.4, 0.0),
+        let (colors, warp, angle) = match look {
+            Look::Wave => (
+                ["#05061a", "#1a1a5e", "#5b3fd0", "#c46cf0", "#ffe3f6"],
+                0.45,
+                -6.0,
+            ),
+            Look::Aurora => (
+                ["#020912", "#0b2a4a", "#3a4fb0", "#3fe0a8", "#d6fff0"],
+                0.7,
+                0.0,
+            ),
+            Look::Ripple => (
+                ["#040a18", "#12315a", "#3f6fa8", "#f0a884", "#fff0de"],
+                0.3,
+                0.0,
+            ),
+            Look::Grid => (
+                ["#03060f", "#0c2050", "#1f62c8", "#58c8f0", "#e6fbff"],
+                0.15,
+                0.0,
+            ),
+            _ => (
+                ["#090f25", "#273b53", "#466781", "#6493b0", "#82bfdf"],
+                0.4,
+                0.0,
+            ),
         };
+        let [dark, low, mid, high, light] = colors.map(String::from);
         Self {
-            dark_color: dark.into(),
-            light_color: light.into(),
+            dark_color: dark,
+            light_color: light,
+            mid_colors: Some([low, mid, high]),
             intensity: 0.85,
             style: Some(Style {
                 look,
-                scale,
                 warp,
                 angle,
+                loop_seconds: 12.0,
                 ..Style::default()
             }),
             ..Self::default()
@@ -306,6 +351,7 @@ fn color_channels(color: &str) -> Result<[u8; 3], String> {
 
 fn validate_design(design: &Design) -> Result<(), String> {
     let style = design.style();
+    design.studio.validate()?;
     let fx = style.effects;
 
     if !(0.5..=2.0).contains(&design.speed)
@@ -365,14 +411,19 @@ fn rgba_frame(
     RgbaImage::from_raw(width, height, pixels).ok_or("Invalid background frame dimensions.".into())
 }
 
-pub(crate) fn save_image(design: &Design, path: &Path, phase: Option<f32>) -> Result<(), String> {
+pub(crate) fn save_image(
+    design: &Design,
+    media: &[Value],
+    path: &Path,
+    phase: Option<f32>,
+) -> Result<(), String> {
     let resolution = design.style().resolution;
     let size = if phase.is_some() {
         resolution.dimensions()
     } else {
         resolution.preview_dimensions(480)
     };
-    let renderer = Renderer::new(design, size.0, size.1)?;
+    let renderer = Renderer::with_media(design, size.0, size.1, media, true)?;
     rgba_frame(&renderer, size, phase.unwrap_or(0.0))?
         .save(path)
         .map_err(|error| error.to_string())
@@ -383,6 +434,9 @@ pub(crate) struct LiveFrame {
     renderer: Renderer,
     size: (u32, u32),
     loop_seconds: f64,
+    timer_duration: Option<f32>,
+    start: f64,
+    selection: Value,
     image: Option<(u64, Arc<DynamicImage>)>,
 }
 
@@ -394,31 +448,60 @@ pub(crate) fn live_shader_ready() -> bool {
 pub(crate) fn live_frame(
     cache: &mut VecDeque<LiveFrame>,
     design: &Value,
+    timer_seconds: Option<f32>,
+    selection: &Value,
 ) -> Result<Arc<DynamicImage>, String> {
     static CLOCK: OnceLock<Instant> = OnceLock::new();
     let elapsed = CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64();
     let tick = (elapsed * 30.0) as u64;
-    let mut frame = if let Some(index) = cache.iter().position(|frame| frame.design == *design) {
+    let mut frame = if let Some(index) = cache
+        .iter()
+        .position(|frame| frame.design == *design && frame.selection == *selection)
+    {
         cache
             .remove(index)
             .ok_or("The moving background cache entry disappeared.")?
     } else {
-        let settings: Design = serde_json::from_value(design.clone())
+        let mut input = design.clone();
+        let media = input.as_object_mut().and_then(|d| d.remove("sources"));
+        let settings: Design = serde_json::from_value(input)
             .map_err(|error| format!("Invalid live background: {error}"))?;
         let style = settings.style();
-        let size = style.resolution.preview_dimensions(960);
+        let size = style.resolution.preview_dimensions(1920);
         LiveFrame {
             design: design.clone(),
-            renderer: Renderer::new(&settings, size.0, size.1)?,
+            renderer: Renderer::with_media(
+                &settings,
+                size.0,
+                size.1,
+                media
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .map_or(&[], Vec::as_slice),
+                false,
+            )?,
             size,
             loop_seconds: f64::from(style.loop_seconds),
+            timer_duration: settings
+                .studio
+                .timer
+                .as_ref()
+                .map(|timer| timer.seconds as f32),
+            start: elapsed,
+            selection: selection.clone(),
             image: None,
         }
     };
     let image = match &frame.image {
         Some((cached_tick, image)) if *cached_tick == tick => Arc::clone(image),
         _ => {
-            let phase = ((tick as f64 / 30.0) / frame.loop_seconds).fract() as f32;
+            let phase = match frame.timer_duration {
+                Some(duration) => timer_seconds.map_or_else(
+                    || (elapsed - frame.start) as f32 / duration,
+                    |remaining| 1.0 - remaining / duration,
+                ),
+                None => ((tick as f64 / 30.0) / frame.loop_seconds).fract() as f32,
+            };
             let image = Arc::new(DynamicImage::ImageRgba8(rgba_frame(
                 &frame.renderer,
                 frame.size,
@@ -474,15 +557,19 @@ pub fn supports_webm() -> bool {
 
 pub(crate) fn encode(
     design: &Design,
+    media: &[Value],
     path: &Path,
     progress: impl Fn(u8) -> bool,
 ) -> Result<(), String> {
     let style = design.style();
     let (width, height) = style.resolution.dimensions();
-    let renderer = Renderer::new(design, width, height)?;
+    let renderer = Renderer::with_media(design, width, height, media, true)?;
     let fps = style.fps;
     let loop_frames = (style.loop_seconds * f32::from(fps)).round() as usize;
-    let frames = loop_frames * usize::from(style.loops);
+    let frames = design.studio.timer.as_ref().map_or_else(
+        || loop_frames * usize::from(style.loops),
+        |timer| timer.seconds as usize * usize::from(fps),
+    );
     let executable = match style.format {
         VideoFormat::Mp4 => ffmpeg_sidecar::paths::ffmpeg_path(),
         VideoFormat::WebM => webm_encoder()
@@ -571,7 +658,15 @@ pub(crate) fn encode(
         let mut pixels = vec![0; width as usize * height as usize * 4];
         for index in 0..frames {
             renderer.paint(
-                (index % loop_frames) as f32 / loop_frames as f32,
+                if design.studio.timer.is_some() {
+                    if index + 1 == frames {
+                        1.0
+                    } else {
+                        index as f32 / frames as f32
+                    }
+                } else {
+                    (index % loop_frames) as f32 / loop_frames as f32
+                },
                 &mut pixels,
             )?;
             input
@@ -620,6 +715,7 @@ pub(crate) fn media_patch(
     still: bool,
     source: &Path,
 ) -> Result<(Value, String), String> {
+    let timed = design["studio"]["timer"].is_object();
     let media_type = if live || still { "image" } else { "video" };
     let mut media = workspace["media"]
         .as_array()
@@ -638,6 +734,9 @@ pub(crate) fn media_patch(
         item["type"] = json!(media_type);
         item["motionBackgroundLive"] = json!(live);
         item["sourcePath"] = json!(source);
+        if timed || item["motionBackground"]["studio"]["timer"].is_object() {
+            item["backgroundPlayback"] = json!(if timed { "stop" } else { "loop" });
+        }
         item["motionBackground"] = json!(design);
         id.to_owned()
     } else {
@@ -657,7 +756,7 @@ pub(crate) fn media_patch(
         media.push(json!({
             "id": id, "title": title, "type": media_type, "libraryId": LIBRARY_ID,
             "motionBackgroundLive": live,
-            "sourcePath": source, "motionBackground": design, "backgroundPlayback": "loop",
+            "sourcePath": source, "motionBackground": design, "backgroundPlayback": if timed {"stop"}else{"loop"},
             "backgroundBehavior": "background", "backgroundScale": "fill"
         }));
         id

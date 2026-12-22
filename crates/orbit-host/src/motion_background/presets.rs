@@ -3,9 +3,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // See PEEK-NOTICES.txt.
 
-use super::{Design, Finish, Look, Style};
+use super::{Design, Finish, Layer, Look, Overlay, Style};
 
-pub const LOOKS: [(Look, &str, [&str; 2]); 19] = [
+pub const LOOKS: [(Look, &str, [&str; 2]); 36] = [
+    (Look::Lava, "lava", ["blobCount", "viscosity"]),
+    (Look::Velvet, "velvet", ["folds", "opening"]),
+    (Look::Candles, "candles", ["candleCount", "defocus"]),
+    (Look::Bethlehem, "bethlehem", ["starSize", "skyGlow"]),
+    (Look::Disco, "disco", ["ballSize", "tiles"]),
+    (Look::Mountains, "mountains", ["height", "skyGlow"]),
+    (Look::Ocean, "ocean", ["height", "waves"]),
+    (Look::Window, "window", ["spread", "streaks"]),
+    (Look::Silk, "silk", ["folds", "gloss"]),
+    (Look::Galaxy, "galaxy", ["arms", "twist"]),
+    (Look::DanceFloor, "danceFloor", ["tiles", "glow"]),
+    (Look::Pines, "pines", ["height", "skyGlow"]),
+    (Look::Sunrise, "easterSun", ["height", "skyGlow"]),
+    (Look::Clouds, "clouds", ["coverage", "skyGlow"]),
+    (Look::Cathedral, "cathedral", ["tiles", "glow"]),
+    (Look::Fireworks, "fireworks", ["spread", "streaks"]),
+    (Look::SnowVillage, "snowVillage", ["height", "skyGlow"]),
     (Look::Wave, "wave", ["shapeAmount", "textureAmount"]),
     (Look::Aurora, "aurora", ["curtainHeight", "streaks"]),
     (Look::Ripple, "ripple", ["rippleSpacing", "rippleCenter"]),
@@ -27,6 +44,581 @@ pub const LOOKS: [(Look, &str, [&str; 2]); 19] = [
     (Look::Horizon, "horizon", ["height", "glowReach"]),
 ];
 
+type Collection = (Look, [(&'static str, usize, Overlay); 4]);
+const COLLECTIONS: [Collection; 19] = [
+    (
+        Look::Mesh,
+        [
+            ("audioNeon", 23, Overlay::AudioRing),
+            ("audioOcean", 0, Overlay::Equalizer),
+            ("audioSilk", 24, Overlay::Waveform),
+            ("audioGold", 26, Overlay::PulseDots),
+        ],
+    ),
+    (
+        Look::Bokeh,
+        [
+            ("christmasRuby", 15, Overlay::Baubles),
+            ("christmasGold", 4, Overlay::StringLights),
+            ("christmasFrost", 9, Overlay::Baubles),
+            ("christmasPine", 25, Overlay::StringLights),
+        ],
+    ),
+    (
+        Look::Lava,
+        [
+            ("sceneLava0", 1, Overlay::Dust),
+            ("sceneLava1", 23, Overlay::Dust),
+            ("sceneLava2", 22, Overlay::Dust),
+            ("sceneLava3", 24, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Velvet,
+        [
+            ("sceneVelvet0", 11, Overlay::Dust),
+            ("sceneVelvet1", 14, Overlay::Dust),
+            ("sceneVelvet2", 6, Overlay::Dust),
+            ("sceneVelvet3", 15, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Candles,
+        [
+            ("sceneCandles0", 26, Overlay::Dust),
+            ("sceneCandles1", 12, Overlay::Dust),
+            ("sceneCandles2", 15, Overlay::Dust),
+            ("sceneCandles3", 20, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Bethlehem,
+        [
+            ("sceneBethlehem0", 26, Overlay::Stars),
+            ("sceneBethlehem1", 9, Overlay::Snow),
+            ("sceneBethlehem2", 20, Overlay::Stars),
+            ("sceneBethlehem3", 24, Overlay::Stars),
+        ],
+    ),
+    (
+        Look::Disco,
+        [
+            ("sceneDisco0", 18, Overlay::Dust),
+            ("sceneDisco1", 24, Overlay::Dust),
+            ("sceneDisco2", 4, Overlay::Dust),
+            ("sceneDisco3", 23, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Mountains,
+        [
+            ("sceneMountains0", 21, Overlay::Mist),
+            ("sceneMountains1", 20, Overlay::Dust),
+            ("sceneMountains2", 25, Overlay::Mist),
+            ("sceneMountains3", 6, Overlay::Stars),
+        ],
+    ),
+    (
+        Look::Ocean,
+        [
+            ("sceneOcean0", 22, Overlay::Dust),
+            ("sceneOcean1", 9, Overlay::Dust),
+            ("sceneOcean2", 20, Overlay::Dust),
+            ("sceneOcean3", 6, Overlay::Stars),
+        ],
+    ),
+    (
+        Look::Window,
+        [
+            ("sceneWindow0", 21, Overlay::Dust),
+            ("sceneWindow1", 6, Overlay::Dust),
+            ("sceneWindow2", 12, Overlay::Dust),
+            ("sceneWindow3", 20, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Silk,
+        [
+            ("sceneSilk0", 24, Overlay::Dust),
+            ("sceneSilk1", 0, Overlay::Dust),
+            ("sceneSilk2", 26, Overlay::Dust),
+            ("sceneSilk3", 23, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Galaxy,
+        [
+            ("sceneGalaxy0", 24, Overlay::Stars),
+            ("sceneGalaxy1", 6, Overlay::Stars),
+            ("sceneGalaxy2", 23, Overlay::Stars),
+            ("sceneGalaxy3", 22, Overlay::Stars),
+        ],
+    ),
+    (
+        Look::DanceFloor,
+        [
+            ("sceneDanceFloor0", 24, Overlay::Dust),
+            ("sceneDanceFloor1", 23, Overlay::Dust),
+            ("sceneDanceFloor2", 13, Overlay::Dust),
+            ("sceneDanceFloor3", 22, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Pines,
+        [
+            ("scenePines0", 9, Overlay::Snow),
+            ("scenePines1", 25, Overlay::Mist),
+            ("scenePines2", 6, Overlay::Snow),
+            ("scenePines3", 20, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Sunrise,
+        [
+            ("sceneSunrise0", 20, Overlay::Dust),
+            ("sceneSunrise1", 26, Overlay::Dust),
+            ("sceneSunrise2", 8, Overlay::Dust),
+            ("sceneSunrise3", 21, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Clouds,
+        [
+            ("sceneClouds0", 9, Overlay::Dust),
+            ("sceneClouds1", 20, Overlay::Dust),
+            ("sceneClouds2", 21, Overlay::Dust),
+            ("sceneClouds3", 24, Overlay::Stars),
+        ],
+    ),
+    (
+        Look::Cathedral,
+        [
+            ("sceneCathedral0", 20, Overlay::Dust),
+            ("sceneCathedral1", 23, Overlay::Dust),
+            ("sceneCathedral2", 26, Overlay::Dust),
+            ("sceneCathedral3", 22, Overlay::Dust),
+        ],
+    ),
+    (
+        Look::Fireworks,
+        [
+            ("sceneFireworks0", 26, Overlay::Stars),
+            ("sceneFireworks1", 23, Overlay::Stars),
+            ("sceneFireworks2", 13, Overlay::Stars),
+            ("sceneFireworks3", 22, Overlay::Stars),
+        ],
+    ),
+    (
+        Look::SnowVillage,
+        [
+            ("sceneSnowVillage0", 26, Overlay::Snow),
+            ("sceneSnowVillage1", 6, Overlay::Snow),
+            ("sceneSnowVillage2", 20, Overlay::Dust),
+            ("sceneSnowVillage3", 9, Overlay::Snow),
+        ],
+    ),
+];
+
+/// One card in the gallery; its variants open in a list of their own.
+pub struct Theme {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub variants: &'static [&'static str],
+    /// The first variant with a shape that moves with the sound, and the height at which it clears the scene.
+    pub music: Option<(&'static str, Overlay, f32)>,
+}
+
+impl Theme {
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> {
+        self.variants
+            .iter()
+            .copied()
+            .chain(self.music.map(|(key, ..)| key))
+    }
+}
+
+pub static THEMES: [Theme; 34] = [
+    Theme {
+        key: "lava",
+        group: "liquid",
+        variants: &["sceneLava0", "sceneLava1", "sceneLava2", "sceneLava3"],
+        music: Some(("musicLava", Overlay::PulseDots, 0.5)),
+    },
+    Theme {
+        key: "velvet",
+        group: "stage",
+        variants: &[
+            "sceneVelvet0",
+            "sceneVelvet1",
+            "sceneVelvet2",
+            "sceneVelvet3",
+        ],
+        music: Some(("musicVelvet", Overlay::Equalizer, 0.85)),
+    },
+    Theme {
+        key: "candles",
+        group: "worship",
+        variants: &[
+            "sceneCandles0",
+            "sceneCandles1",
+            "sceneCandles2",
+            "sceneCandles3",
+        ],
+        music: Some(("musicCandles", Overlay::Waveform, 0.28)),
+    },
+    Theme {
+        key: "disco",
+        group: "party",
+        variants: &["sceneDisco0", "sceneDisco1", "sceneDisco2", "sceneDisco3"],
+        music: Some(("musicDisco", Overlay::AudioRing, 0.38)),
+    },
+    Theme {
+        key: "audioGroup",
+        group: "audioGroup",
+        variants: &["audioNeon", "audioOcean", "audioSilk", "audioGold"],
+        music: None,
+    },
+    Theme {
+        key: "mountains",
+        group: "nature",
+        variants: &[
+            "sceneMountains0",
+            "sceneMountains1",
+            "sceneMountains2",
+            "sceneMountains3",
+        ],
+        music: Some(("musicMountains", Overlay::Waveform, 0.86)),
+    },
+    Theme {
+        key: "ocean",
+        group: "nature",
+        variants: &["sceneOcean0", "sceneOcean1", "sceneOcean2", "sceneOcean3"],
+        music: Some(("musicOcean", Overlay::Equalizer, 0.5)),
+    },
+    Theme {
+        key: "aurora",
+        group: "nature",
+        variants: &["aurora", "northernLights"],
+        music: Some(("musicAurora", Overlay::Waveform, 0.5)),
+    },
+    Theme {
+        key: "window",
+        group: "stage",
+        variants: &[
+            "sceneWindow0",
+            "sceneWindow1",
+            "sceneWindow2",
+            "sceneWindow3",
+        ],
+        music: Some(("musicWindow", Overlay::Equalizer, 0.9)),
+    },
+    Theme {
+        key: "rays",
+        group: "stage",
+        variants: &["goldenRays", "copperBeams"],
+        music: Some(("musicRays", Overlay::PulseDots, 0.5)),
+    },
+    Theme {
+        key: "silk",
+        group: "liquid",
+        variants: &["sceneSilk0", "sceneSilk1", "sceneSilk2", "sceneSilk3"],
+        music: Some(("musicSilk", Overlay::Waveform, 0.5)),
+    },
+    Theme {
+        key: "flow",
+        group: "liquid",
+        variants: &[
+            "silkDeepSea",
+            "chromeRose",
+            "crimsonPanels",
+            "quietSilk",
+            "violetMirror",
+        ],
+        music: Some(("musicFlow", Overlay::Waveform, 0.5)),
+    },
+    Theme {
+        key: "chrome",
+        group: "liquid",
+        variants: &["liquidGold", "silverChrome"],
+        music: Some(("musicChrome", Overlay::AudioRing, 0.5)),
+    },
+    Theme {
+        key: "cathedral",
+        group: "worship",
+        variants: &[
+            "sceneCathedral0",
+            "sceneCathedral1",
+            "sceneCathedral2",
+            "sceneCathedral3",
+        ],
+        music: Some(("musicCathedral", Overlay::Waveform, 0.92)),
+    },
+    Theme {
+        key: "easterSun",
+        group: "worship",
+        variants: &[
+            "sceneSunrise0",
+            "sceneSunrise1",
+            "sceneSunrise2",
+            "sceneSunrise3",
+        ],
+        music: Some(("musicEasterSun", Overlay::Waveform, 0.87)),
+    },
+    Theme {
+        key: "cross",
+        group: "worship",
+        variants: &["lightCross", "emberCross"],
+        music: Some(("musicCross", Overlay::Waveform, 0.86)),
+    },
+    Theme {
+        key: "galaxy",
+        group: "spaceGroup",
+        variants: &[
+            "sceneGalaxy0",
+            "sceneGalaxy1",
+            "sceneGalaxy2",
+            "sceneGalaxy3",
+        ],
+        music: Some(("musicGalaxy", Overlay::AudioRing, 0.5)),
+    },
+    Theme {
+        key: "danceFloor",
+        group: "party",
+        variants: &[
+            "sceneDanceFloor0",
+            "sceneDanceFloor1",
+            "sceneDanceFloor2",
+            "sceneDanceFloor3",
+        ],
+        music: Some(("musicDanceFloor", Overlay::Equalizer, 0.5)),
+    },
+    Theme {
+        key: "fireworks",
+        group: "party",
+        variants: &[
+            "sceneFireworks0",
+            "sceneFireworks1",
+            "sceneFireworks2",
+            "sceneFireworks3",
+        ],
+        music: Some(("musicFireworks", Overlay::Equalizer, 0.9)),
+    },
+    Theme {
+        key: "clouds",
+        group: "nature",
+        variants: &[
+            "sceneClouds0",
+            "sceneClouds1",
+            "sceneClouds2",
+            "sceneClouds3",
+        ],
+        music: Some(("musicClouds", Overlay::Waveform, 0.5)),
+    },
+    Theme {
+        key: "christmasFx",
+        group: "seasonal",
+        variants: &[
+            "christmasRuby",
+            "christmasGold",
+            "christmasFrost",
+            "christmasPine",
+        ],
+        music: Some(("musicChristmasFx", Overlay::Waveform, 0.6)),
+    },
+    Theme {
+        key: "bethlehem",
+        group: "seasonal",
+        variants: &[
+            "sceneBethlehem0",
+            "sceneBethlehem1",
+            "sceneBethlehem2",
+            "sceneBethlehem3",
+        ],
+        music: Some(("musicBethlehem", Overlay::Waveform, 0.86)),
+    },
+    Theme {
+        key: "pines",
+        group: "seasonal",
+        variants: &["scenePines0", "scenePines1", "scenePines2", "scenePines3"],
+        music: Some(("musicPines", Overlay::Equalizer, 0.9)),
+    },
+    Theme {
+        key: "snowVillage",
+        group: "seasonal",
+        variants: &[
+            "sceneSnowVillage0",
+            "sceneSnowVillage1",
+            "sceneSnowVillage2",
+            "sceneSnowVillage3",
+        ],
+        music: Some(("musicSnowVillage", Overlay::Waveform, 0.24)),
+    },
+    Theme {
+        key: "wave",
+        group: "abstractGroup",
+        variants: &["wave", "lineTide"],
+        music: Some(("musicWave", Overlay::Waveform, 0.5)),
+    },
+    Theme {
+        key: "ripple",
+        group: "abstractGroup",
+        variants: &["ripple"],
+        music: Some(("musicRipple", Overlay::AudioRing, 0.5)),
+    },
+    Theme {
+        key: "grid",
+        group: "abstractGroup",
+        variants: &["grid"],
+        music: Some(("musicGrid", Overlay::Equalizer, 0.5)),
+    },
+    Theme {
+        key: "mesh",
+        group: "abstractGroup",
+        variants: &["glowField", "lilacFlutes", "oliveMosaic", "oxbloodPanels"],
+        music: Some(("musicMesh", Overlay::AudioRing, 0.5)),
+    },
+    Theme {
+        key: "bokeh",
+        group: "abstractGroup",
+        variants: &["warmBokeh", "saffronPools"],
+        music: Some(("musicBokeh", Overlay::PulseDots, 0.5)),
+    },
+    Theme {
+        key: "smoke",
+        group: "abstractGroup",
+        variants: &["morningHaze", "emberHalftone"],
+        music: Some(("musicSmoke", Overlay::Waveform, 0.5)),
+    },
+    Theme {
+        key: "orb",
+        group: "abstractGroup",
+        variants: &["sunriseOrb", "jadeSphere"],
+        music: Some(("musicOrb", Overlay::AudioRing, 0.5)),
+    },
+    Theme {
+        key: "bands",
+        group: "abstractGroup",
+        variants: &["cobaltBands", "cobaltHalo"],
+        music: Some(("musicBands", Overlay::Equalizer, 0.5)),
+    },
+    Theme {
+        key: "vortex",
+        group: "abstractGroup",
+        variants: &["plumVortex", "plumSwirl"],
+        music: Some(("musicVortex", Overlay::AudioRing, 0.5)),
+    },
+    Theme {
+        key: "horizon",
+        group: "abstractGroup",
+        variants: &["emberHorizon", "blueHorizon"],
+        music: Some(("musicHorizon", Overlay::Equalizer, 0.4)),
+    },
+];
+
+/// The theme that offers `key`.
+pub fn theme(key: &str) -> Option<&'static Theme> {
+    THEMES.iter().find(|theme| theme.keys().any(|k| k == key))
+}
+
+pub fn preset_design(key: &str) -> Option<Design> {
+    if let Some((theme, kind, height)) = THEMES.iter().find_map(|theme| {
+        let (music, kind, height) = theme.music?;
+        (music == key).then_some((theme, kind, height))
+    }) {
+        let mut design = preset_design(theme.variants[0])?;
+        let mut layer = Layer::new(kind, design.light_color.clone());
+        layer.opacity = 0.9;
+        layer.y = height;
+        layer.size = if matches!(kind, Overlay::AudioRing | Overlay::PulseDots) {
+            0.62
+        } else {
+            0.95
+        };
+        design.studio.layers.push(layer);
+        design.studio.sensitivity = 0.8;
+        return Some(design);
+    }
+    match key {
+        "wave" => Some(Design::preset(Look::Wave)),
+        "aurora" => Some(Design::preset(Look::Aurora)),
+        "ripple" => Some(Design::preset(Look::Ripple)),
+        "grid" => Some(Design::preset(Look::Grid)),
+        _ => GALLERY
+            .iter()
+            .find(|preset| preset.key == key)
+            .map(Preset::design)
+            .or_else(|| scene_preset(key)),
+    }
+}
+
+fn scene_preset(key: &str) -> Option<Design> {
+    for (look, variants) in COLLECTIONS {
+        for (i, (name, palette, kind)) in variants.into_iter().enumerate() {
+            if name != key {
+                continue;
+            }
+            let mut design = Design::preset(look);
+            apply_palette(&mut design, PALETTES[palette].1);
+            let mut style = design.style();
+            style.detail = 3.0;
+            // One turn of a mirror ball per loop; anything faster reads as flicker on the walls.
+            style.loop_seconds = if look == Look::Disco {
+                30.
+            } else {
+                [16., 24., 20., 18.][i]
+            };
+            style.variation = [0., 3.8, 11., 7.4][i];
+            style.movement = [0.6, 0.35, 0.9, 1.][i];
+            style.effects.shape = [0.55, 0.32, 0.74, 0.92][i];
+            style.effects.texture = if look == Look::Velvet {
+                [0., 0., 0.32, 0.][i]
+            } else {
+                [0.58, 0.85, 0.32, 0.74][i]
+            };
+            style.glow = [0.14, 0.24, 0.08, 0.18][i];
+            style.vignette = 0.46;
+            style.grain = 0.06;
+            design.intensity = 1.;
+            design.style = Some(style);
+            let mut layer = Layer::new(kind, design.light_color.clone());
+            layer.opacity = match kind {
+                Overlay::Mist | Overlay::Beams => 0.16,
+                Overlay::Snow => 0.6,
+                _ => 0.3,
+            };
+            if look == Look::Mesh {
+                design.studio.sensitivity = 0.8;
+                layer.opacity = 1.;
+                layer.size = [0.62, 0.95, 0.95, 0.62][i];
+                style.brightness = 0.82;
+                design.intensity = 0.45;
+                design.style = Some(style);
+            }
+            if look == Look::Bokeh {
+                layer.opacity = 1.;
+                layer.color = ["#c81236", "#ffb65b", "#baddff", "#ffdb83"][i].into();
+                layer.size = [0.62, 0.5, 0.45, 0.35][i];
+                style.warp = 0.3;
+                design.style = Some(style);
+                design.intensity = 0.6;
+                if i == 3 {
+                    let mut snow = Layer::new(Overlay::Snow, design.light_color.clone());
+                    snow.opacity = 0.4;
+                    design.studio.layers.push(snow);
+                }
+            }
+            // Fabric and liquid carry their own scene, so the overlay stays out.
+            if look == Look::Velvet {
+                design.studio.light = Some([0.5, 0.05]);
+            } else if !matches!(look, Look::Lava | Look::Silk) {
+                design.studio.layers.push(layer);
+            }
+            return Some(design);
+        }
+    }
+    None
+}
+
 pub const FINISHES: [(Finish, &str); 11] = [
     (Finish::None, "noFinish"),
     (Finish::Reeded, "reeded"),
@@ -41,7 +633,7 @@ pub const FINISHES: [(Finish, &str); 11] = [
     (Finish::Panels, "panels"),
 ];
 
-pub const PALETTES: [(&str, [&str; 5]); 20] = [
+pub const PALETTES: [(&str, [&str; 5]); 27] = [
     (
         "deepSea",
         ["#020611", "#06213f", "#0b6e8f", "#38c6c0", "#d8fff3"],
@@ -122,6 +714,34 @@ pub const PALETTES: [(&str, [&str; 5]); 20] = [
         "violetNight",
         ["#02010a", "#0d0626", "#3a1d8f", "#7d5cf0", "#ddd2ff"],
     ),
+    (
+        "dusk",
+        ["#060a1c", "#1c2452", "#7c3c70", "#f0875c", "#ffe4b5"],
+    ),
+    (
+        "alpenglow",
+        ["#080e1c", "#1f3555", "#64779f", "#eda58c", "#fff1de"],
+    ),
+    (
+        "harbor",
+        ["#020d13", "#0a3040", "#2a7480", "#eb9c48", "#ffe9c4"],
+    ),
+    (
+        "neonNight",
+        ["#05030f", "#1c1148", "#7727a0", "#ff5a9e", "#ffdff0"],
+    ),
+    (
+        "iris",
+        ["#03040f", "#131f60", "#4a3dbd", "#b86cee", "#ffe6fb"],
+    ),
+    (
+        "mistyForest",
+        ["#040b0c", "#102a2c", "#3e6966", "#b7cdb2", "#fff3d8"],
+    ),
+    (
+        "royalGold",
+        ["#040612", "#101a46", "#2e4a94", "#e2aa42", "#fff2cf"],
+    ),
 ];
 
 struct LookDefaults {
@@ -152,7 +772,7 @@ impl LookDefaults {
     fn for_look(look: Look) -> Self {
         Self::new(match look {
             Look::Aurora => [1.0, 4.0, 0.6, 0.5, 1.1, 0.5, 0.6, 0.5],
-            Look::Flow => [2.0, 3.0, 0.6, 0.4, 1.0, 0.6, 0.4, 0.2],
+            Look::Flow => [1.6, 3.0, 0.6, 0.4, 1.0, 0.6, 0.4, 0.2],
             Look::Mesh => [1.0, 3.0, 0.5, 0.6, 1.0, 0.5, 0.3, 0.2],
             Look::Rays => [1.0, 4.0, 0.6, 0.5, 1.0, 0.4, 0.4, 0.75],
             Look::Lines => [1.0, 3.0, 0.6, 0.5, 0.8, 0.3, 0.5, 0.45],
@@ -172,15 +792,15 @@ impl LookDefaults {
     }
 }
 
-pub struct Preset {
-    pub key: &'static str,
+struct Preset {
+    key: &'static str,
     look: Look,
     colors: [&'static str; 5],
     customize: fn(&mut Design, &mut Style),
 }
 
 impl Preset {
-    pub fn design(&self) -> Design {
+    fn design(&self) -> Design {
         let defaults = LookDefaults::for_look(self.look);
         let mut design = Design {
             intensity: defaults.intensity,
@@ -270,7 +890,7 @@ const fn preset(
     }
 }
 
-pub const GALLERY: [Preset; 29] = [
+const GALLERY: [Preset; 29] = [
     preset("silkDeepSea", Look::Flow, PALETTES[0].1, |_, style| {
         style.effects.shape = 0.5;
         style.effects.texture = 0.15;
@@ -291,23 +911,21 @@ pub const GALLERY: [Preset; 29] = [
         style.effects.finish_size = 0.3;
     }),
     preset("goldenRays", Look::Rays, PALETTES[4].1, |_, style| {
-        style.effects.shape = 0.35;
+        style.effects.shape = 0.0;
     }),
     preset("lineTide", Look::Lines, PALETTES[6].1, |_, style| {
         style.warp = 0.8;
         style.effects.shape = 0.7;
     }),
-    preset("warmBokeh", Look::Bokeh, PALETTES[1].1, |_, style| {
-        style.effects.shape = 0.3;
+    preset("warmBokeh", Look::Bokeh, PALETTES[15].1, |design, style| {
+        design.intensity = 1.3;
+        style.warp = 0.8;
+        style.effects.shape = 0.55;
     }),
     preset("morningHaze", Look::Smoke, PALETTES[9].1, |_, style| {
         style.effects.texture = 0.8;
     }),
-    preset("sunriseOrb", Look::Orb, PALETTES[8].1, |_, style| {
-        style.effects.finish = Finish::Ripple;
-        style.effects.finish_amount = 0.4;
-        style.effects.finish_size = 0.3;
-    }),
+    preset("sunriseOrb", Look::Orb, PALETTES[8].1, |_, _| {}),
     preset("emberHalftone", Look::Smoke, PALETTES[1].1, |_, style| {
         style.effects.finish = Finish::Halftone;
         style.effects.shape = 0.8;
@@ -350,15 +968,13 @@ pub const GALLERY: [Preset; 29] = [
         style.effects.finish_size = 0.5;
     }),
     preset("quietSilk", Look::Flow, PALETTES[18].1, |design, style| {
-        style.effects.finish = Finish::Frosted;
-        style.scale = 2.6;
+        style.scale = 1.3;
         style.warp = 0.4;
+        style.brightness = 1.6;
         design.intensity = 0.85;
         style.softness = 0.8;
         style.effects.shape = 0.9;
-        style.effects.finish_size = 0.4;
-        style.effects.space = 0.9;
-        style.effects.space_size = 0.4;
+        style.effects.space = 0.3;
     }),
     preset("oxbloodPanels", Look::Mesh, PALETTES[14].1, |_, style| {
         style.effects.finish = Finish::Panels;
@@ -366,7 +982,7 @@ pub const GALLERY: [Preset; 29] = [
         style.effects.finish_size = 0.4;
         style.effects.space = 0.5;
     }),
-    preset("violetMirror", Look::Smoke, PALETTES[19].1, |_, style| {
+    preset("violetMirror", Look::Flow, PALETTES[24].1, |_, style| {
         style.effects.finish = Finish::Mirror;
         style.effects.finish_amount = 1.0;
         style.effects.finish_size = 0.2;
@@ -381,10 +997,10 @@ pub const GALLERY: [Preset; 29] = [
             style.movement = 0.35;
             design.intensity = 0.8;
             style.effects.shape = 0.25;
-            style.effects.texture = 0.8;
+            style.effects.texture = 0.35;
             style.grain = 0.08;
             style.vignette = 0.6;
-            style.effects.space = 0.85;
+            style.effects.space = 0.3;
             style.effects.space_size = 0.45;
             style.effects.soften = 0.5;
             style.glow = 0.45;

@@ -75,16 +75,46 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   and live backgrounds. The controller saves rendered video or a live design with
   a PNG cover through the workspace revision lane. Audience scenes carry the live
   design of the selected background to the native compositor, which renders it at
-  up to 30 frames per second with a 960-pixel long edge. Applying edits replaces
+  up to 30 frames per second with a 1920-pixel long edge. Applying edits replaces
   the saved design on the same media ID, so the active selection stays in place.
   The gallery uses native adaptations of the Peek MBG Designer shaders and preset data.
   WGPU renders the GLSL into an offscreen texture, with reduced-resolution optics when
   enabled. The preview, video encoder, and native compositor consume the same BGRA frames.
-  A workspace with a live design starts shader compilation in the background. The compositor
+  The UI starts shader compilation in the background when its main window opens, and the output
+  process does so once a workspace holds a live design. The compositor
   holds the outgoing picture if a shader is still compiling at the time of a take.
   No browser runtime is needed to edit or play these designs.
   A video save reports the number of frames submitted to FFmpeg, then finalizes the asset
   and commits it to the workspace. PNG stills use the current preview position.
+  The design stores its folder, favorite flag, light and subject positions, up to eight
+  ordered effect layers, caption, audio response, and timer settings. Gallery filters,
+  pinned factory presets, color locks, recent choices and generated alternatives belong
+  to the current editor session. Each saved design supplies a reusable palette.
+  The gallery generates thumbnails in batches and animates the hovered preset.
+  The shader composites effect layers before lens processing and draws timer graphics
+  after color grading. The host rasterizes the caption once per renderer and composites
+  its glyphs over the frame. Surface projection uses local luminance to modulate and
+  displace the caption. Optional live slide projection uses the underlying image to
+  warp the slide before the compositor draws foreground video and later overlays.
+  Image and video layers store workspace media IDs. The editor, save worker and scene
+  builder resolve those references for rendering. The shader samples a texture array
+  in layer order. Video frames come from the native decoder without an audio player.
+  An independent timer uses the preview position, the encoded frame index or the
+  elapsed time since the live selection first rendered. A timed video plays once.
+  A linked timer requires live mode and reads the existing timer run from the scene's
+  linked text context. Scrubbing in the editor never controls the live clock. The
+  controller arms an optional end macro for the selected live media ID and selection
+  generation. A different selection or timer definition cancels the pending action.
+  The independent macro clock starts at selection and rendering starts on the first frame.
+- Audio visualizers read eight smoothed bands from the output process. Each band is scaled to
+  its own recent quiet and loud levels. Routed playback
+  supplies program, music and individual track readings. Each configured, active input
+  supplies separate readings on its capture bus. Selecting a live input opens
+  its capture silently, in the editor and while the background is live. It does not
+  change routing or make the input audible. The editor also reacts to auditions. The output allow-list includes the
+  read-only `getMotionSpectrum` method. It accepts a single validated source and returns
+  eight levels, with silent or stale channels at zero. The editor can substitute a
+  synthetic spectrum for preview only. A BPM pulse uses a whole number of beats per loop.
 - RSS fetch completion rebuilds effective scenes from the latest accepted raw
   snapshot. It does not advance the UI session, client sequence,
   canonical snapshot hash, or native snapshot revision.

@@ -28,7 +28,7 @@ fn downsample(@location(0) uv: vec2f) -> @location(0) vec4f {
 ";
 const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const UNIFORM_BYTES: u64 = 13 * 16;
+const UNIFORM_BYTES: u64 = 43 * 16;
 
 struct Gpu {
     device: wgpu::Device,
@@ -48,7 +48,7 @@ fn context() -> Result<&'static Gpu, String> {
         .map_err(Clone::clone)
 }
 
-pub(crate) fn warm_up() {
+pub fn warm_up() {
     static START: OnceLock<()> = OnceLock::new();
     if GPU.get().is_none() {
         START.get_or_init(|| {
@@ -143,22 +143,15 @@ impl Gpu {
         };
         let scene_shader = shader(false);
         let lens_shader = shader(true);
-        let scene = pipeline(
-            &device,
-            &vertex,
-            &scene_shader,
-            "main",
-            OUTPUT,
-            "Motion scene",
-        );
-        let linear_scene = pipeline(
-            &device,
-            &vertex,
-            &scene_shader,
-            "main",
-            LIGHT,
-            "Motion scene with lens",
-        );
+        // The driver takes seconds over this shader the first time, so both variants compile side by side.
+        let compile =
+            |format, label| pipeline(&device, &vertex, &scene_shader, "main", format, label);
+        let (scene, linear_scene) = std::thread::scope(|scope| {
+            let plain = scope.spawn(|| compile(OUTPUT, "Motion scene"));
+            let linear = compile(LIGHT, "Motion scene with lens");
+            (plain.join(), linear)
+        });
+        let scene = scene.map_err(|_| "The motion shader could not compile.")?;
         let downsample = pipeline(
             &device,
             &vertex,
@@ -241,11 +234,16 @@ pub struct Renderer {
     scene_binding: wgpu::BindGroup,
     params: wgpu::Buffer,
     pixels: wgpu::Buffer,
-    settings: [[f32; 4]; 13],
+    settings: [[f32; 4]; 43],
+    duration_ratio: f32,
+    pulse: (f32, f32),
+    audio_source: super::AudioSource,
+    bass_only: bool,
+    caption: Option<super::studio::Caption>,
     width: u32,
     height: u32,
     pitch: u32,
-    render: Mutex<()>,
+    render: Mutex<super::media::Media>,
 }
 
 fn bind(
@@ -297,6 +295,15 @@ fn draw(
 
 impl Renderer {
     pub fn new(design: &Design, width: u32, height: u32) -> Result<Self, String> {
+        Self::with_media(design, width, height, &[], true)
+    }
+    pub fn with_media(
+        design: &Design,
+        width: u32,
+        height: u32,
+        items: &[serde_json::Value],
+        wait: bool,
+    ) -> Result<Self, String> {
         super::validate_design(design)?;
         let gpu = context()?;
         let device = &gpu.device;
@@ -368,7 +375,17 @@ impl Renderer {
         } else {
             &gpu.scene
         };
-        let scene_binding = bind(device, scene, &[params.as_entire_binding()]);
+        let media =
+            super::media::Media::new(device, &gpu.queue, design, (width, height), items, wait)?;
+        let scene_binding = bind(
+            device,
+            scene,
+            &[
+                params.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&media.view),
+                wgpu::BindingResource::Sampler(&gpu.sampler),
+            ],
+        );
         let mut stops = design.clone();
         presets::enable_color_stops(&mut stops);
         let [first, second, third] = stops
@@ -398,6 +415,23 @@ impl Renderer {
             Look::Wave => 16,
             Look::Ripple => 17,
             Look::Grid => 18,
+            Look::Lava => 19,
+            Look::Velvet => 20,
+            Look::Candles => 21,
+            Look::Bethlehem => 22,
+            Look::Disco => 23,
+            Look::Mountains => 24,
+            Look::Ocean => 25,
+            Look::Window => 26,
+            Look::Silk => 27,
+            Look::Galaxy => 28,
+            Look::DanceFloor => 29,
+            Look::Pines => 30,
+            Look::Sunrise => 31,
+            Look::Clouds => 32,
+            Look::Cathedral => 33,
+            Look::Fireworks => 34,
+            Look::SnowVillage => 35,
         };
         let finish = match effects.finish {
             Finish::None => 0,
@@ -412,7 +446,7 @@ impl Renderer {
             Finish::Mirror => 9,
             Finish::Panels => 10,
         };
-        let settings = [
+        let base = [
             color(&design.dark_color)?,
             color(&first)?,
             color(&second)?,
@@ -452,7 +486,51 @@ impl Renderer {
                 effects.streak,
             ],
         ];
+        let mut settings = [[0.0; 4]; 43];
+        settings[..13].copy_from_slice(&base);
+        let studio = &design.studio;
+        let [lx, ly] = studio.light.unwrap_or([0.24, 0.18]);
+        let [sx, sy] = studio.subject.unwrap_or([0.5, 0.38]);
+        settings[13] = [lx, ly, sx, sy];
+        settings[14] = [
+            studio.readability,
+            f32::from(studio.reflections_only),
+            f32::from(studio.reverse),
+            studio.layers.len() as f32,
+        ];
+        let mut duration_ratio = 1.0;
+        if let Some(t) = &studio.timer {
+            duration_ratio = t.seconds as f32 / style.loop_seconds;
+            settings[15] = [t.seconds as f32, t.dial as u8 as f32, t.size, t.height];
+            settings[16] = [
+                0.,
+                f32::from(t.hide_at_end),
+                f32::from(t.react),
+                f32::from(t.count_up),
+            ];
+        }
+        for (i, l) in studio.layers.iter().enumerate() {
+            let row = 17 + i * 3;
+            settings[row] = [
+                l.kind as u8 as f32,
+                if l.visible { l.opacity } else { 0. },
+                l.size,
+                f32::from(l.speed),
+            ];
+            settings[row + 1] = [l.x, l.y, l.blend as u8 as f32, 0.];
+            settings[row + 2] = color(&l.color)?;
+        }
         Ok(Self {
+            duration_ratio,
+            audio_source: studio.audio_source.clone(),
+            bass_only: studio.bass_only,
+            pulse: (
+                studio.sensitivity,
+                studio.bpm.map_or(0., |bpm| {
+                    (f32::from(bpm) * style.loop_seconds / 60.).round()
+                }),
+            ),
+            caption: super::studio::Caption::new(design, width as usize, height as usize)?,
             gpu,
             target,
             lens,
@@ -463,22 +541,78 @@ impl Renderer {
             width,
             height,
             pitch,
-            render: Mutex::new(()),
+            render: Mutex::new(media),
         })
     }
 
     pub fn paint(&self, turns: f32, pixels: &mut [u8]) -> Result<(), String> {
+        let spectrum = if self.pulse.0 > 0. {
+            crate::native_audio::motion_spectrum(&self.audio_source)?
+        } else {
+            [0.; 8]
+        };
+        self.paint_with_audio(turns, pixels, spectrum)
+    }
+
+    pub fn paint_with_audio(
+        &self,
+        turns: f32,
+        pixels: &mut [u8],
+        spectrum: [f32; 8],
+    ) -> Result<(), String> {
+        if spectrum.iter().any(|v| !(0.0..=1.0).contains(v)) {
+            return Err("Invalid audio spectrum.".into());
+        }
         let width_bytes = self.width as usize * 4;
         if pixels.len() != width_bytes * self.height as usize || !turns.is_finite() {
             return Err("The motion shader received an invalid frame.".into());
         }
-        let _render = self
+        let mut media = self
             .render
             .lock()
             .map_err(|_| "The motion shader frame lock is unavailable.")?;
         let mut settings = self.settings;
-        let turns = turns.rem_euclid(1.0);
+        let super::media::Media {
+            texture,
+            frames,
+            wait,
+            seconds,
+            ..
+        } = &mut *media;
+        let elapsed = f64::from(turns * self.duration_ratio * *seconds);
+        for (index, frame) in frames.iter_mut().enumerate() {
+            if let Some(video) = frame.video.as_mut() {
+                if let Some(image) =
+                    video.sample((elapsed * f64::from(frame.speed)).max(0.), *wait)?
+                {
+                    frame.upload(&self.gpu.queue, texture, index, &image);
+                }
+            }
+            let row = 17 + frame.layer * 3;
+            settings[row + 1][3] = index as f32;
+            settings[row + 2][0] = frame.scale[0];
+            settings[row + 2][1] = frame.scale[1];
+            settings[row + 2][2] = texture.width() as f32 / texture.height() as f32;
+        }
+        settings[16][0] = turns;
+        let direction = if settings[14][2] > 0.5 { -1.0 } else { 1.0 };
+        let turns = (direction * turns * self.duration_ratio).rem_euclid(1.0);
         settings[5][2] = turns;
+        let (sensitivity, beats) = self.pulse;
+        let mut pulse = 0.0_f32;
+        if sensitivity > 0. {
+            let bass = spectrum[0].max(spectrum[1]);
+            for (i, value) in spectrum.into_iter().enumerate() {
+                let level = if self.bass_only { bass } else { value };
+                settings[41 + i / 4][i % 4] = level * sensitivity;
+                pulse = pulse.max(level * sensitivity);
+            }
+        }
+        if beats > 0. {
+            pulse += 0.35 * (1. - (turns * beats).fract()).powi(4);
+        }
+        // Sound only lifts the light. Scaling the picture with it reads as a glitch.
+        settings[10][1] *= 1. + pulse.min(1.) * 0.3;
         // Anchor grain to the loop so the first frame and its repeat are identical.
         settings[5][3] = (turns * 240.0).floor();
         let bytes = settings.map(|row| row.map(f32::to_le_bytes));
@@ -558,6 +692,9 @@ impl Renderer {
             }
         }
         self.pixels.unmap();
+        if let Some(caption) = &self.caption {
+            caption.draw(pixels, settings[16][0]);
+        }
         Ok(())
     }
 }

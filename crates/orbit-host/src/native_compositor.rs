@@ -3745,6 +3745,7 @@ fn compose_layered_frame(
         );
     }
 
+    let projection_start = layers.len();
     let mut rendered_theme_text = false;
     if let Some(slide) = theme_slide.as_ref() {
         for (index, scene_layer) in slide.layers.iter().enumerate() {
@@ -3874,6 +3875,34 @@ fn compose_layered_frame(
         ));
     }
 
+    if content["backgroundMotionDesign"]["studio"]["projectSlide"] == true
+        && layers.len() > projection_start
+    {
+        let background = NativeLayeredFrame {
+            width,
+            height,
+            layers: layers[..projection_start].to_vec(),
+            dynamic_media: true,
+        }
+        .flatten();
+        let mut scene = NativeLayeredFrame {
+            width,
+            height,
+            layers: layers.clone(),
+            dynamic_media: true,
+        }
+        .flatten();
+        project_slide(&mut scene.pixels, &background.pixels, width, height);
+        layers.clear();
+        layers.push(NativeLayerFrame {
+            id: "projected-slide".into(),
+            visual_key: layer_visual_key(&content["backgroundSelectionId"]),
+            pixels: Arc::new(scene.pixels),
+            bounds: layer_pixel_bounds(&[], width, height, true),
+            dynamic_media: true,
+            replace: true,
+        });
+    }
     push_video_input("foreground", &mut layers, renderer, cache);
 
     if let Some(slide) = content
@@ -4198,6 +4227,38 @@ fn video_input_pending(content: &Value) -> bool {
         .is_some_and(|visible| visible > crate::output_playback::unix_time_millis())
 }
 
+// Warp the slide contribution only. Later overlays retain their original coordinates.
+fn project_slide(pixels: &mut [u8], surface: &[u8], width: usize, height: usize) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let original = pixels.to_vec();
+    let offset = |x: usize, y: usize| (y * width + x) * 4;
+    let value = |at: usize| f32::from(surface[at].max(surface[at + 1]).max(surface[at + 2])) / 255.;
+    let reach = (width / 200).max(1);
+    for y in 0..height {
+        for x in 0..width {
+            let at = offset(x, y);
+            let light = value(at);
+            let slope = value(offset((x + reach).min(width - 1), y))
+                - value(offset(x.saturating_sub(reach), y));
+            let u = (x as f32 + slope * width as f32 * 0.012)
+                .round()
+                .clamp(0., (width - 1) as f32) as usize;
+            let v = (y as f32 + (light - 0.5) * height as f32 * 0.009)
+                .round()
+                .clamp(0., (height - 1) as f32) as usize;
+            let src = offset(u, v);
+            for c in 0..3 {
+                let delta = f32::from(original[src + c]) - f32::from(surface[src + c]);
+                pixels[at + c] = (f32::from(surface[at + c]) + delta * (0.52 + 0.48 * light))
+                    .round()
+                    .clamp(0., 255.) as u8;
+            }
+        }
+    }
+}
+
 fn compose_frame(
     output: &mut RenderTarget,
     content: &Value,
@@ -4269,6 +4330,8 @@ fn compose_frame(
         paint_background_media(output, content, renderer, background_image_cache, None);
     }
 
+    let surface = (content["backgroundMotionDesign"]["studio"]["projectSlide"] == true)
+        .then(|| output.pixels.to_vec());
     let rendered_theme_text = theme_slide
         .as_ref()
         .map(|slide| draw_scene_slide(output, slide, text, linked_text_context, true, renderer))
@@ -4277,6 +4340,9 @@ fn compose_frame(
         draw_fallback_text(output.pixels, output.width, output.height, text, renderer);
     }
 
+    if let Some(surface) = surface {
+        project_slide(output.pixels, &surface, output.width, output.height);
+    }
     draw_video_input("foreground", output, renderer);
 
     if let Some(slide) = content
@@ -4671,7 +4737,34 @@ fn paint_background_media(
             (
                 crate::motion_background::live_shader_ready()
                     .then(|| {
-                        crate::motion_background::live_frame(&mut renderer.motion_frames, design)
+                        let timer = &design["studio"]["timer"];
+                        let seconds = if let Some(id) = timer["source"].as_str() {
+                            let context = &content["linkedTextContext"];
+                            let source = context["countdownTimers"]
+                                .as_array()
+                                .and_then(|list| list.iter().find(|t| t["id"] == id))
+                                .ok_or("Missing linked background timer")?;
+                            let value = native_linked_text::timer_milliseconds(
+                                source,
+                                context["countdownTimerRuns"].get(id),
+                                chrono::Local::now(),
+                            ) as f32
+                                / 1000.0;
+                            Some(if timer["countUp"] == true {
+                                timer["seconds"].as_f64().ok_or("Invalid timer duration")? as f32
+                                    - value
+                            } else {
+                                value
+                            })
+                        } else {
+                            None
+                        };
+                        crate::motion_background::live_frame(
+                            &mut renderer.motion_frames,
+                            design,
+                            seconds,
+                            &content["backgroundSelectionId"],
+                        )
                     })
                     .and_then(Result::ok),
                 false,
