@@ -1,11 +1,11 @@
-use image::{DynamicImage, RgbaImage};
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 mod gpu;
@@ -433,11 +433,69 @@ pub(crate) struct LiveFrame {
     design: Value,
     renderer: Renderer,
     size: (u32, u32),
+    /// The output scale and size this frame was made for.
+    output: (String, (u32, u32)),
+    placed: bool,
     loop_seconds: f64,
     timer_duration: Option<f32>,
     start: f64,
+    last_used: f64,
     selection: Value,
-    image: Option<(u64, Arc<DynamicImage>)>,
+    pixels: Vec<u8>,
+    tick: Option<u64>,
+}
+
+pub(crate) struct LiveImage<'a> {
+    /// Opaque BGRA.
+    pub pixels: &'a [u8],
+    pub size: (u32, u32),
+    /// Already scaled for the output: it only needs centering.
+    pub placed: bool,
+}
+
+/// The size of a design scaled into the output. `None` leaves the placement to the compositor.
+fn placed_size(
+    resolution: Resolution,
+    scale: &str,
+    (width, height): (u32, u32),
+) -> Option<(u32, u32)> {
+    let (design_width, design_height) = resolution.dimensions();
+    let x = f64::from(width) / f64::from(design_width);
+    let y = f64::from(height) / f64::from(design_height);
+    let ratio = if scale.eq_ignore_ascii_case("fill") {
+        x.max(y)
+    } else {
+        x.min(y)
+    };
+    let scaled = |side: u32| (f64::from(side) * ratio).round().max(1.0) as u32;
+    let size = (scaled(design_width), scaled(design_height));
+    if scale.eq_ignore_ascii_case("blur")
+        || (scale.eq_ignore_ascii_case("stretch") && size != (width, height))
+    {
+        return None;
+    }
+    // A narrow design that fills a wide output would mostly render pixels outside the picture.
+    (size.0.max(size.1) <= 8192
+        && u64::from(size.0) * u64::from(size.1) <= 2 * u64::from(width) * u64::from(height))
+    .then_some(size)
+}
+
+fn live_clock() -> f64 {
+    static CLOCK: OnceLock<Instant> = OnceLock::new();
+    CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Frees designs that left the screen. A running timer keeps its start time while it is hidden.
+pub(crate) fn release_unused(cache: &mut VecDeque<LiveFrame>) {
+    if cache.is_empty() {
+        return;
+    }
+    let now = live_clock();
+    let before = cache.len();
+    cache.retain(|frame| frame.timer_duration.is_some() || now - frame.last_used < 1.0);
+    if cache.len() != before {
+        gpu::reclaim();
+    }
 }
 
 pub(crate) fn live_shader_ready() -> bool {
@@ -445,19 +503,22 @@ pub(crate) fn live_shader_ready() -> bool {
     gpu::ready()
 }
 
-pub(crate) fn live_frame(
-    cache: &mut VecDeque<LiveFrame>,
+/// `output` is the scale mode and size to draw at, or `None` when the compositor still has to
+/// process the picture at the design size.
+pub(crate) fn live_frame<'a>(
+    cache: &'a mut VecDeque<LiveFrame>,
     design: &Value,
     timer_seconds: Option<f32>,
     selection: &Value,
-) -> Result<Arc<DynamicImage>, String> {
-    static CLOCK: OnceLock<Instant> = OnceLock::new();
-    let elapsed = CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64();
+    output: Option<(&str, (u32, u32))>,
+) -> Result<LiveImage<'a>, String> {
+    const LONGEST_SHADER_SIDE: u32 = 1920;
+    let elapsed = live_clock();
     let tick = (elapsed * 30.0) as u64;
-    let mut frame = if let Some(index) = cache
-        .iter()
-        .position(|frame| frame.design == *design && frame.selection == *selection)
-    {
+    let output = output.map_or_else(Default::default, |(scale, size)| (scale.to_owned(), size));
+    let mut frame = if let Some(index) = cache.iter().position(|frame| {
+        frame.output == output && frame.design == *design && frame.selection == *selection
+    }) {
         cache
             .remove(index)
             .ok_or("The moving background cache entry disappeared.")?
@@ -467,13 +528,22 @@ pub(crate) fn live_frame(
         let settings: Design = serde_json::from_value(input)
             .map_err(|error| format!("Invalid live background: {error}"))?;
         let style = settings.style();
-        let size = style.resolution.preview_dimensions(1920);
+        let placed = (output.1 != (0, 0))
+            .then(|| placed_size(style.resolution, &output.0, output.1))
+            .flatten();
+        let largest = style.resolution.preview_dimensions(LONGEST_SHADER_SIDE);
+        let size = placed.unwrap_or(largest);
+        let shader = if size.0.max(size.1) <= LONGEST_SHADER_SIDE {
+            size
+        } else {
+            largest
+        };
         LiveFrame {
             design: design.clone(),
-            renderer: Renderer::with_media(
+            renderer: Renderer::enlarged(
                 &settings,
-                size.0,
-                size.1,
+                shader,
+                size,
                 media
                     .as_ref()
                     .and_then(Value::as_array)
@@ -481,40 +551,46 @@ pub(crate) fn live_frame(
                 false,
             )?,
             size,
+            output,
+            placed: placed.is_some(),
             loop_seconds: f64::from(style.loop_seconds),
             timer_duration: settings
                 .studio
                 .timer
                 .as_ref()
                 .map(|timer| timer.seconds as f32),
-            start: elapsed,
+            // Outputs of another size show the same run of the timer.
+            start: cache
+                .iter()
+                .find(|frame| frame.design == *design && frame.selection == *selection)
+                .map_or(elapsed, |frame| frame.start),
+            last_used: elapsed,
             selection: selection.clone(),
-            image: None,
+            pixels: vec![0; size.0 as usize * size.1 as usize * 4],
+            tick: None,
         }
     };
-    let image = match &frame.image {
-        Some((cached_tick, image)) if *cached_tick == tick => Arc::clone(image),
-        _ => {
-            let phase = match frame.timer_duration {
-                Some(duration) => timer_seconds.map_or_else(
-                    || (elapsed - frame.start) as f32 / duration,
-                    |remaining| 1.0 - remaining / duration,
-                ),
-                None => ((tick as f64 / 30.0) / frame.loop_seconds).fract() as f32,
-            };
-            let image = Arc::new(DynamicImage::ImageRgba8(rgba_frame(
-                &frame.renderer,
-                frame.size,
-                phase,
-            )?));
-            frame.image = Some((tick, Arc::clone(&image)));
-            image
-        }
-    };
+    frame.last_used = elapsed;
+    if frame.tick != Some(tick) {
+        let phase = match frame.timer_duration {
+            Some(duration) => timer_seconds.map_or_else(
+                || (elapsed - frame.start) as f32 / duration,
+                |remaining| 1.0 - remaining / duration,
+            ),
+            None => ((tick as f64 / 30.0) / frame.loop_seconds).fract() as f32,
+        };
+        frame.renderer.paint(phase, &mut frame.pixels)?;
+        frame.tick = Some(tick);
+    }
     cache.push_front(frame);
-    // Keep both designs warm while a background transition renders them together.
-    cache.truncate(2);
-    Ok(image)
+    // A background transition renders two designs together, at each output size.
+    cache.truncate(8);
+    let frame = &cache[0];
+    Ok(LiveImage {
+        pixels: &frame.pixels,
+        size: frame.size,
+        placed: frame.placed,
+    })
 }
 
 fn webm_encoder() -> Option<&'static Path> {

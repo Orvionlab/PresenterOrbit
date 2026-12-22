@@ -25,6 +25,11 @@ fn downsample(@location(0) uv: vec2f) -> @location(0) vec4f {
         textureSample(source, linear_sampler, uv + vec2f(offset.x, -offset.y)) +
         textureSample(source, linear_sampler, uv + vec2f(offset.x, offset.y)));
 }
+
+@fragment
+fn enlarge(@location(0) uv: vec2f) -> @location(0) vec4f {
+    return textureSample(source, linear_sampler, uv);
+}
 ";
 const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -37,6 +42,7 @@ struct Gpu {
     linear_scene: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     lens: wgpu::RenderPipeline,
+    enlarge: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
 }
 
@@ -63,6 +69,15 @@ pub fn warm_up() {
                 let _ = GPU.set(Err(format!("The motion shader could not start: {error}")));
             }
         });
+    }
+}
+
+/// Lets the driver free the buffers and textures of dropped renderers.
+pub(super) fn reclaim() {
+    if let Some(Ok(gpu)) = GPU.get() {
+        if let Err(error) = gpu.device.poll(wgpu::PollType::Poll) {
+            eprintln!("The motion shader memory could not be released: {error}");
+        }
     }
 }
 
@@ -122,6 +137,7 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Orbit motion shader"),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })
             .await
@@ -168,6 +184,14 @@ impl Gpu {
             OUTPUT,
             "Motion lens composite",
         );
+        let enlarge = pipeline(
+            &device,
+            &vertex,
+            &vertex,
+            "enlarge",
+            OUTPUT,
+            "Motion output scaling",
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -183,6 +207,7 @@ impl Gpu {
             linear_scene,
             downsample,
             lens,
+            enlarge,
             sampler,
         })
     }
@@ -231,6 +256,7 @@ pub struct Renderer {
     gpu: &'static Gpu,
     target: Target,
     lens: Option<Lens>,
+    enlarged: Option<(Target, wgpu::BindGroup)>,
     scene_binding: wgpu::BindGroup,
     params: wgpu::Buffer,
     pixels: wgpu::Buffer,
@@ -304,14 +330,27 @@ impl Renderer {
         items: &[serde_json::Value],
         wait: bool,
     ) -> Result<Self, String> {
+        Self::enlarged(design, (width, height), (width, height), items, wait)
+    }
+
+    /// Runs the shader at one size and lets the graphics card scale the picture to the output size.
+    pub(super) fn enlarged(
+        design: &Design,
+        (width, height): (u32, u32),
+        output: (u32, u32),
+        items: &[serde_json::Value],
+        wait: bool,
+    ) -> Result<Self, String> {
         super::validate_design(design)?;
         let gpu = context()?;
         let device = &gpu.device;
         let limit = device.limits().max_texture_dimension_2d;
-        if width == 0 || height == 0 || width > limit || height > limit {
-            return Err(format!(
-                "Motion shader size {width}x{height} exceeds the graphics device limit of {limit}."
-            ));
+        for (width, height) in [(width, height), output] {
+            if width == 0 || height == 0 || width > limit || height > limit {
+                return Err(format!(
+                    "Motion shader size {width}x{height} exceeds the graphics device limit of {limit}."
+                ));
+            }
         }
         let style = design.style();
         let effects = style.effects;
@@ -321,15 +360,39 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let row_bytes = width * 4;
+        let row_bytes = output.0 * 4;
         let pitch = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let pixels = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Motion shader readback"),
-            size: u64::from(pitch) * u64::from(height),
+            size: u64::from(pitch) * u64::from(output.1),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let target = Target::new(device, width, height, OUTPUT, wgpu::TextureUsages::COPY_SRC);
+        let target = Target::new(
+            device,
+            width,
+            height,
+            OUTPUT,
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let enlarged = (output != (width, height)).then(|| {
+            let binding = bind(
+                device,
+                &gpu.enlarge,
+                &[
+                    wgpu::BindingResource::TextureView(&target.view),
+                    wgpu::BindingResource::Sampler(&gpu.sampler),
+                ],
+            );
+            let target = Target::new(
+                device,
+                output.0,
+                output.1,
+                OUTPUT,
+                wgpu::TextureUsages::COPY_SRC,
+            );
+            (target, binding)
+        });
         let lens = (effects.soften > 0.0 || style.glow > 0.0 || effects.streak > 0.0).then(|| {
             let raw = Target::new(
                 device,
@@ -530,16 +593,17 @@ impl Renderer {
                     (f32::from(bpm) * style.loop_seconds / 60.).round()
                 }),
             ),
-            caption: super::studio::Caption::new(design, width as usize, height as usize)?,
+            caption: super::studio::Caption::new(design, output.0 as usize, output.1 as usize)?,
             gpu,
             target,
             lens,
+            enlarged,
             scene_binding,
             params,
             pixels,
             settings,
-            width,
-            height,
+            width: output.0,
+            height: output.1,
             pitch,
             render: Mutex::new(media),
         })
@@ -652,8 +716,14 @@ impl Renderer {
                 &self.scene_binding,
             );
         }
+        let target = if let Some((enlarged, binding)) = &self.enlarged {
+            draw(&mut command, &enlarged.view, &self.gpu.enlarge, binding);
+            enlarged
+        } else {
+            &self.target
+        };
         command.copy_texture_to_buffer(
-            self.target.texture.as_image_copy(),
+            target.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &self.pixels,
                 layout: wgpu::TexelCopyBufferLayout {

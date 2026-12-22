@@ -580,6 +580,16 @@ impl NativeLayeredFrame {
             let bottom = bounds.y.saturating_add(bounds.height).min(self.height);
             for y in bounds.y.min(bottom)..bottom {
                 let row_start = (y * self.width + bounds.x.min(right)) * 4;
+                let row = row_start..row_start + (right - bounds.x.min(right)) * 4;
+                if layer.pixels[row.clone()]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+                {
+                    pixels[row.clone()].copy_from_slice(&layer.pixels[row]);
+                    continue;
+                }
                 for x in bounds.x.min(right)..right {
                     let offset = row_start + (x - bounds.x.min(right)) * 4;
                     let source = &layer.pixels[offset..offset + 4];
@@ -4734,39 +4744,39 @@ fn paint_background_media(
     {
         Some(design) => {
             output.dynamic_media = true;
+            if !crate::motion_background::live_shader_ready() {
+                return;
+            }
+            let Ok(seconds) = background_timer_seconds(content, design) else {
+                return;
+            };
+            let scale = content["backgroundScale"].as_str().unwrap_or("fit");
+            let size = (output.width as u32, output.height as u32);
+            let Ok(live) = crate::motion_background::live_frame(
+                &mut renderer.motion_frames,
+                design,
+                seconds,
+                &content["backgroundSelectionId"],
+                background_unadjusted(content).then_some((scale, size)),
+            ) else {
+                return;
+            };
+            if live.placed {
+                copy_centered(
+                    output.pixels,
+                    (output.width, output.height),
+                    live.pixels,
+                    (live.size.0 as usize, live.size.1 as usize),
+                );
+                return;
+            }
+            let mut rgba = live.pixels.to_vec();
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
             (
-                crate::motion_background::live_shader_ready()
-                    .then(|| {
-                        let timer = &design["studio"]["timer"];
-                        let seconds = if let Some(id) = timer["source"].as_str() {
-                            let context = &content["linkedTextContext"];
-                            let source = context["countdownTimers"]
-                                .as_array()
-                                .and_then(|list| list.iter().find(|t| t["id"] == id))
-                                .ok_or("Missing linked background timer")?;
-                            let value = native_linked_text::timer_milliseconds(
-                                source,
-                                context["countdownTimerRuns"].get(id),
-                                chrono::Local::now(),
-                            ) as f32
-                                / 1000.0;
-                            Some(if timer["countUp"] == true {
-                                timer["seconds"].as_f64().ok_or("Invalid timer duration")? as f32
-                                    - value
-                            } else {
-                                value
-                            })
-                        } else {
-                            None
-                        };
-                        crate::motion_background::live_frame(
-                            &mut renderer.motion_frames,
-                            design,
-                            seconds,
-                            &content["backgroundSelectionId"],
-                        )
-                    })
-                    .and_then(Result::ok),
+                image::RgbaImage::from_raw(live.size.0, live.size.1, rgba)
+                    .map(|image| Arc::new(DynamicImage::ImageRgba8(image))),
                 false,
             )
         }
@@ -4838,6 +4848,57 @@ fn paint_background_media(
     );
 }
 
+fn background_timer_seconds(content: &Value, design: &Value) -> Result<Option<f32>, String> {
+    let timer = &design["studio"]["timer"];
+    let Some(id) = timer["source"].as_str() else {
+        return Ok(None);
+    };
+    let context = &content["linkedTextContext"];
+    let source = context["countdownTimers"]
+        .as_array()
+        .and_then(|list| list.iter().find(|t| t["id"] == id))
+        .ok_or("Missing linked background timer")?;
+    let value = native_linked_text::timer_milliseconds(
+        source,
+        context["countdownTimerRuns"].get(id),
+        chrono::Local::now(),
+    ) as f32
+        / 1000.0;
+    Ok(Some(if timer["countUp"] == true {
+        timer["seconds"].as_f64().ok_or("Invalid timer duration")? as f32 - value
+    } else {
+        value
+    }))
+}
+
+fn background_unadjusted(content: &Value) -> bool {
+    content["backgroundMediaTransform"].is_null()
+        && content
+            .get("backgroundEffects")
+            .is_none_or(|effects| effects.as_array().is_some_and(Vec::is_empty))
+        && content["backgroundDesaturate"] != true
+        && content["backgroundBrightness"].as_f64().unwrap_or(0.) == 0.
+        && content["backgroundContrast"].as_f64().unwrap_or(1.) == 1.
+        && content["backgroundHue"].as_f64().unwrap_or(0.) == 0.
+        && content["backgroundSaturation"].as_f64().unwrap_or(1.) == 1.
+}
+
+/// Copies an opaque BGRA picture to the middle of the output and crops what falls outside.
+fn copy_centered(
+    pixels: &mut [u8],
+    (width, height): (usize, usize),
+    source: &[u8],
+    (source_width, source_height): (usize, usize),
+) {
+    let (columns, rows) = (source_width.min(width), source_height.min(height));
+    for y in 0..rows {
+        let from =
+            ((y + (source_height - rows) / 2) * source_width + (source_width - columns) / 2) * 4;
+        let to = ((y + (height - rows) / 2) * width + (width - columns) / 2) * 4;
+        pixels[to..to + columns * 4].copy_from_slice(&source[from..from + columns * 4]);
+    }
+}
+
 fn background_media_image(
     output: &mut RenderTarget,
     content: &Value,
@@ -4857,16 +4918,8 @@ fn background_media_image(
         };
         return (image.ok().flatten(), false);
     }
-    let unadjusted_fit = content["backgroundMediaTransform"].is_null()
-        && content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
-        && content
-            .get("backgroundEffects")
-            .is_none_or(|effects| effects.as_array().is_some_and(Vec::is_empty))
-        && content["backgroundDesaturate"] != true
-        && content["backgroundBrightness"].as_f64().unwrap_or(0.) == 0.
-        && content["backgroundContrast"].as_f64().unwrap_or(1.) == 1.
-        && content["backgroundHue"].as_f64().unwrap_or(0.) == 0.
-        && content["backgroundSaturation"].as_f64().unwrap_or(1.) == 1.;
+    let unadjusted_fit = content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
+        && background_unadjusted(content);
     let frame = if unadjusted_fit {
         renderer.image_frame_for_size(path, output.width, output.height)
     } else {

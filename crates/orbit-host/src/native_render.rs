@@ -913,6 +913,7 @@ impl NativeRenderRuntime {
         self.prop_video_clocks
             .retain(|_, clock| clock.last_used_frame == current_frame);
         self.video_failures.retain(|path, _| path.is_file());
+        crate::motion_background::release_unused(&mut self.motion_frames);
     }
 
     pub fn image_frame(&mut self, path: &Path) -> Result<NativeImageFrame, String> {
