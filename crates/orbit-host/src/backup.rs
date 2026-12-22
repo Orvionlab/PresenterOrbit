@@ -231,6 +231,18 @@ fn run(app: &Host, c: &mut Catalog, automatic: bool) -> Result<(), String> {
     save(app, c)
 }
 
+/// A backup's path without the `.zip` that browsers and cloud storage add when downloading one.
+fn without_zip(file: &Path) -> PathBuf {
+    if file
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+    {
+        file.with_extension("")
+    } else {
+        file.to_owned()
+    }
+}
+
 fn restore(app: &Host, files: Vec<(PathBuf, String)>) -> Result<(), String> {
     let state = app.state::<AppState>();
     let root = default_workspaces_folder(app)?;
@@ -241,7 +253,7 @@ fn restore(app: &Host, files: Vec<(PathBuf, String)>) -> Result<(), String> {
         let id = uuid::Uuid::new_v4();
         let folder = staging.path().join(id.to_string());
         let database = workspace::workspace_path(&folder);
-        match file.extension().and_then(|e| e.to_str()) {
+        match without_zip(&file).extension().and_then(|e| e.to_str()) {
             Some("orbitworkspace") => {
                 let source = staging.path().join(uuid::Uuid::new_v4().to_string());
                 workspace_package::restore(&file, &source).map_err(|e| e.to_string())?;
@@ -368,14 +380,14 @@ pub(super) fn command(app: &Host, args: &[Value]) -> Result<Value, String> {
         }
         ("import", [_]) => {
             let Some(paths) = FileDialog::new()
-                .add_filter("Orbit", &["orbitworkspace", "orbitpackage"])
+                .add_filter("Orbit", &["orbitworkspace", "orbitpackage", "zip"])
                 .pick_files()
             else {
                 return Ok(Value::Null);
             };
             let mut files = Vec::new();
             for path in paths {
-                let name = path
+                let name = without_zip(&path)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .ok_or("Invalid file name.")?

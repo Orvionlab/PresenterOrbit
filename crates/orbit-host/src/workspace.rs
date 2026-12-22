@@ -10795,7 +10795,10 @@ fn playlist_slug(value: &str) -> String {
 }
 
 fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let libraries = array_field(media_index, "libraries")?;
+    let mut libraries = array_field(media_index, "libraries")?;
+    for library in &mut libraries {
+        unlink_foreign_smart_folder(library)?;
+    }
     let mut media = Vec::new();
     for entry in array_field(media_index, "media")? {
         let entry = entry
@@ -10811,7 +10814,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         };
         let path = if let Some(external_path) = external_path {
             let path = PathBuf::from(external_path);
-            if !path.is_absolute() {
+            if !path.is_absolute() && !is_foreign_absolute(external_path) {
                 return Err("External media path must be absolute.".into());
             }
             path
@@ -11553,14 +11556,77 @@ pub(crate) fn remember_smart_files(library: &mut Value, media: &[Value]) -> Resu
     Ok(())
 }
 
+/// Whether a path is absolute on another operating system but not here, as in a backup from a Mac opened on Windows.
+fn is_foreign_absolute(path: &str) -> bool {
+    !Path::new(path).is_absolute()
+        && (path.starts_with('/')
+            || path.starts_with("\\\\")
+            || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()))
+}
+
+/// A smart folder from another operating system becomes unlinked, as after sharing content. Its files keep their
+/// ids by relative name, so cues work again once the operator links a folder here.
+fn unlink_foreign_smart_folder(library: &mut Value) -> Result<(), String> {
+    let Some(root) = library["sourcePath"]
+        .as_str()
+        .filter(|path| library["type"] == "smart" && is_foreign_absolute(path))
+        .map(str::to_owned)
+    else {
+        return Ok(());
+    };
+    let slashes = |path: &str| {
+        if root.starts_with('/') {
+            path.to_owned()
+        } else {
+            path.replace('\\', "/")
+        }
+    };
+    let folder = format!("{}/", slashes(&root).trim_end_matches('/'));
+    let object = library.as_object_mut().ok_or("Invalid smart playlist.")?;
+    let library_id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    let mut files = smart_file_ids(object)?;
+    for source in object
+        .get("knownSources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let source = source
+            .as_str()
+            .ok_or("Smart library known sources must be paths.")?;
+        let relative = slashes(source)
+            .strip_prefix(&folder)
+            .ok_or("Smart playlist item is outside its folder.")?
+            .to_owned();
+        // A name this system cannot store can never match a file in a folder linked here.
+        if validated_workspace_relative_path(&relative).is_ok() {
+            files
+                .entry(relative)
+                .or_insert_with(|| smart_media_id(library_id, source));
+        }
+    }
+    object.insert(
+        "smartFiles".into(),
+        json!(files.into_iter().collect::<Vec<_>>()),
+    );
+    object.insert("smartFolderHint".into(), json!(root));
+    object.remove("sourcePath");
+    object.remove("knownSources");
+    Ok(())
+}
+
+fn smart_media_id(library_id: &str, path: &str) -> String {
+    format!(
+        "media-{}-{}",
+        safe_name(library_id, "library"),
+        safe_name(path, "asset")
+    )
+}
+
 /// A smart-folder media entry; its id derives from the library and the file path.
 fn smart_media_entry(path: &Path, library_id: &str, media_type: &str) -> Result<Value, String> {
     let mut entry = json!({
-        "id": format!(
-            "media-{}-{}",
-            safe_name(library_id, "library"),
-            safe_name(&path.to_string_lossy(), "asset")
-        ),
+        "id": smart_media_id(library_id, &path.to_string_lossy()),
         "title": path.file_stem().and_then(|value| value.to_str()).unwrap_or("Media"),
         "type": media_type,
         "libraryId": library_id,
@@ -11615,6 +11681,11 @@ pub(crate) fn media_type_for_extension(extension: &str) -> &'static str {
 }
 
 fn file_url(path: &Path) -> Result<String, String> {
+    if let Some(foreign) = path.to_str().filter(|path| is_foreign_absolute(path)) {
+        let mut url = url::Url::parse("file:///").map_err(|error| error.to_string())?;
+        url.set_path(foreign);
+        return Ok(url.into());
+    }
     url::Url::from_file_path(path)
         .map(|value| value.to_string())
         .map_err(|_| "Could not convert media path to a URL.".to_string())

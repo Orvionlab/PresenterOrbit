@@ -428,7 +428,10 @@ full or partial format. Only recorded copies with matching checksums are pruned
 after a successful replacement. Restore validates the selection in staging,
 assigns fresh workspace IDs and registers copies under unique names. It keeps
 the current workspace active. The native file picker also accepts multiple
-backup files from a different computer.
+backup files from a different computer. It accepts the `.zip` suffix that
+browsers and cloud storage add. A smart playlist whose folder path belongs to
+another operating system opens unlinked, with its file identities kept. Linked
+files with such a path open as missing media.
 
 ## Workspace write flow
 
