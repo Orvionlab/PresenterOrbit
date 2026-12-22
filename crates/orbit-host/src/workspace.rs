@@ -10414,6 +10414,19 @@ fn write_media(
     }))
 }
 
+const MEDIA_TRANSFORM_FIELDS: [&str; 10] = [
+    "mediaScale",
+    "mediaAlignment",
+    "mediaFlipX",
+    "mediaFlipY",
+    "mediaRotation",
+    "mediaCrop",
+    "mediaCropTop",
+    "mediaCropRight",
+    "mediaCropBottom",
+    "mediaCropLeft",
+];
+
 fn store_media_background_settings(
     settings: &mut Map<String, Value>,
     media: &Value,
@@ -10462,6 +10475,7 @@ fn store_media_background_settings(
         "backgroundTransition",
     ]
     .iter()
+    .chain(&MEDIA_TRANSFORM_FIELDS)
     .any(|key| media.get(key).is_some())
     {
         return Ok(());
@@ -10487,7 +10501,10 @@ fn store_media_background_settings(
         "mediaTransport",
         "audioRouting",
         "audioPreviewTrim",
-    ] {
+    ]
+    .into_iter()
+    .chain(MEDIA_TRANSFORM_FIELDS)
+    {
         if let Some(field) = media.get(key) {
             value[key] = field.clone();
         }
@@ -10841,6 +10858,13 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         item.insert("missing".into(), json!(!path.is_file()));
         if external_path.is_some() {
             apply_media_background_settings(&mut item, &path, media_index);
+            // Settings are shared per file; each linked item keeps its own transform.
+            for key in MEDIA_TRANSFORM_FIELDS {
+                match entry.get(key) {
+                    Some(value) => item.insert(key.into(), value.clone()),
+                    None => item.remove(key),
+                };
+            }
         }
         apply_media_thumbnail_url(&mut item, folder)?;
         validate_media_runtime_settings(&Value::Object(item.clone()))?;
