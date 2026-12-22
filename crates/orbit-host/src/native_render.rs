@@ -850,6 +850,35 @@ impl NativeRenderRuntime {
         renderer.static_images = true;
         renderer
     }
+
+    /// Keeps the fonts and a bounded set of decoded images for the next still, and stops everything that plays.
+    pub(crate) fn finish_still(&mut self) {
+        const IDLE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+        self.video_decoders.clear();
+        self.outgoing_video_decoders.clear();
+        self.loop_video_decoders.clear();
+        self.prop_video_clocks.clear();
+        self.video_failures.clear();
+        self.stage_preview_frames.clear();
+        self.motion_frames.clear();
+        self.camera_preview = None;
+        self.input_pending = false;
+        self.prepare_video_start = false;
+        self.video_error = Arc::new(Mutex::new(video::available().err()));
+        self.swash_cache = SwashCache::new();
+        while self.active_image_bytes() > IDLE_IMAGE_BYTES {
+            let Some(oldest) = self
+                .image_assets
+                .iter()
+                .min_by_key(|(_, asset)| asset.last_used_frame)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            self.image_assets.remove(&oldest);
+        }
+    }
+
     pub fn video_available(&self) -> bool {
         self.video_available
     }

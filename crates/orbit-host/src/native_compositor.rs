@@ -323,7 +323,7 @@ pub fn render_slide_still_over(
     width: usize,
     height: usize,
 ) -> Result<NativeFrame, String> {
-    StillRenderer::new().slide_over(slide, background, width, height)
+    StillRenderer::with_idle(|renderer| renderer.slide_over(slide, background, width, height))
 }
 
 /// A frozen complete scene, including background-only cue previews.
@@ -332,7 +332,7 @@ pub fn render_scene_still(
     width: usize,
     height: usize,
 ) -> Result<NativeFrame, String> {
-    StillRenderer::new().scene(content, width, height)
+    StillRenderer::with_idle(|renderer| renderer.scene(content, width, height))
 }
 
 /// Renders a series of stills with one image cache, so media shared by the stills is decoded once.
@@ -351,6 +351,35 @@ impl StillRenderer {
         Self {
             compositor: NativeCompositor::new_static_preview(),
         }
+    }
+
+    /// Runs `render` with the fonts and decoded images of an earlier still, and nothing else of it.
+    fn with_idle<T>(render: impl FnOnce(&mut Self) -> T) -> T {
+        type Idle = (NativeRenderRuntime, VecDeque<CachedBackgroundImage>);
+        static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+        const MAX_IDLE: usize = 2;
+        let idle = IDLE.lock().ok().and_then(|mut idle| idle.pop());
+        let mut still = match idle {
+            Some((renderer, background_image_cache)) => {
+                let mut compositor = NativeCompositor::with_renderer(renderer);
+                compositor.background_image_cache = background_image_cache;
+                Self { compositor }
+            }
+            None => Self::new(),
+        };
+        let result = render(&mut still);
+        let NativeCompositor {
+            mut renderer,
+            background_image_cache,
+            ..
+        } = still.compositor;
+        renderer.finish_still();
+        if let Ok(mut idle) = IDLE.lock() {
+            if idle.len() < MAX_IDLE {
+                idle.push((renderer, background_image_cache));
+            }
+        }
+        result
     }
 
     /// See [`render_slide_still_over`].
@@ -590,6 +619,15 @@ impl NativeLayeredFrame {
                     pixels[row.clone()].copy_from_slice(&layer.pixels[row]);
                     continue;
                 }
+                if pixels[row.clone()]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+                {
+                    blend_row_over_opaque(&mut pixels[row.clone()], &layer.pixels[row]);
+                    continue;
+                }
                 for x in bounds.x.min(right)..right {
                     let offset = row_start + (x - bounds.x.min(right)) * 4;
                     let source = &layer.pixels[offset..offset + 4];
@@ -772,6 +810,8 @@ type NativeLayerCache = HashMap<NativeLayerCacheKey, CachedLayerPixels>;
 struct CachedLayerPixels {
     pixels: Arc<Vec<u8>>,
     bounds: Option<NativeLayerBounds>,
+    /// Whether the frame being composed shows this layer.
+    used: bool,
 }
 
 struct CachedBackgroundImage {
@@ -1490,6 +1530,11 @@ impl NativeCompositor {
             },
         );
         selection_state.1 = self.renderer.prepare_video_start;
+        // Each cached layer is a full canvas, so drop the ones this frame no longer shows.
+        let announcement = format!("{namespace}:announcement");
+        self.layer_cache.retain(|(cached, ..), layer| {
+            cached != namespace && *cached != announcement || std::mem::take(&mut layer.used)
+        });
         // Loading and composing the first incoming frame must not consume its transition.
         let transition_now = Instant::now();
         let transitioning = self.apply_layer_transitions(
@@ -3293,7 +3338,8 @@ where
     let visual_key = layer_visual_key(&key_source);
     let cache_key = (namespace.to_string(), id.clone(), visual_key, width, height);
     if !dynamic_media {
-        if let Some(cached) = cache.get(&cache_key) {
+        if let Some(cached) = cache.get_mut(&cache_key) {
+            cached.used = true;
             return NativeLayerFrame {
                 id,
                 visual_key,
@@ -3325,6 +3371,7 @@ where
             CachedLayerPixels {
                 pixels: Arc::clone(&pixels),
                 bounds,
+                used: true,
             },
         );
     }
@@ -3365,7 +3412,8 @@ where
     let dynamic_media = dynamic_media || backdrop.iter().any(|layer| layer.dynamic_media);
     let cache_key = (namespace.to_string(), id.clone(), visual_key, width, height);
     if !dynamic_media {
-        if let Some(cached) = cache.get(&cache_key) {
+        if let Some(cached) = cache.get_mut(&cache_key) {
+            cached.used = true;
             return NativeLayerFrame {
                 id,
                 visual_key,
@@ -3405,6 +3453,7 @@ where
             CachedLayerPixels {
                 pixels: Arc::clone(&pixels),
                 bounds,
+                used: true,
             },
         );
     }
@@ -5075,7 +5124,6 @@ fn paint_image_background(
         && transform.is_none()
         && image.width() as usize == width
         && image.height() as usize == height
-        && !scale.eq_ignore_ascii_case("blur")
         && effects.is_empty()
         && !desaturate
         && brightness == 0.
@@ -5351,14 +5399,15 @@ fn render_background_layers(
     let width_u32 = width as u32;
     let height_u32 = height as u32;
     if scale.eq_ignore_ascii_case("blur") {
-        let blurred = scale_blur_backdrop(image, width_u32, height_u32, filter);
         let fitted = image.resize(width_u32, height_u32, filter).to_rgba8();
         let left = width.saturating_sub(fitted.width() as usize) / 2;
         let top = height.saturating_sub(fitted.height() as usize) / 2;
-        return vec![
-            rendered_background_layer(blurred, 0, 0),
-            rendered_background_layer(fitted, left as isize, top as isize),
-        ];
+        let fitted = rendered_background_layer(fitted, left as isize, top as isize);
+        if fitted.opaque && (fitted.width, fitted.height) == (width, height) {
+            return vec![fitted];
+        }
+        let blurred = scale_blur_backdrop(image, width_u32, height_u32);
+        return vec![rendered_background_layer(blurred, 0, 0), fitted];
     }
 
     let rendered = if image.width() == width_u32 && image.height() == height_u32 {
@@ -5383,17 +5432,48 @@ fn render_background_layers(
     )]
 }
 
-fn scale_blur_backdrop(
-    image: &DynamicImage,
-    width: u32,
-    height: u32,
-    filter: image::imageops::FilterType,
-) -> image::RgbaImage {
-    image
-        .resize_to_fill(width.div_ceil(4), height.div_ceil(4), filter)
-        .blur(5.5)
-        .resize_exact(width, height, image::imageops::FilterType::Triangle)
-        .to_rgba8()
+/// The image filling `width` by `height`, blurred at an eighth of that size because the blur hides the detail.
+fn scale_blur_backdrop(image: &DynamicImage, width: u32, height: u32) -> image::RgbaImage {
+    // A layer collapsed to zero on one side still reaches this point.
+    let (width, height) = (width.max(1), height.max(1));
+    let (source_width, source_height) = (f64::from(image.width()), f64::from(image.height()));
+    let factor = (source_width / f64::from(width)).min(source_height / f64::from(height));
+    let crop_width = ((f64::from(width) * factor).round() as u32).clamp(1, image.width());
+    let crop_height = ((f64::from(height) * factor).round() as u32).clamp(1, image.height());
+    let cropped = image
+        .crop_imm(
+            (image.width() - crop_width) / 2,
+            (image.height() - crop_height) / 2,
+            crop_width,
+            crop_height,
+        )
+        .into_rgba8();
+    let small = scale_bilinear(&cropped, width.div_ceil(8), height.div_ceil(8));
+    let blurred = DynamicImage::ImageRgba8(small).blur(2.75).into_rgba8();
+    scale_bilinear(&blurred, width, height)
+}
+
+fn scale_bilinear(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    use pic_scale::{
+        ImageStore, ImageStoreMut, ImageStoreScaling, ResamplingFunction, ScalingOptions,
+        ThreadingPolicy,
+    };
+    let mut scaled = image::RgbaImage::new(width, height);
+    ImageStore::<u8, 4>::from_slice(image, image.width() as usize, image.height() as usize)
+        .and_then(|source| {
+            let mut target =
+                ImageStoreMut::from_slice(&mut scaled, width as usize, height as usize)?;
+            source.scale(
+                &mut target,
+                ScalingOptions {
+                    resampling_function: ResamplingFunction::Bilinear,
+                    premultiply_alpha: false,
+                    threading_policy: ThreadingPolicy::Single,
+                },
+            )
+        })
+        .expect("backdrop dimensions are positive");
+    scaled
 }
 
 fn rendered_background_layer(
@@ -6423,7 +6503,7 @@ fn paint_image_in_rect(
     }
     let backdrop = (normalized_scale.contains("blur")
         && (rendered_width < target_width || rendered_height < target_height))
-        .then(|| scale_blur_backdrop(image, target_width as u32, target_height as u32, filter));
+        .then(|| scale_blur_backdrop(image, target_width as u32, target_height as u32));
     let alignment_x = alignment_factor(alignment, false);
     let alignment_y = alignment_factor(alignment, true);
     let rendered_left = left
@@ -7447,6 +7527,24 @@ fn stroke_dash_visible_at(
         _ => return true,
     };
     (distance % (dash + gap)) < dash
+}
+
+/// [`blend_pixel`] at full opacity for a row whose destination is opaque, with the same rounding.
+fn blend_row_over_opaque(destination: &mut [u8], source: &[u8]) {
+    for (below, above) in destination
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(source.as_chunks::<4>().0)
+    {
+        let alpha = u16::from(above[3]);
+        for channel in 0..3 {
+            let sum =
+                u16::from(above[channel]) * alpha + u16::from(below[channel]) * (255 - alpha) + 128;
+            // Divides by 255, rounded to nearest; exact for every 8-bit input.
+            below[channel] = ((sum + (sum >> 8)) >> 8) as u8;
+        }
+    }
 }
 
 pub(crate) fn blend_pixel(
