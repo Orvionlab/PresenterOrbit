@@ -509,7 +509,12 @@ impl Preview {
                 match rendered {
                     Ok(Delivery::Local(_, _)) if changed && monitored_screen.is_some() => {}
                     Ok(Delivery::Local(rendered, sampled)) => {
-                        view.pending_sample = (rendered.dynamic
+                        // Moving content is sampled faster than it changes. Repainting the window
+                        // for a picture that is already on screen only costs time.
+                        let repaint = rendered.image.is_some() || !view.ready || !rendered.dynamic;
+                        let notify = view.error.is_some() || view.visual.is_none();
+                        view.pending_sample = (repaint
+                            && rendered.dynamic
                             && !changed
                             && matches!(view.source, Some(Source::Output(_))))
                         .then_some(sampled);
@@ -520,12 +525,14 @@ impl Preview {
                         if let Some(image) = rendered.image {
                             view.frame
                                 .update(cx, |frame, cx| frame.set_image(image, cx));
-                        } else {
+                        } else if repaint {
                             view.frame
                                 .update(cx, |frame, cx| frame.present_current_image(cx));
                         }
                         view.error = None;
-                        cx.notify();
+                        if notify {
+                            cx.notify();
+                        }
                         if rendered.dynamic && !changed {
                             view.schedule(started + FRAME_INTERVAL, version, revision, cx);
                         }

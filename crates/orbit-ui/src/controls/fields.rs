@@ -9,6 +9,14 @@ use gpui_base::{InputBase, Slider, SliderIndicator, SliderThumb, SliderTrack};
 use super::focus_ring;
 use crate::{ActiveTheme, Translator};
 
+/// Redraws the panel around a control when the control's state changes. A panel that keeps its last picture
+/// is not redrawn for state that belongs to another entity.
+pub(super) fn follow<T: 'static>(state: &Entity<T>, window: &mut Window, cx: &mut App) {
+    window.use_keyed_state(("follow", state.entity_id()), cx, |_, cx| {
+        cx.observe(state, |_, _, cx| cx.notify())
+    });
+}
+
 pub fn filter_state(
     value: impl Into<SharedString>,
     window: &mut Window,
@@ -316,6 +324,7 @@ impl TextInput {
 
 impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        follow(&self.state, window, cx);
         let metrics = cx.theme().metrics;
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         input_frame(
@@ -394,6 +403,7 @@ impl Textarea {
 
 impl RenderOnce for Textarea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        follow(&self.state, window, cx);
         let metrics = cx.theme().metrics;
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         input_frame(self.id, self.label, focused, self.disabled, false, cx)
@@ -470,6 +480,7 @@ impl RangeInput {
 
 impl RenderOnce for RangeInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        follow(&self.state, window, cx);
         let theme = *cx.theme();
         // gpui-base rounds the value to the step but keeps the raw pointer position as the percentage, so the
         // thumb would rest between stops. Re-seat the state on its (already snapped) value.

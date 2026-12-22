@@ -306,17 +306,25 @@ impl Panels {
         true
     }
 
-    pub(crate) fn set_panel(&mut self, panel: Panel, width: gpui::Pixels, cx: &mut Context<Self>) {
+    /// Reports whether the panel must be drawn again.
+    pub(crate) fn set_panel(
+        &mut self,
+        panel: Panel,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let m = cx.theme().metrics;
         let tile = m.control_height * 2. + m.space_sm;
         let columns = ((width - m.space_sm * 2. + m.space_xs) / (tile + m.space_xs))
             .floor()
             .max(1.) as u16;
-        if self.panel != panel || self.macro_columns != columns {
+        let changed = self.panel != panel || self.macro_columns != columns;
+        if changed {
             self.panel = panel;
             self.macro_columns = columns;
             cx.notify();
         }
+        changed
     }
 
     fn clear_macro_selection(&mut self, cx: &mut Context<Self>) {

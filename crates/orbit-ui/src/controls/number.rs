@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputState};
 
-use super::fields::input_frame;
+use super::fields::{follow, input_frame};
 use super::{child_id, Handler};
 use crate::{icon, ActiveTheme};
 
@@ -211,6 +211,7 @@ fn stepper_button(
 
 impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        follow(&self.state, window, cx);
         let theme = *cx.theme();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         let field = input_frame(

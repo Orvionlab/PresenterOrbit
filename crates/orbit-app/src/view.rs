@@ -173,6 +173,7 @@ pub struct AppView {
     media: Entity<crate::media::MediaBin>,
     media_visible: bool,
     audio_bin: Entity<crate::media::AudioBin>,
+    utility: Entity<Utility>,
     /// Applies the foreground media audio behavior; it follows the live state by itself.
     _foreground_audio: Entity<crate::media::foreground_audio::ForegroundAudio>,
     automation: Entity<crate::automation::panels::Panels>,
@@ -709,12 +710,14 @@ impl AppView {
             subscriptions.push(subscription);
         }
         let slide_tools = slide_tools::SlideTools::install(&runtime, &cue_thumbnails, &canvas, cx);
+        let utility = cx.new(|_| Utility(automation.clone().into()));
         let mut view = Self {
             host,
             runtime,
             media,
             media_visible: true,
             audio_bin,
+            utility,
             _foreground_audio: foreground_audio,
             automation,
             trees,
@@ -2712,36 +2715,50 @@ impl AppView {
     /// A region whose feature arrives in a later phase: its real header and an empty state.
     fn utility_content(&self, t: Translator, cx: &mut Context<Self>) -> gpui::AnyElement {
         use crate::automation::panels::Panel;
-        let panel = match self.utility_tab {
-            "macros" => Panel::Macros,
-            "messages" => Panel::Messages,
-            "timers" => Panel::Timers,
+        let mut changed = false;
+        let mut automation = |panel| {
+            changed = self.automation.update(cx, |panels, cx| {
+                panels.set_panel(panel, px(self.layout.get(LayoutKey::RightWidth)), cx)
+            });
+            self.automation.clone().into()
+        };
+        let view: gpui::AnyView = match self.utility_tab {
+            "macros" => automation(Panel::Macros),
+            "messages" => automation(Panel::Messages),
+            "timers" => automation(Panel::Timers),
             "audio" => return self.audio_bin_panel(cx),
-            "props" => return self.props.clone().into_any_element(),
-            "stage" => return self.stage.clone().into_any_element(),
+            "props" => self.props.clone().into(),
+            "stage" => self.stage.clone().into(),
             _ => return self.unavailable(t).into_any_element(),
         };
-        self.automation.update(cx, |panels, cx| {
-            panels.set_panel(panel, px(self.layout.get(LayoutKey::RightWidth)), cx);
+        self.utility.update(cx, |utility, _| {
+            changed |= utility.0 != view;
+            utility.0 = view;
         });
-        self.automation.clone().into_any_element()
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(cached(&self.utility, changed))
+            .into_any_element()
     }
 
     fn audio_bin_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = *cx.global::<Translator>();
         let height = self.layout.get(LayoutKey::AudioPlaylistsHeight);
-        self.audio_bin.update(cx, |audio, cx| {
-            if audio.playlists_height != height {
+        let changed = self.audio_bin.update(cx, |audio, cx| {
+            let changed = audio.playlists_height != height;
+            if changed {
                 audio.playlists_height = height;
                 cx.notify();
             }
+            changed
         });
         let collapsed = self.media.read(cx).audio_collapsed;
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(self.audio_bin.clone())
+            .child(cached(&self.audio_bin, changed))
             .when(!collapsed, |panel| {
                 panel.child(
                     self.divider(Resize::AudioPlaylists, t.t("collections.resizeLists"), cx)
@@ -2794,7 +2811,7 @@ impl AppView {
                     .h(px(top))
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.trees.clone()),
+                    .child(cached(&self.trees, false)),
             )
             .child(
                 div()
@@ -2804,7 +2821,7 @@ impl AppView {
                     .min_h_0()
                     .border_t_1()
                     .border_color(theme.colors.border_strong)
-                    .child(self.documents.clone()),
+                    .child(cached(&self.documents, false)),
             )
             .child(
                 self.divider(Resize::LeftBrowserTop, t.t("collections.resizeLists"), cx)
@@ -2841,7 +2858,7 @@ impl AppView {
             .child(div().flex_1().min_h_0().child(if self.canvas_open {
                 self.canvas.clone().into_any_element()
             } else {
-                self.cue_thumbnails.clone().into_any_element()
+                cached(&self.cue_thumbnails, false)
             }))
     }
 
@@ -2936,11 +2953,13 @@ impl AppView {
     fn media_bin(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.layout.get(LayoutKey::MediaSidebarWidth);
         let sidebar_visible = !self.media.read(cx).sidebar_collapsed;
-        self.media.update(cx, |media, cx| {
-            if media.sidebar_width != width {
+        let changed = self.media.update(cx, |media, cx| {
+            let changed = media.sidebar_width != width;
+            if changed {
                 media.sidebar_width = width;
                 cx.notify();
             }
+            changed
         });
         div()
             .debug_selector(|| "region-media".to_string())
@@ -2948,7 +2967,7 @@ impl AppView {
             .flex_none()
             .h(px(self.layout.get(LayoutKey::MediaHeight)))
             .min_w_0()
-            .child(self.media.clone())
+            .child(cached(&self.media, changed))
             .when(sidebar_visible, |el| {
                 el.child(
                     self.divider(Resize::MediaSidebarWidth, t.t("media.resizeLists"), cx)
@@ -3072,6 +3091,27 @@ impl AppView {
                     })
                     .into_any_element()
             })
+    }
+}
+
+/// Keeps a panel's last picture while the program preview repaints the window. The panel must observe
+/// every entity it reads: only a notify on the panel itself redraws it. `changed` skips the kept picture
+/// when this very frame changed the panel, because a notify during a draw counts for the next one.
+fn cached<V: Render>(view: &Entity<V>, changed: bool) -> gpui::AnyElement {
+    if changed {
+        return view.clone().into_any_element();
+    }
+    view.clone()
+        .cached(gpui::StyleRefinement::default().size_full())
+        .into_any_element()
+}
+
+/// Gives a utility panel the definite size that `cached` needs.
+struct Utility(gpui::AnyView);
+
+impl Render for Utility {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().flex().flex_col().child(self.0.clone())
     }
 }
 
