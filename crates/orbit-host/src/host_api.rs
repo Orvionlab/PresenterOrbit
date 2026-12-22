@@ -266,6 +266,28 @@ impl Host {
         Ok(response)
     }
 
+    /// Take a slide of a presentation that is not stored in the workspace. The scene keeps the whole `item`, so
+    /// next and previous walk its slides.
+    pub fn show_unsaved_slide(
+        &self,
+        workspace: &str,
+        item: &Value,
+        slide_id: &str,
+    ) -> Result<Value, String> {
+        self.edit_operator_output_before_save(workspace, |live| {
+            let mut selected = live.clone();
+            selected["liveItem"] = item.clone();
+            for key in ["livePlaylistId", "livePlaylistEntryId", "liveCueInstanceId"] {
+                selected[key] = Value::Null;
+            }
+            let (next, _) =
+                select_remote_slide_in_output_snapshot(&selected, &json!({"id": slide_id}))?
+                    .ok_or("The slide could not be selected.")?;
+            *live = next;
+            Ok(())
+        })
+    }
+
     /// Operator cue commands share the native coordinator used by Remote, without network dispatch.
     pub fn execute_cue_command(&self, command: &str, payload: &Value) -> Result<Value, String> {
         if !matches!(

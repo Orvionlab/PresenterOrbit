@@ -1,23 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     fs::{self, File, OpenOptions},
-    io::{Cursor, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 const PACKAGE_SCHEMA: &str = "presenter-orbit.bible-package";
 const PACKAGE_VERSION: u32 = 1;
 const MAX_PACKAGE_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_TRANSLATION_BYTES: u64 = 16 * 1024 * 1024;
 const SEARCH_LIMIT: u32 = 100;
+/// Not a `.json` name: every JSON file in the folder is a package.
+const ORDER_FILE: &str = "translation-order";
 const MAX_PARALLEL_TRANSLATIONS: usize = 8;
-const WEBP_VPL_URL: &str = "https://ebible.org/Scriptures/engwebp_vpl.zip";
-const WEBP_SOURCE_URL: &str = "https://ebible.org/details.php?id=engwebp";
-const WEBP_LICENSE_URL: &str = "https://ebible.org/engwebp/copyright.htm";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,11 +41,20 @@ pub struct ChapterSummary {
     pub verses: Vec<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Testament {
+    Old,
+    New,
+    Other,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BookSummary {
     pub id: String,
     pub name: String,
+    pub testament: Testament,
     pub chapters: Vec<ChapterSummary>,
 }
 
@@ -116,7 +120,7 @@ pub struct SearchResults {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BiblePackage {
+pub(crate) struct BiblePackage {
     schema: String,
     version: u32,
     translation: Translation,
@@ -125,24 +129,35 @@ struct BiblePackage {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Book {
-    id: String,
-    name: String,
-    chapters: Vec<Chapter>,
+pub(crate) struct Book {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) chapters: Vec<Chapter>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Chapter {
-    number: u32,
-    verses: Vec<VerseText>,
+pub(crate) struct Chapter {
+    pub(crate) number: u32,
+    pub(crate) verses: Vec<VerseText>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VerseText {
-    number: u32,
-    text: String,
+pub(crate) struct VerseText {
+    pub(crate) number: u32,
+    pub(crate) text: String,
+}
+
+impl BiblePackage {
+    pub(crate) fn new(translation: Translation, books: Vec<Book>) -> Self {
+        Self {
+            schema: PACKAGE_SCHEMA.into(),
+            version: PACKAGE_VERSION,
+            translation,
+            books,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -187,8 +202,56 @@ impl Store {
             }
             translations.push(package.translation);
         }
-        translations.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+        let order = self.order()?;
+        let position = |id: &str| {
+            order
+                .iter()
+                .position(|entry| entry == id)
+                .unwrap_or(order.len())
+        };
+        translations.sort_by(|left, right| {
+            position(&left.id)
+                .cmp(&position(&right.id))
+                .then(left.name.cmp(&right.name))
+                .then(left.id.cmp(&right.id))
+        });
         Ok(translations)
+    }
+
+    fn order(&self) -> Result<Vec<String>, String> {
+        match fs::read(self.root.join(ORDER_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| format!("Bible translation order is invalid: {error}")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(format!(
+                "Bible translation order could not be read: {error}"
+            )),
+        }
+    }
+
+    pub fn reorder(&self, ids: &[String]) -> Result<Vec<Translation>, String> {
+        let installed = self.list()?;
+        if ids.len() != installed.len()
+            || installed
+                .iter()
+                .any(|translation| !ids.contains(&translation.id))
+        {
+            return Err("The order must list every installed Bible translation once.".into());
+        }
+        let bytes = serde_json::to_vec(ids)
+            .map_err(|error| format!("Bible translation order could not be encoded: {error}"))?;
+        let temporary = self
+            .root
+            .join(format!(".{ORDER_FILE}-{}.tmp", uuid::Uuid::new_v4()));
+        let result = fs::write(&temporary, bytes)
+            .and_then(|()| fs::rename(&temporary, self.root.join(ORDER_FILE)));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temporary);
+            return Err(format!(
+                "Bible translation order could not be saved: {error}"
+            ));
+        }
+        self.list()
     }
 
     pub fn install(&self, path: &Path) -> Result<Translation, String> {
@@ -196,9 +259,17 @@ impl Store {
         self.install_package(package)
     }
 
-    pub fn install_web(&self) -> Result<Translation, String> {
-        let package = download_web_package()?;
-        self.install_package(package)
+    pub fn install_public(
+        &self,
+        entry: &crate::public_bibles::Entry,
+    ) -> Result<Translation, String> {
+        if self.package_path(&entry.translation_id)?.exists() {
+            return Err(format!(
+                "Bible translation '{}' is already installed.",
+                entry.translation_id
+            ));
+        }
+        self.install_package(crate::public_bibles::download(entry)?)
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -227,6 +298,11 @@ impl Store {
             .map(|book| BookSummary {
                 id: book.id.clone(),
                 name: book.name.clone(),
+                testament: match book_order(&book.id) {
+                    Some(order) if order < OLD_TESTAMENT_BOOKS => Testament::Old,
+                    Some(_) => Testament::New,
+                    None => Testament::Other,
+                },
                 chapters: book
                     .chapters
                     .iter()
@@ -254,13 +330,7 @@ impl Store {
             .ok_or("Bible reference must include a book and chapter.")?;
         let book_label = input[..separator].trim();
         let range = input[separator..].trim();
-        let book = package
-            .books
-            .iter()
-            .find(|book| {
-                book.id.eq_ignore_ascii_case(book_label)
-                    || book.name.eq_ignore_ascii_case(book_label)
-            })
+        let book = find_book(&package.books, book_label)
             .ok_or_else(|| format!("Book {book_label:?} is not available in this translation."))?;
         let (start_chapter, start_verse, end_chapter, end_verse) = parse_reference_range(range)?;
         if start_chapter == 0
@@ -383,7 +453,8 @@ impl Store {
         let terms = request
             .query
             .split_whitespace()
-            .map(str::to_lowercase)
+            .map(search_text)
+            .filter(|term| !term.is_empty())
             .collect::<Vec<_>>();
         if terms.is_empty() {
             return Err("Bible search query must not be empty.".into());
@@ -396,7 +467,7 @@ impl Store {
         for book in &package.books {
             for chapter in &book.chapters {
                 for verse in &chapter.verses {
-                    let text = verse.text.to_lowercase();
+                    let text = search_text(&verse.text);
                     if terms.iter().all(|term| text.contains(term)) {
                         matches.push(Verse {
                             book_id: book.id.clone(),
@@ -436,7 +507,7 @@ impl Store {
                 ))
             }
         }
-        let bytes = serde_json::to_vec_pretty(&package)
+        let bytes = serde_json::to_vec(&package)
             .map_err(|error| format!("Bible translation could not be encoded: {error}"))?;
         if bytes.len() as u64 > MAX_PACKAGE_BYTES {
             return Err("Bible package exceeds the 20 MiB size limit.".into());
@@ -608,6 +679,52 @@ fn read_package(path: &Path) -> Result<BiblePackage, String> {
     validate_package(package)
 }
 
+/// Text for comparison: lowercase, without accents, vowel marks and punctuation.
+pub fn search_text(value: &str) -> String {
+    let marks = icu_normalizer::properties::CanonicalCombiningClassMapBorrowed::new();
+    let mut text = String::with_capacity(value.len());
+    for character in icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize_iter(value.chars().flat_map(char::to_lowercase))
+    {
+        // Letters that Unicode does not take apart.
+        match character {
+            'ß' => text.push_str("ss"),
+            'æ' => text.push_str("ae"),
+            'œ' => text.push_str("oe"),
+            'ø' => text.push('o'),
+            'ł' => text.push('l'),
+            'đ' | 'ð' => text.push('d'),
+            'ı' => text.push('i'),
+            'ς' => text.push('σ'),
+            '\u{671}' => text.push('\u{627}'),
+            '\u{640}' => {}
+            _ if character.is_whitespace() => text.push(character),
+            _ if character.is_alphanumeric() && marks.get_u8(character) == 0 => {
+                text.push(character)
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+/// The book with this ID or name, or else the first book whose name starts with the label ("ps", "1 cor").
+fn find_book<'a>(books: &'a [Book], label: &str) -> Option<&'a Book> {
+    let compact = |value: &str| search_text(value).replace(char::is_whitespace, "");
+    let label = compact(label);
+    if label.is_empty() {
+        return None;
+    }
+    books
+        .iter()
+        .find(|book| compact(&book.id) == label || compact(&book.name) == label)
+        .or_else(|| {
+            books
+                .iter()
+                .find(|book| compact(&book.name).starts_with(&label))
+        })
+}
+
 fn parse_reference_range(value: &str) -> Result<(u32, Option<u32>, u32, Option<u32>), String> {
     let mut parts = value.split('-');
     let start = parse_reference_point(parts.next().unwrap_or_default())?;
@@ -676,7 +793,7 @@ fn validate_package(mut package: BiblePackage) -> Result<BiblePackage, String> {
                 book.id
             ));
         }
-        validate_label(&book.name, "Bible book name", 100)?;
+        validate_label(&book.name, "Bible book name", 200)?;
         if !book_names.insert(book.name.to_lowercase()) {
             return Err(format!(
                 "Bible package contains duplicate book name {:?}.",
@@ -793,218 +910,23 @@ fn validate_book_id(id: &str) -> Result<(), String> {
     // Validate the stable code shape rather than a Protestant-canon allowlist.
     let bytes = id.as_bytes();
     if bytes.len() != 3
-        || !(bytes[0].is_ascii_uppercase() || matches!(bytes[0], b'1'..=b'9'))
-        || !bytes[1..].iter().all(u8::is_ascii_uppercase)
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        || !bytes.iter().any(u8::is_ascii_uppercase)
     {
         return Err(format!(
-            "Bible book ID {id:?} must be a three-character USFM-style code (uppercase letters, optionally preceded by a digit)."
+            "Bible book ID {id:?} must be a three-character USFM-style code (uppercase letters and digits)."
         ));
     }
     Ok(())
 }
 
-fn book_order(id: &str) -> Option<usize> {
-    CANONICAL_BOOKS.iter().position(|book| book.id == id)
+pub(crate) fn book_order(id: &str) -> Option<usize> {
+    CANONICAL_BOOKS.iter().position(|book| *book == id)
 }
 
-fn download_web_package() -> Result<BiblePackage, String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        .http_status_as_error(false)
-        .max_redirects(5)
-        .max_redirects_will_error(true)
-        .user_agent("Presenter Orbit Bible/1.0")
-        .build()
-        .new_agent();
-    let mut response = agent
-        .get(WEBP_VPL_URL)
-        .call()
-        .map_err(|error| format!("World English Bible download failed: {error}"))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(format!(
-            "World English Bible download returned HTTP {status}."
-        ));
-    }
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_ARCHIVE_BYTES)
-        .read_to_vec()
-        .map_err(|error| format!("World English Bible archive could not be read: {error}"))?;
-    parse_web_archive(&bytes)
-}
-
-fn parse_web_archive(bytes: &[u8]) -> Result<BiblePackage, String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|error| format!("World English Bible archive is invalid: {error}"))?;
-    if archive.len() > 256 {
-        return Err("World English Bible archive contains too many files.".into());
-    }
-    let entry = archive
-        .by_name("engwebp_vpl.txt")
-        .map_err(|_| "World English Bible archive does not contain engwebp_vpl.txt.".to_string())?;
-    if entry.size() > MAX_TRANSLATION_BYTES {
-        return Err("World English Bible text exceeds the 16 MiB size limit.".into());
-    }
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
-    entry
-        .take(MAX_TRANSLATION_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("World English Bible VPL entry could not be read: {error}"))?;
-    if bytes.len() as u64 > MAX_TRANSLATION_BYTES {
-        return Err("World English Bible text exceeds the 16 MiB size limit.".into());
-    }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "World English Bible VPL text is not valid UTF-8.".to_string())?;
-    if text.contains('\0') {
-        return Err("World English Bible VPL text contains null characters.".into());
-    }
-    let books = rows_to_books(parse_vpl(&text)?)?;
-    validate_package(BiblePackage {
-        schema: PACKAGE_SCHEMA.into(),
-        version: PACKAGE_VERSION,
-        translation: Translation {
-            id: "engwebp".into(),
-            name: "World English Bible".into(),
-            abbreviation: "WEBP".into(),
-            language: "en".into(),
-            source_url: WEBP_SOURCE_URL.into(),
-            license: License {
-                name: "Public Domain".into(),
-                url: WEBP_LICENSE_URL.into(),
-                notice: Some(
-                    "World English Bible is a trademark and identifies faithful copies of the translation.".into(),
-                ),
-            },
-        },
-        books,
-    })
-}
-
-fn parse_vpl(text: &str) -> Result<Vec<(String, u32, u32, String)>, String> {
-    let mut rows = Vec::new();
-    for (line_number, raw_line) in text.lines().enumerate() {
-        let line = raw_line.trim_start_matches('\u{feff}').trim_start();
-        if line.is_empty() {
-            continue;
-        }
-        let mut fields = line.splitn(2, char::is_whitespace);
-        let source_book_id = fields.next().ok_or_else(|| {
-            format!(
-                "World English Bible VPL line {} has no book ID.",
-                line_number + 1
-            )
-        })?;
-        let remainder = fields
-            .next()
-            .ok_or_else(|| {
-                format!(
-                    "World English Bible VPL line {} has no verse reference.",
-                    line_number + 1
-                )
-            })?
-            .trim_start();
-        let mut fields = remainder.splitn(2, char::is_whitespace);
-        let reference = fields.next().ok_or_else(|| {
-            format!(
-                "World English Bible VPL line {} has no verse reference.",
-                line_number + 1
-            )
-        })?;
-        let body = fields.next().unwrap_or_default().trim_start().trim_end();
-        let book_id = webp_book_id(source_book_id).ok_or_else(|| {
-            format!(
-                "World English Bible VPL line {} has unsupported book ID {source_book_id:?}.",
-                line_number + 1
-            )
-        })?;
-        let mut reference = reference.split(':');
-        let chapter = parse_positive_number(reference.next(), "chapter", line_number + 1)?;
-        let verse = parse_positive_number(reference.next(), "verse", line_number + 1)?;
-        if reference.next().is_some() || chapter == 0 || verse == 0 {
-            return Err(format!(
-                "World English Bible VPL line {} has an invalid verse reference.",
-                line_number + 1
-            ));
-        }
-        // eBible's VPL reserves blank rows for verses omitted from the source translation.
-        if body.is_empty() {
-            continue;
-        }
-        validate_label(body, "Bible verse text", 20_000).map_err(|_| {
-            format!(
-                "World English Bible VPL line {} has empty or oversized verse text.",
-                line_number + 1
-            )
-        })?;
-        rows.push((book_id.to_string(), chapter, verse, body.to_string()));
-        if rows.len() > 100_000 {
-            return Err("World English Bible text contains too many verses.".into());
-        }
-    }
-    if rows.is_empty() {
-        return Err("World English Bible VPL text contains no verses.".into());
-    }
-    Ok(rows)
-}
-
-fn parse_positive_number(value: Option<&str>, label: &str, line: usize) -> Result<u32, String> {
-    let parsed = value
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| *value <= 200);
-    parsed.ok_or_else(|| {
-        format!("World English Bible VPL line {line} has an invalid {label} number.")
-    })
-}
-
-fn webp_book_id(source_id: &str) -> Option<&'static str> {
-    CANONICAL_BOOKS
-        .iter()
-        .find(|book| book.webp_code == source_id)
-        .map(|book| book.id)
-}
-
-fn rows_to_books(rows: Vec<(String, u32, u32, String)>) -> Result<Vec<Book>, String> {
-    let mut books = BTreeMap::<usize, (String, BTreeMap<u32, BTreeMap<u32, String>>)>::new();
-    for (book_id, chapter_number, verse_number, text) in rows {
-        let order = book_order(&book_id)
-            .ok_or_else(|| "VPL contained an unsupported book ID.".to_string())?;
-        let book = books
-            .entry(order)
-            .or_insert_with(|| (book_id.clone(), BTreeMap::new()));
-        if book
-            .1
-            .entry(chapter_number)
-            .or_default()
-            .insert(verse_number, text)
-            .is_some()
-        {
-            return Err(format!(
-                "World English Bible VPL repeats {book_id} {chapter_number}:{verse_number}."
-            ));
-        }
-    }
-    Ok(books
-        .into_iter()
-        .map(|(order, (id, chapters))| Book {
-            id,
-            name: CANONICAL_BOOKS[order].name.into(),
-            chapters: chapters
-                .into_iter()
-                .map(|(number, verses)| Chapter {
-                    number,
-                    verses: verses
-                        .into_iter()
-                        .map(|(number, text)| VerseText { number, text })
-                        .collect(),
-                })
-                .collect(),
-        })
-        .collect())
-}
-
-fn format_reference(
+pub(crate) fn format_reference(
     book_name: &str,
     chapter_start: u32,
     verse_start: u32,
@@ -1020,87 +942,13 @@ fn format_reference(
     }
 }
 
-struct BookDefinition {
-    id: &'static str,
-    name: &'static str,
-    webp_code: &'static str,
-}
+const OLD_TESTAMENT_BOOKS: usize = 39;
 
-macro_rules! book {
-    ($id:literal, $name:literal, $webp_code:literal) => {
-        BookDefinition {
-            id: $id,
-            name: $name,
-            webp_code: $webp_code,
-        }
-    };
-}
-
-const CANONICAL_BOOKS: [BookDefinition; 66] = [
-    book!("GEN", "Genesis", "GEN"),
-    book!("EXO", "Exodus", "EXO"),
-    book!("LEV", "Leviticus", "LEV"),
-    book!("NUM", "Numbers", "NUM"),
-    book!("DEU", "Deuteronomy", "DEU"),
-    book!("JOS", "Joshua", "JOS"),
-    book!("JDG", "Judges", "JDG"),
-    book!("RUT", "Ruth", "RUT"),
-    book!("1SA", "1 Samuel", "1SA"),
-    book!("2SA", "2 Samuel", "2SA"),
-    book!("1KI", "1 Kings", "1KI"),
-    book!("2KI", "2 Kings", "2KI"),
-    book!("1CH", "1 Chronicles", "1CH"),
-    book!("2CH", "2 Chronicles", "2CH"),
-    book!("EZR", "Ezra", "EZR"),
-    book!("NEH", "Nehemiah", "NEH"),
-    book!("EST", "Esther", "EST"),
-    book!("JOB", "Job", "JOB"),
-    book!("PSA", "Psalms", "PSA"),
-    book!("PRO", "Proverbs", "PRO"),
-    book!("ECC", "Ecclesiastes", "ECC"),
-    book!("SNG", "Song of Solomon", "SOL"),
-    book!("ISA", "Isaiah", "ISA"),
-    book!("JER", "Jeremiah", "JER"),
-    book!("LAM", "Lamentations", "LAM"),
-    book!("EZK", "Ezekiel", "EZE"),
-    book!("DAN", "Daniel", "DAN"),
-    book!("HOS", "Hosea", "HOS"),
-    book!("JOL", "Joel", "JOE"),
-    book!("AMO", "Amos", "AMO"),
-    book!("OBA", "Obadiah", "OBA"),
-    book!("JON", "Jonah", "JON"),
-    book!("MIC", "Micah", "MIC"),
-    book!("NAM", "Nahum", "NAH"),
-    book!("HAB", "Habakkuk", "HAB"),
-    book!("ZEP", "Zephaniah", "ZEP"),
-    book!("HAG", "Haggai", "HAG"),
-    book!("ZEC", "Zechariah", "ZEC"),
-    book!("MAL", "Malachi", "MAL"),
-    book!("MAT", "Matthew", "MAT"),
-    book!("MRK", "Mark", "MAR"),
-    book!("LUK", "Luke", "LUK"),
-    book!("JHN", "John", "JOH"),
-    book!("ACT", "Acts", "ACT"),
-    book!("ROM", "Romans", "ROM"),
-    book!("1CO", "1 Corinthians", "1CO"),
-    book!("2CO", "2 Corinthians", "2CO"),
-    book!("GAL", "Galatians", "GAL"),
-    book!("EPH", "Ephesians", "EPH"),
-    book!("PHP", "Philippians", "PHI"),
-    book!("COL", "Colossians", "COL"),
-    book!("1TH", "1 Thessalonians", "1TH"),
-    book!("2TH", "2 Thessalonians", "2TH"),
-    book!("1TI", "1 Timothy", "1TI"),
-    book!("2TI", "2 Timothy", "2TI"),
-    book!("TIT", "Titus", "TIT"),
-    book!("PHM", "Philemon", "PHM"),
-    book!("HEB", "Hebrews", "HEB"),
-    book!("JAS", "James", "JAM"),
-    book!("1PE", "1 Peter", "1PE"),
-    book!("2PE", "2 Peter", "2PE"),
-    book!("1JN", "1 John", "1JO"),
-    book!("2JN", "2 John", "2JO"),
-    book!("3JN", "3 John", "3JO"),
-    book!("JUD", "Jude", "JUD"),
-    book!("REV", "Revelation", "REV"),
+const CANONICAL_BOOKS: [&str; 66] = [
+    "GEN", "EXO", "LEV", "NUM", "DEU", "JOS", "JDG", "RUT", "1SA", "2SA", "1KI", "2KI", "1CH",
+    "2CH", "EZR", "NEH", "EST", "JOB", "PSA", "PRO", "ECC", "SNG", "ISA", "JER", "LAM", "EZK",
+    "DAN", "HOS", "JOL", "AMO", "OBA", "JON", "MIC", "NAM", "HAB", "ZEP", "HAG", "ZEC", "MAL",
+    "MAT", "MRK", "LUK", "JHN", "ACT", "ROM", "1CO", "2CO", "GAL", "EPH", "PHP", "COL", "1TH",
+    "2TH", "1TI", "2TI", "TIT", "PHM", "HEB", "JAS", "1PE", "2PE", "1JN", "2JN", "3JN", "JUD",
+    "REV",
 ];

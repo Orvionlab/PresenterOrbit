@@ -27,6 +27,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 url = "2"
+# Accent-insensitive Bible search; already in the lockfile through url.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 html5ever = "0.38"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 rfd = "0.15"

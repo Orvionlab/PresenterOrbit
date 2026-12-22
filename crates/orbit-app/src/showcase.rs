@@ -261,6 +261,11 @@ impl ShowcaseView {
                         .variant(ButtonVariant::Danger)
                         .disabled(disabled),
                 )
+                .child(
+                    ActionButton::new(id("live"), "Live")
+                        .variant(ButtonVariant::Live)
+                        .disabled(disabled),
+                )
                 .child(IconButton::new(id("icon"), "search", "Search").disabled(disabled))
                 .child(
                     IconButton::new(

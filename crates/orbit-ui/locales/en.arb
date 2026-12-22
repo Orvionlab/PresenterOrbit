@@ -9808,6 +9808,117 @@
   "@screenSettings.keyFill.invalidDestination": {
     "description": "Separate key/fill distinct destination validation message."
   },
+  "bible.goTo": "Go to a passage or search words, for example John 3:16-20, ps 23, 1 cor 13:4-8",
+  "@bible.goTo": {
+    "description": "Placeholder and label of the field that opens a Bible reference or searches verse text."
+  },
+  "bible.oldTestament": "Old Testament",
+  "@bible.oldTestament": {
+    "description": "Header above the Old Testament books."
+  },
+  "bible.newTestament": "New Testament",
+  "@bible.newTestament": {
+    "description": "Header above the New Testament books."
+  },
+  "bible.otherBooks": "Other books",
+  "@bible.otherBooks": {
+    "description": "Header above books outside the Old and New Testament list."
+  },
+  "bible.chapter": "Chapter",
+  "@bible.chapter": {
+    "description": "Header above the chapter numbers."
+  },
+  "bible.verses": "Verses",
+  "@bible.verses": {
+    "description": "Header above the verse numbers."
+  },
+  "bible.rangeHint": "Click for the start, Shift-click for the end",
+  "@bible.rangeHint": {
+    "description": "Explains how to select a range of verses."
+  },
+  "bible.chooseVerse": "Choose a verse to make slides.",
+  "@bible.chooseVerse": {
+    "description": "Empty state of the scripture slide grid."
+  },
+  "bible.liveMode": "Live mode",
+  "@bible.liveMode": {
+    "description": "Toggle that puts chosen verses and slides on air immediately."
+  },
+  "bible.liveModeHint": "Chosen verses and slides go on air immediately",
+  "@bible.liveModeHint": {
+    "description": "Tooltip of the live mode toggle."
+  },
+  "bible.versesPerSlide": "Verses per slide",
+  "@bible.versesPerSlide": {
+    "description": "Label of the number of verses on each scripture slide."
+  },
+  "bible.versesPerSlideAuto": "As many as fit",
+  "@bible.versesPerSlideAuto": {
+    "description": "Option that fills each scripture slide with as many verses as fit."
+  },
+  "bible.verseNumbers": "Verse numbers",
+  "@bible.verseNumbers": {
+    "description": "Checkbox that shows verse numbers on scripture slides."
+  },
+  "bible.translation": "Translation",
+  "@bible.translation": {
+    "description": "Checkbox that shows the translation name on scripture slides."
+  },
+  "bible.reference": "Reference",
+  "@bible.reference": {
+    "description": "Label of the scripture reference settings."
+  },
+  "bible.verseText": "Verse text",
+  "@bible.verseText": {
+    "description": "Label of the theme text object that receives the verses."
+  },
+  "bible.referenceText": "Reference text",
+  "@bible.referenceText": {
+    "description": "Label of the theme text object that receives the reference."
+  },
+  "bible.textLayerAuto": "Automatic (largest)",
+  "@bible.textLayerAuto": {
+    "description": "Option that uses the largest free text object of the theme."
+  },
+  "bible.referenceBand": "Bottom of the slide",
+  "@bible.referenceBand": {
+    "description": "Option that puts the reference in a line at the bottom of the slide."
+  },
+  "bible.parallel": "Parallel",
+  "@bible.parallel": {
+    "description": "Label of the parallel translation picker when none is chosen."
+  },
+  "bible.manage": "Manage Bibles",
+  "@bible.manage": {
+    "description": "Title and button of the dialog that orders, installs and removes translations."
+  },
+  "bible.addToCurrent": "Add to current",
+  "@bible.addToCurrent": {
+    "description": "Button that appends the scripture slides to the selected presentation."
+  },
+  "bible.addedTo": "Scripture slides added to {presentation}.",
+  "@bible.addedTo": {
+    "description": "Status after adding scripture slides to a presentation.",
+    "placeholders": {
+      "presentation": {}
+    }
+  },
+  "bible.addMenu": "Create a presentation",
+  "@bible.addMenu": {
+    "description": "Button that opens the menu with destinations for a new scripture presentation."
+  },
+  "bible.newPresentation": "New presentation",
+  "@bible.newPresentation": {
+    "description": "Header of the menu with destinations for a new scripture presentation."
+  },
+  "bible.inLibrary": "In library",
+  "@bible.inLibrary": {
+    "description": "Submenu with libraries for a new scripture presentation."
+  },
+  "bible.inPlaylist": "In playlist",
+  "@bible.inPlaylist": {
+    "description": "Submenu with playlists for a new scripture presentation."
+  },
   "bible.menu": "Bibles",
   "@bible.menu": {
     "description": "User-facing Bible browser text for menu."
@@ -9824,11 +9935,51 @@
   "@bible.importPackage": {
     "description": "User-facing Bible browser text for import Package."
   },
-  "bible.installWeb": "Install World English Bible",
-  "@bible.installWeb": {
-    "description": "User-facing Bible browser text for install Web."
+  "bible.addPublic": "Add free Bibles",
+  "@bible.addPublic": {
+    "description": "Button and title of the list of freely redistributable Bibles from eBible.org."
   },
-  "bible.catalogEmpty": "No Bible translations are installed. Import a package or install the public domain World English Bible.",
+  "bible.publicFilter": "Filter by language (own or English name), title or license",
+  "@bible.publicFilter": {
+    "description": "Placeholder of the filter above the list of free Bibles."
+  },
+  "bible.publicLoading": "Loading the list from eBible.org…",
+  "@bible.publicLoading": {
+    "description": "Status while the list of free Bibles downloads."
+  },
+  "bible.publicNone": "No Bible matches this filter.",
+  "@bible.publicNone": {
+    "description": "Shown when the filter of the free Bibles has no match."
+  },
+  "bible.install": "Install",
+  "@bible.install": {
+    "description": "Button that downloads and installs a free Bible."
+  },
+  "bible.installing": "Installing…",
+  "@bible.installing": {
+    "description": "Label of the install button while a free Bible downloads."
+  },
+  "bible.installed": "Installed",
+  "@bible.installed": {
+    "description": "Label of a free Bible that is already installed."
+  },
+  "bible.scope.bible": "Whole Bible",
+  "@bible.scope.bible": {
+    "description": "Contents of a free Bible."
+  },
+  "bible.scope.oldTestament": "Old Testament",
+  "@bible.scope.oldTestament": {
+    "description": "Contents of a free Bible."
+  },
+  "bible.scope.newTestament": "New Testament",
+  "@bible.scope.newTestament": {
+    "description": "Contents of a free Bible."
+  },
+  "bible.scope.portions": "Portions",
+  "@bible.scope.portions": {
+    "description": "Contents of a free Bible with only some of the books."
+  },
+  "bible.catalogEmpty": "No Bible translations are installed. Add a free Bible in your language or import a package.",
   "@bible.catalogEmpty": {
     "description": "User-facing Bible browser text for catalog Empty."
   },
@@ -9852,45 +10003,13 @@
   "@bible.remove": {
     "description": "User-facing Bible browser text for remove."
   },
-  "bible.book": "Book",
-  "@bible.book": {
-    "description": "User-facing Bible browser text for book."
-  },
   "bible.chooseBook": "Choose a book",
   "@bible.chooseBook": {
     "description": "User-facing Bible browser text for choose Book."
   },
-  "bible.chapterStart": "Start chapter",
-  "@bible.chapterStart": {
-    "description": "User-facing Bible browser text for chapter Start."
-  },
-  "bible.chapterEnd": "End chapter",
-  "@bible.chapterEnd": {
-    "description": "User-facing Bible browser text for chapter End."
-  },
-  "bible.verseStart": "Start verse (optional)",
-  "@bible.verseStart": {
-    "description": "User-facing Bible browser text for verse Start."
-  },
-  "bible.verseEnd": "End verse (optional)",
-  "@bible.verseEnd": {
-    "description": "User-facing Bible browser text for verse End."
-  },
-  "bible.loadPassage": "Load passage",
-  "@bible.loadPassage": {
-    "description": "User-facing Bible browser text for load Passage."
-  },
-  "bible.referenceLookup": "Reference lookup",
-  "@bible.referenceLookup": {
-    "description": "User-facing Bible browser text for reference Lookup."
-  },
   "bible.referencePlaceholder": "John 3:16",
   "@bible.referencePlaceholder": {
     "description": "User-facing Bible browser text for reference Placeholder."
-  },
-  "bible.resolveReference": "Open reference",
-  "@bible.resolveReference": {
-    "description": "User-facing Bible browser text for resolve Reference."
   },
   "bible.keywordSearch": "Keyword search",
   "@bible.keywordSearch": {
@@ -9940,14 +10059,6 @@
   "@bible.parallelVerseMissing": {
     "description": "User-facing Bible browser text for parallel Verse Missing."
   },
-  "bible.targetLibrary": "Add to library",
-  "@bible.targetLibrary": {
-    "description": "User-facing Bible browser text for target Library."
-  },
-  "bible.targetPlaylist": "Also add to playlist",
-  "@bible.targetPlaylist": {
-    "description": "User-facing Bible browser text for target Playlist."
-  },
   "bible.noPlaylist": "No playlist",
   "@bible.noPlaylist": {
     "description": "User-facing Bible browser text for no Playlist."
@@ -9988,31 +10099,19 @@
   "@bible.inlineReference": {
     "description": "User-facing Bible browser text for inline Reference."
   },
-  "bible.showVerseNumbers": "Show verse numbers",
-  "@bible.showVerseNumbers": {
-    "description": "User-facing Bible browser text for show Verse Numbers."
-  },
-  "bible.breakOnVerse": "Start each verse on a new slide",
-  "@bible.breakOnVerse": {
-    "description": "User-facing Bible browser text for break On Verse."
-  },
-  "bible.showTranslation": "Show translation names",
-  "@bible.showTranslation": {
-    "description": "User-facing Bible browser text for show Translation."
-  },
   "bible.referenceMode": "Reference placement",
   "@bible.referenceMode": {
     "description": "User-facing Bible browser text for reference Mode."
   },
-  "bible.referenceMode.verse": "On each verse slide",
+  "bible.referenceMode.verse": "Verses on the slide",
   "@bible.referenceMode.verse": {
     "description": "User-facing Bible browser text for reference Mode verse."
   },
-  "bible.referenceMode.passageEach": "On every slide",
+  "bible.referenceMode.passageEach": "Whole passage on every slide",
   "@bible.referenceMode.passageEach": {
     "description": "User-facing Bible browser text for reference Mode passage Each."
   },
-  "bible.referenceMode.passageLast": "On the final slide",
+  "bible.referenceMode.passageLast": "Whole passage on the final slide",
   "@bible.referenceMode.passageLast": {
     "description": "User-facing Bible browser text for reference Mode passage Last."
   },
@@ -10044,10 +10143,6 @@
   "@bible.packageImportFailed": {
     "description": "User-facing Bible browser text for package Import Failed."
   },
-  "bible.webInstallFailed": "Could not install the World English Bible.",
-  "@bible.webInstallFailed": {
-    "description": "User-facing Bible browser text for web Install Failed."
-  },
   "bible.removeFailed": "Could not remove this translation.",
   "@bible.removeFailed": {
     "description": "User-facing Bible browser text for remove Failed."
@@ -10075,10 +10170,6 @@
   "bible.creating": "Creating…",
   "@bible.creating": {
     "description": "User-facing Bible browser text for creating."
-  },
-  "bible.createPresentation": "Create presentation",
-  "@bible.createPresentation": {
-    "description": "User-facing Bible browser text for create Presentation."
   },
   "bible.licenseOpenFailed": "Could not open the license link.",
   "@bible.licenseOpenFailed": {

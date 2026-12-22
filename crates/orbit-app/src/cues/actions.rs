@@ -93,6 +93,60 @@ pub fn take(
     run_native(runtime, cx, command, payload, false, timing);
 }
 
+/// Takes a slide of a presentation that is not stored in the workspace.
+pub fn take_unsaved(
+    runtime: &Runtime,
+    item: &crate::collections::model::Item,
+    index: usize,
+    cx: &mut App,
+) {
+    let Some(slide) = item.value["slides"][index]["id"]
+        .as_str()
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if runtime.output.read(cx).committed_revision == 0 {
+        return;
+    }
+    let path = runtime.content.read(cx).workspace_path.clone();
+    let (host, workspace, item) = (runtime.host.clone(), path.clone(), item.clone());
+    let answer = runtime.lanes.latest_cue(&path, true, move || {
+        host.show_unsaved_slide(&workspace, &item.value, &slide)
+    });
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| {
+        let result = answer
+            .await
+            .unwrap_or_else(|_| Err("The cue command worker stopped.".into()));
+        cx.update(|cx| {
+            if runtime.content.read(cx).workspace_path != path {
+                return;
+            }
+            match result {
+                Ok(Some(response)) => accept_response(&runtime, &response, cx),
+                Ok(None) => {}
+                Err(failure) => error(&runtime, cx, failure),
+            }
+        });
+    })
+    .detach();
+}
+
+fn accept_response(runtime: &Runtime, response: &Value, cx: &mut App) {
+    runtime.output.update(cx, |output, cx| {
+        if response["revision"]
+            .as_u64()
+            .is_some_and(|revision| revision >= output.committed_revision)
+        {
+            if let Err(error) = output.accept_native_patch(response) {
+                output.error = Some(error);
+            }
+            cx.notify();
+        }
+    });
+}
+
 /// A presentation whose destination is announcements goes to the independent announcements player, timed by
 /// its own auto advance.
 fn announce(runtime: &Runtime, document: &Document, index: usize, cx: &mut App) {
@@ -282,17 +336,7 @@ pub(crate) fn run_native(
             match result {
                 Ok(Some(response)) => {
                     if response["patch"].is_object() {
-                        runtime.output.update(cx, |output, cx| {
-                            if response["revision"]
-                                .as_u64()
-                                .is_some_and(|revision| revision >= output.committed_revision)
-                            {
-                                if let Err(error) = output.accept_native_patch(&response) {
-                                    output.error = Some(error);
-                                }
-                                cx.notify();
-                            }
-                        });
+                        accept_response(&runtime, &response, cx);
                     }
                     if cross_documents
                         && occurrence.is_some()
@@ -362,6 +406,9 @@ fn step_from_playlist_header(runtime: &Runtime, cx: &mut App) -> bool {
         return false;
     };
     let live = &runtime.output.read(cx).live;
+    if live["liveItem"]["unsaved"] == true {
+        return false;
+    }
     let live_playlist = live["livePlaylistId"]
         .as_str()
         .or_else(|| live["presentationNextAnchor"]["playlistId"].as_str());
@@ -595,17 +642,7 @@ fn edit_live(
                 return;
             }
             match result {
-                Ok(response) => runtime.output.update(cx, |output, cx| {
-                    if response["revision"]
-                        .as_u64()
-                        .is_some_and(|revision| revision >= output.committed_revision)
-                    {
-                        if let Err(error) = output.accept_native_patch(&response) {
-                            output.error = Some(error);
-                        }
-                        cx.notify();
-                    }
-                }),
+                Ok(response) => accept_response(&runtime, &response, cx),
                 Err(failure) => error(&runtime, cx, failure),
             }
         });

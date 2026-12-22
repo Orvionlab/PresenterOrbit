@@ -12,7 +12,7 @@ use orbit_ui::{
 use serde_json::{json, Value};
 
 mod clipboard;
-mod files;
+pub(crate) mod files;
 
 pub struct Imports {
     pub powerpoint: Option<orbit_host::PowerPointMode>,

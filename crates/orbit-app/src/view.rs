@@ -194,7 +194,11 @@ pub struct AppView {
     screen_canvas: Entity<crate::output::screen_canvas::ScreenCanvas>,
     screen_canvas_open: bool,
     tickers: Option<Entity<crate::tickers::Tickers>>,
+    /// Kept while hidden, with its passage and settings.
     bibles: Option<Entity<crate::bibles::Bibles>>,
+    bibles_open: bool,
+    /// The presentation selected when the Bible workspace last took the place of the slides.
+    bibles_over: String,
     transfers: Option<Entity<crate::transfers::Transfers>>,
     imports: Option<Entity<crate::imports::Imports>>,
     charts: Option<Entity<crate::charts::Charts>>,
@@ -689,7 +693,11 @@ impl AppView {
                 }
             }),
             cx.observe(&runtime.ui, |this, _, cx| {
-                if this.runtime.ui.read(cx).name_error.is_some() {
+                let ui = this.runtime.ui.read(cx);
+                let leave_bibles =
+                    this.bibles_open && ui.selected_library_item_id != this.bibles_over;
+                if ui.name_error.is_some() || leave_bibles {
+                    this.bibles_open &= !leave_bibles;
                     cx.notify();
                 }
                 this.runtime.remember_selection(cx);
@@ -738,6 +746,8 @@ impl AppView {
             screen_canvas_open: false,
             tickers: None,
             bibles: None,
+            bibles_open: false,
+            bibles_over: String::new(),
             transfers: None,
             imports: None,
             charts: None,
@@ -779,6 +789,18 @@ impl AppView {
         });
         view.load(window, cx);
         view
+    }
+
+    /// Closes the editors that replace the slides. `false` keeps an editor that cannot close yet.
+    fn leave_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.media
+            .update(cx, |media, cx| media.close_motion_editor(cx));
+        self.canvas_open = !self
+            .canvas
+            .update(cx, |canvas, cx| canvas.suspend(window, cx));
+        self.cue_thumbnails
+            .update(cx, |cues, cx| cues.close_form(cx));
+        !self.canvas_open
     }
 
     fn select_all_in_focused_list(&self, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -831,6 +853,8 @@ impl AppView {
                     if view.canvas_open {
                         view.canvas
                             .update(cx, |canvas, cx| canvas.edit_command(action, window, cx));
+                    } else if view.bibles_open {
+                        // The hidden slides must not change.
                     } else if matches!(action, "undo" | "redo")
                         && !view.cue_thumbnails.read(cx).reflow_open()
                     {
@@ -1016,6 +1040,7 @@ impl AppView {
                         return;
                     }
                     view.canvas_open = false;
+                    view.bibles_open = false;
                     view.cue_thumbnails
                         .update(cx, |cues, cx| cues.command("editCue", window, cx));
                     cx.notify();
@@ -1033,13 +1058,8 @@ impl AppView {
         self.commands
             .register("show-workspace", false, move |window, cx| {
                 let _ = weak.update(cx, |view, cx| {
-                    view.media
-                        .update(cx, |media, cx| media.close_motion_editor(cx));
-                    view.canvas_open = !view
-                        .canvas
-                        .update(cx, |canvas, cx| canvas.suspend(window, cx));
-                    view.cue_thumbnails
-                        .update(cx, |cues, cx| cues.close_form(cx));
+                    view.leave_editors(window, cx);
+                    view.bibles_open = false;
                     cx.notify();
                 });
             });
@@ -1067,24 +1087,24 @@ impl AppView {
 
         let weak = cx.weak_entity();
         let runtime = self.runtime.clone();
-        self.commands.register("open-bibles", false, move |_, cx| {
-            let owner = weak.clone();
-            let _ = weak.update(cx, |view, cx| {
-                view.bibles = Some(cx.new(|cx| {
-                    crate::bibles::Bibles::new(
-                        runtime.clone(),
-                        move |cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                view.bibles = None;
-                                cx.notify();
-                            });
-                        },
-                        cx,
-                    )
-                }));
-                cx.notify();
+        self.commands
+            .register("open-bibles", false, move |window, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    if !view.leave_editors(window, cx) {
+                        return;
+                    }
+                    let bibles = view
+                        .bibles
+                        .get_or_insert_with(|| {
+                            cx.new(|cx| crate::bibles::Bibles::new(runtime.clone(), window, cx))
+                        })
+                        .clone();
+                    view.bibles_open = true;
+                    view.bibles_over = runtime.ui.read(cx).selected_library_item_id.clone();
+                    bibles.update(cx, |bibles, cx| bibles.focus_search(window, cx));
+                    cx.notify();
+                });
             });
-        });
 
         let weak = cx.weak_entity();
         let runtime = self.runtime.clone();
@@ -2514,7 +2534,8 @@ impl AppView {
             && self.canvas.read(cx).kind() == crate::canvas::DocumentKind::Slide;
         let authoring =
             motion_editing || self.canvas_open || self.cue_thumbnails.read(cx).song_editor_open();
-        let reflowing = !authoring && self.cue_thumbnails.read(cx).reflow_open();
+        let scripture = !authoring && self.bibles_open;
+        let reflowing = !authoring && !scripture && self.cue_thumbnails.read(cx).reflow_open();
         self.slide_tools.update(cx, |tools, cx| {
             tools.set_mode(authoring && !editing, editing, cx)
         });
@@ -2589,7 +2610,7 @@ impl AppView {
                                             t.t("toolbar.show"),
                                             "show-workspace",
                                         )
-                                        .active(!authoring && !reflowing),
+                                        .active(!authoring && !reflowing && !scripture),
                                     ),
                             ),
                     )
@@ -3046,6 +3067,8 @@ impl AppView {
                     )
                     .into_any_element()
             } else {
+                let bibles = self.bibles.clone().filter(|_| self.bibles_open);
+                let scripture = bibles.is_some();
                 div()
                     .relative()
                     .flex()
@@ -3058,23 +3081,31 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(self.left_browser(t, cx))
-                                    .child(self.cue_workspace(width, t, cx)),
-                            )
+                            .child(div().flex().flex_1().min_h_0().map(|row| {
+                                match bibles {
+                                    Some(bibles) => row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .child(cached(&bibles, false)),
+                                    ),
+                                    None => row
+                                        .child(self.left_browser(t, cx))
+                                        .child(self.cue_workspace(width, t, cx)),
+                                }
+                            }))
                             .when(self.media_visible, |this| this.child(self.media_bin(t, cx))),
                     )
                     .child(self.right_inspector(t, cx))
-                    .child(
-                        self.divider(Resize::LeftWidth, t.t("shell.resizeLibrary"), cx)
-                            .top_0()
-                            .bottom(px(media))
-                            .left(px(left - 3.)),
-                    )
+                    .when(!scripture, |this| {
+                        this.child(
+                            self.divider(Resize::LeftWidth, t.t("shell.resizeLibrary"), cx)
+                                .top_0()
+                                .bottom(px(media))
+                                .left(px(left - 3.)),
+                        )
+                    })
                     .child(
                         self.divider(Resize::RightWidth, t.t("shell.resizeInspector"), cx)
                             .top_0()
@@ -3362,9 +3393,10 @@ impl Render for AppView {
                     if command.is_some_and(|id| commands.run(&id, event.is_held, window, cx))
                         || (!event.is_held
                             && (crate::automation::run_hotkey(&runtime, &event.keystroke, cx)
-                                || cues.update(cx, |cues, cx| {
-                                    cues.group_hotkey(&event.keystroke, cx)
-                                })))
+                                || !key_view.read(cx).bibles_open
+                                    && cues.update(cx, |cues, cx| {
+                                        cues.group_hotkey(&event.keystroke, cx)
+                                    })))
                     {
                         cx.stop_propagation();
                     }
@@ -3388,7 +3420,6 @@ impl Render for AppView {
                 .children(error)
                 .children(self.screen_canvas_open.then(|| self.screen_canvas.clone()))
                 .children(self.tickers.clone())
-                .children(self.bibles.clone())
                 .children(self.transfers.clone())
                 .children(
                     self.imports

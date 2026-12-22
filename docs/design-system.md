@@ -77,7 +77,7 @@ Use `Select` for values and `ContextMenu` for commands. For multiple choices, `S
 
 | Need | Use |
 | --- | --- |
-| Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft; `.compact()` for toolbars, `.wrapped()` for a long label in a narrow grid), `IconButton` for icon-only (`.inline()` inside a chip, `.toolbar()` for a larger editing button, `.dropdown()` for a menu trigger), `ToolButton`, `BarButton`, `BrandButton` for the bars |
+| Action | `ActionButton` (`ButtonVariant` primary, secondary, ghost, danger, soft, and live for a switched-on mode that puts choices on air; `.compact()` for toolbars, `.wrapped()` for a long label in a narrow grid), `IconButton` for icon-only (`.inline()` inside a chip, `.toolbar()` for a larger editing button, `.dropdown()` for a menu trigger), `ToolButton`, `BarButton`, `BrandButton` for the bars |
 | Form field | `Field` with `TextInput`, `Textarea`, `Select` (`SelectOption::thumbnail` for 16:9 samples alongside names, `.icon_options()` for graphical samples with accessible names, `SelectOption::separator_before()` for logical groups), `NumberInput`, `RangeInput` (`RangeInput::scrub` for transport seeking), `CheckboxField`, `ColorPicker` / `ColorPopover`, `OutputField` for read-only values |
 | Name filter | `FilterInput` with `filter_state`, with a funnel icon and localized placeholder; keep its bar outside scrolling item lists |
 | Boolean | `CheckboxField` in forms (`.bare()` for compact grid cells with accessible names), `ToggleSwitch` for immediate on/off (its translated label sits beside the switch and both activate the same handler) |

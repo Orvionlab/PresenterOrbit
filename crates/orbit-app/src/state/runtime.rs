@@ -677,9 +677,11 @@ impl Runtime {
                 content.apply_canonical(snapshot);
                 cx.notify();
             });
-            if self.output.read(cx).live["liveItemId"]
-                .as_str()
-                .is_some_and(|id| !self.content.read(cx).items.contains(id))
+            let live = &self.output.read(cx).live;
+            if live["liveItem"]["unsaved"] != true
+                && live["liveItemId"]
+                    .as_str()
+                    .is_some_and(|id| !self.content.read(cx).items.contains(id))
             {
                 crate::cues::actions::clear(self, "slide", cx);
             }

@@ -16,6 +16,8 @@ pub enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
+    /// A switched-on mode that puts choices on air.
+    Live,
     /// A raised soft fill without a border, as the dialog close button.
     Soft,
 }
@@ -54,6 +56,12 @@ impl ButtonVariant {
                 hover: colors.accent_soft,
                 text: colors.text,
                 border: None,
+            },
+            Self::Live => VariantColors {
+                background: Some(colors.control_bg),
+                hover: colors.control_bg_hover,
+                text: colors.live,
+                border: Some(colors.live),
             },
             Self::Danger => VariantColors {
                 background: Some(colors.danger),

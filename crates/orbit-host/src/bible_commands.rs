@@ -1,15 +1,18 @@
 use super::*;
 use crate::Host;
 
-const METHODS: [&str; 9] = [
+const METHODS: [&str; 12] = [
     "listBibles",
     "importBiblePackage",
-    "installWebBible",
+    "listPublicBibles",
+    "installPublicBible",
     "removeBible",
+    "reorderBibles",
     "getBibleBooks",
     "resolveBibleReference",
     "getBiblePassage",
     "searchBible",
+    "previewBiblePresentation",
     "createBiblePresentation",
 ];
 
@@ -36,24 +39,34 @@ pub fn run(app: &Host, state: &AppState, method: &str, args: &[Value]) -> Result
             };
             Ok(json!({"canceled":false,"translation":store.install(&path)?}))
         }
-        "installWebBible" => encode(store.install_web()?),
+        "listPublicBibles" => encode(public_bibles::catalog()?),
+        "installPublicBible" => encode(store.install_public(&decode(argument(args, 0)?)?)?),
         "removeBible" => {
             store.remove(&text(args, 0)?)?;
             Ok(Value::Null)
         }
+        "reorderBibles" => encode(store.reorder(&decode::<Vec<String>>(argument(args, 0)?)?)?),
         "getBibleBooks" => encode(store.books(&text(args, 0)?)?),
         "resolveBibleReference" => {
             encode(store.resolve_reference(&text(args, 0)?, &text(args, 1)?)?)
         }
         "getBiblePassage" => encode(store.passage(&decode(argument(args, 0)?)?)?),
         "searchBible" => encode(store.search(&decode(argument(args, 0)?)?)?),
+        "previewBiblePresentation" => {
+            let path = active_workspace(state, argument(args, 0)?)?;
+            bible_presentation::preview(&path, &store, &decode(argument(args, 1)?)?)
+        }
         "createBiblePresentation" => {
             let path = active_workspace(state, argument(args, 0)?)?;
             let mut io = lock_workspace_io(state)?;
-            io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
+            io.require_revision(&path, expected_workspace_revision(args, 3)?)?;
             let before = crate::workspace::shared_workspace(&path)?;
-            let (saved, item_id, entry_id) =
-                bible_presentation::create(&path, &store, &decode(argument(args, 1)?)?)?;
+            let (saved, item_id, entry_id) = bible_presentation::create(
+                &path,
+                &store,
+                &decode(argument(args, 1)?)?,
+                &decode(argument(args, 2)?)?,
+            )?;
             let mut response = json!({"revision":io.advance_revision(&path),"itemId":item_id});
             crate::answer_workspace(&mut response, Some(before), true, &saved);
             if let Some(id) = entry_id {

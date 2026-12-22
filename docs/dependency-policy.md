@@ -240,3 +240,7 @@ browser crash/endurance checks, and hardware acceptance remain deferred.
 ### Tray, launch at login, and GPUI window handles
 
 `tray-icon` 0.24.2 (MIT OR Apache-2.0, https://github.com/tauri-apps/tray-icon, built with default features off, Windows and macOS only) draws the tray icon and its two-item menu. `auto-launch` 0.5.0 (MIT, https://github.com/zzzgydi/auto-launch) registers the executable as a login item. `raw-window-handle` 0.6.2 (MIT OR Apache-2.0 OR Zlib) reads the native handle of a GPUI window, which GPUI cannot hide or show itself, and `image` (already used by `orbit-host`, PNG decoding only) decodes the tray icon. All four, and `serde`, were already in `Cargo.lock` at these versions through Tauri, `tauri-plugin-autostart`, and `orbit-host`, so the lockfile gains no package. The Tauri app uses the same two crates through its own plugins. `orbit-app` registers its login item under its own name, so it does not replace the Tauri app's while both are installed. The Linux build has no tray yet and reports that explicitly. The GPUI foreground window's show/hide control remains in `native_window.rs`; output HWNDs are owned by the Phase 8 Win32 adapter. The native host maintainer owns upgrades and security review, and removal if the GPUI app moves to another tray implementation.
+
+### Accent-insensitive Bible search
+
+`icu_normalizer` 2.4 (Unicode-3.0) decomposes letters for the Bible search. It was already in `Cargo.lock` through `url`, so the lockfile gains no package.
