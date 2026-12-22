@@ -30,6 +30,7 @@ struct LayerTexture {
     replace: bool,
     draw_bounds: LayerBounds,
     was_dynamic_media: bool,
+    pixels: Arc<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -343,8 +344,10 @@ impl NativeOutputSurface {
                 .or_else(|| previous.iter().position(|texture| texture.id == layer.id))
                 .map(|index| previous.swap_remove(index));
             if known.as_ref().is_some_and(|texture| {
-                can_reuse_static_layer_texture(layer.dynamic_media, texture.was_dynamic_media)
+                (can_reuse_static_layer_texture(layer.dynamic_media, texture.was_dynamic_media)
                     && texture.visual_key == layer.visual_key
+                    || Arc::ptr_eq(&texture.pixels, &layer.pixels)
+                        && texture.draw_bounds == draw_bounds)
                     && texture.canvas == (width, height)
                     && texture.replace == layer.replace
             }) {
@@ -385,6 +388,7 @@ impl NativeOutputSurface {
                 replace: layer.replace,
                 draw_bounds,
                 was_dynamic_media: layer.dynamic_media,
+                pixels: Arc::clone(&layer.pixels),
             });
         }
         self.layer_textures = textures;

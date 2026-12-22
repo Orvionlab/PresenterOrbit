@@ -927,26 +927,34 @@ impl NativeAudioRegistry {
         if self.tracks.contains_key(&key) || self.ndi_decoders.contains_key(&key) {
             return;
         }
-        let Some(content) = self.ndi_content.get(source_id).cloned() else {
+        // This runs every ticker pass, so it neither copies the scene nor normalizes settings without media.
+        let Some(content) = self.ndi_content.get(source_id) else {
             return;
         };
+        let path = match layer {
+            PlaybackLayer::Media => local_media_path(content),
+            PlaybackLayer::Music => local_music_path(content),
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let mut state = playback_state(content, layer);
+        if layer == PlaybackLayer::Music && state.status == PlaybackStatus::Ended {
+            state.status = PlaybackStatus::Playing;
+        }
+        if state.status != PlaybackStatus::Playing {
+            return;
+        }
         let settings =
             normalize_audio_settings_value(content.get("audioSettings").unwrap_or(&Value::Null));
         if !ndi_audio_enabled(&settings) {
             return;
         }
-        let path = match layer {
-            PlaybackLayer::Media => local_media_path(&content),
-            PlaybackLayer::Music => local_music_path(&content),
-        };
-        let Some(path) = path else {
-            return;
-        };
         let looping = match layer {
-            PlaybackLayer::Media => background_loops(&content),
-            PlaybackLayer::Music => music_loops(&content),
+            PlaybackLayer::Media => background_loops(content),
+            PlaybackLayer::Music => music_loops(content),
         };
-        let identity = ndi_content_decoder_identity(&path, looping, layer, &content);
+        let identity = ndi_content_decoder_identity(&path, looping, layer, content);
         if self
             .ndi_decoder_errors
             .get(&key)
@@ -954,17 +962,10 @@ impl NativeAudioRegistry {
         {
             return;
         }
-        let mut state = playback_state(&content, layer);
-        if layer == PlaybackLayer::Music && state.status == PlaybackStatus::Ended {
-            state.status = PlaybackStatus::Playing;
-        }
-        if state.status != PlaybackStatus::Playing {
-            return;
-        }
         match NdiDecoderTrack::open(&path, looping, state) {
             Ok(mut track) => {
                 if layer == PlaybackLayer::Music {
-                    match music_loop_limit(&content, track.duration) {
+                    match music_loop_limit(content, track.duration) {
                         Ok(limit) => track.loop_limit = limit,
                         Err(error) => {
                             self.ndi_decoder_errors.insert(key, (identity, error));
@@ -973,7 +974,7 @@ impl NativeAudioRegistry {
                     }
                 }
                 track.identity = identity;
-                track.rate = playback_rate(&content, layer);
+                track.rate = playback_rate(content, layer);
                 self.ndi_decoder_errors.remove(&key);
                 self.ndi_decoders.insert(key, track);
             }

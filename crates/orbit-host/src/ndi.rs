@@ -17,7 +17,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::native_compositor::NativeCompositor;
+use crate::native_compositor::{NativeCompositor, NativeLayeredFrame};
 use crate::output_playback::normalize_audio_settings_value;
 
 const BGRA_FOURCC: u32 = u32::from_le_bytes(*b"BGRA");
@@ -28,6 +28,7 @@ type DestroyFn = unsafe extern "C" fn();
 type SendCreateFn = unsafe extern "C" fn(*const NDIlibSendCreate) -> *mut c_void;
 type SendDestroyFn = unsafe extern "C" fn(*mut c_void);
 type SendVideoV2Fn = unsafe extern "C" fn(*mut c_void, *const NDIlibVideoFrameV2);
+type SendConnectionsFn = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
 type SendAudioV3Fn = unsafe extern "C" fn(*mut c_void, *const NDIlibAudioFrameV3);
 
 #[repr(C)]
@@ -196,7 +197,7 @@ fn render_ndi_frame(
     screen_id: &str,
     content: &Value,
     config: &NdiConfig,
-) -> Result<crate::native_compositor::NativeFrame, String> {
+) -> Result<NativeLayeredFrame, String> {
     let mut frame = compositor.try_render_layered_for(
         &format!("ndi:{screen_id}"),
         content,
@@ -206,7 +207,7 @@ fn render_ndi_frame(
     if config.alpha_mode != AlphaMode::None {
         frame.layers.retain(|layer| layer.id != "background-color");
     }
-    Ok(frame.flatten())
+    Ok(frame)
 }
 
 fn render_ndi_key_fill_pair(
@@ -325,6 +326,7 @@ pub(crate) struct NdiRuntime {
     send_create: SendCreateFn,
     send_destroy: SendDestroyFn,
     send_video_v2: SendVideoV2Fn,
+    send_connections: SendConnectionsFn,
     send_audio_v3: Option<SendAudioV3Fn>,
 }
 
@@ -363,6 +365,8 @@ impl NdiRuntime {
         let send_create: SendCreateFn = library.symbol(b"NDIlib_send_create\0")?;
         let send_destroy: SendDestroyFn = library.symbol(b"NDIlib_send_destroy\0")?;
         let send_video_v2: SendVideoV2Fn = library.symbol(b"NDIlib_send_send_video_v2\0")?;
+        let send_connections: SendConnectionsFn =
+            library.symbol(b"NDIlib_send_get_no_connections\0")?;
         // NDI 4 introduced the v3 floating-point audio frame. Keep the
         // symbol optional so older runtimes can still provide video output;
         // status reports the missing audio ABI explicitly.
@@ -381,6 +385,7 @@ impl NdiRuntime {
             send_create,
             send_destroy,
             send_video_v2,
+            send_connections,
             send_audio_v3,
         })
     }
@@ -429,6 +434,8 @@ struct NdiOutput {
     sender: *mut c_void,
     /// Already in the configured alpha mode; shared with the monitor and resent while nothing changes.
     pixels: Arc<Vec<u8>>,
+    /// The layers `pixels` was made from; `None` when it came from elsewhere.
+    composed: Option<NativeLayeredFrame>,
     timecode: i64,
     timestamp: i64,
     pair_generation: Option<u64>,
@@ -450,14 +457,20 @@ unsafe impl Send for NdiOutput {}
 unsafe impl Sync for NdiOutput {}
 
 impl NdiOutput {
-    fn accept_frame(
-        &mut self,
-        frame: crate::native_compositor::NativeFrame,
-        now: Instant,
-    ) -> Result<(), String> {
+    fn accept_frame(&mut self, frame: NativeLayeredFrame, now: Instant) -> Result<(), String> {
         self.dynamic_media = frame.dynamic_media || self.config.video_delay > 0;
+        if self.config.video_delay == 0
+            && self
+                .composed
+                .as_ref()
+                .is_some_and(|composed| composed.shows_same_picture(&frame))
+        {
+            return Ok(());
+        }
+        let flat = frame.flatten();
+        self.composed = Some(frame);
         if let Some(frame) = self.video_delay.push(
-            frame,
+            flat,
             self.config.video_delay,
             self.config.frame_interval(),
             now,
@@ -818,6 +831,7 @@ impl NdiService {
             if reset_pair_members.contains(screen_id) || was_pair_member != is_pair_member {
                 output.last_content = json!({});
                 output.pixels = output.config.blank_pixels();
+                output.composed = None;
                 output.dynamic_media = false;
                 output.video_delay.clear();
                 output.pair_generation = None;
@@ -926,6 +940,7 @@ impl NdiService {
                 output.config = normalized;
                 output.video_delay = Default::default();
                 output.pixels = output.config.blank_pixels();
+                output.composed = None;
                 output.accept_frame(frame, Instant::now())?;
                 output.timecode = next_timecode(output.timecode, 0);
                 let runtime = self
@@ -933,7 +948,6 @@ impl NdiService {
                     .as_ref()
                     .ok_or_else(|| "NDI sender is unavailable.".to_string())?;
                 send_frame_with_runtime(runtime, output)?;
-                output.frames_sent = output.frames_sent.saturating_add(1);
                 output.next_frame_at =
                     next_frame_deadline(output.config.frame_interval(), Instant::now());
                 return Ok(());
@@ -949,6 +963,7 @@ impl NdiService {
         let mut output = NdiOutput {
             monitor: Default::default(),
             pixels: normalized.blank_pixels(),
+            composed: None,
             config: normalized,
             sender,
             timecode: 0,
@@ -1105,7 +1120,6 @@ impl NdiService {
             output.accept_frame(frame, Instant::now())?;
             output.timecode = next_timecode(output.timecode, 0);
             send_frame_with_runtime(&runtime, output)?;
-            output.frames_sent = output.frames_sent.saturating_add(1);
             output.next_frame_at = next_frame_deadline(output.config.frame_interval(), now);
         }
         for source_screen_id in pair_sources {
@@ -1311,7 +1325,6 @@ impl NdiService {
             }
             output.timecode = next_timecode(output.timecode, 0);
             send_frame_with_runtime(&runtime, output)?;
-            output.frames_sent = output.frames_sent.saturating_add(1);
             output.next_frame_at = next_frame_deadline(output.config.frame_interval(), now);
             sent += 1;
         }
@@ -1411,7 +1424,6 @@ impl NdiService {
             .as_ref()
             .ok_or_else(|| "NDI sender is unavailable.".to_string())?;
         send_frame_with_runtime(runtime, output)?;
-        output.frames_sent = output.frames_sent.saturating_add(1);
         output.next_frame_at = next_frame_deadline(output.config.frame_interval(), Instant::now());
         Ok(())
     }
@@ -1646,7 +1658,7 @@ fn json_number(value: &Value) -> Option<f64> {
     }
 }
 
-fn send_frame_with_runtime(runtime: &NdiRuntime, output: &NdiOutput) -> Result<(), String> {
+fn send_frame_with_runtime(runtime: &NdiRuntime, output: &mut NdiOutput) -> Result<(), String> {
     let frame = NDIlibVideoFrameV2 {
         xres: output.config.width as c_int,
         yres: output.config.height as c_int,
@@ -1661,7 +1673,11 @@ fn send_frame_with_runtime(runtime: &NdiRuntime, output: &NdiOutput) -> Result<(
         p_metadata: std::ptr::null(),
         timestamp: output.timestamp,
     };
-    unsafe { (runtime.send_video_v2)(output.sender, &frame) };
+    // The SDK converts every submitted picture, even when no receiver is connected.
+    if unsafe { (runtime.send_connections)(output.sender, 0) } > 0 {
+        unsafe { (runtime.send_video_v2)(output.sender, &frame) };
+        output.frames_sent = output.frames_sent.saturating_add(1);
+    }
     output.monitor.publish_pixels(
         output.config.width,
         output.config.height,
@@ -1712,6 +1728,7 @@ fn send_key_fill_pair_with_runtime(
         output.video_delay.clear();
         if let Some(frame) = frame {
             output.pixels = output.config.alpha_mode.convert(frame.pixels);
+            output.composed = None;
             output.dynamic_media = frame.dynamic_media;
         }
         output.timecode = timecode;
@@ -1719,7 +1736,6 @@ fn send_key_fill_pair_with_runtime(
         output.pair_generation = Some(generation);
         output.next_frame_at = next_frame_at;
         send_frame_with_runtime(runtime, output)?;
-        output.frames_sent = output.frames_sent.saturating_add(1);
     }
     Ok(())
 }

@@ -13,6 +13,14 @@ pub struct ProgramMonitor {
 impl ProgramMonitor {
     pub(crate) fn publish(&self, frame: NativeLayeredFrame) {
         let mut slot = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        // A resent picture is not a new one.
+        if slot
+            .1
+            .as_ref()
+            .is_some_and(|shown| shown.shows_same_picture(&frame))
+        {
+            return;
+        }
         slot.0 = slot.0.wrapping_add(1);
         let old = slot.1.replace(frame);
         drop(slot);
@@ -27,17 +35,6 @@ impl ProgramMonitor {
         pixels: Arc<Vec<u8>>,
         dynamic_media: bool,
     ) {
-        // A resent picture is not a new one.
-        if self.latest.lock().is_ok_and(|slot| {
-            slot.1.as_ref().is_some_and(|frame| {
-                frame
-                    .layers
-                    .first()
-                    .is_some_and(|layer| Arc::ptr_eq(&layer.pixels, &pixels))
-            })
-        }) {
-            return;
-        }
         self.publish(NativeLayeredFrame {
             width,
             height,

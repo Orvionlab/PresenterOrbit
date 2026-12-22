@@ -635,6 +635,15 @@ pub struct NativeLayeredFrame {
 }
 
 impl NativeLayeredFrame {
+    /// Whether both frames hold the very same layer pixels, so nothing has to be drawn again.
+    pub(crate) fn shows_same_picture(&self, other: &Self) -> bool {
+        (self.width, self.height, self.layers.len())
+            == (other.width, other.height, other.layers.len())
+            && self.layers.iter().zip(&other.layers).all(|(a, b)| {
+                Arc::ptr_eq(&a.pixels, &b.pixels) && a.bounds == b.bounds && a.replace == b.replace
+            })
+    }
+
     /// Flatten layered output for consumers such as the in-app preview that
     /// still require one transport image. Rasterization remains incremental;
     /// this final blend only touches the preview-sized buffers.
@@ -847,6 +856,8 @@ type NativeLayerCache = HashMap<NativeLayerCacheKey, CachedLayerPixels>;
 struct CachedLayerPixels {
     pixels: Arc<Vec<u8>>,
     bounds: Option<NativeLayerBounds>,
+    /// The video picture shown and the key its layer got, for a layer that stays dynamic.
+    video: Option<(Arc<DynamicImage>, u64)>,
     /// Whether the frame being composed shows this layer.
     used: bool,
 }
@@ -2284,6 +2295,7 @@ impl NativeCompositor {
                             &mut self.renderer,
                             &mut self.background_image_cache,
                             Some(elapsed),
+                            None,
                         )
                     },
                 );
@@ -3361,6 +3373,7 @@ where
             CachedLayerPixels {
                 pixels: Arc::clone(&pixels),
                 bounds,
+                video: None,
                 used: true,
             },
         );
@@ -3442,6 +3455,7 @@ where
             CachedLayerPixels {
                 pixels: Arc::clone(&pixels),
                 bounds,
+                video: None,
                 used: true,
             },
         );
@@ -4166,6 +4180,67 @@ fn push_background_media_layer(
             "backgroundSaturation",
         ],
     );
+    let geometry = FrameGeometry {
+        width,
+        height,
+        scroll_elapsed_seconds,
+    };
+    if let Some(picture) = background_video_picture(content, renderer) {
+        let mut look = key_source.clone();
+        look["backgroundPlaybackState"] = Value::Null;
+        let cache_key = (
+            namespace.to_string(),
+            id.to_string(),
+            layer_visual_key(&look),
+            width,
+            height,
+        );
+        if let Some(cached) = cache.get_mut(&cache_key) {
+            if let Some((shown, visual_key)) = &cached.video {
+                if Arc::ptr_eq(shown, &picture) {
+                    cached.used = true;
+                    layers.push(NativeLayerFrame {
+                        id: id.to_string(),
+                        visual_key: *visual_key,
+                        pixels: Arc::clone(&cached.pixels),
+                        bounds: cached.bounds,
+                        dynamic_media: true,
+                        replace: false,
+                    });
+                    return;
+                }
+            }
+        }
+        let layer = render_native_layer(
+            namespace,
+            id.to_string(),
+            key_source,
+            true,
+            geometry,
+            cache,
+            |target| {
+                paint_background_media(
+                    target,
+                    content,
+                    renderer,
+                    background_image_cache,
+                    None,
+                    Some(Arc::clone(&picture)),
+                )
+            },
+        );
+        cache.insert(
+            cache_key,
+            CachedLayerPixels {
+                pixels: Arc::clone(&layer.pixels),
+                bounds: layer.bounds,
+                video: Some((picture, layer.visual_key)),
+                used: true,
+            },
+        );
+        layers.push(layer);
+        return;
+    }
     let dynamic = (!renderer.static_images && content_requires_continuous_render(&key_source))
         || (media_download_pending && contains_media_source(&key_source));
     layers.push(render_native_layer(
@@ -4173,14 +4248,64 @@ fn push_background_media_layer(
         id.to_string(),
         key_source,
         dynamic,
-        FrameGeometry {
-            width,
-            height,
-            scroll_elapsed_seconds,
-        },
+        geometry,
         cache,
-        |target| paint_background_media(target, content, renderer, background_image_cache, None),
+        |target| {
+            paint_background_media(
+                target,
+                content,
+                renderer,
+                background_image_cache,
+                None,
+                None,
+            )
+        },
     ));
+}
+
+/// The current picture of a live background video whose look only changes with that picture.
+fn background_video_picture(
+    content: &Value,
+    renderer: &mut NativeRenderRuntime,
+) -> Option<Arc<DynamicImage>> {
+    let animated = || {
+        content.get("backgroundEffects").is_some_and(|effects| {
+            crate::native_media_effects::resolve_chain(effects)
+                .map_or(true, |chain| chain.iter().any(|effect| effect.animates()))
+        })
+    };
+    if renderer.static_images
+        || content.get("backgroundMotionDesign").is_some()
+        || !content["backgroundMediaType"]
+            .as_str()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("video"))
+        || animated()
+    {
+        return None;
+    }
+    let path = content
+        .get("backgroundMediaPath")
+        .or_else(|| content.get("backgroundMediaUrl"))
+        .and_then(local_media_path)?;
+    background_video_frame(content, renderer, &path, None)
+}
+
+fn background_video_frame(
+    content: &Value,
+    renderer: &mut NativeRenderRuntime,
+    path: &Path,
+    outgoing_elapsed: Option<f64>,
+) -> Option<Arc<DynamicImage>> {
+    let playback = content
+        .get("backgroundPlaybackState")
+        .and_then(Value::as_object);
+    let software = content["backgroundMediaHardwareDecoding"] == "disabled";
+    match outgoing_elapsed {
+        Some(elapsed) => renderer.outgoing_video_frame(path, playback, software, elapsed),
+        None => renderer.video_frame_with_clock(path, playback, software),
+    }
+    .ok()
+    .flatten()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4340,7 +4465,14 @@ fn compose_frame(
         .and_then(Value::as_str)
         .is_some_and(|value| value.eq_ignore_ascii_case("foreground"));
     if !media_is_foreground {
-        paint_background_media(output, content, renderer, background_image_cache, None);
+        paint_background_media(
+            output,
+            content,
+            renderer,
+            background_image_cache,
+            None,
+            None,
+        );
     }
 
     draw_video_input("background", output, renderer);
@@ -4374,7 +4506,14 @@ fn compose_frame(
     // Foreground background media sits above the theme background but below
     // every normalized theme layer, matching ProgramThemeSlide's layer order.
     if media_is_foreground {
-        paint_background_media(output, content, renderer, background_image_cache, None);
+        paint_background_media(
+            output,
+            content,
+            renderer,
+            background_image_cache,
+            None,
+            None,
+        );
     }
 
     let surface = (content["backgroundMotionDesign"]["studio"]["projectSlide"] == true)
@@ -4758,6 +4897,7 @@ fn paint_background_media(
     renderer: &mut NativeRenderRuntime,
     background_image_cache: &mut VecDeque<CachedBackgroundImage>,
     outgoing_elapsed: Option<f64>,
+    video_picture: Option<Arc<DynamicImage>>,
 ) {
     let media_type = content
         .get("backgroundMediaType")
@@ -4817,6 +4957,7 @@ fn paint_background_media(
                 false,
             )
         }
+        None if video_picture.is_some() => (video_picture, false),
         None => background_media_image(
             output,
             content,
@@ -4945,15 +5086,10 @@ fn background_media_image(
     outgoing_elapsed: Option<f64>,
 ) -> (Option<Arc<DynamicImage>>, bool) {
     if media_type.eq_ignore_ascii_case("video") {
-        let playback = content
-            .get("backgroundPlaybackState")
-            .and_then(Value::as_object);
-        let software = content["backgroundMediaHardwareDecoding"] == "disabled";
-        let image = match outgoing_elapsed {
-            Some(elapsed) => renderer.outgoing_video_frame(path, playback, software, elapsed),
-            None => renderer.video_frame_with_clock(path, playback, software),
-        };
-        return (image.ok().flatten(), false);
+        return (
+            background_video_frame(content, renderer, path, outgoing_elapsed),
+            false,
+        );
     }
     let unadjusted_fit = content["backgroundScale"].as_str().unwrap_or("fit") == "fit"
         && background_unadjusted(content);
