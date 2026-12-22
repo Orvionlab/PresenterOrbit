@@ -86,6 +86,15 @@ pub fn start(app: &Host) {
                     let Some((port, _)) = connection else {
                         continue;
                     };
+                    let name = match crate::read_settings(&app) {
+                        Ok(saved) => crate::settings::collaboration_name(
+                            saved["generalSettings"].get("collaborationName"),
+                        ),
+                        Err(error) => {
+                            eprintln!("[network-link-discovery] {error}");
+                            continue;
+                        }
+                    };
                     let Ok(link) = state.network_link.lock() else {
                         continue;
                     };
@@ -93,7 +102,7 @@ pub fn start(app: &Host) {
                     let advertisement = Advertisement {
                         protocol: "orbit-link-discovery/1".into(),
                         id: link.identity().to_owned(),
-                        title: title(),
+                        title: name,
                         port,
                         group: if settings.enabled {
                             settings.group

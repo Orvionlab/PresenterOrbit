@@ -1,5 +1,5 @@
 //! `NetworkLinkMembershipPanel.tsx` and `use-network-link-membership.ts`: discover peers on the network and join
-//! a group. Discovery and joining touch the network, so nothing here runs until the operator presses a button.
+//! a group. Both touch the network, so nothing runs until the operator presses a button or shows Collaborate.
 
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::controls::{ActionButton, ButtonVariant};
@@ -50,7 +50,6 @@ impl Membership {
 impl SettingsView {
     pub(super) fn membership_discover(&mut self, cx: &mut Context<Self>) {
         self.membership.discovering = true;
-        self.membership.error = None;
         self.host_call(
             "discoverNetworkLinkPeers",
             Vec::new(),
@@ -61,6 +60,7 @@ impl SettingsView {
                     Ok(peers) => {
                         view.membership.peers = peers.as_array().cloned().unwrap_or_default();
                         view.membership.scanned = true;
+                        view.membership.error = None;
                     }
                     Err(error) => view.membership.error = Some(error),
                 }

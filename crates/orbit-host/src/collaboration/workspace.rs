@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, SyncSender},
     sync::Arc,
     time::Duration,
@@ -43,7 +43,7 @@ pub enum Mode {
 }
 
 pub enum Notice {
-    Invitation(String),
+    Invitation(super::Invitation),
     Transferring,
     Activated(Value),
     Asset(usize, usize),
@@ -77,14 +77,6 @@ impl Link {
         mode: Mode,
         access: super::Access,
     ) -> std::io::Result<Self> {
-        if access.code.len() > 256
-            || (!access.code.is_empty() && access.code.trim().chars().count() < 4)
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Use at least four characters and at most 256 bytes for the access code.",
-            ));
-        }
         let (tx, notices) = mpsc::sync_channel(128);
         let (decisions, choices) = mpsc::sync_channel(1);
         let (cancel, stop) = oneshot::channel();
@@ -114,9 +106,17 @@ impl Link {
                             };
                             let access = super::Access {
                                 relay: record.relay.clone(),
-                                code: String::new(),
+                                password: String::new(),
                             };
                             (Some(record), mode, access)
+                        }
+                        Mode::Share { .. } if checkpoint(&app, &path)?.try_exists()? => {
+                            return Err("Only the owner of this workspace can invite others".into())
+                        }
+                        _ if !(super::MIN_PASSWORD..=256)
+                            .contains(&access.password.chars().count()) =>
+                        {
+                            return Err("Invalid workspace invitation password".into())
                         }
                         mode => (None, mode, access),
                     };
@@ -128,13 +128,11 @@ impl Link {
                         Mode::Share { lifetime, .. } => *lifetime,
                         _ => None,
                     };
-                    let relay = access.relay.clone();
                     let previous = known.as_ref().map(|record| record.device.clone());
                     let settings = crate::read_settings(&app)?;
-                    let name = settings["remoteSettings"]["networkName"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned();
+                    let name = crate::settings::collaboration_name(
+                        settings["generalSettings"].get("collaborationName"),
+                    );
                     let session = Session::start(
                         super::Options {
                             ticket,
@@ -158,7 +156,7 @@ impl Link {
                         local: None,
                         revision: None,
                     };
-                    peer.sync(mode, previous, relay)
+                    peer.sync(mode, previous)
                 })();
                 if let Err(error) = result {
                     let _ = tx.send(Notice::Failed(error.to_string()));
@@ -506,18 +504,7 @@ impl Peer {
         }
     }
 
-    fn checkpoint(&self) -> Result<PathBuf> {
-        let doc = workspace::shared_workspace(&self.path)?;
-        let id = Uuid::parse_str(doc["id"].as_str().ok_or("Missing workspace id")?)?;
-        Ok(self
-            .app
-            .path()
-            .app_data_dir()?
-            .join("Collaboration")
-            .join(format!("{id}.json")))
-    }
-
-    fn sync(&mut self, mode: Mode, previous: Option<Device>, relay: String) -> Result<()> {
+    fn sync(&mut self, mode: Mode, previous: Option<Device>) -> Result<()> {
         let identity = loop {
             match self.session.events.blocking_recv() {
                 Some(Event::Invitation(ticket)) => self.tx.send(Notice::Invitation(ticket))?,
@@ -556,7 +543,8 @@ impl Peer {
             Mode::Join { resume, .. } => {
                 let hello: Hello = serde_json::from_slice(&self.session.receive()?)?;
                 let base = if resume {
-                    let saved: Value = serde_json::from_reader(File::open(self.checkpoint()?)?)?;
+                    let saved: Value =
+                        serde_json::from_reader(File::open(checkpoint(&self.app, &self.path)?)?)?;
                     if saved["origin"] != json!(hello.id) {
                         return Err("This copy belongs to a different workspace".into());
                     }
@@ -585,11 +573,17 @@ impl Peer {
         if device.expired() {
             return Err("Workspace access expired".into());
         }
-        let mut ready = Some((device, identity.key, identity.address, identity.port, relay));
+        let mut ready = Some((
+            device,
+            identity.key,
+            identity.address,
+            identity.port,
+            identity.relay,
+        ));
         let mut saved = None;
         loop {
             if !host && saved.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &base)) {
-                let target = self.checkpoint()?;
+                let target = checkpoint(&self.app, &self.path)?;
                 let dir = target.parent().ok_or("Invalid checkpoint path")?;
                 fs::create_dir_all(dir)?;
                 let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -635,6 +629,21 @@ impl Peer {
             }
         }
     }
+}
+
+fn checkpoint(app: &Host, path: &Path) -> Result<PathBuf> {
+    let doc = workspace::shared_workspace(path)?;
+    let id = Uuid::parse_str(doc["id"].as_str().ok_or("Missing workspace id")?)?;
+    Ok(app
+        .path()
+        .app_data_dir()?
+        .join("Collaboration")
+        .join(format!("{id}.json")))
+}
+
+/// Whether this workspace is a copy of someone else's: only a joined copy has a checkpoint.
+pub fn joined(app: &Host, path: &str) -> Result<bool> {
+    Ok(checkpoint(app, Path::new(path))?.try_exists()?)
 }
 
 fn asset_size(marker: &str) -> Result<u64> {

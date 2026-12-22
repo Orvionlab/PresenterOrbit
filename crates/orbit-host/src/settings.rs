@@ -663,6 +663,20 @@ pub fn normalize_workspace_screen_config_value(value: &Value) -> Value {
     }
 }
 
+/// The name other people see for this computer; the computer's own name until the user picks one.
+pub(crate) fn collaboration_name(value: Option<&Value>) -> String {
+    let computer = crate::network_link_discovery::title();
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&computer)
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(63)
+        .collect()
+}
+
 pub fn normalize_general_settings_value(value: &Value) -> Value {
     let configured = value.as_object().cloned().unwrap_or_default();
     let mut normalized = configured.clone();
@@ -703,6 +717,10 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
                 .trim()
                 .to_owned(),
         ),
+    );
+    normalized.insert(
+        "collaborationName".into(),
+        Value::String(collaboration_name(configured.get("collaborationName"))),
     );
     normalized.insert(
         "appTheme".to_string(),

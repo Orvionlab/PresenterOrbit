@@ -18,6 +18,7 @@ pub mod audio_logic;
 pub mod audio_routing;
 mod capture;
 mod clear_groups;
+mod collaboration;
 mod composition;
 pub(crate) mod drafts;
 mod general;
@@ -65,12 +66,13 @@ pub struct SharedRuntime(pub Runtime);
 impl Global for SharedRuntime {}
 
 /// `settingsPanels` of `SettingsDialog.tsx`, in its order: the ids a window request may name.
-pub const PANELS: [(&str, &str, &str); 17] = [
+pub const PANELS: [(&str, &str, &str); 18] = [
     ("general", "settings", "settings.nav.general"),
     ("appearance", "settings", "settings.nav.appearance"),
     ("import", "folder", "settings.nav.import"),
     ("backup", "folder", "settings.nav.backup"),
     ("sync", "folder", "settings.nav.sync"),
+    ("collaboration", "arrows-exchange", "collab.title"),
     ("groups", "arrows-exchange", "settings.nav.groups"),
     ("slideLabels", "clipboard-text", "settings.nav.slideLabels"),
     ("keys", "arrows-move-vertical", "settings.nav.keys"),

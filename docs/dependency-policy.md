@@ -50,6 +50,16 @@ verified, so the advertisement has an empty TXT record and carries no password
 or other credentials. The native Remote maintainer owns upgrades, security
 review and removal if this discovery contract is replaced.
 
+## Workspace invitation codes
+
+Short invitation codes use `spake2` 0.4 (MIT OR Apache-2.0), from
+https://github.com/RustCrypto/PAKEs. A nine-digit code is guessable, so it needs
+a password-authenticated key exchange, which must not be implemented locally.
+The crate has had no independent security audit. The exposure is limited: a code
+lives five minutes, closes after five wrong attempts, and the exchange runs inside
+iroh's TLS connection. The collaboration maintainer owns upgrades, security review
+and removal if iroh provides an equivalent.
+
 ## Native audio backend
 
 The Rust output path uses `rodio` 0.22.x (MIT OR Apache-2.0) with its `cpal`

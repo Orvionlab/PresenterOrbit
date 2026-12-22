@@ -78,14 +78,17 @@ impl PromptView {
         cx.notify();
     }
 
+    /// Deferred: a click handler still borrows this window, and GPUI cannot update it until that returns.
     fn close(cx: &mut App) {
-        let dismissed = cx
-            .global::<AuxiliaryWindows>()
-            .dismiss(Kind::WorkspacePrompt)
-            .and_then(|_| AuxiliaryWindows::hide(cx, Kind::WorkspacePrompt));
-        if let Err(error) = dismissed {
-            eprintln!("[workspaces] {error}");
-        }
+        cx.defer(|cx| {
+            let dismissed = cx
+                .global::<AuxiliaryWindows>()
+                .dismiss(Kind::WorkspacePrompt)
+                .and_then(|_| AuxiliaryWindows::hide(cx, Kind::WorkspacePrompt));
+            if let Err(error) = dismissed {
+                eprintln!("[workspaces] {error}");
+            }
+        });
     }
 
     pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
@@ -198,7 +201,8 @@ impl Render for PromptView {
                 .when(matches!(request, Prompt::Independent(_)), |body| {
                     body.child(
                         div()
-                            .mb(cx.theme().metrics.space_sm)
+                            .mb(theme.metrics.space_sm)
+                            .text_size(theme.metrics.font_sm)
                             .child(t.t("collab.copyInfo")),
                     )
                 })

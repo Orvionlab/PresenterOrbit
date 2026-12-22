@@ -2,37 +2,42 @@ pub(crate) use super::room::{Focus, Room};
 use super::Workspaces;
 use gpui::{App, AppContext, Context, Task};
 use orbit_host::collaboration::{
-    self, Access, Device, Link, Mode, Notice, Resolution, Role, PREFIX,
+    self, Access, Device, Invitation, Link, Mode, Notice, Resolution, Role,
 };
 use orbit_ui::Translator;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 use uuid::Uuid;
 
 #[derive(Default)]
-pub(super) struct Collaboration {
-    pub(super) members: BTreeMap<Uuid, Member>,
-    pub(super) role: Role,
-    pub(super) hours: Option<u64>,
-    pub(super) path: String,
-    pub(super) loading: bool,
+pub(crate) struct Collaboration {
+    pub(crate) members: BTreeMap<Uuid, Member>,
+    pub(crate) role: Role,
+    pub(crate) hours: Option<u64>,
+    pub(crate) path: String,
+    pub(crate) loading: bool,
+    /// The workspace is a copy of someone else's, so only its owner may invite.
+    pub(crate) joined: bool,
     room: Option<Rc<RefCell<Room>>>,
 }
-pub(super) struct Member {
-    pub(super) ticket: Option<String>,
-    pub(super) copied: bool,
-    pub(super) conflict: Option<String>,
-    pub(super) status: String,
-    pub(super) hosting: bool,
-    pub(super) device: Option<Device>,
-    pub(super) remember: bool,
-    pub(super) role: Role,
-    pub(super) online: bool,
+pub(crate) struct Member {
+    pub(crate) invitation: Option<Invitation>,
+    /// What was last copied: the code or the long invitation.
+    pub(crate) copied: Option<String>,
+    pub(crate) conflict: Option<String>,
+    pub(crate) status: String,
+    pub(crate) hosting: bool,
+    pub(crate) device: Option<Device>,
+    pub(crate) remember: bool,
+    pub(crate) role: Role,
+    pub(crate) online: bool,
+    /// No other computer has connected through this invitation yet.
+    pub(crate) pairing: bool,
     link: Option<Rc<Link>>,
     task: Option<Task<()>>,
 }
 
 impl Collaboration {
-    pub(super) fn can_invite(&self) -> bool {
+    pub(crate) fn can_invite(&self) -> bool {
         !self.loading
             && self
                 .members
@@ -49,7 +54,7 @@ impl Collaboration {
     }
 }
 
-pub(super) fn role_label(role: Role) -> &'static str {
+pub(crate) fn role_label(role: Role) -> &'static str {
     match role {
         Role::Editor => "collab.editor",
         Role::Presentations => "collab.presentations",
@@ -93,7 +98,11 @@ impl Workspaces {
             let requested = path.clone();
             let list = cx
                 .background_spawn(async move {
-                    collaboration::devices(&host, &requested).map_err(|e| e.to_string())
+                    collaboration::devices(&host, &requested)
+                        .and_then(|devices| {
+                            Ok((devices, collaboration::joined(&host, &requested)?))
+                        })
+                        .map_err(|e| e.to_string())
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -102,7 +111,8 @@ impl Workspaces {
                 }
                 this.collaboration.loading = false;
                 match list {
-                    Ok(devices) => {
+                    Ok((devices, joined)) => {
+                        this.collaboration.joined = joined;
                         for device in devices {
                             this.restore_device(device, cx);
                         }
@@ -128,9 +138,9 @@ impl Workspaces {
         self.launch(device.id, mode, Access::default(), Some(device), cx);
     }
 
-    pub(super) fn connect_workspace(
+    pub(crate) fn connect_workspace(
         &mut self,
-        join: Option<bool>,
+        join: Option<(String, bool)>,
         access: Access,
         cx: &mut Context<Self>,
     ) {
@@ -138,19 +148,15 @@ impl Workspaces {
             return;
         }
         let Some(active) = self.active() else { return };
-        let mode = if let Some(resume) = join {
+        let mode = if let Some((ticket, resume)) = join {
             if !self.collaboration.members.is_empty() {
                 return;
             }
-            let Some(ticket) = cx
-                .read_from_clipboard()
-                .and_then(|item| item.text())
-                .filter(|s| s.trim().starts_with(PREFIX) && s.len() < 8250)
-            else {
+            if !collaboration::is_invitation(&ticket) {
                 self.error = Some(cx.global::<Translator>().t("collab.invalid"));
                 cx.notify();
                 return;
-            };
+            }
             Mode::Join { ticket, resume }
         } else {
             Mode::Share {
@@ -208,10 +214,11 @@ impl Workspaces {
             id,
             Member {
                 remember: device.is_some(),
+                pairing: device.is_none(),
                 status: cx.global::<Translator>().t("collab.connecting"),
                 conflict: None,
-                copied: false,
-                ticket: None,
+                copied: None,
+                invitation: None,
                 link: Some(link),
                 task: Some(task),
                 device,
@@ -223,7 +230,7 @@ impl Workspaces {
         cx.notify();
     }
 
-    pub(super) fn update_device(
+    pub(crate) fn update_device(
         &mut self,
         id: Uuid,
         new_role: Option<Role>,
@@ -280,12 +287,13 @@ impl Workspaces {
             return false;
         };
         match notice {
-            Notice::Invitation(ticket) => {
-                member.ticket = Some(ticket);
+            Notice::Invitation(invitation) => {
+                member.invitation = Some(invitation);
                 member.status = t.t("collab.waiting");
             }
             Notice::Transferring => {
-                member.ticket = None;
+                member.invitation = None;
+                member.pairing = false;
                 member.status = t.t("collab.syncing");
             }
             Notice::Activated(result) => {
@@ -307,6 +315,7 @@ impl Workspaces {
                 member.role = device.role;
                 member.remember = remember;
                 member.online = true;
+                state.joined |= !member.hosting;
                 member.device = Some(device);
                 if let Some(link) = member.link.as_ref().filter(|_| member.role.text()) {
                     let room = state.room.get_or_insert_with(|| {
@@ -408,8 +417,14 @@ impl Workspaces {
                         .ok();
                     }));
                 } else {
+                    self.error = Some(match (member.pairing, member.hosting) {
+                        (true, true) if member.invitation.is_some() => t.t("collab.inviteExpired"),
+                        (true, true) => t.t("collab.inviteFailed"),
+                        (true, false) => t.t("collab.joinFailed"),
+                        (false, _) => format!("{} {error}", t.t("collab.failed")),
+                    });
+                    eprintln!("[collaboration] {error}");
                     state.members.remove(&id);
-                    self.error = Some(format!("{} {error}", t.t("collab.failed")));
                 }
                 state.detach(id);
                 cx.notify();
@@ -420,7 +435,7 @@ impl Workspaces {
         true
     }
 
-    pub(super) fn resolve_workspace(&mut self, id: Uuid, local: bool, cx: &mut Context<Self>) {
+    pub(crate) fn resolve_workspace(&mut self, id: Uuid, local: bool, cx: &mut Context<Self>) {
         let Some(member) = self.collaboration.members.get_mut(&id) else {
             return;
         };

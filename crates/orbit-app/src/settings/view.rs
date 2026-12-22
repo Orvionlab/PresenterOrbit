@@ -35,6 +35,7 @@ pub struct SettingsView {
     pub(super) timecode: super::timecode::Timecode,
     pub(super) link: super::network_link::NetworkLink,
     pub(super) membership: super::membership::Membership,
+    pub(super) collaboration: super::collaboration::Collaboration,
     pub(super) clear_groups: super::clear_groups::ClearGroups,
     show_clear_groups: bool,
     pub(super) composition: super::composition::Composition,
@@ -91,6 +92,7 @@ impl SettingsView {
             timecode: Default::default(),
             link: Default::default(),
             membership: Default::default(),
+            collaboration: Default::default(),
             clear_groups: Default::default(),
             show_clear_groups: false,
             composition: Default::default(),
@@ -298,6 +300,7 @@ impl SettingsView {
             }
             "backup" => self.backup_panel(cx),
             "sync" => self.sync_panel(window, cx),
+            "collaboration" => self.collaboration_panel(window, cx),
             "slideLabels" => self.slide_labels_panel(cx),
             "inputs" => self.inputs_panel(window, cx),
             "media" => self.media_panel(cx),

@@ -11,6 +11,7 @@ use super::{CLEAR_GROUPS_PANEL, LOOKS_PANEL, PANELS};
 const SCREEN_OPTIONS: &str = "video/options";
 const VIDEO_OUTPUTS: &str = "video/outputs";
 const NDI_DISCOVERY: &str = "inputs/ndiDiscovery";
+const COLLABORATION_SHARE: &str = "collaboration/share";
 const MEDIA_SEARCH_PATHS: &str = "media/searchPaths";
 
 // Each label is shared with the panel that owns the setting.
@@ -71,6 +72,24 @@ const SETTINGS: &[(&str, &[&str])] = &[
             "settings.sync.repository",
             "settings.sync.direction",
             "settings.sync.scopes",
+        ],
+    ),
+    (
+        "collaboration",
+        &[
+            "collab.share",
+            "collab.join",
+            "collab.deviceName",
+            "collab.computers",
+        ],
+    ),
+    (
+        COLLABORATION_SHARE,
+        &[
+            "collab.role",
+            "collab.duration",
+            "collab.password",
+            "collab.relay",
         ],
     ),
     (
@@ -312,6 +331,7 @@ impl SettingsView {
                 super::PATTERNS_PANEL => "testPatterns.title",
                 NDI_DISCOVERY => "settings.ndiDiscovery.title",
                 MEDIA_SEARCH_PATHS => "settings.media.searchPaths",
+                COLLABORATION_SHARE => "collab.share",
                 _ => panel_key,
             };
             let path = if section_key == *panel_key {
@@ -367,12 +387,14 @@ impl SettingsView {
             VIDEO_OUTPUTS | SCREEN_OPTIONS => "video",
             NDI_DISCOVERY => "inputs",
             MEDIA_SEARCH_PATHS => "media",
+            COLLABORATION_SHARE => "collaboration",
             other => other,
         };
         self.select(panel, cx);
         self.page = match destination {
             NDI_DISCOVERY => Some(super::input_tab::NDI_PAGE),
             MEDIA_SEARCH_PATHS => Some(super::media_settings::SEARCH_PATHS_PAGE),
+            COLLABORATION_SHARE => Some(super::collaboration::SHARE_PAGE),
             _ => None,
         };
         match destination {

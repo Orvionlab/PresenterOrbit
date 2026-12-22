@@ -52,7 +52,7 @@ impl SlideCanvas {
         let Some(editor) = &mut self.editor.object_text else {
             return;
         };
-        let name = self.runtime.output.read(cx).settings["remoteSettings"]["networkName"]
+        let name = self.runtime.output.read(cx).settings["generalSettings"]["collaborationName"]
             .as_str()
             .filter(|n| !n.trim().is_empty())
             .map(str::to_owned)

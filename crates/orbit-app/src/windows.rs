@@ -61,7 +61,7 @@ impl Kind {
             Self::Settings | Self::Screens => (1180., 760.),
             Self::About => (760., 600.),
             Self::Workspaces => (460., 420.),
-            Self::WorkspacePrompt => (400., 260.),
+            Self::WorkspacePrompt => (400., 300.),
         }
     }
 

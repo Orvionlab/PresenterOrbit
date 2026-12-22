@@ -60,7 +60,7 @@ fn parse_items(list: &Value) -> Result<Vec<Item>, String> {
 }
 
 pub struct Workspaces {
-    collaboration: collaboration::Collaboration,
+    pub(crate) collaboration: collaboration::Collaboration,
     runtime: Runtime,
     pub items: Vec<Item>,
     /// The failure of the last list read.
