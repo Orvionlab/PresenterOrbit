@@ -2746,6 +2746,12 @@ pub(super) fn reject_symlink_components(path: &Path) -> Result<(), String> {
         if !matches!(component, Component::Normal(_)) {
             continue;
         }
+        // macOS itself links these to /private; temporary folders live below them.
+        if cfg!(target_os = "macos")
+            && (current == Path::new("/var") || current == Path::new("/tmp"))
+        {
+            continue;
+        }
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(format!(
