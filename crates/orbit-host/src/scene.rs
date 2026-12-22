@@ -114,10 +114,11 @@ pub fn parse_scene_slide_with_build_layers(
     value: &Value,
     retain_build_layers: bool,
 ) -> Result<SceneSlide, String> {
-    let source = value
+    let mut source = value
         .as_object()
         .ok_or_else(|| "Scene slide must be an object.".to_string())?
         .clone();
+    keep_own_text(&mut source);
     let width = finite_number(source.get("width"), DEFAULT_SLIDE_WIDTH).max(1.0);
     let height = finite_number(source.get("height"), DEFAULT_SLIDE_HEIGHT).max(1.0);
     let build_step = finite_number(source.get("buildStep"), 0.0).max(0.0);
@@ -137,6 +138,26 @@ pub fn parse_scene_slide_with_build_layers(
         layers,
         source,
     })
+}
+
+/// Only the primary text object shows the slide content. Slides from the editor do not carry that flag.
+fn keep_own_text(slide: &mut Map<String, Value>) {
+    let Some(primary) = slide.get("primaryTextLayerId").cloned() else {
+        return;
+    };
+    let Some(layers) = slide.get_mut("layers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if !layers.iter().any(|layer| layer["id"] == primary) {
+        return;
+    }
+    for layer in layers.iter_mut().filter_map(Value::as_object_mut) {
+        if layer.get("id") != Some(&primary) {
+            layer
+                .entry("usePresentationText")
+                .or_insert(Value::Bool(false));
+        }
+    }
 }
 
 fn normalize_layers(
