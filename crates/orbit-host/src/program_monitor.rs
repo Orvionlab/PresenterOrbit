@@ -24,9 +24,20 @@ impl ProgramMonitor {
         &self,
         width: usize,
         height: usize,
-        pixels: Vec<u8>,
+        pixels: Arc<Vec<u8>>,
         dynamic_media: bool,
     ) {
+        // A resent picture is not a new one.
+        if self.latest.lock().is_ok_and(|slot| {
+            slot.1.as_ref().is_some_and(|frame| {
+                frame
+                    .layers
+                    .first()
+                    .is_some_and(|layer| Arc::ptr_eq(&layer.pixels, &pixels))
+            })
+        }) {
+            return;
+        }
         self.publish(NativeLayeredFrame {
             width,
             height,
@@ -34,7 +45,7 @@ impl ProgramMonitor {
             layers: vec![NativeLayerFrame {
                 id: String::new(),
                 visual_key: 0,
-                pixels: Arc::new(pixels),
+                pixels,
                 bounds: None,
                 dynamic_media,
                 replace: true,

@@ -9088,6 +9088,7 @@ fn tick_audio_playlist_events(app: &Host, state: &AppState) -> Result<(), String
     Ok(())
 }
 
+/// The program media fields that decide when a media-end completion is due.
 fn completion_program_scene(state: &AppState) -> Result<Value, String> {
     let source_id = state
         .output_snapshot
@@ -9108,16 +9109,24 @@ fn completion_program_scene(state: &AppState) -> Result<Value, String> {
     let Some(source_id) = source_id else {
         return Ok(Value::Null);
     };
-    let scene = state
+    let outputs = state
         .output_content
         .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .get(&source_id)
-        .cloned();
-    match scene {
-        Some(scene) => canonical_output_content(state, &source_id, scene),
-        None => Ok(Value::Null),
-    }
+        .map_err(|_| "Output state is unavailable.".to_string())?;
+    let Some(scene) = outputs.get(&source_id) else {
+        return Ok(Value::Null);
+    };
+    Ok([
+        "backgroundMediaType",
+        "backgroundPlayback",
+        "backgroundTransport",
+        "backgroundMediaPath",
+        "backgroundSelectionId",
+    ]
+    .into_iter()
+    .filter_map(|key| Some((key.to_string(), scene.get(key)?.clone())))
+    .collect::<serde_json::Map<_, _>>()
+    .into())
 }
 
 /// Loads the saved state the host needs before it serves anything. Returns the general settings.

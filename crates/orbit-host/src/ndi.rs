@@ -116,6 +116,11 @@ impl NdiConfig {
             video_delay,
         })
     }
+
+    fn blank_pixels(&self) -> Arc<Vec<u8>> {
+        self.alpha_mode
+            .convert(vec![0; self.width * self.height * 4])
+    }
 }
 
 fn positive_dimension(value: Option<&Value>, default: usize) -> Result<usize, String> {
@@ -164,8 +169,8 @@ impl AlphaMode {
             _ => Err("NDI alpha mode must be none, straight or premultiplied.".into()),
         }
     }
-    fn pixels(self, source: &[u8]) -> Vec<u8> {
-        let mut pixels = source.to_vec();
+    /// The picture NDI receives. Premultiplying twice darkens it, so convert each rendered frame once.
+    fn convert(self, mut pixels: Vec<u8>) -> Arc<Vec<u8>> {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             match self {
                 Self::None => pixel[3] = 255,
@@ -182,7 +187,7 @@ impl AlphaMode {
                 }
             }
         }
-        pixels
+        Arc::new(pixels)
     }
 }
 
@@ -422,7 +427,8 @@ struct NdiOutput {
     monitor: Arc<crate::ProgramMonitor>,
     config: NdiConfig,
     sender: *mut c_void,
-    pixels: Vec<u8>,
+    /// Already in the configured alpha mode; shared with the monitor and resent while nothing changes.
+    pixels: Arc<Vec<u8>>,
     timecode: i64,
     timestamp: i64,
     pair_generation: Option<u64>,
@@ -456,7 +462,7 @@ impl NdiOutput {
             self.config.frame_interval(),
             now,
         )? {
-            self.pixels = frame.pixels;
+            self.pixels = self.config.alpha_mode.convert(frame.pixels);
         }
         Ok(())
     }
@@ -811,7 +817,7 @@ impl NdiService {
             let is_pair_member = paired_ids.contains(screen_id);
             if reset_pair_members.contains(screen_id) || was_pair_member != is_pair_member {
                 output.last_content = json!({});
-                output.pixels.fill(0);
+                output.pixels = output.config.blank_pixels();
                 output.dynamic_media = false;
                 output.video_delay.clear();
                 output.pair_generation = None;
@@ -902,7 +908,11 @@ impl NdiService {
             previous.alpha_mode = normalized.alpha_mode;
             previous.video_delay = normalized.video_delay;
             if previous == normalized {
-                if self.key_fill_pair_members.contains_key(screen_id) {
+                if let Some(source_screen_id) = self.key_fill_pair_members.get(screen_id) {
+                    // The kept picture has the old alpha mode, so the next tick renders it again.
+                    if let Some(state) = self.key_fill_pair_states.get_mut(source_screen_id) {
+                        state.dynamic_media = true;
+                    }
                     output.config = normalized;
                     output.video_delay.clear();
                     return Ok(());
@@ -915,7 +925,7 @@ impl NdiService {
                 )?;
                 output.config = normalized;
                 output.video_delay = Default::default();
-                output.pixels.fill(0);
+                output.pixels = output.config.blank_pixels();
                 output.accept_frame(frame, Instant::now())?;
                 output.timecode = next_timecode(output.timecode, 0);
                 let runtime = self
@@ -938,7 +948,7 @@ impl NdiService {
         let sender = runtime.create_sender(&normalized.name)?;
         let mut output = NdiOutput {
             monitor: Default::default(),
-            pixels: vec![0; normalized.width * normalized.height * 4],
+            pixels: normalized.blank_pixels(),
             config: normalized,
             sender,
             timecode: 0,
@@ -1199,7 +1209,7 @@ impl NdiService {
             runtime,
             &mut self.outputs,
             pair,
-            frames,
+            Some(frames),
             timecode,
             state.generation,
             next_frame_at,
@@ -1371,20 +1381,6 @@ impl NdiService {
             return self.update_key_fill_pair(runtime, pair, now);
         }
 
-        let (fill, key) = {
-            let source = self
-                .outputs
-                .get(&pair.source_screen_id)
-                .ok_or_else(|| "Paired NDI fill sender is not active.".to_string())?;
-            let key = self
-                .outputs
-                .get(&pair.key_screen_id)
-                .ok_or_else(|| "Paired NDI key sender is not active.".to_string())?;
-            (
-                native_frame_from_output(source),
-                native_frame_from_output(key),
-            )
-        };
         let state = self
             .key_fill_pair_states
             .get_mut(&pair.source_screen_id)
@@ -1401,7 +1397,7 @@ impl NdiService {
             runtime,
             &mut self.outputs,
             pair,
-            (fill, key),
+            None,
             timecode,
             state.generation,
             next_frame_at,
@@ -1651,7 +1647,6 @@ fn json_number(value: &Value) -> Option<f64> {
 }
 
 fn send_frame_with_runtime(runtime: &NdiRuntime, output: &NdiOutput) -> Result<(), String> {
-    let pixels = output.config.alpha_mode.pixels(&output.pixels);
     let frame = NDIlibVideoFrameV2 {
         xres: output.config.width as c_int,
         yres: output.config.height as c_int,
@@ -1661,7 +1656,7 @@ fn send_frame_with_runtime(runtime: &NdiRuntime, output: &NdiOutput) -> Result<(
         picture_aspect_ratio: output.config.width as f32 / output.config.height as f32,
         frame_format_type: PROGRESSIVE_FRAME,
         timecode: output.timecode,
-        p_data: pixels.as_ptr(),
+        p_data: output.pixels.as_ptr(),
         line_stride_in_bytes: (output.config.width * 4) as c_int,
         p_metadata: std::ptr::null(),
         timestamp: output.timestamp,
@@ -1670,7 +1665,7 @@ fn send_frame_with_runtime(runtime: &NdiRuntime, output: &NdiOutput) -> Result<(
     output.monitor.publish_pixels(
         output.config.width,
         output.config.height,
-        pixels,
+        Arc::clone(&output.pixels),
         output.dynamic_media,
     );
     Ok(())
@@ -1680,19 +1675,20 @@ fn send_key_fill_pair_with_runtime(
     runtime: &NdiRuntime,
     outputs: &mut HashMap<String, NdiOutput>,
     pair: &NdiKeyFillPair,
-    frames: (
+    // None sends the pictures of the previous pair again.
+    frames: Option<(
         crate::native_compositor::NativeFrame,
         crate::native_compositor::NativeFrame,
-    ),
+    )>,
     timecode: i64,
     generation: u64,
     next_frame_at: Instant,
 ) -> Result<(), String> {
-    if frames.0.width != pair.width
-        || frames.0.height != pair.height
-        || frames.1.width != pair.width
-        || frames.1.height != pair.height
-    {
+    if frames.as_ref().is_some_and(|(fill, key)| {
+        [fill, key]
+            .iter()
+            .any(|frame| frame.width != pair.width || frame.height != pair.height)
+    }) {
         return Err("Paired NDI frame dimensions do not match the configured outputs.".into());
     }
     for screen_id in [&pair.source_screen_id, &pair.key_screen_id] {
@@ -1705,16 +1701,19 @@ fn send_key_fill_pair_with_runtime(
             ));
         }
     }
+    let (fill, key) = frames.unzip();
     for (screen_id, frame) in [
-        (pair.source_screen_id.as_str(), frames.0),
-        (pair.key_screen_id.as_str(), frames.1),
+        (pair.source_screen_id.as_str(), fill),
+        (pair.key_screen_id.as_str(), key),
     ] {
         let output = outputs
             .get_mut(screen_id)
             .ok_or_else(|| format!("Paired NDI output '{screen_id}' is not active."))?;
         output.video_delay.clear();
-        output.pixels = frame.pixels;
-        output.dynamic_media = frame.dynamic_media;
+        if let Some(frame) = frame {
+            output.pixels = output.config.alpha_mode.convert(frame.pixels);
+            output.dynamic_media = frame.dynamic_media;
+        }
         output.timecode = timecode;
         output.timestamp = timecode;
         output.pair_generation = Some(generation);
@@ -1723,15 +1722,6 @@ fn send_key_fill_pair_with_runtime(
         output.frames_sent = output.frames_sent.saturating_add(1);
     }
     Ok(())
-}
-
-fn native_frame_from_output(output: &NdiOutput) -> crate::native_compositor::NativeFrame {
-    crate::native_compositor::NativeFrame {
-        width: output.config.width,
-        height: output.config.height,
-        pixels: output.pixels.clone(),
-        dynamic_media: output.dynamic_media,
-    }
 }
 
 fn send_audio_with_runtime(
