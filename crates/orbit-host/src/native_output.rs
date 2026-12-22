@@ -22,12 +22,13 @@ pub struct NativeGpuContext {
 struct LayerTexture {
     id: String,
     visual_key: u64,
-    width: u32,
-    height: u32,
-    _texture: wgpu::Texture,
+    /// Size of the output this layer was rendered for.
+    canvas: (u32, u32),
+    /// Holds the layer at its origin and may be larger than `draw_bounds`.
+    texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     replace: bool,
-    draw_bounds: Option<LayerBounds>,
+    draw_bounds: LayerBounds,
     was_dynamic_media: bool,
 }
 
@@ -37,21 +38,6 @@ struct LayerBounds {
     y: u32,
     width: u32,
     height: u32,
-}
-
-impl LayerBounds {
-    fn union(self, other: Self) -> Self {
-        let left = self.x.min(other.x);
-        let top = self.y.min(other.y);
-        let right = (self.x + self.width).max(other.x + other.width);
-        let bottom = (self.y + self.height).max(other.y + other.height);
-        Self {
-            x: left,
-            y: top,
-            width: right - left,
-            height: bottom - top,
-        }
-    }
 }
 
 /// Presents compositor-owned BGRA layers directly to a native Tauri window.
@@ -343,122 +329,58 @@ impl NativeOutputSurface {
             return Ok(());
         }
 
-        let expected = usize::try_from(width)
-            .ok()
-            .and_then(|width| width.checked_mul(height as usize))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| "Native layer dimensions exceed the GPU limit.".to_string())?;
-        let row_bytes = width
-            .checked_mul(4)
-            .ok_or_else(|| "Native layer row size exceeds the GPU limit.".to_string())?;
-        for layer in &frame.layers {
-            if layer.pixels.len() != expected {
-                return Err(format!(
-                    "Native layer '{}' has {} bytes; expected {expected} for {width}x{height} BGRA.",
-                    layer.id,
-                    layer.pixels.len()
-                ));
-            }
-        }
-
         let mut previous = std::mem::take(&mut self.layer_textures);
         let mut textures = Vec::with_capacity(frame.layers.len());
         for layer in &frame.layers {
-            let draw_bounds = layer_draw_bounds(layer, width, height)?;
-            if let Some(index) = previous.iter().position(|texture| {
+            let Some(draw_bounds) = layer_draw_bounds(layer, width, height)? else {
+                continue;
+            };
+            let known = previous
+                .iter()
+                .position(|texture| {
+                    texture.id == layer.id && texture.visual_key == layer.visual_key
+                })
+                .or_else(|| previous.iter().position(|texture| texture.id == layer.id))
+                .map(|index| previous.swap_remove(index));
+            if known.as_ref().is_some_and(|texture| {
                 can_reuse_static_layer_texture(layer.dynamic_media, texture.was_dynamic_media)
-                    && texture.id == layer.id
                     && texture.visual_key == layer.visual_key
-                    && texture.width == width
-                    && texture.height == height
+                    && texture.canvas == (width, height)
                     && texture.replace == layer.replace
             }) {
-                textures.push(previous.swap_remove(index));
+                textures.extend(known);
                 continue;
             }
-            if let Some(index) = previous.iter().position(|texture| {
-                texture.id == layer.id && texture.width == width && texture.height == height
-            }) {
-                let mut texture = previous.swap_remove(index);
-                if let Some(dirty_bounds) = texture
-                    .draw_bounds
-                    .into_iter()
-                    .chain(draw_bounds)
-                    .reduce(LayerBounds::union)
-                {
-                    write_layer_region(
-                        &self.gpu.queue,
-                        &texture._texture,
-                        layer.pixels.as_slice(),
-                        row_bytes,
-                        height,
-                        dirty_bounds,
-                    );
+            // An animated layer may change size every frame, so its texture grows to the whole output at once.
+            let size = if layer.dynamic_media && known.is_some() {
+                (width, height)
+            } else {
+                (draw_bounds.width, draw_bounds.height)
+            };
+            let reusable = known.filter(|known| {
+                let (texture_width, texture_height) =
+                    (known.texture.width(), known.texture.height());
+                if layer.dynamic_media {
+                    texture_width >= draw_bounds.width && texture_height >= draw_bounds.height
+                } else {
+                    (texture_width, texture_height) == size
                 }
-                texture.visual_key = layer.visual_key;
-                texture.replace = layer.replace;
-                texture.draw_bounds = draw_bounds;
-                texture.was_dynamic_media = layer.dynamic_media;
-                textures.push(texture);
-                continue;
-            }
-            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Presenter Orbit native visual layer"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: source_texture_format(self.config.format),
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
             });
-            self.gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
+            let (texture, bind_group) = match reusable {
+                Some(known) => (known.texture, known.bind_group),
+                None => self.create_layer_texture(size),
+            };
+            write_layer(
+                &self.gpu.queue,
+                &texture,
                 layer.pixels.as_slice(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_bytes),
-                    rows_per_image: Some(height),
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
+                draw_bounds,
             );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = self
-                .gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Presenter Orbit native visual layer binding"),
-                    layout: &self.layer_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.layer_sampler),
-                        },
-                    ],
-                });
             textures.push(LayerTexture {
                 id: layer.id.clone(),
                 visual_key: layer.visual_key,
-                width,
-                height,
-                _texture: texture,
+                canvas: (width, height),
+                texture,
                 bind_group,
                 replace: layer.replace,
                 draw_bounds,
@@ -467,6 +389,45 @@ impl NativeOutputSurface {
         }
         self.layer_textures = textures;
         self.present_uploaded_layers(Some(frame))
+    }
+
+    fn create_layer_texture(
+        &self,
+        (width, height): (u32, u32),
+    ) -> (wgpu::Texture, wgpu::BindGroup) {
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Presenter Orbit native visual layer"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: source_texture_format(self.config.format),
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Presenter Orbit native visual layer binding"),
+                layout: &self.layer_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.layer_sampler),
+                    },
+                ],
+            });
+        (texture, bind_group)
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -532,9 +493,16 @@ impl NativeOutputSurface {
                 occlusion_query_set: None,
             });
             for layer in &self.layer_textures {
-                let Some(bounds) = layer.draw_bounds else {
-                    continue;
-                };
+                let bounds = layer.draw_bounds;
+                // One texel per output pixel; the scissor hides the unused rest of the texture.
+                pass.set_viewport(
+                    bounds.x as f32,
+                    bounds.y as f32,
+                    layer.texture.width() as f32,
+                    layer.texture.height() as f32,
+                    0.0,
+                    1.0,
+                );
                 pass.set_scissor_rect(bounds.x, bounds.y, bounds.width, bounds.height);
                 pass.set_pipeline(if layer.replace {
                     &self.replace_layer_pipeline
@@ -754,6 +722,14 @@ fn layer_draw_bounds(
             layer.id
         ));
     }
+    let expected = u64::from(bounds_width) * u64::from(bounds_height) * 4;
+    if layer.pixels.len() as u64 != expected {
+        return Err(format!(
+            "Native layer '{}' has {} bytes; expected {expected} for {bounds_width}x{bounds_height} BGRA.",
+            layer.id,
+            layer.pixels.len()
+        ));
+    }
     Ok(Some(LayerBounds {
         x,
         y,
@@ -766,31 +742,19 @@ fn can_reuse_static_layer_texture(current_dynamic: bool, previous_dynamic: bool)
     !current_dynamic && !previous_dynamic
 }
 
-fn write_layer_region(
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-    pixels: &[u8],
-    row_bytes: u32,
-    full_height: u32,
-    bounds: LayerBounds,
-) {
-    let source_offset = (bounds.y as usize * (row_bytes as usize / 4) + bounds.x as usize) * 4;
+fn write_layer(queue: &wgpu::Queue, texture: &wgpu::Texture, pixels: &[u8], bounds: LayerBounds) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: bounds.x,
-                y: bounds.y,
-                z: 0,
-            },
+            origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        &pixels[source_offset..],
+        pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(row_bytes),
-            rows_per_image: Some(full_height),
+            bytes_per_row: Some(bounds.width * 4),
+            rows_per_image: Some(bounds.height),
         },
         wgpu::Extent3d {
             width: bounds.width,

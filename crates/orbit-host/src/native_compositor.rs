@@ -557,6 +557,7 @@ pub enum CanvasRenderKind {
 pub struct NativeLayerFrame {
     pub id: String,
     pub visual_key: u64,
+    /// The rows of `bounds` only, so a line of text does not hold a whole canvas.
     pub pixels: Arc<Vec<u8>>,
     /// Tight alpha bounds for overlay planes; replacement planes cover the
     /// full target. Cached with the pixels so consumers do not rescan frames.
@@ -571,6 +572,48 @@ pub struct NativeLayerBounds {
     pub y: usize,
     pub width: usize,
     pub height: usize,
+}
+
+impl NativeLayerFrame {
+    /// The part of the canvas inside `area`, transparent where the layer has no pixels.
+    fn canvas_region(&self, area: NativeLayerBounds) -> Vec<u8> {
+        if self.bounds == Some(area) {
+            return self.pixels.as_ref().clone();
+        }
+        let mut region = vec![0; area.width * area.height * 4];
+        let Some(bounds) = self.bounds else {
+            return region;
+        };
+        let left = bounds.x.max(area.x);
+        let right = (bounds.x + bounds.width).min(area.x + area.width);
+        if left >= right {
+            return region;
+        }
+        let row_bytes = (right - left) * 4;
+        for y in bounds.y.max(area.y)..(bounds.y + bounds.height).min(area.y + area.height) {
+            let source = ((y - bounds.y) * bounds.width + left - bounds.x) * 4;
+            let target = ((y - area.y) * area.width + left - area.x) * 4;
+            region[target..target + row_bytes]
+                .copy_from_slice(&self.pixels[source..source + row_bytes]);
+        }
+        region
+    }
+}
+
+/// Keep only the part of a rendered canvas that its layer shows.
+fn trim_canvas(
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    replace: bool,
+) -> (Arc<Vec<u8>>, Option<NativeLayerBounds>) {
+    let bounds = layer_pixel_bounds(&pixels, width, height, replace);
+    let pixels = match bounds {
+        Some(bounds) if (bounds.width, bounds.height) == (width, height) => pixels,
+        Some(bounds) => native_object_effects::crop(&pixels, width, bounds),
+        None => Vec::new(),
+    };
+    (Arc::new(pixels), bounds)
 }
 
 pub struct CanvasRaster {
@@ -610,13 +653,15 @@ impl NativeLayeredFrame {
             for y in bounds.y.min(bottom)..bottom {
                 let row_start = (y * self.width + bounds.x.min(right)) * 4;
                 let row = row_start..row_start + (right - bounds.x.min(right)) * 4;
-                if layer.pixels[row.clone()]
+                let source_start = (y - bounds.y) * bounds.width * 4;
+                let source_row = &layer.pixels[source_start..source_start + row.len()];
+                if source_row
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .all(|pixel| pixel[3] == 255)
                 {
-                    pixels[row.clone()].copy_from_slice(&layer.pixels[row]);
+                    pixels[row].copy_from_slice(source_row);
                     continue;
                 }
                 if pixels[row.clone()]
@@ -625,23 +670,14 @@ impl NativeLayeredFrame {
                     .iter()
                     .all(|pixel| pixel[3] == 255)
                 {
-                    blend_row_over_opaque(&mut pixels[row.clone()], &layer.pixels[row]);
+                    blend_row_over_opaque(&mut pixels[row], source_row);
                     continue;
                 }
-                for x in bounds.x.min(right)..right {
-                    let offset = row_start + (x - bounds.x.min(right)) * 4;
-                    let source = &layer.pixels[offset..offset + 4];
+                for (x, source) in (bounds.x..right).zip(source_row.as_chunks::<4>().0) {
                     if source[3] == 0 {
                         continue;
                     }
-                    blend_pixel(
-                        &mut pixels,
-                        self.width,
-                        x,
-                        y,
-                        [source[0], source[1], source[2], source[3]],
-                        1.0,
-                    );
+                    blend_pixel(&mut pixels, self.width, x, y, *source, 1.0);
                 }
             }
         }
@@ -772,6 +808,7 @@ pub struct NativeCompositor {
 /// Per-output history of one layer, used to transition from what it showed before.
 #[derive(Default)]
 struct LayerTransitionState {
+    size: (usize, usize),
     key: Value,
     spec: Option<native_transitions::TransitionSpec>,
     /// The prop layer's transition per shown prop.
@@ -1530,7 +1567,7 @@ impl NativeCompositor {
             },
         );
         selection_state.1 = self.renderer.prepare_video_start;
-        // Each cached layer is a full canvas, so drop the ones this frame no longer shows.
+        // Cached layers can be as large as the canvas, so drop the ones this frame no longer shows.
         let announcement = format!("{namespace}:announcement");
         self.layer_cache.retain(|(cached, ..), layer| {
             cached != namespace && *cached != announcement || std::mem::take(&mut layer.used)
@@ -1775,20 +1812,10 @@ fn crop_scale_layered_frame(
         return Ok(frame.clone());
     }
 
-    let source_len = frame
-        .width
-        .checked_mul(frame.height)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| "Canvas source frame is too large.".to_string())?;
     let destination_len = width
         .checked_mul(height)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "Canvas output frame is too large.".to_string())?;
-    let crop_len = viewport
-        .width
-        .checked_mul(viewport.height)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| "Canvas crop is too large.".to_string())?;
     let (fitted_width, fitted_height) = if width * viewport.height <= height * viewport.width {
         (
             width,
@@ -1808,18 +1835,12 @@ fn crop_scale_layered_frame(
     let fitted_y = (height - fitted_height) / 2;
     let mut layers = Vec::with_capacity(frame.layers.len());
     for layer in &frame.layers {
-        if layer.pixels.len() != source_len {
-            return Err(format!(
-                "Canvas source layer '{}' has an invalid pixel buffer.",
-                layer.id
-            ));
-        }
-        let mut cropped = Vec::with_capacity(crop_len);
-        let row_bytes = viewport.width * 4;
-        for row in viewport.y..viewport.y + viewport.height {
-            let start = (row * frame.width + viewport.x) * 4;
-            cropped.extend_from_slice(&layer.pixels[start..start + row_bytes]);
-        }
+        let cropped = layer.canvas_region(NativeLayerBounds {
+            x: viewport.x,
+            y: viewport.y,
+            width: viewport.width,
+            height: viewport.height,
+        });
         let cropped =
             image::RgbaImage::from_raw(viewport.width as u32, viewport.height as u32, cropped)
                 .ok_or_else(|| "Canvas crop pixel buffer is invalid.".to_string())?;
@@ -1870,19 +1891,7 @@ fn crop_scale_layered_frame(
         if pixels.len() != destination_len {
             return Err("Canvas output pixel buffer has an invalid size.".to_string());
         }
-        let intersects = layer.bounds.is_some_and(|bounds| {
-            let left = bounds.x.max(viewport.x);
-            let top = bounds.y.max(viewport.y);
-            let right = bounds
-                .x
-                .saturating_add(bounds.width)
-                .min(viewport.x + viewport.width);
-            let bottom = bounds
-                .y
-                .saturating_add(bounds.height)
-                .min(viewport.y + viewport.height);
-            left < right && top < bottom
-        });
+        let (pixels, bounds) = trim_canvas(pixels, width, height, layer.replace);
         let mut hasher = DefaultHasher::new();
         layer.visual_key.hash(&mut hasher);
         viewport.canvas_width.hash(&mut hasher);
@@ -1896,22 +1905,8 @@ fn crop_scale_layered_frame(
         layers.push(NativeLayerFrame {
             id: layer.id.clone(),
             visual_key: hasher.finish(),
-            pixels: Arc::new(pixels),
-            bounds: if layer.replace {
-                Some(NativeLayerBounds {
-                    x: 0,
-                    y: 0,
-                    width,
-                    height,
-                })
-            } else {
-                intersects.then_some(NativeLayerBounds {
-                    x: fitted_x,
-                    y: fitted_y,
-                    width: fitted_width,
-                    height: fitted_height,
-                })
-            },
+            pixels,
+            bounds,
             dynamic_media: layer.dynamic_media,
             replace: layer.replace,
         });
@@ -2196,9 +2191,15 @@ impl NativeCompositor {
                 .any(|frame| frame.replace && is_slide_layer(&frame.id))
         };
         let blendable = slide || !group.iter().any(|frame| frame.replace);
+        let canvas = NativeLayerBounds {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
         let plane = |layers: Vec<NativeLayerFrame>| {
             if let [layer] = layers.as_slice() {
-                return layer.pixels.as_ref().clone();
+                return layer.canvas_region(canvas);
             }
             NativeLayeredFrame {
                 width,
@@ -2220,28 +2221,18 @@ impl NativeCompositor {
             id: layer.plane_id().into(),
             visual_key,
             pixels,
-            bounds: Some(NativeLayerBounds {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            }),
+            bounds: Some(canvas),
             dynamic_media: true,
             replace,
         };
         let mut first_frame = !self.layer_transitions.contains_key(&state_key);
         let state = self.layer_transitions.entry(state_key).or_default();
-        if state
-            .layers
-            .iter()
-            .any(|frame| frame.pixels.len() != width * height * 4)
-            || state
-                .displayed
-                .as_ref()
-                .is_some_and(|pixels| pixels.len() != width * height * 4)
-        {
-            *state = LayerTransitionState::default();
-            first_frame = true;
+        if state.size != (width, height) {
+            if !state.layers.is_empty() || state.displayed.is_some() {
+                *state = LayerTransitionState::default();
+                first_frame = true;
+            }
+            state.size = (width, height);
         }
         let outgoing = |state: &LayerTransitionState, replace: bool| {
             if let Some(pixels) = state.displayed.as_ref().filter(|_| state.active.is_some()) {
@@ -3360,8 +3351,7 @@ where
     };
     draw(&mut target);
     let dynamic_media = target.dynamic_media;
-    let bounds = layer_pixel_bounds(&pixels, width, height, replace);
-    let pixels = Arc::new(pixels);
+    let (pixels, bounds) = trim_canvas(pixels, width, height, replace);
     if !dynamic_media {
         cache.retain(|(cached_namespace, cached_id, _, _, _), _| {
             cached_namespace != namespace || cached_id != &id
@@ -3442,8 +3432,7 @@ where
     };
     draw(&mut target);
     let dynamic_media = target.dynamic_media;
-    let bounds = layer_pixel_bounds(&pixels, width, height, true);
-    let pixels = Arc::new(pixels);
+    let (pixels, bounds) = trim_canvas(pixels, width, height, true);
     if !dynamic_media {
         cache.retain(|(cached_namespace, cached_id, _, _, _), _| {
             cached_namespace != namespace || cached_id != &id
@@ -3653,11 +3642,10 @@ fn apply_text_reveal_child_effects(
                 dynamic_media: true,
             }
             .flatten();
-            layer.pixels = Arc::new(combined.pixels);
+            (layer.pixels, layer.bounds) =
+                trim_canvas(combined.pixels, width, height, layer.replace);
             layer.visual_key = hasher.finish();
             layer.dynamic_media = true;
-            layer.bounds =
-                layer_pixel_bounds(layer.pixels.as_slice(), width, height, layer.replace);
         }
     }
 }

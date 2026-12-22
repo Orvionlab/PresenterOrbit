@@ -1,5 +1,5 @@
 use super::{
-    layer_pixel_bounds, native_object_builds::BuildEffect, native_transitions, NativeLayerBounds,
+    native_object_builds::BuildEffect, native_transitions, trim_canvas, NativeLayerBounds,
     NativeLayerFrame, NativeLayeredFrame,
 };
 use std::{
@@ -26,7 +26,7 @@ pub(super) fn apply(
     if !effects.iter().any(|effect| is_raster_effect(&effect)) {
         return;
     }
-    let background = if layer.replace {
+    let backdrop = layer.replace.then(|| {
         NativeLayeredFrame {
             width,
             height,
@@ -35,19 +35,21 @@ pub(super) fn apply(
         }
         .flatten()
         .pixels
-    } else {
-        vec![0; width * height * 4]
-    };
-    let bounds = if layer.replace {
-        difference_bounds(&background, layer.pixels.as_slice(), width, height)
-    } else {
-        layer.bounds
+    });
+    let bounds = match &backdrop {
+        Some(backdrop) => difference_bounds(backdrop, layer.pixels.as_slice(), width, height),
+        None => layer.bounds,
     };
     let Some(bounds) = bounds else {
         return;
     };
-    let baseline = crop(&background, width, bounds);
-    let mut object = crop(layer.pixels.as_slice(), width, bounds);
+    let (baseline, mut object) = match &backdrop {
+        Some(backdrop) => (
+            crop(backdrop, width, bounds),
+            crop(layer.pixels.as_slice(), width, bounds),
+        ),
+        None => (vec![0; layer.pixels.len()], layer.pixels.as_ref().clone()),
+    };
     let mut hasher = std::hash::DefaultHasher::new();
     layer.visual_key.hash(&mut hasher);
     for effect in effects.iter().filter(is_raster_effect) {
@@ -71,20 +73,28 @@ pub(super) fn apply(
         );
         object = output;
     }
-    let mut pixels = background;
-    for row in 0..bounds.height {
-        let target = ((bounds.y + row) * width + bounds.x) * 4;
-        let source = row * bounds.width * 4;
-        pixels[target..target + bounds.width * 4]
-            .copy_from_slice(&object[source..source + bounds.width * 4]);
+    if let Some(mut pixels) = backdrop {
+        for row in 0..bounds.height {
+            let target = ((bounds.y + row) * width + bounds.x) * 4;
+            let source = row * bounds.width * 4;
+            pixels[target..target + bounds.width * 4]
+                .copy_from_slice(&object[source..source + bounds.width * 4]);
+        }
+        layer.pixels = Arc::new(pixels);
+    } else {
+        let (pixels, visible) = trim_canvas(object, bounds.width, bounds.height, false);
+        layer.pixels = pixels;
+        layer.bounds = visible.map(|visible| NativeLayerBounds {
+            x: bounds.x + visible.x,
+            y: bounds.y + visible.y,
+            ..visible
+        });
     }
-    layer.pixels = Arc::new(pixels);
     layer.visual_key = hasher.finish();
     layer.dynamic_media = true;
-    layer.bounds = layer_pixel_bounds(layer.pixels.as_slice(), width, height, layer.replace);
 }
 
-fn crop(pixels: &[u8], width: usize, bounds: NativeLayerBounds) -> Vec<u8> {
+pub(super) fn crop(pixels: &[u8], width: usize, bounds: NativeLayerBounds) -> Vec<u8> {
     let mut cropped = Vec::with_capacity(bounds.width * bounds.height * 4);
     for row in bounds.y..bounds.y + bounds.height {
         let offset = (row * width + bounds.x) * 4;
