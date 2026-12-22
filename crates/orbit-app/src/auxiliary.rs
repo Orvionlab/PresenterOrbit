@@ -2,7 +2,6 @@
 //! window keeps its view, position, and size, exactly as `docs/auxiliary-windows.md` describes. Their content
 //! arrives with Phase 14, except About.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,6 +26,8 @@ pub struct AuxiliaryWindows {
     control: Rc<dyn WindowControl>,
     host: Host,
     entries: HashMap<Kind, Entry>,
+    /// Windows without an entry yet: still opening, or the error of an attempt nobody has been told about.
+    opening: HashMap<Kind, Result<(), String>>,
     /// Windows that have been shown once. The first show applies the placement GPUI keeps for a window created
     /// hidden; later ones only make it visible again.
     shown: HashSet<Kind>,
@@ -53,6 +54,7 @@ impl AuxiliaryWindows {
             control,
             host,
             entries: HashMap::new(),
+            opening: HashMap::new(),
             shown: HashSet::new(),
             open: HashSet::new(),
         });
@@ -66,15 +68,19 @@ impl AuxiliaryWindows {
         Ok(())
     }
 
+    /// Starts opening the window when it does not exist yet. GPUI opens it on a later turn of the event loop.
     fn ensure(cx: &mut App, kind: Kind) -> Result<(), String> {
-        if cx.global::<Self>().entries.contains_key(&kind) {
+        let manager = cx.global_mut::<Self>();
+        if manager.entries.contains_key(&kind) || manager.opening.get(&kind) == Some(&Ok(())) {
             return Ok(());
         }
+        if let Some(failed) = manager.opening.remove(&kind) {
+            return failed;
+        }
+        manager.opening.insert(kind, Ok(()));
         let (width, height) = kind.size();
         let (min_width, min_height) = kind.minimum_size();
         let host = cx.global::<Self>().host.clone();
-        let built: Rc<RefCell<Option<Entity<AuxiliaryView>>>> = Rc::default();
-        let capture = built.clone();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -95,32 +101,33 @@ impl AuxiliaryWindows {
             window_min_size: Some(size(px(min_width), px(min_height))),
             ..Default::default()
         };
-        let window = cx
-            .open_window(options, move |window, cx| {
-                let view = cx.new(|cx| AuxiliaryView::new(kind, host, window, cx));
-                *capture.borrow_mut() = Some(view.clone());
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .map_err(|error| error.to_string())?;
-        let view = built
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| "The auxiliary window did not build its view.".to_string())?;
-        window
-            .update(cx, |_, window, cx| {
-                window.on_window_should_close(cx, move |window, cx| {
-                    close_window(kind, window, cx);
-                    false
+        let opening = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| AuxiliaryView::new(kind, host, window, cx));
+            window.on_window_should_close(cx, move |window, cx| {
+                close_window(kind, window, cx);
+                false
+            });
+            let manager = cx.global_mut::<Self>();
+            manager.opening.remove(&kind);
+            manager.entries.insert(
+                kind,
+                Entry {
+                    window: window.window_handle(),
+                    view: view.clone(),
+                },
+            );
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                eprintln!("[auxiliary-windows] {error}");
+                cx.update(|cx| {
+                    let manager = cx.global_mut::<Self>();
+                    manager.opening.insert(kind, Err(error.to_string()));
                 });
-            })
-            .map_err(|error| error.to_string())?;
-        cx.global_mut::<Self>().entries.insert(
-            kind,
-            Entry {
-                window: window.into(),
-                view,
-            },
-        );
+            }
+        })
+        .detach();
         Ok(())
     }
 
@@ -181,10 +188,14 @@ impl AuxiliaryWindows {
         let manager = cx.global::<Self>();
         let backup = path.extension().is_some_and(|ext| ext == "orbitworkspace");
         let panel = if backup { "backup" } else { "sync" };
-        let settings = manager
-            .entries
-            .get(&kind)
-            .and_then(|entry| entry.view.read(cx).settings.clone())
+        let Some(entry) = manager.entries.get(&kind) else {
+            return Ok(false);
+        };
+        let settings = entry
+            .view
+            .read(cx)
+            .settings
+            .clone()
             .ok_or("Settings unavailable.")?;
         let busy = if backup {
             settings.read(cx).backup_busy()

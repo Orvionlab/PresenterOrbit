@@ -170,9 +170,9 @@ upgrades and security review.
 
 ## GPUI application
 
-`crates/orbit-app` and `crates/orbit-ui` use `gpui-pre` and `gpui-pre-platform` at the exact version 0.3.11 under Apache-2.0. These packages are snapshots of [Zed](https://github.com/zed-industries/zed) commit `f816e1f`. Review and test the three GPUI dependencies together when upgrading.
+`crates/orbit-app` and `crates/orbit-ui` use `gpui-pre` and `gpui-pre-platform` at the exact version 0.3.16 under Apache-2.0. These packages are snapshots of [Zed](https://github.com/zed-industries/zed) commit `344bcda`. Review and test the three GPUI dependencies together when upgrading. This version needs Rust 1.100 and macOS 12, and compiles its Windows shaders with `fxc.exe` from the Windows SDK in debug builds too.
 
-`gpui-base` =0.9.0 (Apache-2.0, https://github.com/longbridge/gpui-kit) supplies unstyled behavior for controls: text editing with IME, focus, keyboard, and accessibility. It is the same project as `gpui-component` without that crate's visual layer, and only `orbit-ui` may use it.
+`gpui-base` =0.13.0 (Apache-2.0, https://github.com/longbridge/gpui-kit) supplies unstyled behavior for controls: text editing with IME, focus, keyboard, and accessibility. It is the same project as `gpui-component` without that crate's visual layer, and only `orbit-ui` may use it.
 
 `futures` 0.3 and `dirs` 6 (MIT OR Apache-2.0) and `sys-locale` 0.3 (MIT OR Apache-2.0) were already in the resolved graph. `futures` carries host events to the foreground, `dirs` locates application data, and `sys-locale` resolves the `system` language.
 

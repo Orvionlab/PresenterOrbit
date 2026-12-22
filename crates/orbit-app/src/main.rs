@@ -55,8 +55,8 @@ use std::rc::Rc;
 
 use futures::{channel::mpsc::unbounded, StreamExt};
 use gpui::{
-    point, px, size, App, AppContext, Bounds, Context, Entity, Render, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions,
+    point, px, size, App, AppContext, Bounds, Context, Entity, Render, Task, TitlebarOptions,
+    Window, WindowBounds, WindowOptions,
 };
 use orbit_host::Host;
 use orbit_ui::controls::Root;
@@ -137,8 +137,8 @@ fn open_window<V: Render + 'static>(
     cx: &mut App,
     title: &'static str,
     offset: f32,
-    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-) -> WindowHandle<V> {
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+) {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -151,8 +151,9 @@ fn open_window<V: Render + 'static>(
         }),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| build(window, cx)))
-        .expect("a window opens")
+    let opening = cx.open_window(options, |window, cx| cx.new(|cx| build(window, cx)));
+    cx.spawn(async move |_| opening.await.expect("a window opens"))
+        .detach();
 }
 
 /// A window under `gpui-base`'s root, which binds Tab traversal.
@@ -175,7 +176,7 @@ pub fn open_main_window(
     host: Host,
     workspace: Option<PathBuf>,
     services: ShellServices,
-) -> Result<MainWindow, String> {
+) -> Task<Result<MainWindow, String>> {
     open_main_window_sized(cx, host, workspace, services, MAIN_SIZE)
 }
 
@@ -185,7 +186,7 @@ pub fn open_main_window_sized(
     workspace: Option<PathBuf>,
     services: ShellServices,
     (width, height): (f32, f32),
-) -> Result<MainWindow, String> {
+) -> Task<Result<MainWindow, String>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -203,20 +204,21 @@ pub fn open_main_window_sized(
     };
     let built: Rc<RefCell<Option<Entity<AppView>>>> = Rc::default();
     let capture = built.clone();
-    let window = cx
-        .open_window(options, move |window, cx| {
-            let view = cx.new(|cx| AppView::new(host, workspace, services, window, cx));
-            *capture.borrow_mut() = Some(view.clone());
-            cx.new(|cx| Root::new(view, window, cx))
+    let opening = cx.open_window(options, move |window, cx| {
+        let view = cx.new(|cx| AppView::new(host, workspace, services, window, cx));
+        *capture.borrow_mut() = Some(view.clone());
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |_| {
+        let window = opening.await.map_err(|error| error.to_string())?;
+        let view = built
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| "The main window did not build its view.".to_string())?;
+        Ok(MainWindow {
+            window: window.into(),
+            view,
         })
-        .map_err(|error| error.to_string())?;
-    let view = built
-        .borrow_mut()
-        .take()
-        .ok_or_else(|| "The main window did not build its view.".to_string())?;
-    Ok(MainWindow {
-        window: window.into(),
-        view,
     })
 }
 
@@ -362,63 +364,74 @@ fn main() {
         let startup_host = host.clone();
         let update_host = host.clone();
         let link_sender = sender.clone();
-        let main = open_main_window(cx, host, arguments.workspace, services)
-            .expect("the main window opens");
+        let opening = open_main_window(cx, host, arguments.workspace, services);
         // The graphics driver takes seconds over this shader after an update, so start before the editor opens.
         orbit_host::motion_background::warm_up();
-        let view = main.view.downgrade();
         cx.spawn(async move |cx| {
-            let answer = cx
-                .background_spawn(async move {
-                    let general = orbit_host::start_host(&startup_host)?;
-                    orbit_host::start_tickers(&startup_host).map_err(|error| error.to_string())?;
-                    let depth = general["renderingBitDepth"]
-                        .as_str()
-                        .ok_or("The general settings have no rendering bit depth.")?;
-                    shell::start_output_link(&startup_host, link_sender, depth.to_string())?;
-                    Ok::<_, String>(updates::startup_check_enabled(&general))
-                })
-                .await;
-            match answer {
-                Err(error) => {
-                    let _ = view.update(cx, |view, cx| view.fail_host_startup(error, cx));
-                }
-                Ok(true) => {
-                    let host = update_host;
-                    let status = cx
-                        .background_spawn(async move { host.updater().check(&host, true) })
+            let main = opening.await.expect("the main window opens");
+            cx.update(|cx| {
+                let view = main.view.downgrade();
+                cx.spawn(async move |cx| {
+                    let answer = cx
+                        .background_spawn(async move {
+                            let general = orbit_host::start_host(&startup_host)?;
+                            orbit_host::start_tickers(&startup_host)
+                                .map_err(|error| error.to_string())?;
+                            let depth = general["renderingBitDepth"]
+                                .as_str()
+                                .ok_or("The general settings have no rendering bit depth.")?;
+                            shell::start_output_link(
+                                &startup_host,
+                                link_sender,
+                                depth.to_string(),
+                            )?;
+                            Ok::<_, String>(updates::startup_check_enabled(&general))
+                        })
                         .await;
-                    match status {
-                        Ok(status) => {
-                            let _ = view.update(cx, |view, cx| view.offer_update(status, cx));
+                    match answer {
+                        Err(error) => {
+                            let _ = view.update(cx, |view, cx| view.fail_host_startup(error, cx));
                         }
-                        Err(error) => eprintln!("[app-updates] {error}"),
+                        Ok(true) => {
+                            let host = update_host;
+                            let status = cx
+                                .background_spawn(async move { host.updater().check(&host, true) })
+                                .await;
+                            match status {
+                                Ok(status) => {
+                                    let _ =
+                                        view.update(cx, |view, cx| view.offer_update(status, cx));
+                                }
+                                Err(error) => eprintln!("[app-updates] {error}"),
+                            }
+                        }
+                        Ok(false) => {}
                     }
+                })
+                .detach();
+                if let Err(error) = AuxiliaryWindows::prepare(cx) {
+                    eprintln!("[auxiliary-windows] {error}");
                 }
-                Ok(false) => {}
-            }
-        })
-        .detach();
-        if let Err(error) = AuxiliaryWindows::prepare(cx) {
-            eprintln!("[auxiliary-windows] {error}");
-        }
-        documents::dispatch(documents, main.view.downgrade(), main.window, cx);
-        if arguments.tokens {
-            open_window(cx, "Presenter Orbit tokens", 40.0, TokenView::new);
-        }
-        if arguments.showcase {
-            open_rooted_window(cx, "Presenter Orbit showcase", 80.0, ShowcaseView::new);
-        }
-        let main_id = main.window.window_id();
-        cx.on_window_closed(move |cx, closed| {
-            foreground::handle_window_closed(cx, main_id, closed)
-        })
-        .detach();
-        cx.activate(true);
-        cx.spawn(async move |cx| {
-            while let Some(message) = receiver.next().await {
-                cx.update(|cx| foreground::handle_message(cx, &main, message));
-            }
+                documents::dispatch(documents, main.view.downgrade(), main.window, cx);
+                if arguments.tokens {
+                    open_window(cx, "Presenter Orbit tokens", 40.0, TokenView::new);
+                }
+                if arguments.showcase {
+                    open_rooted_window(cx, "Presenter Orbit showcase", 80.0, ShowcaseView::new);
+                }
+                let main_id = main.window.window_id();
+                cx.on_window_closed(move |cx, closed| {
+                    foreground::handle_window_closed(cx, main_id, closed)
+                })
+                .detach();
+                cx.activate(true);
+                cx.spawn(async move |cx| {
+                    while let Some(message) = receiver.next().await {
+                        cx.update(|cx| foreground::handle_message(cx, &main, message));
+                    }
+                })
+                .detach();
+            });
         })
         .detach();
     });

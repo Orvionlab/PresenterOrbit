@@ -147,7 +147,7 @@ impl Scenario {
         (host, receiver, services)
     }
     fn window(cx: &mut TestAppContext, host: &Host, services: &Services) -> MainWindow {
-        cx.update(|cx| {
+        let opening = cx.update(|cx| {
             cx.set_global(orbit_ui::Translator::new("en"));
             orbit_ui::init_theme(cx, Default::default(), gpui::WindowAppearance::Dark);
             let control = std::rc::Rc::new(Control);
@@ -167,8 +167,8 @@ impl Scenario {
                 },
                 (1440., 920.),
             )
-            .unwrap()
-        })
+        });
+        cx.foreground_executor().block_test(opening).unwrap()
     }
     pub fn runtime(&self, cx: &mut TestAppContext) -> crate::state::runtime::Runtime {
         cx.update(|cx| self.main.view.read(cx).runtime.clone())

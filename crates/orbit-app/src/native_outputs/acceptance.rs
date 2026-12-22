@@ -232,8 +232,9 @@ pub fn run() {
     let worker_finished = finished.clone();
     let (done, completed) = oneshot::channel();
     gpui_platform::application().run(move |cx: &mut App| {
-        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| View))
-            .expect("acceptance GPUI window");
+        let opening = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| View));
+        cx.spawn(async move |_| opening.await.expect("acceptance GPUI window"))
+            .detach();
         cx.spawn(async move |cx| {
             while let Some(message) = receiver.next().await {
                 if let crate::shell::ForegroundMessage::Task(task) = message {

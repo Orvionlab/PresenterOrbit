@@ -711,7 +711,7 @@ impl CueView {
             is_minimizable: false,
             ..Default::default()
         };
-        match cx.open_window(options, move |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| {
                 let input = input_state(value, window, cx);
                 input.update(cx, |input, cx| input.set_readonly(true, cx));
@@ -730,10 +730,19 @@ impl CueView {
                 }
             });
             cx.new(|cx| orbit_ui::controls::Root::new(view, window, cx))
-        }) {
-            Ok(handle) => self.slide_shortcut = Some(handle.into()),
-            Err(error) => actions::error(&self.runtime, cx, error.to_string()),
-        }
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |this, cx| match opened {
+                Ok(handle) => {
+                    if let Some(previous) = this.slide_shortcut.replace(handle.into()) {
+                        let _ = previous.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
+                Err(error) => actions::error(&this.runtime, cx, error.to_string()),
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_slide_transition(

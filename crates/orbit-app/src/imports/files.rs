@@ -97,7 +97,7 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn window_options(
+pub(crate) fn window_options(
     title: String,
     display_id: Option<DisplayId>,
     size: Size<Pixels>,
@@ -302,7 +302,7 @@ impl Imports {
             let size = gpui::size(width, cx.theme().metrics.control_height * 8.);
             let options = window_options(title, display_id, size, cx);
             let close = import.clone();
-            let opened = cx.open_window(options, move |window, cx| {
+            let opening = cx.open_window(options, move |window, cx| {
                 window.on_window_should_close(cx, move |_, cx| {
                     let _ = close.update(cx, |this, cx| this.dismiss_import(cx));
                     false
@@ -314,13 +314,21 @@ impl Imports {
                 });
                 cx.new(|cx| Root::new(view, window, cx))
             });
-            entity.update(cx, |this, cx| match opened {
-                Ok(window) => this.file_conflict_window = Some(window.into()),
-                Err(error) => {
-                    this.status = error.to_string();
-                    cx.notify();
-                }
-            });
+            cx.spawn(async move |cx| {
+                let opened = opening.await;
+                entity.update(cx, |this, cx| match opened {
+                    // The import can be dismissed while its window opens.
+                    Ok(window) if this.import_window.is_none() => {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                    Ok(window) => this.file_conflict_window = Some(window.into()),
+                    Err(error) => {
+                        this.status = error.to_string();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         });
     }
 
@@ -422,7 +430,7 @@ impl Imports {
             let options = window_options(title, display_id, size, cx);
             let view = entity.clone();
             let weak = view.downgrade();
-            let opened = cx.open_window(options, move |window, cx| {
+            let opening = cx.open_window(options, move |window, cx| {
                 window.on_window_should_close(cx, move |_, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         if this.clipboard.is_none() || !this.busy {
@@ -433,20 +441,28 @@ impl Imports {
                 });
                 cx.new(|cx| Root::new(view, window, cx))
             });
-            entity.update(cx, |this, cx| match opened {
-                Ok(handle) => {
-                    if let Some(previous) = this.import_window.replace(handle.into()) {
-                        let _ = previous.update(cx, |_, window, _| window.remove_window());
+            cx.spawn(async move |cx| {
+                let opened = opening.await;
+                entity.update(cx, |this, cx| match opened {
+                    // The import can be dismissed while its window opens.
+                    Ok(handle) if !this.uses_import_window() => {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
-                }
-                Err(error) => {
-                    this.runtime.status.update(cx, |status, cx| {
-                        status.message = error.to_string();
-                        cx.notify();
-                    });
-                    this.dismiss_import(cx);
-                }
-            });
+                    Ok(handle) => {
+                        if let Some(previous) = this.import_window.replace(handle.into()) {
+                            let _ = previous.update(cx, |_, window, _| window.remove_window());
+                        }
+                    }
+                    Err(error) => {
+                        this.runtime.status.update(cx, |status, cx| {
+                            status.message = error.to_string();
+                            cx.notify();
+                        });
+                        this.dismiss_import(cx);
+                    }
+                });
+            })
+            .detach();
         });
     }
 
