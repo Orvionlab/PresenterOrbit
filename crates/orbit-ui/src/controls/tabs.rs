@@ -293,8 +293,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for TabList<T> {
             .when(!self.centered_icons, |list| {
                 list.bg(theme.colors.panel_bg_soft)
             })
-            .border_b_1()
-            .border_color(theme.colors.border_strong)
+            .map(|list| {
+                if self.id == ElementId::from("utility-tabs") {
+                    list.border_b_2().border_color(theme.colors.border)
+                } else {
+                    list.border_b_1().border_color(theme.colors.border_strong)
+                }
+            })
             .text_color(theme.colors.text)
             .children(tabs)
     }

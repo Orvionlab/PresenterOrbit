@@ -29,7 +29,7 @@ The system is `crates/orbit-ui` (theme, metrics, primitives, icons, translations
 | Surfaces | `bg`, `shell_bg`, `panel_bg`, `panel_bg_strong`, `panel_bg_soft`, `surface_bg`, `surface_raised_bg`, `field_bg`, `control_bg`, `control_bg_hover`, `popover_bg`, `stage_bg`, `canvas_bg`, `preview_matte_bg`, `overlay_bg` |
 | Text | `text_strong`, `text`, `text_muted`, `text_subtle`, `disabled_text`, `accent_text` |
 | Slide shortcuts | `cue_shortcut` background and `cue_shortcut_text` foreground in Show and Reflow |
-| Lines | `border_soft`, `border`, `border_strong`, `control_border`, `menu_separator` |
+| Lines | `border_soft`, `border`, `border_strong`, `control_border`, `menu_separator`, `resize_handle` |
 | Accent | `accent`, `accent_hover`, `accent_soft`, `accent_selected`, `focus_ring` |
 | Canvas aids | `canvas_transparent_bg` for the solid transparency preview, `slide_guide` and `object_guide` for the default guide colors |
 
@@ -59,7 +59,7 @@ Use `TextInput::inline_rename` for direct editing in a row label. It keeps the r
 
 ## Layout rules
 
-- Separate panels with a 1px border or one background step. Never nest a bordered, padded, shadowed card inside a panel.
+- Separate panels with a 1px border or one background step. A draggable edge is always `resize_handle`: a 2px `colors.resize_handle` line, accent on hover and while dragging. Never use that color for a fixed border. Never nest a bordered, padded, shadowed card inside a panel.
 - Every panel has one header built with `PanelHeader`: `header_height`, `font_sm`, medium weight, sentence case, trailing compact icon buttons.
 - Lists use `row_height` rows with no per-row border; group headers use a 3px leading color bar.
 - Inspectors place labels left of compact fields; forms in dialogs may stack.
@@ -87,6 +87,7 @@ Use `Select` for values and `ContextMenu` for commands. For multiple choices, `S
 | Panel header | `PanelHeader` (`.contrast()` for stronger separation between adjacent list sections) |
 | List row | `list_row`, or `list_row_without_hover` when only selection changes its background |
 | Scrollbar | `Scrollbar::vertical` or `Scrollbar::horizontal` as an overlay after the tracked content, with step arrows at the ends when the content overflows |
+| Draggable panel edge | `resize_handle` |
 | Empty region | `EmptyState` |
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |
 | Determinate progress | `ProgressBar` with an accessible label describing the current work |

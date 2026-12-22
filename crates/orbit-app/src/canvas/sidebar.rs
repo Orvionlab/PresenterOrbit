@@ -264,27 +264,24 @@ impl SlideCanvas {
                     .flex()
                     .flex_col()
                     .child(
-                        div()
-                            .id("editor-objects-divider")
-                            .debug_selector(|| "editor-objects-divider".to_string())
-                            .h(theme.metrics.space_snug)
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(theme.colors.border)
-                            .cursor_row_resize()
-                            .hover(|el| el.bg(theme.colors.control_bg_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                                    let height = f32::from(area.borrow().size.height);
-                                    if height > 0. {
-                                        view.editor.rows.objects_resize =
-                                            Some((event.position.y.into(), fraction, height));
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    }
-                                }),
-                            ),
+                        orbit_ui::controls::resize_handle(
+                            "editor-objects-divider",
+                            false,
+                            self.editor.rows.objects_resize.is_some(),
+                            cx,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                                let height = f32::from(area.borrow().size.height);
+                                if height > 0. {
+                                    view.editor.rows.objects_resize =
+                                        Some((event.position.y.into(), fraction, height));
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        ),
                     )
                     .child(
                         div()

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, AnyElement, App, Div, ElementId, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Div, ElementId, SharedString, Stateful, Window};
 use gpui_base::Button;
 
 use super::{focus_ring, Handler};
@@ -228,6 +228,47 @@ impl RenderOnce for Disclosure {
             )
             .when(open, |this| this.children(self.children))
     }
+}
+
+/// The thickness of a resize handle's hit area. Its visible line is 2px, centered in it.
+pub const RESIZE_HANDLE: f32 = 6.;
+
+/// The one look of a draggable edge between panels. The caller adds placement and drag handling.
+pub fn resize_handle(
+    id: impl Into<SharedString>,
+    vertical: bool,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = cx.theme().colors;
+    let id: SharedString = id.into();
+    let selector = id.clone();
+    let line = div()
+        .bg(if active {
+            colors.accent
+        } else {
+            colors.resize_handle
+        })
+        .group_hover(id.clone(), move |style| style.bg(colors.accent));
+    div()
+        .id(id.clone())
+        .debug_selector(move || selector.to_string())
+        .group(id)
+        .flex()
+        .flex_none()
+        .justify_center()
+        .map(|this| {
+            if vertical {
+                this.w(px(RESIZE_HANDLE))
+                    .cursor_col_resize()
+                    .child(line.w(px(2.)).h_full())
+            } else {
+                this.flex_col()
+                    .h(px(RESIZE_HANDLE))
+                    .cursor_row_resize()
+                    .child(line.h(px(2.)).w_full())
+            }
+        })
 }
 
 /// A list row. The caller adds the content and interaction.

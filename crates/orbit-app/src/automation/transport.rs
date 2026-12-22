@@ -586,6 +586,17 @@ impl Transport {
     }
 }
 
+/// The height of the layer tabs and the controls, with room for the "Continue" countdown so that it never
+/// moves the panels.
+pub fn panel_height(metrics: &orbit_ui::metrics::Metrics) -> gpui::Pixels {
+    metrics.tabbar_height
+        + gpui::px(1.)
+        + metrics.space_snug * 3.
+        + metrics.row_height * 2.
+        + metrics.control_height_compact * 2.
+        + metrics.space_sm
+}
+
 impl Render for Transport {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.layer == "computer" {

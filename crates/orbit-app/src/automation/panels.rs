@@ -1128,16 +1128,7 @@ impl Panels {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let theme = *cx.theme();
-        div()
-            .id(id)
-            .debug_selector(move || id.to_string())
-            .h(theme.metrics.space_xs)
-            .flex_none()
-            .border_t_1()
-            .border_color(theme.colors.border)
-            .cursor_row_resize()
-            .hover(move |style| style.border_color(theme.colors.accent))
+        orbit_ui::controls::resize_handle(id, false, false, cx)
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {

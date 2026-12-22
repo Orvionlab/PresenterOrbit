@@ -61,7 +61,7 @@ colors! {
     cue_shortcut "app-cue-shortcut", cue_shortcut_text "app-cue-shortcut-text",
     cue_accent "app-cue-accent", control_bg "app-control-bg", control_bg_hover "app-control-bg-hover",
     control_border "app-control-border", overlay_bg "app-overlay-bg", menu_separator "app-menu-separator",
-    menu_icon_bg "app-menu-icon-bg", disabled_text "app-disabled-text",
+    menu_icon_bg "app-menu-icon-bg", resize_handle "app-resize-handle", disabled_text "app-disabled-text",
 }
 
 fn alpha(hex: u32, opacity: f32) -> Rgba {
@@ -119,6 +119,7 @@ fn dark() -> Colors {
         overlay_bg: alpha(0x000000, 0.56),
         menu_separator: alpha(0xffffff, 0.18),
         menu_icon_bg: alpha(0x000000, 0.14),
+        resize_handle: rgb(0x707070),
         disabled_text: alpha(0xffffff, 0.45),
     }
 }
@@ -160,6 +161,7 @@ fn light() -> Colors {
         overlay_bg: alpha(0x1c2734, 0.34),
         menu_separator: alpha(0x102033, 0.16),
         menu_icon_bg: alpha(0x102033, 0.07),
+        resize_handle: rgb(0xa3b0c0),
         disabled_text: alpha(0x1f2933, 0.48),
         ..dark()
     }
@@ -192,6 +194,7 @@ fn red() -> Colors {
         overlay_bg: alpha(0x0f0506, 0.62),
         menu_separator: alpha(0xfff1f1, 0.18),
         menu_icon_bg: alpha(0x0f0506, 0.22),
+        resize_handle: rgb(0x945c60),
         ..dark()
     }
 }

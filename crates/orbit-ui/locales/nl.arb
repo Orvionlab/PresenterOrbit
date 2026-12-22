@@ -1330,7 +1330,6 @@
   "@transport.markers.edit": {"description": "Opens marker editing for the current media."},
   "transport.back10": "10 seconden terug",
   "transport.forward10": "10 seconden vooruit",
-  "transport.resizePanel": "Transportpaneel vergroten of verkleinen",
   "sourceMenu.close": "Bronmenu sluiten",
   "common.on": "Aan",
   "screenSettings.title": "Schermconfiguratie",

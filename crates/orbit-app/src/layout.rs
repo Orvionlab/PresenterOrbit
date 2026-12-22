@@ -138,8 +138,8 @@ impl Resize {
             Self::LeftBrowserTop => LayoutKey::LeftBrowserTopHeight,
             Self::ThemeSlideListWidth => LayoutKey::ThemeSlideListWidth,
             Self::ThemeInspectorWidth => LayoutKey::ThemeInspectorWidth,
-            Self::RightOutput => LayoutKey::RightOutputHeight,
-            Self::RightTransport => LayoutKey::RightTransportHeight,
+            // The transport has a fixed height, so both of its edges size the preview above it.
+            Self::RightOutput | Self::RightTransport => LayoutKey::RightOutputHeight,
             Self::AudioPlaylists => LayoutKey::AudioPlaylistsHeight,
         }
     }
@@ -175,6 +175,11 @@ impl Default for Layout {
 impl Layout {
     pub fn get(&self, key: LayoutKey) -> f32 {
         self.values[key.index()] as f32
+    }
+
+    /// The transport follows its content instead of a drag; the other limits still subtract it.
+    pub fn set_transport_height(&mut self, height: f32) {
+        self.values[LayoutKey::RightTransportHeight.index()] = height.ceil() as i32;
     }
 
     fn value(&self, key: LayoutKey) -> i32 {

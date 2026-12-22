@@ -3473,10 +3473,6 @@
   "@transport.forward10": {
     "description": "User-facing forward10 text in the transport interface."
   },
-  "transport.resizePanel": "Resize transport panel",
-  "@transport.resizePanel": {
-    "description": "User-facing resize panel text in the transport interface."
-  },
   "sourceMenu.close": "Close source menu",
   "@sourceMenu.close": {
     "description": "User-facing close text in the source menu interface."

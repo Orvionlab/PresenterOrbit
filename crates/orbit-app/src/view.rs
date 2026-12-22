@@ -153,8 +153,6 @@ const TRANSPORT_TABS: [(&str, &str); 4] = [
     ("computer", "transport.computer"),
 ];
 
-/// The width of a divider's hit area, and how far it reaches past the edge it sits on.
-const DIVIDER: f32 = 7.;
 const MENU_WIDTH: f32 = 338.;
 const WORKSPACE_MENU_WIDTH: f32 = 224.;
 /// The longest workspace name the toolbar button shows before it ends in an ellipsis.
@@ -2749,7 +2747,7 @@ impl AppView {
                     self.divider(Resize::AudioPlaylists, t.t("collections.resizeLists"), cx)
                         .left_0()
                         .right_0()
-                        .top(px(height - DIVIDER / 2. + 0.5)),
+                        .top(px(height - 2.)),
                 )
             })
             .into_any_element()
@@ -2760,17 +2758,10 @@ impl AppView {
     }
 
     fn divider(&self, resize: Resize, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = *cx.theme();
         let active = self.drag.is_some_and(|drag| drag.resize == resize);
         let vertical = !resize.is_horizontal_divider();
-        div()
-            .id(SharedString::from(format!("divider-{resize:?}")))
-            .debug_selector(move || format!("divider-{resize:?}"))
+        orbit_ui::controls::resize_handle(format!("divider-{resize:?}"), vertical, active, cx)
             .absolute()
-            .flex_none()
-            .when(vertical, |this| this.w(px(DIVIDER)).cursor_col_resize())
-            .when(!vertical, |this| this.h(px(DIVIDER)).cursor_row_resize())
-            .when(active, |this| this.bg(theme.colors.accent))
             .tooltip(orbit_ui::controls::tooltip_text(label))
             .on_mouse_down(
                 MouseButton::Left,
@@ -2819,7 +2810,7 @@ impl AppView {
                 self.divider(Resize::LeftBrowserTop, t.t("collections.resizeLists"), cx)
                     .left_0()
                     .right_0()
-                    .top(px(top - DIVIDER / 2. + 0.5)),
+                    .top(px(top - 2.)),
             )
     }
 
@@ -2856,7 +2847,7 @@ impl AppView {
 
     fn right_inspector(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let strip = || div().flex_none().h(px(DIVIDER));
+        let strip = |height| div().flex_none().relative().h(px(height));
         let view = cx.weak_entity();
         div()
             .debug_selector(|| "region-right".to_string())
@@ -2875,11 +2866,11 @@ impl AppView {
                     .child(self.output_preview.clone()),
             )
             .child(
-                strip().child(
+                strip(orbit_ui::controls::RESIZE_HANDLE).child(
                     self.divider(Resize::RightOutput, t.t("output.resizePreview"), cx)
                         .left_0()
                         .right_0()
-                        .top(px(-3.)),
+                        .top_0(),
                 ),
             )
             .child(
@@ -2887,8 +2878,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .h(px(self.layout.get(LayoutKey::RightTransportHeight)))
-                    .min_h_0()
+                    .min_h(px(self.layout.get(LayoutKey::RightTransportHeight)))
                     .child(
                         tab_list(
                             &view,
@@ -2913,17 +2903,13 @@ impl AppView {
                     }),
             )
             .child(
-                strip()
-                    .relative()
-                    .bg(theme.colors.panel_bg_soft)
-                    .border_b_1()
-                    .border_color(theme.colors.border_soft)
-                    .child(
-                        self.divider(Resize::RightTransport, t.t("transport.resizePanel"), cx)
-                            .left_0()
-                            .right_0()
-                            .top(px(0.)),
-                    ),
+                // Shorter than the handle, so its line touches the tabs below.
+                strip(orbit_ui::controls::RESIZE_HANDLE - 2.).child(
+                    self.divider(Resize::RightTransport, t.t("output.resizePreview"), cx)
+                        .left_0()
+                        .right_0()
+                        .top_0(),
+                ),
             )
             .child(
                 div()
@@ -2966,8 +2952,7 @@ impl AppView {
             .when(sidebar_visible, |el| {
                 el.child(
                     self.divider(Resize::MediaSidebarWidth, t.t("media.resizeLists"), cx)
-                        .absolute()
-                        .left(px(width))
+                        .left(px(width - 3.))
                         .top_0()
                         .bottom_0(),
                 )
@@ -3075,7 +3060,7 @@ impl AppView {
                         self.divider(Resize::RightWidth, t.t("shell.resizeInspector"), cx)
                             .top_0()
                             .bottom_0()
-                            .right(px(right - 4.)),
+                            .right(px(right - 3.)),
                     )
                     .when(self.media_visible, |this| {
                         this.child(
@@ -3148,6 +3133,8 @@ impl Render for AppView {
             });
             self.layout_loaded = true;
         }
+        let transport = crate::automation::transport::panel_height(&cx.theme().metrics);
+        self.layout.set_transport_height(f32::from(transport));
         if !self.canvas_open && self.canvas.read(cx).is_active() {
             self.canvas.update(cx, |canvas, cx| {
                 canvas.suspend(window, cx);

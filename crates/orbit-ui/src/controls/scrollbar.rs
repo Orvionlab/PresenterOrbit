@@ -58,7 +58,7 @@ impl Scrollbar {
                             thumb
                                 .bg(theme.colors.text_subtle)
                                 .width(theme.metrics.space_sm)
-                                .inset(theme.metrics.space_2xs)
+                                .inset(theme.metrics.space_xs)
                                 .min_length(theme.metrics.control_height)
                         })
                         .thumb_hover(|thumb| thumb.bg(theme.colors.text_muted))

@@ -675,6 +675,12 @@ impl ShowcaseView {
                     })
                     .child(EmptyState::new(t.t("status.workspace.none"))),
             )
+            .child(orbit_ui::controls::resize_handle(
+                "resize-handle",
+                false,
+                false,
+                cx,
+            ))
     }
 
     fn lists(&self, cx: &mut Context<Self>) -> impl IntoElement {

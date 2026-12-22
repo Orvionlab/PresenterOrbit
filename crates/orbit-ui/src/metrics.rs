@@ -92,7 +92,7 @@ macro_rules! metrics {
 
 impl Metrics {
     pub fn scrollbar_width(&self) -> Pixels {
-        self.space_sm + self.space_2xs * 2.
+        self.space_sm + self.space_xs * 2.
     }
 }
 
