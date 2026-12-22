@@ -85,6 +85,11 @@ const LAYER_KEYS: &[&str] = &[
     "mediaContrast",
     "mediaVolume",
     "mediaAlphaType",
+    "propMedia",
+    "captureStatusColors",
+    "videoInputId",
+    "proPresenterVideoInputIndex",
+    "visibilityLink",
 ];
 
 const TEXT_STYLE_KEYS: &[&str] = &[
@@ -215,6 +220,17 @@ const TEXT_STYLE_KEYS: &[&str] = &[
     "scrollFeatherRight",
     "scrollFeatherLinked",
     "scrollLoopDelaySeconds",
+    "linesOnlyEnabled",
+    "linesOnlyStyle",
+    "linesOnlyHeightOffset",
+    "linesOnlyVerticalOffset",
+    "linesOnlyWidthOffset",
+    "linesOnlyHorizontalOffset",
+    "linkedTextLineTransform",
+    "preserveNotesFormat",
+    "linkedTextStageMessageFlash",
+    "linkedTextStageMessageFlashColor",
+    "linkedTextStageMessageFlashColorComponents",
 ];
 
 const VERTICAL_ALIGNMENTS: [&str; 3] = ["top", "middle", "bottom"];
@@ -832,13 +848,30 @@ fn shape_settings_losses(layer: &Value) -> Vec<(String, String)> {
 
 pub(super) fn path_message(layer: &Value) -> Option<Vec<u8>> {
     let points = path_points(layer);
-    let shape = shape_number(layer);
-    if points.is_none() && shape.is_none() {
-        return None;
-    }
+    let shape = shape_number(layer).or(points.is_none().then_some(1));
+    let mut closed = layer["closedPath"].as_bool();
     let mut path = Vec::new();
-    if let Some(closed) = layer["closedPath"].as_bool() {
+    // ProPresenter draws nothing for a box without points.
+    let canonical: &[CurvePoint] = match shape {
+        Some(1) if points.is_none() => &CANONICAL_RECTANGLE,
+        Some(2) if points.is_none() => &CANONICAL_ELLIPSE,
+        _ => &[],
+    };
+    if !canonical.is_empty() {
+        closed = Some(true);
+    }
+    if let Some(closed) = closed {
         put_varint(1, u64::from(closed), &mut path);
+    }
+    for (position, q0, q1) in canonical {
+        let mut bezier = Vec::new();
+        for (field, (x, y)) in [(1, *position), (2, *q0), (3, *q1)] {
+            if let Some(value) = pair(Some(x), Some(y)) {
+                put_message(field, value, &mut bezier);
+            }
+        }
+        put_varint(4, u64::from(shape == Some(2)), &mut bezier);
+        put_message(2, bezier, &mut path);
     }
     for point in points.into_iter().flatten() {
         let mut bezier = Vec::new();
@@ -905,24 +938,36 @@ fn matches_straight_points(points: &[Value], expected: &[(f64, f64)]) -> bool {
             })
 }
 
+type CurvePoint = ((f64, f64), (f64, f64), (f64, f64));
+
+const ELLIPSE_INNER: f64 = 0.223_857_625_084_603_22;
+const ELLIPSE_OUTER: f64 = 0.776_142_374_915_396_8;
+const CANONICAL_RECTANGLE: [CurvePoint; 4] = [
+    ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+    ((1.0, 0.0), (1.0, 0.0), (1.0, 0.0)),
+    ((1.0, 1.0), (1.0, 1.0), (1.0, 1.0)),
+    ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0)),
+];
+const CANONICAL_ELLIPSE: [CurvePoint; 4] = [
+    ((0.5, 0.0), (ELLIPSE_INNER, 0.0), (ELLIPSE_OUTER, 0.0)),
+    ((1.0, 0.5), (1.0, ELLIPSE_INNER), (1.0, ELLIPSE_OUTER)),
+    ((0.5, 1.0), (ELLIPSE_OUTER, 1.0), (ELLIPSE_INNER, 1.0)),
+    ((0.0, 0.5), (0.0, ELLIPSE_OUTER), (0.0, ELLIPSE_INNER)),
+];
+
 fn is_canonical_ellipse_points(points: &[Value], closed: bool) -> bool {
     if !closed || points.len() != 4 {
         return false;
     }
-    let inner = 0.223_857_625_084_603_22;
-    let outer = 0.776_142_374_915_396_8;
-    let expected = [
-        ((0.5, 0.0), (inner, 0.0), (outer, 0.0)),
-        ((1.0, 0.5), (1.0, inner), (1.0, outer)),
-        ((0.5, 1.0), (outer, 1.0), (inner, 1.0)),
-        ((0.0, 0.5), (0.0, outer), (0.0, inner)),
-    ];
-    points.iter().zip(expected).all(|(point, expected)| {
-        point_pair(point) == Some(expected.0)
-            && point.get("q0").and_then(point_pair) == Some(expected.1)
-            && point.get("q1").and_then(point_pair) == Some(expected.2)
-            && point.get("curved").and_then(Value::as_bool) == Some(true)
-    })
+    points
+        .iter()
+        .zip(CANONICAL_ELLIPSE)
+        .all(|(point, expected)| {
+            point_pair(point) == Some(expected.0)
+                && point.get("q0").and_then(point_pair) == Some(expected.1)
+                && point.get("q1").and_then(point_pair) == Some(expected.2)
+                && point.get("curved").and_then(Value::as_bool) == Some(true)
+        })
 }
 
 fn decode_shape_settings(
@@ -1287,8 +1332,12 @@ pub(super) fn media_message(layer: &Value, relative: &BTreeMap<String, String>) 
     if let Some(id) = layer["mediaId"].as_str().filter(|id| !id.trim().is_empty()) {
         put_uuid(1, id, &mut media);
     }
-    put_message(2, encode_playlist_url(url, relative), &mut media);
-    put_message(kind, properties, &mut media);
+    layer_media_export::put_media_file(
+        encode_playlist_url(url, relative),
+        &layer["mediaFile"],
+        (kind, properties),
+        &mut media,
+    );
     Some(media)
 }
 
@@ -1337,6 +1386,15 @@ fn fill_message(layer: &Value, relative: &BTreeMap<String, String>) -> Option<Ve
             &mut fill,
         ),
         "media" => put_message(3, media_message(layer, relative)?, &mut fill),
+        "video-input" => {
+            let mut media = Vec::new();
+            if let Some(id) = layer["mediaId"].as_str().filter(|id| !id.trim().is_empty()) {
+                put_uuid(1, id, &mut media);
+            }
+            let (kind, properties) = layer_media_export::type_properties(layer, "media")?;
+            put_message(kind, properties, &mut media);
+            put_message(3, media, &mut fill);
+        }
         "web" => {
             let url = layer["webUrl"].as_str()?;
             crate::web_capture::page_url(url).ok()?;
@@ -1701,9 +1759,12 @@ fn encode_layer(
     if flip_mode != 0 {
         put_varint(15, flip_mode, &mut graphics);
     }
-    if let Some(opacity) = layer["opacity"].as_f64() {
-        put_f64(5, opacity / 100.0, &mut graphics);
-    }
+    // Without a value ProPresenter reads an opacity of zero.
+    put_f64(
+        5,
+        layer["opacity"].as_f64().unwrap_or(100.0) / 100.0,
+        &mut graphics,
+    );
     if let Some(locked) = layer["locked"].as_bool() {
         put_varint(6, u64::from(locked), &mut graphics);
     }
@@ -2002,7 +2063,8 @@ fn losses_with_context(
                 if style["strokeEnabled"] == true {
                     width.is_finite() && width > 0.0
                 } else {
-                    width == 0.0 || width == 2.0
+                    // An outline that is off does not show, whatever width it remembers.
+                    style["strokeEnabled"] == false || width == 0.0 || width == 2.0
                 }
             }),
             "strokeColor" => value.as_str().is_some_and(is_color),
@@ -2022,7 +2084,7 @@ fn losses_with_context(
             );
         }
     }
-    if !is_text(layer) && has(layer, &["text", "textRuns", "textStyle"]) {
+    if !is_text(layer) && has(layer, &["text", "textRuns"]) {
         lost("text", "only text layers are exported with text");
     }
     let no_media = BTreeMap::new();
@@ -2030,7 +2092,10 @@ fn losses_with_context(
         && fill_message_for_loss_review(layer, &no_media).is_none()
         && !layer_link_export::has_fill_data_link(layer)
     {
-        lost("fillType", "only color, gradient, none, image or video media, and valid blur or invert fills are exported");
+        lost(
+            "fillType",
+            "this fill has no ProPresenter equivalent or misses its source",
+        );
     }
     if layer["fillType"].is_null() && super::super::import_export_report::present(&layer["fill"]) {
         lost("fill", "a fill without a fill type is not exported");
@@ -2056,7 +2121,7 @@ fn losses_with_context(
     if layer["fill"]
         .as_str()
         .is_some_and(|fill| !fill.is_empty() && !is_color(fill))
-        && matches!(layer["fillType"].as_str(), Some("color" | "none"))
+        && layer["fillType"] == "color"
     {
         lost(
             "fill",
@@ -2090,20 +2155,20 @@ fn losses_with_context(
             }
         }
     }
-    if super::super::import_export_report::present(&layer["mediaId"])
+    // A layer without a fill keeps the media it had before, which nothing shows.
+    let no_fill = layer["fillType"] == "none";
+    if !no_fill
+        && super::super::import_export_report::present(&layer["mediaId"])
         && (!layer["mediaId"].is_string()
-            || !matches!(layer["fillType"].as_str(), Some("media" | "web"))
+            || !matches!(
+                layer["fillType"].as_str(),
+                Some("media" | "web" | "video-input")
+            )
             || fill_message_for_loss_review(layer, &no_media).is_none())
     {
         lost(
             "mediaId",
             "media identity requires a valid mapped ProPresenter media or web object",
-        );
-    }
-    if super::super::import_export_report::present(&layer["mediaTitle"]) {
-        lost(
-            "mediaTitle",
-            "the selected media title is not mapped to a ProPresenter Media.Metadata field",
         );
     }
     if layer["fillType"] == "media"
@@ -2124,8 +2189,11 @@ fn losses_with_context(
             "web fills export as ProPresenter web content regardless of mediaType",
         );
     }
-    if !matches!(layer["fillType"].as_str(), Some("media" | "web")) {
-        if super::super::import_export_report::present(&layer["mediaType"]) {
+    if !matches!(
+        layer["fillType"].as_str(),
+        Some("media" | "web" | "video-input")
+    ) {
+        if !no_fill && super::super::import_export_report::present(&layer["mediaType"]) {
             lost(
                 "mediaType",
                 "media type is exported only with a media or web fill",
@@ -2237,7 +2305,10 @@ fn losses_with_context(
             );
         }
     }
-    if matches!(layer["fillType"].as_str(), Some("media" | "web")) {
+    if matches!(
+        layer["fillType"].as_str(),
+        Some("media" | "web" | "video-input")
+    ) {
         for key in layer_media_export::unsupported_fields(&media_source(layer), "media") {
             findings.push(format!(
                 "{reference}/{key}: not represented by a supported ProPresenter media property"

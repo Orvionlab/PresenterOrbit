@@ -1,7 +1,8 @@
-use crate::workspace::{content_themes, propresenter_proto};
+use crate::workspace::{content_themes, parallel_map, propresenter_proto, Progress};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub struct NewDirectory(std::path::PathBuf, bool);
 
@@ -89,20 +90,23 @@ pub fn file_url(path: &Path) -> Result<String, String> {
 
 /// The image and video files that exported layers fill with, copied once each into the show's
 /// `Media` folder. `relative` maps the file URL of each copy to its path inside the show.
+/// The show keeps its reference to a `missing` file, so ProPresenter can relink it.
 #[derive(Default)]
 pub struct MediaFiles {
     names: Names,
     copied: HashMap<PathBuf, String>,
     relative: BTreeMap<String, String>,
+    details: HashMap<String, Value>,
+    pub missing: Vec<PathBuf>,
 }
 
 impl MediaFiles {
     fn copy(&mut self, reference: &str, destination: &Path) -> Result<String, String> {
         let source = if reference.starts_with("file://") {
-            url::Url::parse(reference)
-                .map_err(|error| error.to_string())?
-                .to_file_path()
-                .map_err(|_| format!("Invalid local media URL: {reference}"))?
+            let url = url::Url::parse(reference).map_err(|error| error.to_string())?;
+            // A path from another operating system is not a local path here, so its file is missing.
+            url.to_file_path()
+                .unwrap_or_else(|_| PathBuf::from(url.path()))
         } else if reference.contains("://") {
             return Err(format!("Remote media cannot be exported: {reference}"));
         } else {
@@ -123,16 +127,37 @@ impl MediaFiles {
         let folder = destination.join("Media");
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         let target = folder.join(&name);
-        std::fs::copy(&source, &target).map_err(|error| {
-            format!(
-                "Media file {} cannot be exported: {error}",
-                source.display()
-            )
-        })?;
+        match std::fs::copy(&source, &target) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.missing.push(source.clone());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Media file {} cannot be exported: {error}",
+                    source.display()
+                ))
+            }
+        }
         let url = file_url(&target)?;
         self.relative.insert(url.clone(), format!("Media/{name}"));
         self.copied.insert(source, url.clone());
         Ok(url)
+    }
+
+    /// ProPresenter needs the size and length of a media file. A file that cannot be read keeps
+    /// neither; it is in `missing` or fails to play in Orbit as well.
+    fn file_details(&mut self, url: &str) -> Value {
+        let path = url::Url::parse(url)
+            .ok()
+            .and_then(|url| url.to_file_path().ok());
+        self.details
+            .entry(url.to_string())
+            .or_insert_with(|| {
+                path.and_then(|path| crate::media_metadata::probe(&json!(path)).ok())
+                    .unwrap_or_default()
+            })
+            .clone()
     }
 
     pub fn prepare_media_bins(
@@ -168,28 +193,52 @@ impl MediaFiles {
                 }
             }
             relative.insert(copied.clone(), path);
+            item["mediaFile"] = self.file_details(&copied);
             item["sourceUrl"] = json!(copied);
         }
         Ok((exported, relative))
     }
 
-    /// The ProPresenter document of a workspace item with its themes composed into its slides and
-    /// the media of its layers copied into the show.
-    pub fn encode(
+    /// Writes the ProPresenter document of each workspace item with its themes composed into its
+    /// slides and the media of its layers copied into the show.
+    pub fn write_presentations(
         &mut self,
         workspace: &Map<String, Value>,
-        item: &Value,
+        files: &[(&Value, PathBuf)],
         destination: &Path,
-    ) -> Result<Vec<u8>, String> {
-        let mut item = presentation(content_themes::compose_item(workspace, item));
-        self.copy_slide_media(workspace, &mut item, destination)?;
-        Ok(propresenter_proto::encode_presentation_with_media(
-            &item,
-            &self.relative,
-            workspace["groupSettings"]
-                .as_object()
-                .ok_or("Missing export group settings.")?,
-        ))
+        progress: Progress,
+    ) -> Result<(), String> {
+        let groups = workspace["groupSettings"]
+            .as_object()
+            .ok_or("Missing export group settings.")?;
+        let done = AtomicUsize::new(0);
+        // A batch at a time keeps only that many composed presentations in memory.
+        for batch in files.chunks(128) {
+            let mut items = parallel_map(batch, |(item, _)| {
+                presentation(content_themes::compose_item(workspace, item))
+            });
+            for item in &mut items {
+                self.copy_slide_media(workspace, item, destination)?;
+            }
+            let documents = items.iter().zip(batch).collect::<Vec<_>>();
+            parallel_map(&documents, |(item, (_, file))| {
+                let bytes = propresenter_proto::encode_presentation_with_media(
+                    item,
+                    &self.relative,
+                    groups,
+                );
+                std::fs::write(file, bytes).map_err(|error| error.to_string())?;
+                progress(
+                    "exportPresentations",
+                    done.fetch_add(1, Ordering::Relaxed) + 1,
+                    files.len(),
+                );
+                Ok(())
+            })
+            .into_iter()
+            .collect::<Result<(), String>>()?;
+        }
+        Ok(())
     }
 
     /// The ProPresenter template of a theme with the media of its layers copied into the show.
@@ -231,22 +280,56 @@ impl MediaFiles {
         Ok((copied, self.relative.clone()))
     }
 
+    fn copy_action_media(&mut self, action: &mut Value, destination: &Path) -> Result<(), String> {
+        if action["type"] == "media" {
+            if let Some(reference) = action["details"]["sourceUrl"]
+                .as_str()
+                .filter(|reference| !reference.trim().is_empty())
+            {
+                let copied = self.copy(reference, destination)?;
+                action["details"]["mediaFile"] = self.file_details(&copied);
+                action["details"]["sourceUrl"] = json!(copied);
+            }
+        }
+        Ok(())
+    }
+
     fn copy_slide_media(
         &mut self,
         workspace: &Map<String, Value>,
         item: &mut Value,
         destination: &Path,
     ) -> Result<(), String> {
+        if let Some(timeline) = item["timeline"].as_object_mut() {
+            for cue in timeline
+                .get_mut("cues")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(action) = cue.get_mut("action") {
+                    self.copy_action_media(action, destination)?;
+                }
+            }
+            if let Some(id) = timeline.get("soundtrackMediaId") {
+                let source = workspace["media"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|media| media["id"] == *id)
+                    .and_then(|media| media["sourceUrl"].as_str())
+                    .ok_or("Timeline soundtrack has no source URL.")?;
+                let source = self.copy(source, destination)?;
+                let details = self.file_details(&source);
+                timeline.insert(
+                    "importedSoundtrack".into(),
+                    json!({ "sourceUrl": source, "mediaFile": details }),
+                );
+            }
+        }
         for slide in item["slides"].as_array_mut().into_iter().flatten() {
             for action in slide["actions"].as_array_mut().into_iter().flatten() {
-                if action["type"] == "media" {
-                    if let Some(reference) = action["details"]["sourceUrl"]
-                        .as_str()
-                        .filter(|reference| !reference.trim().is_empty())
-                    {
-                        action["details"]["sourceUrl"] = json!(self.copy(reference, destination)?);
-                    }
-                }
+                self.copy_action_media(action, destination)?;
             }
             if let Some(media) = slide["mediaBackgroundId"].as_str().and_then(|id| {
                 workspace["media"]
@@ -259,7 +342,9 @@ impl MediaFiles {
                     .as_str()
                     .ok_or("Slide media background has no source URL.")?
                     .to_string();
-                media["sourceUrl"] = json!(self.copy(&source, destination)?);
+                let copied = self.copy(&source, destination)?;
+                media["mediaFile"] = self.file_details(&copied);
+                media["sourceUrl"] = json!(copied);
                 slide[propresenter_proto::cue_export::MEDIA_BACKGROUND] = media;
             }
             for layer in slide["layers"].as_array_mut().into_iter().flatten() {
@@ -275,7 +360,9 @@ impl MediaFiles {
                     .filter_map(|key| layer.get(key).and_then(Value::as_str))
                     .find(|reference| !reference.trim().is_empty())
                     {
-                        layer["mediaUrl"] = json!(self.copy(reference, destination)?);
+                        let copied = self.copy(reference, destination)?;
+                        layer["mediaFile"] = self.file_details(&copied);
+                        layer["mediaUrl"] = json!(copied);
                     }
                 }
                 if layer["textStyle"]["textFillMode"] == "Media Fill" {
@@ -288,8 +375,9 @@ impl MediaFiles {
                                 .filter(|reference| !reference.trim().is_empty())
                         })
                     {
-                        layer["textStyle"]["mediaFillUrl"] =
-                            json!(self.copy(reference, destination)?);
+                        let copied = self.copy(reference, destination)?;
+                        layer["textStyle"]["mediaFillFile"] = self.file_details(&copied);
+                        layer["textStyle"]["mediaFillUrl"] = json!(copied);
                     }
                 }
             }
@@ -340,11 +428,6 @@ pub fn playlist_roots(playlists: &[Value]) -> Result<Vec<Value>, String> {
     }
     fn node(playlist: &Value, playlists: &[Value]) -> Value {
         let mut result = playlist.clone();
-        if let Some(entries) = result["items"].as_array_mut() {
-            for entry in entries {
-                entry.as_object_mut().unwrap().remove("arrangementId");
-            }
-        }
         let children = playlists
             .iter()
             .filter(|child| child["parentId"] == playlist["id"])
@@ -442,6 +525,43 @@ pub fn group_definitions(workspace: &Value) -> Result<Map<String, Value>, String
     Ok(groups)
 }
 
+/// Gives video input fills the position of their input, which is how ProPresenter refers to it.
+pub fn bind_video_inputs(workspace: &mut Value) {
+    fn bind(value: &mut Value, inputs: &[Value]) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(|value| bind(value, inputs)),
+            Value::Object(fields) => {
+                let id = if fields.get("type").and_then(Value::as_str) == Some("video-input") {
+                    fields.get("targetId")
+                } else {
+                    fields.get("videoInputId")
+                };
+                let index = id.and_then(|id| inputs.iter().position(|input| input["id"] == *id));
+                if let Some(index) = index {
+                    fields.insert("proPresenterVideoInputIndex".into(), json!(index));
+                }
+                fields.values_mut().for_each(|value| bind(value, inputs));
+            }
+            _ => {}
+        }
+    }
+    let inputs = workspace["videoInputs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for key in [
+        "library",
+        "themes",
+        "props",
+        "masks",
+        "stageLayouts",
+        "macros",
+        "playlist",
+    ] {
+        bind(&mut workspace[key], &inputs);
+    }
+}
+
 pub fn presentation(mut item: Value) -> Value {
     let id = item["sourceId"]
         .as_str()
@@ -449,6 +569,7 @@ pub fn presentation(mut item: Value) -> Value {
         .and_then(|id| uuid::Uuid::parse_str(id).ok())
         .unwrap_or_else(uuid::Uuid::new_v4);
     item["sourceId"] = json!(id.to_string());
+    let mut cue_ids = BTreeMap::new();
     if let Some(slides) = item["slides"].as_array_mut() {
         for slide in slides {
             let id = slide["sourceCueId"]
@@ -456,7 +577,21 @@ pub fn presentation(mut item: Value) -> Value {
                 .or_else(|| slide["id"].as_str())
                 .and_then(|id| uuid::Uuid::parse_str(id).ok())
                 .unwrap_or_else(uuid::Uuid::new_v4);
+            for key in ["id", "sourceCueId"] {
+                if let Some(old) = slide[key].as_str() {
+                    cue_ids.insert(old.to_string(), id.to_string());
+                }
+            }
             slide["sourceCueId"] = json!(id.to_string());
+        }
+    }
+    for cue in item["timeline"]["cues"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = cue["cueId"].as_str().and_then(|id| cue_ids.get(id)) {
+            cue["cueId"] = json!(id);
         }
     }
     item

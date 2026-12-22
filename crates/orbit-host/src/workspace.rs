@@ -32,7 +32,6 @@ mod propresenter22;
 
 #[path = "import_export_report.rs"]
 mod import_export_report;
-pub use import_export_report::reviewed_export;
 
 #[path = "content_themes.rs"]
 pub(crate) mod content_themes;
@@ -12423,8 +12422,9 @@ fn read_pro_presenter_content(
         &mut macros,
         &mut playlist,
         &mut trigger_bindings,
-        &props,
-        workspace_config.get("screenConfig"),
+        &mut media,
+        (&props, &media_libraries),
+        &workspace_config,
     );
     let mut imported_content = json!({
         "title": original.file_name().and_then(|value| value.to_str()).unwrap_or("Imported Workspace"),
@@ -12581,15 +12581,20 @@ fn resolve_imported_action_targets(
     macros: &mut [Value],
     playlists: &mut [Value],
     bindings: &mut [Value],
-    props: &[Value],
-    screen_config: Option<&Value>,
+    media: &mut [Value],
+    (props, media_libraries): (&[Value], &[Value]),
+    workspace_config: &Value,
 ) {
+    let library_ids = media_libraries
+        .iter()
+        .filter_map(|library| Some((library["sourceId"].as_str()?, library["id"].as_str()?)))
+        .collect::<HashMap<_, _>>();
     let prop_ids = props
         .iter()
         .filter_map(|prop| Some((prop["sourceId"].as_str()?, prop["id"].as_str()?)))
         .collect::<HashMap<_, _>>();
-    let screen_ids = screen_config
-        .and_then(Value::as_object)
+    let screen_ids = workspace_config["screenConfig"]
+        .as_object()
         .into_iter()
         .flatten()
         .filter_map(|(id, config)| Some((config["sourceScreenId"].as_str()?, id.as_str())))
@@ -12607,9 +12612,15 @@ fn resolve_imported_action_targets(
         .filter_map(|playlist| playlist["items"].as_array_mut())
         .flatten()
         .filter_map(|entry| entry.get_mut("actions").and_then(Value::as_array_mut));
+    let marker_actions = media
+        .iter_mut()
+        .filter_map(|item| item.get_mut("markers").and_then(Value::as_array_mut))
+        .flatten()
+        .filter_map(|marker| marker.get_mut("actions").and_then(Value::as_array_mut));
     for action in slide_actions
         .chain(macro_actions)
         .chain(header_actions)
+        .chain(marker_actions)
         .flatten()
         .chain(bindings.iter_mut())
     {
@@ -12620,6 +12631,24 @@ fn resolve_imported_action_targets(
                     .and_then(|target| prop_ids.get(target))
                 {
                     action["targetId"] = json!(id);
+                }
+            }
+            Some("audio-playlist" | "playlist") => {
+                if let Some(id) = action["targetId"]
+                    .as_str()
+                    .and_then(|target| library_ids.get(target))
+                {
+                    action["targetId"] = json!(id);
+                }
+            }
+            Some("video-input") => {
+                let index = action["details"]
+                    .as_object_mut()
+                    .and_then(|details| details.remove("proPresenterVideoInputIndex"))
+                    .and_then(|index| index.as_u64());
+                if let Some(index) = index {
+                    action["targetId"] =
+                        workspace_config["videoInputs"][index as usize]["id"].clone();
                 }
             }
             Some("stage") => {
@@ -12701,24 +12730,22 @@ fn presentation_paths(folder: &Path, paths: &mut Vec<PathBuf>) -> Result<(), Str
     Ok(())
 }
 
-/// Maps `paths` on all cores; the results keep the order of `paths`.
-/// Reports `(phase, done, total)` while a ProPresenter import runs; a total of 0 has no count.
+/// Reports `(phase, done, total)` while a ProPresenter import or export runs; a total of 0 has no count.
 pub(crate) type Progress<'a> = &'a (dyn Fn(&str, usize, usize) + Sync);
 
-fn parallel_map<T: Send>(paths: &[PathBuf], work: impl Fn(&Path) -> T + Sync) -> Vec<T> {
+/// Maps `items` on all cores; the results keep the order of `items`.
+pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let chunk = paths.len().div_ceil(threads).max(1);
+    let chunk = items.len().div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         let work = &work;
-        let handles = paths
+        let handles = items
             .chunks(chunk)
-            .map(|paths| {
-                scope.spawn(move || paths.iter().map(|path| work(path)).collect::<Vec<_>>())
-            })
+            .map(|items| scope.spawn(move || items.iter().map(work).collect::<Vec<_>>()))
             .collect::<Vec<_>>();
         handles
             .into_iter()
-            .flat_map(|handle| handle.join().expect("presentation decoding does not panic"))
+            .flat_map(|handle| handle.join().expect("parallel work does not panic"))
             .collect()
     })
 }
@@ -13605,6 +13632,7 @@ fn import_native_media(
         for bin in bins {
             libraries.push(json!({
                 "id": bin.id,
+                "sourceId": bin.source_id,
                 "title": bin.title,
                 "type": if bin.folder { "folder" } else { "playlist" },
                 "mediaType": category,
@@ -14023,38 +14051,40 @@ where
     }
 }
 
-pub fn pro_presenter_export_losses(path: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn pro_presenter_export_losses(
+    path: &Path,
+    progress: Progress,
+) -> Result<Vec<String>, String> {
     let mut workspace = read_workspace(path)?;
+    crate::workspace_export::bind_video_inputs(&mut workspace);
     let object = workspace
         .as_object_mut()
         .ok_or_else(|| "Workspace must be an object.".to_string())?;
     let items = value_array(object, "library")?;
-    let composed = items
-        .iter()
-        .map(|item| content_themes::compose_item(object, item))
-        .collect::<Vec<_>>();
+    let composed = parallel_map(&items, |item| content_themes::compose_item(object, item));
     object.insert("library".to_string(), Value::Array(composed));
-    Ok(import_export_report::export_losses(&workspace))
+    Ok(import_export_report::export_losses(&workspace, progress))
 }
 
-pub fn export_pro_presenter_workspace(path: &Path, destination: &Path) -> Result<Value, String> {
-    export_pro_presenter_workspace_document(read_workspace(path)?, destination)
-}
-
-pub fn export_pro_presenter_workspace_with_settings(
+/// `reviewed_losses` is the answer of `pro_presenter_export_losses` for the same workspace revision.
+pub(crate) fn export_pro_presenter_workspace_with_settings(
     path: &Path,
     destination: &Path,
     settings: &Value,
+    reviewed_losses: Vec<String>,
+    progress: Progress,
 ) -> Result<Value, String> {
     let mut workspace = read_workspace(path)?;
     workspace["screenConfig"] = crate::effective_workspace_screens(&workspace, settings);
     workspace["audioInputs"] = crate::effective_workspace_audio_inputs(&workspace, settings);
-    export_pro_presenter_workspace_document(workspace, destination)
+    export_pro_presenter_workspace_document(workspace, destination, reviewed_losses, progress)
 }
 
 fn export_pro_presenter_workspace_document(
     mut workspace: Value,
     destination: &Path,
+    reviewed_losses: Vec<String>,
+    progress: Progress,
 ) -> Result<Value, String> {
     let labels = workspace.get_mut("slideLabels").map(Value::take);
     let labels = labels
@@ -14067,6 +14097,7 @@ fn export_pro_presenter_workspace_document(
     }
     crate::workspace_export::file_url(destination)?;
     crate::workspace_export::validate_references(&workspace)?;
+    crate::workspace_export::bind_video_inputs(&mut workspace);
     let groups = crate::workspace_export::group_definitions(&workspace)?;
     workspace["groupSettings"] = Value::Object(groups.clone());
     let playlist_roots = crate::workspace_export::playlist_roots(
@@ -14080,7 +14111,7 @@ fn export_pro_presenter_workspace_document(
     fs::create_dir_all(destination.join("Libraries")).map_err(|error| error.to_string())?;
     fs::create_dir_all(destination.join("Playlists")).map_err(|error| error.to_string())?;
     fs::create_dir_all(destination.join("Configuration")).map_err(|error| error.to_string())?;
-    let mut exported_presentations = 0_u64;
+    let mut presentation_files = Vec::new();
     let mut media_files = crate::workspace_export::MediaFiles::default();
     let mut presentation_paths = Map::new();
     let items = value_array(
@@ -14129,13 +14160,11 @@ fn export_pro_presenter_workspace_document(
                 "{}.pro",
                 item_names.folder(item_title, "Presentation")
             ));
-            let bytes = media_files.encode(workspace.as_object().unwrap(), item, destination)?;
-            fs::write(&file, bytes).map_err(|error| error.to_string())?;
             presentation_paths.insert(
                 item_id.to_string(),
                 json!(crate::workspace_export::file_url(&file)?),
             );
-            exported_presentations += 1;
+            presentation_files.push((item, file));
         }
     }
 
@@ -14166,18 +14195,20 @@ fn export_pro_presenter_workspace_document(
                 "{}.pro",
                 item_names.folder(item_title, "Presentation")
             ));
-            fs::write(
-                &file,
-                media_files.encode(workspace.as_object().unwrap(), item, destination)?,
-            )
-            .map_err(|error| error.to_string())?;
             presentation_paths.insert(
                 item_id.to_string(),
                 json!(crate::workspace_export::file_url(&file)?),
             );
-            exported_presentations += 1;
+            presentation_files.push((item, file));
         }
     }
+    media_files.write_presentations(
+        workspace.as_object().unwrap(),
+        &presentation_files,
+        destination,
+        progress,
+    )?;
+    progress("exportMedia", 0, 0);
 
     let playlists = value_array(
         workspace
@@ -14268,6 +14299,11 @@ fn export_pro_presenter_workspace_document(
                 .map_err(|error| error.to_string())?;
         }
     }
+    if let Some(bytes) = propresenter_proto::device_export::encode_communications(&workspace) {
+        let folder = destination.join("Configuration");
+        fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        fs::write(folder.join("Communications"), bytes).map_err(|error| error.to_string())?;
+    }
     if !timers.is_empty() {
         let folder = destination.join("Configuration");
         fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
@@ -14306,9 +14342,14 @@ fn export_pro_presenter_workspace_document(
         "stageLayouts",
     )?;
     if !stage_layouts.is_empty() {
+        let (stage_layouts, relative) = media_files.copy_collection_media(
+            workspace.as_object().unwrap(),
+            &stage_layouts,
+            destination,
+        )?;
         fs::write(
             destination.join("Configuration/Stage"),
-            propresenter_proto::encode_stage(&stage_layouts),
+            propresenter_proto::encode_stage(&stage_layouts, &relative),
         )
         .map_err(|error| error.to_string())?;
     }
@@ -14370,12 +14411,23 @@ fn export_pro_presenter_workspace_document(
             .ok_or_else(|| "Workspace must be an object.".to_string())?,
         "macros",
     )?;
-    if !macros.is_empty() {
+    let macro_collections = value_array(
+        workspace
+            .as_object()
+            .ok_or_else(|| "Workspace must be an object.".to_string())?,
+        "macroCollections",
+    )?;
+    if !macros.is_empty() || !macro_collections.is_empty() {
         let folder = destination.join("Configuration");
         fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let (macros, relative) = media_files.copy_collection_media(
+            workspace.as_object().unwrap(),
+            &macros,
+            destination,
+        )?;
         fs::write(
             folder.join("Macros"),
-            propresenter_proto::encode_macros(&macros),
+            propresenter_proto::encode_macros(&macros, &macro_collections, &relative)?,
         )
         .map_err(|error| error.to_string())?;
     }
@@ -14396,7 +14448,7 @@ fn export_pro_presenter_workspace_document(
     }
     let summary = json!({
         "destinationPath": destination,
-        "exportedPresentations": exported_presentations,
+        "exportedPresentations": presentation_files.len(),
         "exportedPlaylists": playlists.len(),
         "exportedThemes": themes.len(),
         "exportedTimers": timers.len(),
@@ -14409,14 +14461,26 @@ fn export_pro_presenter_workspace_document(
         "exportedMacros": macros.len(),
         "exportedClearGroups": clear_groups.len(),
         "exportedEffectPresets": effect_presets.len(),
-        "exportedTransitionPresets": transition_presets.len()
+        "exportedTransitionPresets": transition_presets.len(),
+        "missingMedia": media_files.missing.len()
     });
+    let mut losses = media_files
+        .missing
+        .iter()
+        .map(|file| {
+            format!(
+                "media/{}: the file is missing and was not copied",
+                file.display()
+            )
+        })
+        .collect::<Vec<_>>();
+    losses.extend(reviewed_losses);
     fs::write(destination.join("export-report.json"), serde_json::to_vec_pretty(&json!({
         "format": "Presenter Orbit ProPresenter structure export",
         "summary": summary,
         "presentations": presentation_paths,
         "presentationNames": items.iter().map(|item| (item["id"].as_str().unwrap().to_string(), item["title"].clone())).collect::<Map<String, Value>>(),
-        "losses": import_export_report::export_losses(&workspace)
+        "losses": losses
     })).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
     export_directory.commit();
     Ok(summary)

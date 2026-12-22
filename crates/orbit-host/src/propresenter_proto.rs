@@ -3188,8 +3188,9 @@ fn live_video_source_losses(fields: &[Field]) -> Vec<String> {
     unsupported
 }
 
-fn decode_live_video_fill(fields: &[Field], layer: &mut Map<String, Value>) {
-    let source_index = nested_field(fields, 7)
+/// The position of a live video element's source in the workspace's video inputs.
+fn live_video_index(fields: &[Field]) -> Option<u32> {
+    nested_field(fields, 7)
         .and_then(|properties| nested_field(&properties, 3))
         .and_then(|source| {
             if source.iter().any(|field| field.number == 3) {
@@ -3199,8 +3200,11 @@ fn decode_live_video_fill(fields: &[Field], layer: &mut Map<String, Value>) {
             }
         })
         .and_then(|index| i32::try_from(index).ok())
-        .and_then(|index| u32::try_from(index).ok());
-    if let Some(index) = source_index
+        .and_then(|index| u32::try_from(index).ok())
+}
+
+fn decode_live_video_fill(fields: &[Field], layer: &mut Map<String, Value>) {
+    if let Some(index) = live_video_index(fields)
         .filter(|_| layer.get("fillType").and_then(Value::as_str) == Some("video-input"))
     {
         layer.insert("proPresenterVideoInputIndex".into(), json!(index));
@@ -3718,11 +3722,11 @@ pub fn decode_stage(bytes: &[u8], source: &Path) -> Option<Vec<Value>> {
 }
 
 /// Encode Orbit stage layouts as a ProPresenter Stage.Document.
-pub fn encode_stage(layouts: &[Value]) -> Vec<u8> {
+pub fn encode_stage(layouts: &[Value], relative_media: &BTreeMap<String, String>) -> Vec<u8> {
     let mut document = Vec::new();
     for layout in layouts {
         let slide = layout.get("slide").unwrap_or(layout);
-        let encoded_cue = encode_slide(slide, 0, None);
+        let encoded_cue = encode_slide(slide, 0, Some(relative_media));
         let Some(cue) = decode_message(&encoded_cue).ok() else {
             continue;
         };
@@ -5271,6 +5275,15 @@ fn decode_message_token(token: Vec<Field>, values: &[Vec<Field>]) -> Option<Valu
     None
 }
 
+const MESSAGE_DATE_FORMATS: [&str; 5] = ["hidden", "dmy", "short-month", "long-month", "full"];
+const MESSAGE_TIME_FORMATS: [&str; 5] = [
+    "hidden",
+    "minutes",
+    "seconds",
+    "seconds-zone-short",
+    "seconds-zone-long",
+];
+
 fn decode_message_clock(id: String, values: &[Vec<Field>]) -> Option<Value> {
     let saved = message_token_value(values, &id, 4);
     // The clock definition is an empty oneof. ProPresenter keeps its name and format in the value.
@@ -5281,18 +5294,10 @@ fn decode_message_clock(id: String, values: &[Vec<Field>]) -> Option<Value> {
         .unwrap_or_else(|| "System Clock".to_owned());
     let mut token = json!({ "id": id, "name": name, "type": "clock" });
     if let Some(format) = saved.and_then(|(_, clock)| nested_field(&clock, 1)) {
-        let date = ["hidden", "dmy", "short-month", "long-month", "full"];
-        let time = [
-            "hidden",
-            "minutes",
-            "seconds",
-            "seconds-zone-short",
-            "seconds-zone-long",
-        ];
-        token["dateFormat"] =
-            json!(date.get(usize::try_from(varint_field(&format, 2).unwrap_or(0)).ok()?)?);
-        token["timeFormat"] =
-            json!(time.get(usize::try_from(varint_field(&format, 3).unwrap_or(0)).ok()?)?);
+        token["dateFormat"] = json!(MESSAGE_DATE_FORMATS
+            .get(usize::try_from(varint_field(&format, 2).unwrap_or(0)).ok()?)?);
+        token["timeFormat"] = json!(MESSAGE_TIME_FORMATS
+            .get(usize::try_from(varint_field(&format, 3).unwrap_or(0)).ok()?)?);
         token["use24Hour"] = json!(bool_field(&format, 4).unwrap_or(false));
     }
     Some(token)
@@ -5307,6 +5312,81 @@ fn message_token_value<'a>(
         uuid(value, 1)?.eq_ignore_ascii_case(id).then_some(())?;
         Some((value.as_slice(), nested_field(value, field)?))
     })
+}
+
+/// The `Message.Token` and `Message.TokenValue` of a message token.
+pub(super) fn encode_message_token(message: &Value, token: &Value) -> Option<(Vec<u8>, Vec<u8>)> {
+    let name = token["name"].as_str()?;
+    let id = token["id"].as_str().unwrap_or(name);
+    let mut definition = Vec::new();
+    put_uuid(1, id, &mut definition);
+    let mut saved = Vec::new();
+    put_uuid(1, id, &mut saved);
+    put_string(5, name, &mut saved);
+    match token["type"].as_str()? {
+        "text" => {
+            let mut text = Vec::new();
+            put_string(1, name, &mut text);
+            put_message(2, text, &mut definition);
+            let mut value = Vec::new();
+            put_string(
+                1,
+                message["tokenValues"][name].as_str().unwrap_or_default(),
+                &mut value,
+            );
+            put_message(2, value, &mut saved);
+        }
+        "timer" => {
+            let mut timer = Vec::new();
+            put_string(1, name, &mut timer);
+            // ProPresenter rejects the whole message without this reference. A token with a
+            // timer of its own has no workspace timer, so it names itself.
+            put_uuid(2, token["timerId"].as_str().unwrap_or(id), &mut timer);
+            put_message(3, timer, &mut definition);
+            let mut value = Vec::new();
+            if let Some(source) = token["timer"].as_object() {
+                let mut configuration = source.clone();
+                configuration.retain(|key, _| !matches!(key.as_str(), "id" | "name"));
+                let mut format = configuration.get("format").cloned().unwrap_or(Value::Null);
+                if configuration["type"] != "countdown-to-time" {
+                    configuration.remove("format");
+                }
+                put_message(
+                    1,
+                    marker_action_export::encode_timer_configuration(&configuration).ok()?,
+                    &mut value,
+                );
+                if let Some(style) = format.as_object_mut() {
+                    style.remove("targetTimePeriod");
+                    put_message(
+                        2,
+                        layer_link_export::timer_format_message(&format)?,
+                        &mut value,
+                    );
+                }
+            }
+            put_message(3, value, &mut saved);
+        }
+        "clock" => {
+            put_message(4, Vec::new(), &mut definition);
+            let mut format = Vec::new();
+            for (field, key, names) in [
+                (2, "dateFormat", MESSAGE_DATE_FORMATS),
+                (3, "timeFormat", MESSAGE_TIME_FORMATS),
+            ] {
+                if let Some(name) = token[key].as_str() {
+                    let index = names.iter().position(|candidate| *candidate == name)?;
+                    put_varint(field, index as u64, &mut format);
+                }
+            }
+            put_varint(4, u64::from(token["use24Hour"] == true), &mut format);
+            let mut value = Vec::new();
+            put_message(1, format, &mut value);
+            put_message(4, value, &mut saved);
+        }
+        _ => return None,
+    }
+    Some((definition, saved))
 }
 
 /// Messages reference their template by theme slide UUID and name, as ProPresenter writes them.
@@ -5347,21 +5427,20 @@ pub fn encode_messages(messages: &[Value], themes: &[Value]) -> Vec<u8> {
             put_message(6, template, &mut value);
         }
         put_varint(9, clear_type, &mut value);
-        put_string(
-            10,
-            message.get("text").and_then(Value::as_str).unwrap_or(""),
-            &mut value,
-        );
-        if let Some(tokens) = message.get("tokenValues").and_then(Value::as_object) {
-            for (name, text) in tokens {
-                let mut token = Vec::new();
-                put_string(5, name, &mut token);
-                let mut token_text = Vec::new();
-                put_string(1, text.as_str().unwrap_or_default(), &mut token_text);
-                put_message(2, token_text, &mut token);
-                put_message(12, token, &mut value);
-            }
+        let mut text = message["text"].as_str().unwrap_or_default().to_string();
+        for token in message["tokens"].as_array().into_iter().flatten() {
+            let (Some(name), Some((definition, saved))) =
+                (token["name"].as_str(), encode_message_token(message, token))
+            else {
+                continue;
+            };
+            // ProPresenter refers to a token by its identity, Orbit by its name.
+            let id = normalized_uuid(token["id"].as_str().unwrap_or(name));
+            text = text.replace(&format!("{{{name}}}"), &format!("${{{id}}}"));
+            put_message(11, definition, &mut value);
+            put_message(12, saved, &mut value);
         }
+        put_string(10, &text, &mut value);
         put_message(2, value, &mut document);
     }
     document
@@ -5467,80 +5546,86 @@ pub fn decode_macros(bytes: &[u8]) -> Option<Vec<Value>> {
     (!macros.is_empty()).then_some(macros)
 }
 
+const MACRO_IMAGE_TYPES: &[&str] = &[
+    "ImageTypeDefault",
+    "ImageTypeOne",
+    "ImageTypeTwo",
+    "ImageTypeThree",
+    "ImageTypeFour",
+    "ImageTypeFive",
+    "ImageTypeSix",
+    "ImageTypeSeven",
+    "ImageTypeEight",
+    "ImageTypeNine",
+    "ImageTypeZero",
+    "ImageTypeArrow",
+    "ImageTypeAudio",
+    "ImageTypeBell",
+    "ImageTypeBulb",
+    "ImageTypeCloud",
+    "ImageTypeCupcake",
+    "ImageTypeExclamation",
+    "ImageTypeFlask",
+    "ImageTypeFlower",
+    "ImageTypeGlasses",
+    "ImageTypeHashtag",
+    "ImageTypeHat",
+    "ImageTypeHeart",
+    "ImageTypeMegaphone",
+    "ImageTypeMessage",
+    "ImageTypePaperclip",
+    "ImageTypePlay",
+    "ImageTypeSlide",
+    "ImageTypeStar",
+    "ImageTypeSun",
+    "ImageTypeSunglasses",
+    "ImageTypeTarget",
+    "ImageTypeTimer",
+    "ImageTypeVideoInput",
+    "ImageTypeXClear",
+    "ImageTypeLetterA",
+    "ImageTypeLetterB",
+    "ImageTypeLetterC",
+    "ImageTypeLetterD",
+    "ImageTypeLetterE",
+    "ImageTypeLetterF",
+    "ImageTypeLetterG",
+    "ImageTypeLetterH",
+    "ImageTypeLetterI",
+    "ImageTypeLetterJ",
+    "ImageTypeLetterK",
+    "ImageTypeLetterL",
+    "ImageTypeLetterM",
+    "ImageTypeLetterN",
+    "ImageTypeLetterO",
+    "ImageTypeLetterP",
+    "ImageTypeLetterQ",
+    "ImageTypeLetterR",
+    "ImageTypeLetterS",
+    "ImageTypeLetterT",
+    "ImageTypeLetterU",
+    "ImageTypeLetterV",
+    "ImageTypeLetterW",
+    "ImageTypeLetterX",
+    "ImageTypeLetterY",
+    "ImageTypeLetterZ",
+    "ImageTypeCustom",
+];
+
 fn macro_image_type(value: u64) -> String {
-    const TYPES: &[&str] = &[
-        "ImageTypeDefault",
-        "ImageTypeOne",
-        "ImageTypeTwo",
-        "ImageTypeThree",
-        "ImageTypeFour",
-        "ImageTypeFive",
-        "ImageTypeSix",
-        "ImageTypeSeven",
-        "ImageTypeEight",
-        "ImageTypeNine",
-        "ImageTypeZero",
-        "ImageTypeArrow",
-        "ImageTypeAudio",
-        "ImageTypeBell",
-        "ImageTypeBulb",
-        "ImageTypeCloud",
-        "ImageTypeCupcake",
-        "ImageTypeExclamation",
-        "ImageTypeFlask",
-        "ImageTypeFlower",
-        "ImageTypeGlasses",
-        "ImageTypeHashtag",
-        "ImageTypeHat",
-        "ImageTypeHeart",
-        "ImageTypeMegaphone",
-        "ImageTypeMessage",
-        "ImageTypePaperclip",
-        "ImageTypePlay",
-        "ImageTypeSlide",
-        "ImageTypeStar",
-        "ImageTypeSun",
-        "ImageTypeSunglasses",
-        "ImageTypeTarget",
-        "ImageTypeTimer",
-        "ImageTypeVideoInput",
-        "ImageTypeXClear",
-        "ImageTypeLetterA",
-        "ImageTypeLetterB",
-        "ImageTypeLetterC",
-        "ImageTypeLetterD",
-        "ImageTypeLetterE",
-        "ImageTypeLetterF",
-        "ImageTypeLetterG",
-        "ImageTypeLetterH",
-        "ImageTypeLetterI",
-        "ImageTypeLetterJ",
-        "ImageTypeLetterK",
-        "ImageTypeLetterL",
-        "ImageTypeLetterM",
-        "ImageTypeLetterN",
-        "ImageTypeLetterO",
-        "ImageTypeLetterP",
-        "ImageTypeLetterQ",
-        "ImageTypeLetterR",
-        "ImageTypeLetterS",
-        "ImageTypeLetterT",
-        "ImageTypeLetterU",
-        "ImageTypeLetterV",
-        "ImageTypeLetterW",
-        "ImageTypeLetterX",
-        "ImageTypeLetterY",
-        "ImageTypeLetterZ",
-        "ImageTypeCustom",
-    ];
-    TYPES
+    MACRO_IMAGE_TYPES
         .get(value as usize)
         .copied()
         .unwrap_or("ImageTypeDefault")
         .to_string()
 }
 
-pub fn encode_macros(macros: &[Value]) -> Vec<u8> {
+/// Actions that cannot be written are named by `cue_export::action_losses`.
+pub fn encode_macros(
+    macros: &[Value],
+    collections: &[Value],
+    relative_media: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
     let mut document = Vec::new();
     for macro_value in macros {
         let mut value = Vec::new();
@@ -5560,12 +5645,55 @@ pub fn encode_macros(macros: &[Value]) -> Vec<u8> {
         if let Some(trigger) = macro_value.get("triggerOnStartup").and_then(Value::as_bool) {
             put_varint(5, u64::from(trigger), &mut value);
         }
-        if let Some(image_type) = macro_value.get("imageType").and_then(Value::as_u64) {
-            put_varint(6, image_type, &mut value);
+        if let Some(color) = macro_value["color"].as_str() {
+            put_color(3, color, &mut value);
+        }
+        for action in macro_value["actions"].as_array().into_iter().flatten() {
+            if let Ok(action) = cue_export::encode_action(action, relative_media) {
+                put_message(4, action, &mut value);
+            }
+        }
+        if let Some(image_type) = macro_value["imageType"].as_str() {
+            let index = MACRO_IMAGE_TYPES
+                .iter()
+                .position(|name| *name == image_type)
+                .ok_or_else(|| format!("Macro icon {image_type:?} cannot be exported."))?;
+            put_varint(6, index as u64, &mut value);
+        }
+        if let Some(data) = macro_value["imageData"].as_str() {
+            put_bytes(7, &crate::macro_image::decode_data(data)?, &mut value);
         }
         put_message(2, value, &mut document);
     }
-    document
+    for collection in collections {
+        let mut value = Vec::new();
+        put_uuid(
+            1,
+            collection["id"]
+                .as_str()
+                .ok_or("Macro collection ID is required for export.")?,
+            &mut value,
+        );
+        put_string(
+            2,
+            collection["title"]
+                .as_str()
+                .ok_or("Macro collection title is required for export.")?,
+            &mut value,
+        );
+        for id in collection["macroOrder"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let mut item = Vec::new();
+            put_uuid(1, id, &mut item);
+            put_message(3, item, &mut value);
+        }
+        put_message(3, value, &mut document);
+    }
+    Ok(document)
 }
 
 const CLEAR_GROUP_IMAGE_TYPES: [&str; 33] = [
@@ -5952,7 +6080,10 @@ fn decode_effect_variable(
 ) -> Option<[f64; 3]> {
     let value = match spec.kind {
         crate::native_transitions::VariableKind::Number { min, max } => {
-            let number = if let Some(int) = nested_field(variable, 3) {
+            let option = [3, 8, 9, 10]
+                .into_iter()
+                .find_map(|field| nested_field(variable, field));
+            let number = if let Some(int) = option {
                 varint_field(&int, 1).map(|value| value as i32 as f64)
             } else if let Some(float) = nested_field(variable, 4) {
                 f32_field(&float, 1).map(f64::from)
@@ -6021,12 +6152,6 @@ pub fn encode_transition_preset(preset: &Value) -> Option<Vec<u8>> {
 /// Writes an Orbit transition as ProPresenter's built-in library effect.
 fn encode_transition(value: &Value) -> Option<Vec<u8>> {
     let entry = crate::native_transitions::catalog_entry(value.get("effectId")?.as_str()?)?;
-    if matches!(
-        entry.kind,
-        crate::native_transitions::TransitionKind::TextReveal(_)
-    ) {
-        return None;
-    }
     let mut effect = Vec::new();
     put_varint(2, 1, &mut effect);
     put_string(3, entry.name, &mut effect);
@@ -6056,6 +6181,19 @@ fn encode_transition(value: &Value) -> Option<Vec<u8>> {
         let mut variable = Vec::new();
         put_string(1, spec.label, &mut variable);
         match spec.kind {
+            // Text animation options are bit flags in messages ProPresenter 22 added.
+            crate::native_transitions::VariableKind::Number { .. } if spec.effect_id.is_empty() => {
+                let (field, available) = match spec.name {
+                    "grouping" => (8, 15),
+                    "motion" => (9, 31),
+                    _ => (10, 7),
+                };
+                let mut option = Vec::new();
+                put_varint(1, value[0] as u64, &mut option);
+                put_varint(2, spec.default_value[0] as u64, &mut option);
+                put_varint(3, available, &mut option);
+                put_message(field, option, &mut variable);
+            }
             crate::native_transitions::VariableKind::Number { min, max } => {
                 let mut number = Vec::new();
                 put_f32(1, value[0] as f32, &mut number);
@@ -6339,12 +6477,21 @@ fn decode_action(fields: &[Field], index: usize) -> Value {
                 );
             }
         }
-        26 => {
+        20 | 21 | 26 => {
             if let Some(playlist) = nested_field(fields, 17) {
                 if let Some(id) = uuid(&playlist, 1) {
                     value.insert("targetId".to_string(), json!(id));
                 }
-                if let Some(id) = uuid(&playlist, 3) {
+                match action_type {
+                    20 => {
+                        value.insert("type".to_string(), json!("audio-playlist"));
+                    }
+                    21 => {
+                        details.insert("mediaBin".to_string(), json!(true));
+                    }
+                    _ => {}
+                }
+                if let Some(id) = uuid(&playlist, 3).filter(|id| !is_nil_uuid(id)) {
                     details.insert("itemId".to_string(), json!(id));
                 }
                 details.insert(
@@ -6498,6 +6645,22 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
 
     let video = nested_field(media, 7);
     let kind = element.as_deref().map(media_action_type);
+    if kind == Some("live-video") {
+        action.insert("type".to_string(), json!("video-input"));
+        let mut details = Map::from_iter([(
+            "videoInputBehavior".to_string(),
+            json!(match varint_field(media, 10).unwrap_or(0) {
+                0 => "background",
+                1 => "foreground",
+                _ => "video-input",
+            }),
+        )]);
+        if let Some(index) = element.as_deref().and_then(live_video_index) {
+            details.insert("proPresenterVideoInputIndex".to_string(), json!(index));
+        }
+        action.insert("details".to_string(), Value::Object(details));
+        return;
+    }
     if source_url.is_none() && kind != Some("video") && video.is_none() {
         return;
     }
@@ -7166,6 +7329,7 @@ fn decode_media_smart_folder(playlist: &[Field], directory: &[Field], parent: &s
 
 pub(super) struct MediaBin {
     pub id: String,
+    pub source_id: Option<String>,
     pub title: String,
     pub parent: String,
     pub folder: bool,
@@ -7235,6 +7399,7 @@ fn collect_media_bins(
         }
         bins.push(MediaBin {
             id,
+            source_id: uuid(playlist, 1),
             title,
             parent: parent.to_string(),
             folder,
@@ -7299,6 +7464,10 @@ fn collect_media_bin_cue(
                 )
             })?);
         }
+        let markers = media_bin_markers(&media, &element, &settings, &mut warnings);
+        if !markers.is_empty() {
+            settings.insert("markers".into(), Value::Array(markers));
+        }
         cues.push(MediaBinCue {
             title: title.clone(),
             relative_path,
@@ -7308,6 +7477,42 @@ fn collect_media_bin_cue(
         });
     }
     Ok(())
+}
+
+/// The playback markers of a media bin cue that the workspace accepts on a media item.
+fn media_bin_markers(
+    media: &[Field],
+    element: &[Field],
+    settings: &Map<String, Value>,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    let audio = media_action_type(element) == "audio";
+    let transport = settings.get("mediaTransport");
+    let limit = |key: &str| transport.and_then(|transport| transport[key].as_f64());
+    let mut markers = decode_media_markers(media);
+    markers.retain(|marker| {
+        marker["timeSeconds"]
+            .as_f64()
+            .is_some_and(|time| time >= 0.0)
+    });
+    for marker in &mut markers {
+        let time = marker["timeSeconds"].as_f64().unwrap_or_default();
+        if limit("inSeconds").is_some_and(|start| time < start)
+            || limit("outSeconds").is_some_and(|end| time >= end)
+        {
+            // Only a marker inside the trim range can repeat.
+            marker["repeatOnLoop"] = json!(false);
+        }
+        // An audio marker action with an unknown target would refuse the whole import.
+        if audio && marker["actions"] != json!([]) {
+            warnings.push(format!(
+                "the actions of audio marker {} were not imported",
+                marker["title"]
+            ));
+            marker["actions"] = json!([]);
+        }
+    }
+    markers
 }
 
 fn decode_video_settings(
@@ -7695,6 +7900,66 @@ fn parse_groups(fields: &[Field]) -> (Vec<Value>, BTreeMap<String, Map<String, V
         }
     }
     (groups, cue_groups)
+}
+
+/// Actions that cannot be written are named by `cue_export::action_losses`.
+fn encode_timeline(timeline: &Value, relative: &BTreeMap<String, String>) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for cue in timeline["cues"].as_array().into_iter().flatten() {
+        let mut value = Vec::new();
+        put_f64(1, cue["timeSeconds"].as_f64().unwrap_or(0.0), &mut value);
+        if let Some(title) = cue["title"].as_str() {
+            put_string(3, title, &mut value);
+        }
+        if cue["action"].is_object() {
+            let Ok(action) = cue_export::encode_action(&cue["action"], relative) else {
+                continue;
+            };
+            put_message(4, action, &mut value);
+        } else if let Some(id) = cue["cueId"].as_str() {
+            put_uuid(2, id, &mut value);
+        } else {
+            continue;
+        }
+        // ProPresenter keeps the cues for older versions next to the current ones.
+        put_message(1, value.clone(), &mut encoded);
+        put_message(11, value, &mut encoded);
+    }
+    if let Some(duration) = timeline["durationSeconds"].as_f64() {
+        put_f64(5, duration, &mut encoded);
+    }
+    put_varint(6, u64::from(timeline["loop"] == true), &mut encoded);
+    if let Ok(action) = soundtrack_action(timeline, relative) {
+        put_message(8, action, &mut encoded);
+    }
+    if timeline["timecodeEnabled"] == true {
+        put_varint(9, 1, &mut encoded);
+        put_f64(
+            10,
+            timeline["timecodeOffsetSeconds"].as_f64().unwrap_or(0.0),
+            &mut encoded,
+        );
+    }
+    encoded
+}
+
+fn soundtrack_action(
+    timeline: &Value,
+    relative: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
+    let source = &timeline["importedSoundtrack"]["sourceUrl"];
+    media_bin_export::encode_imported_media_action(
+        &json!({
+            "id": normalized_uuid(source.as_str().ok_or("The timeline has no soundtrack file.")?),
+            "type": "media",
+            "title": "Soundtrack",
+            "details": {
+                "sourceUrl": source, "mediaType": "audio", "backgroundBehavior": "background",
+                "mediaFile": timeline["importedSoundtrack"]["mediaFile"]
+            }
+        }),
+        relative,
+    )
 }
 
 fn parse_timeline(fields: &[Field]) -> Option<Value> {
@@ -8583,6 +8848,7 @@ pub(crate) fn portable_text_style(slide: &Value) -> Map<String, Value> {
     style
 }
 
+/// The box of a slide without layers in `slide_composition`.
 fn encode_text_element_with_style(
     text: &str,
     runs: &[Value],
@@ -8592,11 +8858,11 @@ fn encode_text_element_with_style(
     style: &Map<String, Value>,
 ) -> Vec<u8> {
     let mut point = Vec::new();
-    put_f64(1, width * 0.12, &mut point);
-    put_f64(2, height * 0.18, &mut point);
+    put_f64(1, width * 0.05, &mut point);
+    put_f64(2, height * 0.1, &mut point);
     let mut size = Vec::new();
-    put_f64(1, width * 0.76, &mut size);
-    put_f64(2, height * 0.64, &mut size);
+    put_f64(1, width * 0.9, &mut size);
+    put_f64(2, height * 0.8, &mut size);
     let mut bounds = Vec::new();
     put_message(1, point, &mut bounds);
     put_message(2, size, &mut bounds);
@@ -8606,6 +8872,9 @@ fn encode_text_element_with_style(
     put_string(2, "Text", &mut graphics);
     put_message(3, bounds, &mut graphics);
     put_f64(5, 1.0, &mut graphics);
+    if let Some(path) = layer_export::path_message(&Value::Null) {
+        put_message(8, path, &mut graphics);
+    }
     put_message(
         13,
         layer_export::text_value(
@@ -8615,7 +8884,7 @@ fn encode_text_element_with_style(
             style,
             text_color,
             &BTreeMap::new(),
-            Some(width * 0.76),
+            Some(width * 0.9),
         ),
         &mut graphics,
     );
@@ -9080,6 +9349,18 @@ pub fn encode_presentation_with_media(
     if let Some(transition) = item.get("transition").and_then(encode_transition) {
         put_message(18, transition, &mut document);
     }
+    match item["contentDestination"].as_str() {
+        Some("announcements") => put_varint(19, 1, &mut document),
+        Some(_) => put_varint(19, 0, &mut document),
+        None => {}
+    }
+    if item["timeline"].is_object() {
+        put_message(
+            17,
+            encode_timeline(&item["timeline"], relative_media),
+            &mut document,
+        );
+    }
     let mut cue_ids = Vec::new();
     for (index, slide) in item["slides"].as_array().into_iter().flatten().enumerate() {
         let cue = encode_slide(slide, index, Some(relative_media));
@@ -9182,7 +9463,22 @@ fn encode_playlist_document(
 
 fn encode_playlist_url(path: &str, relative_paths: &BTreeMap<String, String>) -> Vec<u8> {
     let mut url = Vec::new();
-    put_string(1, path, &mut url);
+    // ProPresenter stores a file as a plain path on Windows and as a URL on macOS.
+    let file = url::Url::parse(path)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok());
+    match file {
+        Some(file) if cfg!(windows) => {
+            put_string(1, &file.to_string_lossy(), &mut url);
+            put_varint(3, 2, &mut url); // PLATFORM_WIN32
+        }
+        Some(_) => {
+            put_string(1, path, &mut url);
+            put_varint(3, 1, &mut url); // PLATFORM_MACOS
+        }
+        None => put_string(1, path, &mut url),
+    }
     if let Some(path) = relative_paths.get(path) {
         let mut local = Vec::new();
         put_varint(1, 10, &mut local); // URL.LocalRelativePath.ROOT_SHOW
@@ -9336,6 +9632,8 @@ pub(crate) mod cue_export;
 #[path = "propresenter_proto/layer_text_settings_export.rs"]
 mod layer_text_settings_export;
 
+#[path = "propresenter_proto/device_export.rs"]
+pub(crate) mod device_export;
 #[path = "propresenter_proto/marker_action_export.rs"]
 mod marker_action_export;
 #[path = "propresenter_proto/media_bin_export.rs"]

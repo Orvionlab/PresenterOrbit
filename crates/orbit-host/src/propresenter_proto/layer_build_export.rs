@@ -138,12 +138,7 @@ fn object_losses(layer: &Value, build_key: &str, reference: &str, findings: &mut
                 value.as_str(),
                 Some("on-click" | "with-previous" | "after-previous" | "with-slide")
             ),
-            "step" => value.as_u64().is_some_and(|step| {
-                step > 0
-                    || build
-                        .get("start")
-                        .is_some_and(|start| start == "with-slide")
-            }),
+            "step" => authored_build_step(&layer[build_key]).is_some(),
             "delaySeconds" => value.as_f64().is_some(),
             "transition" => transition_message(value).is_some(),
             _ => false,
@@ -288,7 +283,13 @@ fn object_transition_unrendered(value: &Value) -> bool {
 fn authored_build_step(build: &Value) -> Option<u64> {
     build["step"]
         .as_u64()
-        .filter(|step| *step > 0 || build["start"] == "with-slide")
+        // Step 0 runs before the first click, so an on-click build cannot have it.
+        .filter(|step| {
+            *step > 0
+                || build["start"]
+                    .as_str()
+                    .is_some_and(|start| start != "on-click")
+        })
 }
 
 fn ordered_builds(slide: &Value) -> Vec<(String, &Value, String)> {

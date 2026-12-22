@@ -1,6 +1,7 @@
 //! Writes workspace media libraries as ProPresenter media/audio PlaylistDocuments.
 
 use super::*;
+use crate::remote_media::library_items;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -53,9 +54,7 @@ pub(crate) fn encode(
     let assigned: HashSet<&str> = libraries
         .iter()
         .filter(|library| library["type"] == "playlist")
-        .flat_map(|library| library["itemFiles"].as_array().into_iter().flatten())
-        .filter_map(Value::as_str)
-        .filter_map(|file| indexes.media_by_file(file))
+        .flat_map(|library| library_items(media, library))
         .filter_map(|item| item["id"].as_str())
         .collect();
     let smart_ids: HashSet<&str> = libraries
@@ -81,17 +80,11 @@ pub(crate) fn encode(
         put_varint(3, 1, &mut node);
         let mut items = Vec::new();
         for (index, item) in unassigned.iter().enumerate() {
-            let file = required_string(
-                item,
-                "assetFile",
-                "Unassigned media requires an asset file.",
-            )?;
             put_message(
                 1,
                 encode_media_playlist_item(
                     &library,
                     item,
-                    file,
                     index,
                     index + 1 == unassigned.len(),
                     relative,
@@ -130,16 +123,8 @@ pub(crate) fn losses(workspace: &Value, media_type: &str) -> Vec<String> {
     for library in libraries {
         if library["type"] == "smart" {
             if indexes.includes(library, media_type) {
-                match smart_source_url(library) {
-                    Ok(_) => {
-                        findings.insert(format!(
-                            "{} smart media source folder remains an external live dependency.",
-                            label(library)
-                        ));
-                    }
-                    Err(error) => {
-                        findings.insert(format!("{}: {error}", label(library)));
-                    }
+                if let Err(error) = smart_source_url(library) {
+                    findings.insert(format!("{}: {error}", label(library)));
                 }
             }
             continue;
@@ -166,13 +151,14 @@ pub(crate) fn losses(workspace: &Value, media_type: &str) -> Vec<String> {
             continue;
         };
         for item_file in item_files.iter().filter_map(Value::as_str) {
-            let Some(item) = indexes.media_by_file(item_file) else {
+            if !media.iter().any(|item| item["assetFile"] == item_file) {
                 findings.insert(format!(
                     "{} references missing media file {item_file:?}.",
                     label(library)
                 ));
-                continue;
-            };
+            }
+        }
+        for item in library_items(media, library) {
             let Some(kind) = item.get("type").and_then(Value::as_str) else {
                 findings.insert(format!("{} has media without a type.", media_label(item)));
                 continue;
@@ -215,7 +201,6 @@ struct LibraryIndex<'a> {
     libraries: &'a [Value],
     media: &'a [Value],
     library_by_id: HashMap<&'a str, &'a Value>,
-    media_by_asset_file: HashMap<&'a str, &'a Value>,
 }
 
 impl<'a> LibraryIndex<'a> {
@@ -246,36 +231,13 @@ impl<'a> LibraryIndex<'a> {
                 return Err(format!("Media library {id:?} has an unsupported type."));
             }
         }
-        let smart_library_ids = libraries
-            .iter()
-            .filter(|library| library.get("type").and_then(Value::as_str) == Some("smart"))
-            .filter_map(|library| library.get("id").and_then(Value::as_str))
-            .collect::<HashSet<_>>();
-        let mut media_by_asset_file = HashMap::new();
         for item in media {
-            let id = required_string(item, "id", "Media item id is required.")?;
-            if let Some(asset_file) = item.get("assetFile").and_then(Value::as_str) {
-                if media_by_asset_file.insert(asset_file, item).is_some() {
-                    return Err(format!(
-                        "Media asset file {asset_file:?} is assigned to multiple media items."
-                    ));
-                }
-            } else if item.get("missing").and_then(Value::as_bool) != Some(true)
-                && !item
-                    .get("libraryId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|library_id| smart_library_ids.contains(library_id))
-            {
-                // Unreferenced media and smart-source entries need not have a managed asset.
-                // A regular playlist reference is checked when its itemFiles are encoded.
-                let _ = id;
-            }
+            required_string(item, "id", "Media item id is required.")?;
         }
         let index = Self {
             libraries,
             media,
             library_by_id,
-            media_by_asset_file,
         };
         for library in libraries {
             index.validate_parent(library)?;
@@ -310,10 +272,6 @@ impl<'a> LibraryIndex<'a> {
             return Err(format!("Media library {id:?} must be inside a folder."));
         }
         Ok(())
-    }
-
-    fn media_by_file(&self, file: &str) -> Option<&'a Value> {
-        self.media_by_asset_file.get(file).copied()
     }
 
     fn includes(&self, library: &Value, media_type: &str) -> bool {
@@ -360,9 +318,11 @@ fn encode_library(
     if kind == "smart" {
         let folder = smart_source_url(library)?;
         let mut directory = Vec::new();
-        let mut url = Vec::new();
-        put_string(1, &folder, &mut url);
-        put_message(1, url, &mut directory);
+        put_message(
+            1,
+            encode_playlist_url(folder.trim_end_matches('/'), &BTreeMap::new()),
+            &mut directory,
+        );
         if let Some(behavior) = library["backgroundBehavior"].as_str() {
             put_varint(2, layer_type(behavior)?, &mut directory);
         }
@@ -382,14 +342,11 @@ fn encode_library(
         }
         let mut items = Vec::new();
         for (index, item) in media.iter().enumerate() {
-            let reference =
-                required_string(item, "sourceUrl", "Smart media source URL is required.")?;
             put_message(
                 1,
                 encode_media_playlist_item(
                     library,
                     item,
-                    reference,
                     index,
                     index + 1 == media.len(),
                     relative,
@@ -413,29 +370,12 @@ fn encode_library(
         }
         put_message(12, child_array, &mut node);
     } else {
-        let item_files = library
-            .get("itemFiles")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("Media playlist {id:?} requires an itemFiles list."))?;
-        let last_index = item_files
+        let items = library_items(indexes.media, library);
+        let last_index = items
             .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, file)| {
-                file.as_str()
-                    .and_then(|file| indexes.media_by_file(file))
-                    .filter(|item| media_category(item) == Some(media_type))
-                    .map(|_| index)
-            });
+            .rposition(|item| media_category(item) == Some(media_type));
         let mut playlist_items = Vec::new();
-        for (index, item_file) in item_files.iter().enumerate() {
-            let item_file = item_file
-                .as_str()
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| format!("Media playlist {id:?} contains an invalid item file."))?;
-            let media = indexes.media_by_file(item_file).ok_or_else(|| {
-                format!("Media playlist {id:?} references missing media file {item_file:?}.")
-            })?;
+        for (index, media) in items.into_iter().enumerate() {
             let media_category = media_category(media).ok_or_else(|| {
                 format!("Media playlist {id:?} references unsupported media type.")
             })?;
@@ -453,7 +393,6 @@ fn encode_library(
                 encode_media_playlist_item(
                     library,
                     media,
-                    item_file,
                     index,
                     Some(index) == last_index,
                     relative,
@@ -469,7 +408,6 @@ fn encode_library(
 fn encode_media_playlist_item(
     library: &Value,
     media: &Value,
-    item_file: &str,
     index: usize,
     last_in_playlist: bool,
     relative: &BTreeMap<String, String>,
@@ -481,7 +419,7 @@ fn encode_media_playlist_item(
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Media item {media_id:?} has no type."))?;
-    let action_media = encode_action_media(media, item_file, relative)?;
+    let action_media = encode_action_media(media, title, relative)?;
 
     let mut action = Vec::new();
     put_uuid(
@@ -491,7 +429,7 @@ fn encode_media_playlist_item(
     );
     put_string(2, title, &mut action);
     put_varint(6, 1, &mut action); // Action.isEnabled
-    put_varint(9, if kind == "audio" { 20 } else { 21 }, &mut action);
+    put_varint(9, 2, &mut action); // ACTION_TYPE_MEDIA
     if let Some(delay) = media
         .get("mediaTransport")
         .and_then(|transport| transport.get("delaySeconds"))
@@ -565,12 +503,12 @@ fn encode_action_media(
 
     let mut element = Vec::new();
     put_uuid(1, media_id, &mut element);
-    put_message(
-        2,
+    layer_media_export::put_media_file(
         encode_local_media_url(&absolute_url, &relative_url),
+        &media["mediaFile"],
+        (properties_field, properties),
         &mut element,
     );
-    put_message(properties_field, properties, &mut element);
 
     let mut action_media = Vec::new();
     put_message(5, element, &mut action_media);
@@ -717,6 +655,7 @@ const IMPORTED_MEDIA_DETAILS: &[&str] = &[
     "effects",
     "markers",
     "mediaTransport",
+    "mediaFile",
     "label",
     "labelColor",
 ];
@@ -729,7 +668,7 @@ pub(super) fn imported_media_action_losses(action: &Value) -> Vec<String> {
         .as_str()
         .is_none_or(|source| source.trim().is_empty())
     {
-        losses.push("Media action without a media file is not exported.".to_string());
+        return vec!["This media action has no media file.".to_string()];
     }
     let kind = details["mediaType"].as_str().unwrap_or("media");
     if !matches!(kind, "image" | "video" | "audio") {
@@ -738,6 +677,7 @@ pub(super) fn imported_media_action_losses(action: &Value) -> Vec<String> {
     if details["transition"]
         .as_object()
         .is_some_and(|transition| !transition.is_empty())
+        && action_transition(details).is_none()
     {
         losses.push("Media action transition is not exported.".to_string());
     }
@@ -779,6 +719,25 @@ pub(super) fn imported_media_action_losses(action: &Value) -> Vec<String> {
     losses
 }
 
+/// The library transition of an imported media action that has no settings of its own.
+fn action_transition(details: &Value) -> Option<Vec<u8>> {
+    let transition = details["transition"].as_object()?;
+    let effect = transition.get("effect")?.as_object()?;
+    if !transition
+        .keys()
+        .all(|key| matches!(key.as_str(), "durationSeconds" | "effect"))
+        || !effect
+            .keys()
+            .all(|key| matches!(key.as_str(), "name" | "renderId" | "category"))
+    {
+        return None;
+    }
+    encode_transition(&json!({
+        "effectId": effect.get("renderId")?,
+        "durationSeconds": transition.get("durationSeconds")?,
+    }))
+}
+
 /// An imported slide media action in the `Action.MediaType` fields `decode_media_action` reads.
 pub(super) fn encode_imported_media_action(
     action: &Value,
@@ -800,6 +759,7 @@ pub(super) fn encode_imported_media_action(
         "markers",
         "backgroundPlayback",
         "backgroundEndBehavior",
+        "mediaFile",
     ] {
         if let Some(value) = details.get(key) {
             item.insert(key.into(), value.clone());
@@ -810,12 +770,12 @@ pub(super) fn encode_imported_media_action(
     let (properties_field, properties) = encode_type_properties(&item, kind)?;
     let mut element = Vec::new();
     put_uuid(1, id, &mut element);
-    put_message(
-        2,
+    layer_media_export::put_media_file(
         encode_local_media_url(&absolute_url, &relative_url),
+        &item["mediaFile"],
+        (properties_field, properties),
         &mut element,
     );
-    put_message(properties_field, properties, &mut element);
 
     let mut media = Vec::new();
     if let Some(duration) = details["transitionDuration"]
@@ -829,6 +789,9 @@ pub(super) fn encode_imported_media_action(
         .filter(|id| !id.is_empty())
     {
         put_uuid(2, preset, &mut media);
+    }
+    if let Some(transition) = action_transition(details) {
+        put_message(3, transition, &mut media);
     }
     put_message(5, element, &mut media);
     let layer = match (
@@ -973,6 +936,9 @@ fn encode_type_properties(media: &Value, kind: &str) -> Result<(u32, Vec<u8>), S
                     .ok_or("Media thumbnailTimeSeconds must be finite and non-negative.")?,
             };
             put_f64(3, thumbnail, &mut video);
+            if let Some(fps) = media["mediaFile"]["fps"].as_f64() {
+                put_f64(1, fps, &mut video);
+            }
             if let Some(end_behavior) = media.get("backgroundEndBehavior").and_then(Value::as_str) {
                 put_varint(4, end_behavior_enum(end_behavior)?, &mut video);
             }
@@ -1007,10 +973,16 @@ fn encode_soft_loop(options: &Value, video: &mut Vec<u8>) {
 }
 
 fn encode_transport(base: Option<Vec<Field>>, value: Option<&Value>) -> Result<Vec<u8>, String> {
-    let mut transport = base.as_deref().map(encode_fields).unwrap_or_default();
     let Some(value) = value else {
-        return Ok(transport);
+        return Ok(base.as_deref().map(encode_fields).unwrap_or_default());
     };
+    let trimmed = value["outSeconds"].is_number();
+    let base = base
+        .into_iter()
+        .flatten()
+        .filter(|field| !matches!(field.number, 1 | 15) && !(trimmed && field.number == 3))
+        .collect::<Vec<_>>();
+    let mut transport = encode_fields(&base);
     crate::output_playback::validate_media_transport(value)?;
     let rate = value
         .get("rate")
@@ -1185,6 +1157,7 @@ fn style_value(media: &Value, kind: &str) -> Value {
         "mediaCropTop",
         "mediaCropBottom",
         "mediaAlphaType",
+        "mediaFile",
     ] {
         if let Some(value) = media.get(key) {
             style.insert(key.into(), value.clone());
@@ -1275,8 +1248,12 @@ fn media_losses(media: &Value, kind: &str, findings: &mut BTreeSet<String>) {
                 }
             }
         }
-        if marker.get("repeatOnLoop").and_then(Value::as_bool) == Some(true)
-            || (kind == "video" && marker.get("repeatOnLoop").is_none())
+        let has_actions = marker["actions"]
+            .as_array()
+            .is_some_and(|actions| !actions.is_empty());
+        if has_actions
+            && (marker.get("repeatOnLoop").and_then(Value::as_bool) == Some(true)
+                || (kind == "video" && marker.get("repeatOnLoop").is_none()))
         {
             findings.insert(format!(
                 "{label} playback marker {title:?} repeatOnLoop is not represented in ProPresenter."
@@ -1316,7 +1293,7 @@ fn media_losses(media: &Value, kind: &str, findings: &mut BTreeSet<String>) {
             "{label} backgroundEndBehavior has no {kind} schema field."
         ));
     }
-    if kind != "video"
+    if kind == "audio"
         && media
             .get("backgroundPlayback")
             .and_then(Value::as_str)

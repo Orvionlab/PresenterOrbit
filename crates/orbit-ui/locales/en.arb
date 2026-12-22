@@ -1906,6 +1906,54 @@
   "@settings.import.exportProPresenter": {
     "description": "Button text for exporting the current Presenter Orbit workspace to ProPresenter."
   },
+  "settings.import.exporting": "Exporting the ProPresenter workspace...",
+  "@settings.import.exporting": {
+    "description": "Export dialog status before the first counted step."
+  },
+  "settings.import.exportMissing": "Missing media files: {count}. See export-report.json in the export folder.",
+  "@settings.import.exportMissing": {
+    "description": "Added to the export result when media files no longer exist; {count} is how many."
+  },
+  "settings.export.title": "Export to ProPresenter",
+  "@settings.export.title": {
+    "description": "Title of the ProPresenter export dialogs."
+  },
+  "settings.export.target": "Save to",
+  "@settings.export.target": {
+    "description": "Heading of the export destination choice."
+  },
+  "settings.export.target.proPresenter": "ProPresenter folder",
+  "@settings.export.target.proPresenter": {
+    "description": "Exports into ProPresenter's own application data folder."
+  },
+  "settings.export.target.choose": "Another folder",
+  "@settings.export.target.choose": {
+    "description": "Exports into a folder the user picks."
+  },
+  "settings.export.target.chooseHelp": "You choose the folder after selecting Export.",
+  "@settings.export.target.chooseHelp": {
+    "description": "Explains that a folder picker follows."
+  },
+  "settings.export.losses": "Not fully exported",
+  "@settings.export.losses": {
+    "description": "Heading above what the export loses, grouped by reason."
+  },
+  "settings.export.clean": "Everything is exported.",
+  "@settings.export.clean": {
+    "description": "Shown when the export review finds no losses."
+  },
+  "settings.export.confirm": "Export",
+  "@settings.export.confirm": {
+    "description": "Starts the export."
+  },
+  "settings.export.nextStep": "In ProPresenter 22, open the Workspace Manager, select + and import this folder as a legacy workspace.",
+  "@settings.export.nextStep": {
+    "description": "How to open the exported folder in ProPresenter 22."
+  },
+  "settings.export.reveal": "Show folder",
+  "@settings.export.reveal": {
+    "description": "Opens the exported folder in the file manager."
+  },
   "settings.import.instructions": "Import a ProPresenter workspace into the selected Orbit workspace, or export it for use in ProPresenter.",
   "@settings.import.instructions": {
     "description": "Instruction text for setting up an Orbit workspace and importing ProPresenter data."
@@ -5272,6 +5320,18 @@
   "status.import.progress.saving": "Saving the workspace...",
   "@status.import.progress.saving": {
     "description": "Import dialog status while the imported content is written to the workspace."
+  },
+  "status.export.progress.review": "Checking the workspace: {done} of {total}...",
+  "@status.export.progress.review": {
+    "description": "ProPresenter export dialog status while finding what cannot be exported."
+  },
+  "status.export.progress.presentations": "Exporting presentations: {done} of {total}...",
+  "@status.export.progress.presentations": {
+    "description": "ProPresenter export dialog status while presentations and their media are written."
+  },
+  "status.export.progress.media": "Exporting media and settings...",
+  "@status.export.progress.media": {
+    "description": "ProPresenter export dialog status while the media bins, themes and settings are written."
   },
   "status.import.canceled": "Import canceled.",
   "@status.import.canceled": {

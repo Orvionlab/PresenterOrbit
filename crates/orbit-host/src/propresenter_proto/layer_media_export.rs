@@ -44,7 +44,7 @@ fn valid_u32(value: &Value) -> Option<u32> {
 }
 
 fn is_drawing_type(kind: &str) -> bool {
-    matches!(kind, "image" | "video" | "web")
+    matches!(kind, "image" | "video" | "web" | "live-video")
 }
 
 fn is_audio_type(kind: &str) -> bool {
@@ -72,7 +72,8 @@ fn neutral(layer: &Value, prefix: &str, suffix: &str) -> bool {
         "FlipX" | "FlipY" | "Crop" => value.as_bool() == Some(false),
         "Rotation" | "CropLeft" | "CropRight" | "CropTop" | "CropBottom" | "RampIn" | "RampOut"
         | "LoopTime" => valid_number(value) == Some(0.0),
-        "TimesToLoop" => valid_u32(value) == Some(0),
+        // ProPresenter stores one play for media without a repeat count, images included.
+        "TimesToLoop" => valid_u32(value).is_some_and(|count| count <= 1),
         "Playback" => value.as_str() == Some("Loop"),
         "Volume" => valid_number(value) == Some(100.0),
         "AlphaType" => value.as_str() == Some("Straight"),
@@ -306,12 +307,17 @@ fn drawing_properties(layer: &Value, prefix: &str) -> Vec<u8> {
     if !insets.is_empty() {
         put_message(14, insets, &mut drawing);
     }
-    if let Some(alpha_type) = value(layer, prefix, "AlphaType").and_then(Value::as_str) {
-        match alpha_type {
-            "Straight" => put_varint(15, 1, &mut drawing),
-            "Premultiplied" => put_varint(15, 2, &mut drawing),
-            _ => {}
-        }
+    match value(layer, prefix, "AlphaType").and_then(Value::as_str) {
+        Some("Straight") | None => put_varint(15, 1, &mut drawing),
+        Some("Premultiplied") => put_varint(15, 2, &mut drawing),
+        Some(_) => {}
+    }
+    let file = value(layer, prefix, "File").unwrap_or(&Value::Null);
+    if let (Some(width), Some(height)) = (file["width"].as_f64(), file["height"].as_f64()) {
+        let mut size = Vec::new();
+        put_f64(1, width, &mut size);
+        put_f64(2, height, &mut size);
+        put_message(5, size, &mut drawing);
     }
     if let Some(bytes) = color_adjustment(layer, prefix) {
         put_message(12, bytes, &mut drawing);
@@ -371,19 +377,33 @@ fn audio_properties(layer: &Value, prefix: &str) -> Vec<u8> {
         .filter(|volume| (0.0..=100.0).contains(volume))
     {
         put_f64(1, volume / 100.0, &mut audio);
+    } else {
+        put_f64(1, 1.0, &mut audio);
+    }
+    if value(layer, prefix, "File").is_some_and(|file| file["hasAudio"] == true) {
+        // The stereo mapping ProPresenter gives a file that has no custom one.
+        put_message(2, vec![0x2a, 0], &mut audio);
+        put_message(2, vec![0x08, 1, 0x2a, 2, 0x10, 1], &mut audio);
     }
     audio
 }
 
 fn transport_properties(layer: &Value, prefix: &str) -> Vec<u8> {
     let mut transport = Vec::new();
+    // ProPresenter reads a missing rate as zero and a missing end as the start.
+    put_f64(1, 1.0, &mut transport);
+    if let Some(duration) =
+        value(layer, prefix, "File").and_then(|file| valid_nonnegative(&file["durationSeconds"]))
+    {
+        put_f64(3, duration, &mut transport);
+        put_f64(11, duration, &mut transport);
+    }
+    put_varint(15, 3, &mut transport); // RETRIGGER_AUTOMATIC
     for (field, suffix) in [(7, "RampIn"), (8, "RampOut")] {
         if let Some(ramp) = value(layer, prefix, suffix).and_then(valid_nonnegative) {
             put_f64(field, ramp, &mut transport);
-            if ramp > 0.0 {
-                put_varint(field + 2, 1, &mut transport);
-            }
         }
+        put_varint(field + 2, 1, &mut transport);
     }
     let loop_time = value(layer, prefix, "LoopTime")
         .and_then(valid_nonnegative)
@@ -414,6 +434,94 @@ fn transport_properties(layer: &Value, prefix: &str) -> Vec<u8> {
         put_varint(12, behavior, &mut transport);
     }
     transport
+}
+
+const PROP_PLAYBACK: [&str; 4] = [
+    "PLAYBACK_BEHAVIOR_STOP",
+    "PLAYBACK_BEHAVIOR_LOOP",
+    "PLAYBACK_BEHAVIOR_LOOP_FOR_COUNT",
+    "PLAYBACK_BEHAVIOR_LOOP_FOR_TIME",
+];
+const PROP_END: [&str; 5] = [
+    "END_BEHAVIOR_STOP",
+    "END_BEHAVIOR_STOP_ON_BLACK",
+    "END_BEHAVIOR_STOP_ON_CLEAR",
+    "END_BEHAVIOR_FADE_TO_BLACK",
+    "END_BEHAVIOR_FADE_TO_CLEAR",
+];
+
+fn position(names: &[&str], value: &Value) -> Option<u64> {
+    names
+        .iter()
+        .position(|name| value == name)
+        .map(|index| index as u64)
+}
+
+/// The ramps of the layer with the playback a prop video keeps in `propMedia`.
+fn prop_transport(layer: &Value, settings: &Value) -> Option<Vec<u8>> {
+    let mut transport = transport_properties(
+        &json!({
+            "mediaRampIn": layer["mediaRampIn"], "mediaRampOut": layer["mediaRampOut"],
+            "mediaFile": layer["mediaFile"]
+        }),
+        "media",
+    );
+    put_varint(
+        12,
+        position(&PROP_PLAYBACK, &settings["playback"])?,
+        &mut transport,
+    );
+    if let Some(seconds) = settings["loopTime"].as_f64() {
+        put_f64(13, seconds, &mut transport);
+    }
+    if let Some(count) = settings["timesToLoop"].as_u64() {
+        put_varint(14, count, &mut transport);
+    }
+    Some(transport)
+}
+
+fn prop_video_properties(settings: &Value) -> Option<Vec<u8>> {
+    let mut properties = Vec::new();
+    put_varint(
+        4,
+        position(&PROP_END, &settings["endBehavior"])?,
+        &mut properties,
+    );
+    if let Some(soft) = settings["softLoop"].as_bool() {
+        put_varint(5, u64::from(soft), &mut properties);
+    }
+    if let Some(seconds) = settings["softLoopDuration"].as_f64() {
+        put_f64(6, seconds, &mut properties);
+    }
+    Some(properties)
+}
+
+/// Writes the url, metadata and type properties of a `Media`. ProPresenter 22 reads the file from
+/// the type properties and older versions from the media itself.
+pub(super) fn put_media_file(
+    url: Vec<u8>,
+    details: &Value,
+    (kind, mut properties): (u32, Vec<u8>),
+    media: &mut Vec<u8>,
+) {
+    put_message(2, url.clone(), media);
+    if let Some(codec) = details["codec"].as_str() {
+        let mut metadata = Vec::new();
+        put_string(5, codec, &mut metadata);
+        put_message(3, metadata, media);
+    }
+    let file_field = match kind {
+        4 => Some(3),
+        5 => Some(2),
+        6 => Some(5),
+        _ => None,
+    };
+    if let Some(field) = file_field {
+        let mut file = Vec::new();
+        put_message(1, url, &mut file);
+        put_message(field, file, &mut properties);
+    }
+    put_message(kind, properties, media);
 }
 
 fn web_url<'a>(layer: &'a Value, prefix: &str) -> Option<&'a str> {
@@ -449,11 +557,48 @@ pub(super) fn type_properties(layer: &Value, prefix: &str) -> Option<(u32, Vec<u
             if !audio.is_empty() {
                 put_message(2, audio, &mut properties);
             }
-            let transport = transport_properties(layer, prefix);
+            let prop = (prefix == "media")
+                .then(|| layer.get("propMedia"))
+                .flatten();
+            let transport = match prop {
+                Some(settings) => prop_transport(layer, settings)?,
+                None => transport_properties(layer, prefix),
+            };
             if !transport.is_empty() {
                 put_message(3, transport, &mut properties);
             }
+            let mut video = prop.map_or_else(|| Some(Vec::new()), prop_video_properties)?;
+            if let Some(fps) = value(layer, prefix, "File").and_then(|file| file["fps"].as_f64()) {
+                put_f64(1, fps, &mut video);
+            }
+            if !video.is_empty() {
+                put_message(4, video, &mut properties);
+            }
             Some((6, properties))
+        }
+        "live-video" => {
+            let drawing = drawing_properties(layer, prefix);
+            if !drawing.is_empty() {
+                put_message(1, drawing, &mut properties);
+            }
+            let mut source = Vec::new();
+            put_varint(
+                3,
+                match layer["proPresenterVideoInputIndex"].as_u64() {
+                    Some(index) => index,
+                    // -1 is ProPresenter's live video without a chosen input.
+                    None if !super::super::import_export_report::present(
+                        &layer["videoInputId"],
+                    ) =>
+                    {
+                        u64::MAX
+                    }
+                    None => return None,
+                },
+                &mut source,
+            );
+            put_message(3, source, &mut properties);
+            Some((7, properties))
         }
         "audio" => {
             let audio = audio_properties(layer, prefix);

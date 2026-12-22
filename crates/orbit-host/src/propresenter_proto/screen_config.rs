@@ -337,6 +337,12 @@ fn device(layout: &OutputLayout, index: usize) -> Vec<u8> {
     value
 }
 
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| format!("{key} is required for export."))
+}
+
 pub(crate) fn encode(workspace: &Value, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     for (id, config) in workspace["screenConfig"].as_object().into_iter().flatten() {
         if config
@@ -469,6 +475,50 @@ pub(crate) fn encode(workspace: &Value, mut bytes: Vec<u8>) -> Result<Vec<u8>, S
             put_message(3, screen, &mut value);
         }
         put_message(2, value, &mut bytes);
+    }
+    // Video input fills refer to these by position, so none may be left out.
+    for input in workspace["videoInputs"].as_array().into_iter().flatten() {
+        let mut value = Vec::new();
+        put_uuid(1, required(input, "id")?, &mut value);
+        put_string(2, required(input, "title")?, &mut value);
+        if let Some(name) = input["deviceName"].as_str().filter(|name| !name.is_empty()) {
+            let mut device = Vec::new();
+            put_string(2, name, &mut device);
+            put_message(3, device, &mut value);
+        }
+        put_varint(
+            8,
+            match input["audioType"].as_str() {
+                Some("AUDIO_DEVICE_TYPE_NONE") => 1,
+                Some("AUDIO_DEVICE_TYPE_ALTERNATE") => 2,
+                _ => 0,
+            },
+            &mut value,
+        );
+        put_varint(
+            9,
+            match input["alphaType"].as_str() {
+                Some("ALPHA_TYPE_STRAIGHT") => 1,
+                Some("ALPHA_TYPE_PREMULTIPLIED") => 2,
+                _ => 0,
+            },
+            &mut value,
+        );
+        put_message(5, value, &mut bytes);
+    }
+    super::device_export::encode_settings(workspace, &mut bytes);
+    for assignment in workspace["stageScreenAssignments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let mut value = Vec::new();
+        for (field, key) in [(1, "screenId"), (2, "layoutId")] {
+            let mut element = Vec::new();
+            put_uuid(1, required(assignment, key)?, &mut element);
+            put_message(field, element, &mut value);
+        }
+        put_message(6, value, &mut bytes);
     }
     Ok(bytes)
 }

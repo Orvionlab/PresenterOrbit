@@ -7606,10 +7606,11 @@ pub(crate) fn parse_color(value: &str) -> Option<[u8; 4]> {
     }
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
-    if lower == "black" {
+    // PowerPoint files can name the system text and window colors instead of their values.
+    if matches!(lower.as_str(), "black" | "#windowtext") {
         return Some([0, 0, 0, 255]);
     }
-    if lower == "white" {
+    if matches!(lower.as_str(), "white" | "#window") {
         return Some([255, 255, 255, 255]);
     }
     if lower == "transparent" {

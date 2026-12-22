@@ -54,7 +54,7 @@ use std::{
 };
 
 use chrono::Utc;
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageLevel};
 use serde_json::{json, Value};
 
 pub mod clear_groups;
@@ -200,10 +200,8 @@ pub use video_input::{
 pub mod web_capture;
 mod workspace;
 pub use workspace::{
-    add_media_assets_to_library,
-    export_pro_presenter_workspace as export_pro_presenter_workspace_to,
-    export_pro_presenter_workspace_with_settings, import_pro_presenter_workspace_media,
-    plan_media_library_move, plan_media_library_mutation, plan_props_mutation,
+    add_media_assets_to_library, import_pro_presenter_workspace_media, plan_media_library_move,
+    plan_media_library_mutation, plan_props_mutation,
     scan_pro_presenter_workspace as scan_pro_presenter_workspace_at, ImportSelection,
     PropsMutationResult,
 };
@@ -461,9 +459,8 @@ fn bridge_invoke_inner(
         "exportPresentation" => {
             export_presentation(state, argument(&args, 0)?, argument(&args, 1)?)
         }
-        "exportProPresenterWorkspace" => {
-            export_pro_presenter_workspace(app, state, argument(&args, 0)?)
-        }
+        "reviewProPresenterExport" => review_pro_presenter_export(app, state, argument(&args, 0)?),
+        "exportProPresenterWorkspace" => export_pro_presenter_workspace(app, state, &args),
         "selectPresentationTextFile" => select_presentation_text_file(),
         "selectPowerPointFiles" => {
             let [mode] = args.as_slice() else {
@@ -2753,6 +2750,18 @@ fn scan_pro_presenter_workspace(args: &[Value]) -> Result<Value, String> {
     Ok(json!({ "canceled": false, "path": source, "inventory": inventory }))
 }
 
+fn pro_presenter_progress(app: &Host, phase: &str, done: usize, total: usize) {
+    // One event per whole percent keeps thousands of files from flooding the UI thread.
+    if total > 0 && done * 100 / total == (done - 1) * 100 / total {
+        return;
+    }
+    // Progress only drives the dialog; a stopped foreground has no dialog to update.
+    let _ = app.emit(
+        "propresenter-import-progress",
+        json!({ "phase": phase, "done": done, "total": total }),
+    );
+}
+
 fn select_pro_presenter_workspace(
     app: &Host,
     state: &AppState,
@@ -2781,17 +2790,7 @@ fn select_pro_presenter_workspace(
         workspace::propresenter_app_preferences().as_deref(),
         manage_media_setting(app)?,
         &selection,
-        &|phase, done, total| {
-            // One event per whole percent keeps thousands of files from flooding the UI thread.
-            if total > 0 && done * 100 / total == (done - 1) * 100 / total {
-                return;
-            }
-            // Progress only drives the import dialog; a stopped foreground has no dialog to update.
-            let _ = app.emit(
-                "propresenter-import-progress",
-                json!({ "phase": phase, "done": done, "total": total }),
-            );
-        },
+        &|phase, done, total| pro_presenter_progress(app, phase, done, total),
         |workspace, patch| {
             workspace_routing::recover(app, &destination, &workspace, &mut settings)?;
             let mut portable = patch.clone();
@@ -2916,65 +2915,88 @@ fn export_presentation(
         json!({"canceled": false, "destinationPath": destination, "slideCount": if request.format == "text" { current.text.matches("--- Slide ").count() } else { current.scenes.len() }}),
     )
 }
-fn export_pro_presenter_workspace(
+/// Where ProPresenter keeps folder workspaces, when it is installed for this user.
+fn pro_presenter_local_workspaces() -> Option<PathBuf> {
+    let root = dirs::data_dir()?.join("RenewedVision/ProPresenter");
+    root.is_dir().then(|| root.join("LocalWorkspaces"))
+}
+
+/// A new folder in `parent` named after the workspace.
+fn pro_presenter_export_folder(app: &Host, path: &Path, parent: &Path) -> Result<PathBuf, String> {
+    let registry = workspace_registry::parse(&read_settings(app)?["presenterOrbitWorkspaces"])?;
+    let name = registry
+        .into_iter()
+        .find(|entry| Path::new(&entry.path) == path)
+        .map_or_else(|| workspace_folder_name(path), |entry| entry.name);
+    let name = workspace_export::Names::default().folder(&name, "Workspace");
+    let mut folder = parent.join(&name);
+    let mut suffix = 2;
+    while folder.try_exists().map_err(|error| error.to_string())? {
+        folder = parent.join(format!("{name} {suffix}"));
+        suffix += 1;
+    }
+    Ok(folder)
+}
+
+/// What the export would lose, and the folder it would use inside ProPresenter's own folder.
+fn review_pro_presenter_export(
     app: &Host,
     state: &AppState,
     requested_path: Value,
 ) -> Result<Value, String> {
     let path = active_workspace(state, requested_path)?;
-    let (reviewed_revision, losses) = {
-        let mut workspace_io = lock_workspace_io(state)?;
-        workspace_io.require_active(&path)?;
-        (
-            workspace_io.revision(&path),
-            workspace::pro_presenter_export_losses(&path)?,
-        )
-    };
-    let summary = if losses.is_empty() {
-        "No known data losses were found in the current portable export subset.".to_string()
-    } else {
-        format!(
-            "These data will not survive export:\n\n{}",
-            losses.join("\n")
-        )
-    };
-    workspace::reviewed_export(
-        || {
-            MessageDialog::new()
-            .set_title("Review ProPresenter export")
-            .set_description(format!("{summary}\n\nThe encoder exports portable text slides, not a lossless round trip. Continue?"))
-            .set_level(MessageLevel::Warning)
-            .set_buttons(MessageButtons::OkCancel)
-            .show() == MessageDialogResult::Ok
-        },
-        || {
-            FileDialog::new()
-                .set_title("Choose an empty parent folder for the ProPresenter export")
+    let mut workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_active(&path)?;
+    let losses = workspace::pro_presenter_export_losses(&path, &|phase, done, total| {
+        pro_presenter_progress(app, phase, done, total)
+    })?;
+    let folder = pro_presenter_local_workspaces()
+        .map(|parent| pro_presenter_export_folder(app, &path, &parent))
+        .transpose()?;
+    Ok(json!({ "revision": workspace_io.revision(&path), "losses": losses, "folder": folder }))
+}
+
+/// Exports the reviewed revision to ProPresenter's own folder or to a folder the user picks.
+fn export_pro_presenter_workspace(
+    app: &Host,
+    state: &AppState,
+    args: &[Value],
+) -> Result<Value, String> {
+    let path = active_workspace(state, argument(args, 0)?)?;
+    let revision = argument(args, 1)?
+        .as_u64()
+        .ok_or("Reviewed workspace revision must be a number.")?;
+    let losses: Vec<String> = serde_json::from_value(argument(args, 2)?)
+        .map_err(|error| format!("Reviewed export losses are invalid: {error}"))?;
+    let parent = match argument(args, 3)?.as_str() {
+        Some("proPresenter") => {
+            let parent = pro_presenter_local_workspaces()
+                .ok_or("The ProPresenter folder was not found on this computer.")?;
+            fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+            parent
+        }
+        Some("choose") => {
+            let Some(parent) = FileDialog::new()
+                .set_title("Choose a folder for the ProPresenter export")
                 .pick_folder()
-        },
-        |parent| {
-            let mut workspace_io = lock_workspace_io(state)?;
-            workspace_io.require_revision(&path, reviewed_revision)?;
-            if workspace::pro_presenter_export_losses(&path)? != losses {
-                return Err(
-                    "Workspace export losses changed after review. Review the export again."
-                        .to_string(),
-                );
-            }
-            let destination = parent.join("Presenter Orbit Export");
-            let result = workspace::export_pro_presenter_workspace_with_settings(
-                &path,
-                &destination,
-                &read_settings(app)?,
-            )?;
-            let mut result = result
-                .as_object()
-                .cloned()
-                .ok_or_else(|| "ProPresenter export result must be an object.".to_string())?;
-            result.insert("canceled".to_string(), json!(false));
-            Ok(Value::Object(result))
-        },
-    )
+            else {
+                return Ok(json!({ "canceled": true }));
+            };
+            parent
+        }
+        _ => return Err("ProPresenter export target must be proPresenter or choose.".into()),
+    };
+    let mut workspace_io = lock_workspace_io(state)?;
+    workspace_io.require_revision(&path, revision)?;
+    let mut result = workspace::export_pro_presenter_workspace_with_settings(
+        &path,
+        &pro_presenter_export_folder(app, &path, &parent)?,
+        &read_settings(app)?,
+        losses,
+        &|phase, done, total| pro_presenter_progress(app, phase, done, total),
+    )?;
+    result["canceled"] = json!(false);
+    Ok(result)
 }
 
 fn get_library_item_location(state: &AppState, args: &[Value]) -> Result<Value, String> {

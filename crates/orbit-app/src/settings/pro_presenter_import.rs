@@ -9,12 +9,12 @@ use gpui::{
 };
 use orbit_ui::controls::{
     ActionButton, BusyDialog, ButtonVariant, CheckboxField, Dialog, Disclosure, EmptyState,
-    IconButton,
+    IconButton, SegmentedControl, SegmentedOption,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
-use super::ui::{path_for_display, subheading};
+use super::ui::{muted, path_for_display, subheading};
 use super::view::SettingsView;
 
 /// Categories besides libraries, in the order the dialogs list them. The keys are the host's.
@@ -103,7 +103,8 @@ pub(super) struct WorkspaceEntry {
 
 pub(super) enum ProImport {
     Scanning,
-    ChooseWorkspace(Vec<WorkspaceEntry>),
+    /// The local workspaces, or why they could not be listed.
+    ChooseWorkspace(Result<Vec<WorkspaceEntry>, String>),
     Select {
         path: String,
         libraries: Vec<Choice>,
@@ -113,6 +114,103 @@ pub(super) enum ProImport {
     },
     Conflicts(Conflicts),
     Importing,
+    /// The review or the export to ProPresenter, which share the progress of the import.
+    Exporting,
+    ExportReview(ExportReview),
+    Exported {
+        path: String,
+        missing: u64,
+    },
+}
+
+/// What the export would lose, shown before it starts.
+pub(super) struct ExportReview {
+    pub revision: Value,
+    pub losses: Value,
+    pub groups: Vec<Group>,
+    pub open: BTreeSet<usize>,
+    /// The new folder inside ProPresenter's own folder; absent when ProPresenter is not installed.
+    pub folder: Option<String>,
+    pub in_pro_presenter: bool,
+}
+
+impl ExportReview {
+    pub fn parse(mut review: Value) -> Result<Self, String> {
+        let losses = review["losses"].take();
+        let lines = losses
+            .as_array()
+            .ok_or("The export review has no losses list.")?
+            .iter()
+            .map(|line| line.as_str().ok_or("An export loss is not text."))
+            .collect::<Result<Vec<_>, _>>()?;
+        let folder = review["folder"].as_str().map(str::to_string);
+        Ok(Self {
+            groups: group_diagnostics(&lines, ""),
+            revision: review["revision"].take(),
+            open: BTreeSet::new(),
+            in_pro_presenter: folder.is_some(),
+            folder,
+            losses,
+        })
+    }
+}
+
+/// One disclosure per group; `toggle` receives the group and whether it opens.
+fn group_list(
+    groups: &[Group],
+    open: &BTreeSet<usize>,
+    toggle: impl Fn(usize, bool, &mut App) + Clone + 'static,
+    cx: &App,
+) -> gpui::Div {
+    let t = *cx.global::<Translator>();
+    let theme = *cx.theme();
+    let column = || {
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_sm)
+            .min_w_0()
+    };
+    let mut details = column();
+    for (index, group) in groups.iter().enumerate() {
+        let open = open.contains(&index);
+        let toggle = toggle.clone();
+        let mut disclosure = Disclosure::new(
+            format!("pro-import-group-{index}"),
+            t.format(
+                "settings.import.result.group",
+                &[
+                    ("reason", &group.reason),
+                    ("count", &group.locations.len().to_string()),
+                ],
+            ),
+            open,
+        )
+        .on_toggle(move |open, _, cx| toggle(index, open, cx));
+        if open {
+            let mut lines = column().pl(theme.metrics.space_lg);
+            for location in group.locations.iter().take(LOCATION_LIMIT) {
+                lines = lines.child(
+                    div()
+                        .text_size(theme.metrics.font_sm)
+                        .text_color(theme.colors.text_muted)
+                        .child(location.clone()),
+                );
+            }
+            if group.locations.len() > LOCATION_LIMIT {
+                lines = lines.child(div().text_size(theme.metrics.font_sm).child(t.format(
+                    "settings.import.result.more",
+                    &[(
+                        "count",
+                        &(group.locations.len() - LOCATION_LIMIT).to_string(),
+                    )],
+                )));
+            }
+            disclosure = disclosure.child(lines);
+        }
+        details = details.child(disclosure);
+    }
+    details
 }
 
 /// An imported collection whose name the workspace already has.
@@ -630,8 +728,18 @@ impl SettingsView {
             ),
             ProImport::ChooseWorkspace(workspaces) => {
                 let mut body = column();
+                let (workspaces, empty) = match workspaces {
+                    Ok(workspaces) => (
+                        workspaces.as_slice(),
+                        t.t("settings.import.workspaces.empty"),
+                    ),
+                    Err(error) => (
+                        &[][..],
+                        t.format("status.import.failed", &[("error", error)]),
+                    ),
+                };
                 if workspaces.is_empty() {
-                    body = body.child(EmptyState::new(t.t("settings.import.workspaces.empty")));
+                    body = body.child(EmptyState::new(empty));
                 }
                 for (index, workspace) in workspaces.iter().enumerate() {
                     let path = workspace.path.clone();
@@ -662,6 +770,23 @@ impl SettingsView {
                     )
                     .close_on_enter(false)
                     .child(scroll("pro-import-workspaces-scroll", body))
+                    .child(
+                        column()
+                            .mt(theme.metrics.space_md)
+                            .pt(theme.metrics.space_md)
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                            .child(
+                                ActionButton::new(
+                                    "import-legacy-pro-presenter",
+                                    t.t("settings.import.importLegacyProPresenter"),
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.scan_pro_import(None, cx)),
+                                ),
+                            ),
+                    )
                     .into_any_element(),
                 )
             }
@@ -761,6 +886,174 @@ impl SettingsView {
                 };
                 Some(
                     BusyDialog::new("pro-import-busy", message)
+                        .progress(Some(fraction))
+                        .into_any_element(),
+                )
+            }
+            ProImport::ExportReview(review) => {
+                let mut target = column().child(subheading(t.t("settings.export.target"), cx));
+                if review.folder.is_some() {
+                    let weak = weak.clone();
+                    target = target.child(
+                        div().flex().child(
+                            SegmentedControl::new(
+                                "pro-export-target",
+                                t.t("settings.export.target"),
+                                vec![
+                                    SegmentedOption::text(
+                                        true,
+                                        t.t("settings.export.target.proPresenter"),
+                                    ),
+                                    SegmentedOption::text(
+                                        false,
+                                        t.t("settings.export.target.choose"),
+                                    ),
+                                ],
+                                review.in_pro_presenter,
+                            )
+                            .on_change(move |value, _, cx| {
+                                weak.update(cx, |view, cx| {
+                                    if let Some(ProImport::ExportReview(review)) =
+                                        &mut view.services.pro_import
+                                    {
+                                        review.in_pro_presenter = value;
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            }),
+                        ),
+                    );
+                }
+                target = target.child(muted(
+                    match &review.folder {
+                        Some(folder) if review.in_pro_presenter => path_for_display(folder),
+                        _ => t.t("settings.export.target.chooseHelp"),
+                    },
+                    cx,
+                ));
+                let mut body = column().gap(theme.metrics.space_md).child(target);
+                if review.groups.is_empty() {
+                    body = body.child(div().child(t.t("settings.export.clean")));
+                } else {
+                    body = body
+                        .child(subheading(t.t("settings.export.losses"), cx))
+                        .child(group_list(
+                            &review.groups,
+                            &review.open,
+                            move |index, open, cx| {
+                                weak.update(cx, |view, cx| {
+                                    if let Some(ProImport::ExportReview(review)) =
+                                        &mut view.services.pro_import
+                                    {
+                                        if open {
+                                            review.open.insert(index);
+                                        } else {
+                                            review.open.remove(&index);
+                                        }
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            },
+                            cx,
+                        ));
+                }
+                Some(
+                    Dialog::new(
+                        "pro-export-review",
+                        t.t("settings.export.title"),
+                        t.t("common.close"),
+                        close,
+                    )
+                    .width(px(640.))
+                    .close_on_backdrop(false)
+                    .close_on_enter(false)
+                    .child(scroll("pro-export-review-scroll", body))
+                    .footer(
+                        ActionButton::new("pro-export-cancel", t.t("common.cancel"))
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.services.pro_import = None;
+                                cx.notify();
+                            })),
+                    )
+                    .footer(
+                        ActionButton::new("pro-export-run", t.t("settings.export.confirm"))
+                            .on_click(cx.listener(|view, _, _, cx| view.run_pro_export(cx))),
+                    )
+                    .into_any_element(),
+                )
+            }
+            ProImport::Exported { path, missing } => {
+                let mut body = column().child(div().child(t.format(
+                    "presentationExport.saved",
+                    &[("path", &path_for_display(path))],
+                )));
+                if *missing > 0 {
+                    body = body.child(div().child(t.format(
+                        "settings.import.exportMissing",
+                        &[("count", &missing.to_string())],
+                    )));
+                }
+                let path = path.clone();
+                Some(
+                    Dialog::new(
+                        "pro-export-result",
+                        t.t("settings.export.title"),
+                        t.t("common.close"),
+                        close,
+                    )
+                    .width(px(520.))
+                    .child(body.child(muted(t.t("settings.export.nextStep"), cx)))
+                    .footer(
+                        ActionButton::new("pro-export-reveal", t.t("settings.export.reveal"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.host_call(
+                                    "showItemInFolder",
+                                    vec![json!(path)],
+                                    cx,
+                                    |view, result, cx| {
+                                        if let Err(error) = result {
+                                            view.fail(error, cx);
+                                        }
+                                    },
+                                );
+                            })),
+                    )
+                    .into_any_element(),
+                )
+            }
+            ProImport::Exporting => {
+                // The review fills the first 30%, the presentations run to 80%, and the uncounted media
+                // and settings ease toward the end.
+                let (message, fraction) = match &self.runtime.status.read(cx).import_progress {
+                    Some(progress) if progress.phase == "exportMedia" => {
+                        window.request_animation_frame();
+                        let seconds = progress.since.elapsed().as_secs_f32();
+                        let eased = 0.8 + 0.18 * (1. - (-seconds / 4.).exp());
+                        (t.t("status.export.progress.media"), eased)
+                    }
+                    Some(progress) if progress.total > 0 => {
+                        let (done, total) = (progress.done.to_string(), progress.total.to_string());
+                        let values = [("done", done.as_str()), ("total", total.as_str())];
+                        let part = progress.done as f32 / progress.total as f32;
+                        if progress.phase == "exportReview" {
+                            (
+                                t.format("status.export.progress.review", &values),
+                                0.3 * part,
+                            )
+                        } else {
+                            (
+                                t.format("status.export.progress.presentations", &values),
+                                0.3 + 0.5 * part,
+                            )
+                        }
+                    }
+                    _ => (t.t("settings.import.exporting"), 0.),
+                };
+                Some(
+                    BusyDialog::new("pro-export-busy", message)
                         .progress(Some(fraction))
                         .into_any_element(),
                 )
@@ -1130,21 +1423,10 @@ impl Render for ImportReport {
         }
         if !report.groups.is_empty() {
             let mut details = column().child(subheading(t.t("settings.import.result.details"), cx));
-            for (index, group) in report.groups.iter().enumerate() {
-                let open = report.open.contains(&index);
-                let weak = weak.clone();
-                let mut disclosure = Disclosure::new(
-                    format!("pro-import-group-{index}"),
-                    t.format(
-                        "settings.import.result.group",
-                        &[
-                            ("reason", &group.reason),
-                            ("count", &group.locations.len().to_string()),
-                        ],
-                    ),
-                    open,
-                )
-                .on_toggle(move |open, _, cx| {
+            details = details.child(group_list(
+                &report.groups,
+                &report.open,
+                move |index, open, cx| {
                     let _ = weak.update(cx, |view, cx| {
                         if let Some(report) = view.0.as_mut() {
                             if open {
@@ -1155,31 +1437,9 @@ impl Render for ImportReport {
                         }
                         cx.notify();
                     });
-                });
-                if open {
-                    let mut lines = column().pl(theme.metrics.space_lg);
-                    for location in group.locations.iter().take(LOCATION_LIMIT) {
-                        lines = lines.child(
-                            div()
-                                .text_size(theme.metrics.font_sm)
-                                .text_color(theme.colors.text_muted)
-                                .child(location.clone()),
-                        );
-                    }
-                    if group.locations.len() > LOCATION_LIMIT {
-                        lines =
-                            lines.child(div().text_size(theme.metrics.font_sm).child(t.format(
-                                "settings.import.result.more",
-                                &[(
-                                    "count",
-                                    &(group.locations.len() - LOCATION_LIMIT).to_string(),
-                                )],
-                            )));
-                    }
-                    disclosure = disclosure.child(lines);
-                }
-                details = details.child(disclosure);
-            }
+                },
+                cx,
+            ));
             body = body.child(details).child(
                 div()
                     .text_size(theme.metrics.font_sm)

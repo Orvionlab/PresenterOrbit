@@ -206,10 +206,9 @@ fn value_for_field<'a>(
     field: &FieldDescriptor,
     data: &'a Value,
 ) -> Option<&'a Value> {
-    if desc.full_name() == "rv.data.Slide" && field.name() == "element_build_order" {
-        return data
-            .get("element_build_order_v2")
-            .or_else(|| field_input(field, data));
+    // ProPresenter 22 moved some lists, such as the groups of an arrangement, to a `_v2` field.
+    if let Some(migrated) = data.get(format!("{}_v2", field.name())) {
+        return Some(migrated);
     }
     if desc.full_name() == "rv.data.Media" && field.name() == "url" {
         // ProPresenter 22 stores the URL with the media type. Migrated media

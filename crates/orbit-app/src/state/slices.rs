@@ -391,7 +391,7 @@ pub struct Status {
     pub import_progress: Option<ImportProgress>,
 }
 
-/// The running ProPresenter import step; a total of 0 has no count.
+/// The running ProPresenter import or export step; a total of 0 has no count.
 pub struct ImportProgress {
     pub phase: String,
     pub done: usize,

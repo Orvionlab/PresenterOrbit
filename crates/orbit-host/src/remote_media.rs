@@ -14,35 +14,41 @@ pub(crate) fn catalog(workspace: &(impl crate::WorkspaceRead + ?Sized)) -> Resul
         let id = library["id"]
             .as_str()
             .ok_or("Media library identity is required.")?;
-        let files = library.get("itemFiles").and_then(Value::as_array);
-        let mut items: Vec<&Value> = assets
-            .iter()
-            .filter(|asset| {
-                asset["libraryId"].as_str() == Some(id)
-                    || files.is_some_and(|files| {
-                        asset
-                            .get("assetFile")
-                            .is_some_and(|file| files.contains(file))
-                    })
-            })
-            .collect();
-        if library["type"] == "playlist" && library["mediaType"] == "audio" {
-            order_audio_playlist_items(&mut items, library);
-        } else if let Some(order) = library
-            .get("graphicsOrder")
-            .and_then(Value::as_array)
-            .filter(|_| library["mediaType"] != "audio")
-        {
-            items.sort_by_key(|asset| {
-                order
-                    .iter()
-                    .position(|id| id == &asset["id"])
-                    .unwrap_or(order.len())
-            });
-        }
+        let items = library_items(assets, library);
         bins.push(json!({"id":id,"title":library["title"],"audioPlaylist":library["type"]=="playlist" && library["mediaType"]=="audio","items":items.into_iter().map(media_summary).collect::<Vec<_>>()}));
     }
     Ok(json!(bins))
+}
+
+/// The media a library shows, in its order: items filed in it and items whose asset file it lists.
+pub(crate) fn library_items<'a>(assets: &'a [Value], library: &Value) -> Vec<&'a Value> {
+    let files = library.get("itemFiles").and_then(Value::as_array);
+    let mut items: Vec<&Value> = assets
+        .iter()
+        .filter(|asset| {
+            asset["libraryId"].as_str() == library["id"].as_str()
+                || files.is_some_and(|files| {
+                    asset
+                        .get("assetFile")
+                        .is_some_and(|file| files.contains(file))
+                })
+        })
+        .collect();
+    if library["type"] == "playlist" && library["mediaType"] == "audio" {
+        order_audio_playlist_items(&mut items, library);
+    } else if let Some(order) = library
+        .get("graphicsOrder")
+        .and_then(Value::as_array)
+        .filter(|_| library["mediaType"] != "audio")
+    {
+        items.sort_by_key(|asset| {
+            order
+                .iter()
+                .position(|id| id == &asset["id"])
+                .unwrap_or(order.len())
+        });
+    }
+    items
 }
 
 fn media_summary(asset: &Value) -> Value {

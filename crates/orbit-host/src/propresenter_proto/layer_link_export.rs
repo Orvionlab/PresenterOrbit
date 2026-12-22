@@ -139,7 +139,7 @@ fn timer_style_number(value: &str) -> Option<u64> {
     }
 }
 
-fn timer_format_message(value: &Value) -> Option<Vec<u8>> {
+pub(super) fn timer_format_message(value: &Value) -> Option<Vec<u8>> {
     let format = value.as_object()?;
     let mut message = Vec::new();
     for (key, field) in [
@@ -334,6 +334,24 @@ fn encode_url(value: &str) -> Vec<u8> {
     url
 }
 
+/// ProPresenter hides every part of a timer without a format. The default is the one
+/// `native_linked_text::format_timer_value` draws.
+fn linked_timer_format(style: &Value) -> Option<Vec<u8>> {
+    match style.get("linkedTextTimerFormat") {
+        None | Some(Value::Null) => timer_format_message(&json!({
+            "hour": "remove_short", "minute": "short", "second": "long", "millisecond": "none"
+        })),
+        Some(format) => timer_format_message(format),
+    }
+}
+
+fn linked_timer_template(style: &Value) -> Option<&str> {
+    match style.get("linkedTextTimerFormatString") {
+        None | Some(Value::Null) => Some("${timer}"),
+        Some(template) => template.as_str(),
+    }
+}
+
 fn text_link(style: &Value) -> Option<Vec<u8>> {
     if style["linkedTextEnabled"] == false {
         return None;
@@ -392,9 +410,13 @@ fn text_link(style: &Value) -> Option<Vec<u8>> {
             Some(link(10, value))
         }
         "System Clock" => {
-            if let Some(template) = style["systemClockFormatString"].as_str() {
-                put_string(1, template, &mut value);
-            }
+            put_string(
+                1,
+                style["systemClockFormatString"]
+                    .as_str()
+                    .unwrap_or("${clock}"),
+                &mut value,
+            );
             put_message(5, clock_format(style)?, &mut value);
             Some(link(4, value))
         }
@@ -406,18 +428,8 @@ fn text_link(style: &Value) -> Option<Vec<u8>> {
             {
                 put_string(2, name.as_str()?, &mut value);
             }
-            if let Some(format) = style
-                .get("linkedTextTimerFormat")
-                .filter(|format| !format.is_null())
-            {
-                put_message(3, timer_format_message(format)?, &mut value);
-            }
-            if let Some(format) = style
-                .get("linkedTextTimerFormatString")
-                .filter(|format| !format.is_null())
-            {
-                put_string(4, format.as_str()?, &mut value);
-            }
+            put_message(3, linked_timer_format(style)?, &mut value);
+            put_string(4, linked_timer_template(style)?, &mut value);
             if let Some(triggers) = timer_color_triggers(style) {
                 for trigger in triggers {
                     put_message(5, trigger, &mut value);
@@ -431,12 +443,8 @@ fn text_link(style: &Value) -> Option<Vec<u8>> {
             Some(link(3, value))
         }
         "Video Countdown" => {
-            if let Some(format) = style.get("linkedTextTimerFormat") {
-                put_message(1, timer_format_message(format)?, &mut value);
-            }
-            if let Some(template) = style["linkedTextTimerFormatString"].as_str() {
-                put_string(2, template, &mut value);
-            }
+            put_message(1, linked_timer_format(style)?, &mut value);
+            put_string(2, linked_timer_template(style)?, &mut value);
             if style.get("linkedTextTimerColorTriggers").is_some() {
                 for trigger in timer_color_triggers(style)? {
                     put_message(3, trigger, &mut value);
@@ -460,9 +468,7 @@ fn text_link(style: &Value) -> Option<Vec<u8>> {
             Some(link(12, value))
         }
         "Slide Timer" => {
-            if let Some(format) = style.get("linkedTextTimerFormat") {
-                put_message(2, timer_format_message(format)?, &mut value);
-            }
+            put_message(2, linked_timer_format(style)?, &mut value);
             Some(link(19, value))
         }
         "Timecode" => Some(link(33, value)),

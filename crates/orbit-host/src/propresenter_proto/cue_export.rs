@@ -20,10 +20,20 @@ struct CueGroup {
     color: Option<String>,
     preset: Option<String>,
     slides: Vec<usize>,
+    /// The global group ProPresenter linked, which Orbit may not have.
+    application: Option<(String, String)>,
 }
 
 /// One ProPresenter group per run of slides sharing an Orbit section, so the master order is
 /// unchanged; slides without any group stay outside every group, as ProPresenter allows.
+fn application_group(group: &Value) -> Option<(String, String)> {
+    let id = group["applicationGroupId"].as_str()?;
+    let name = group["applicationGroupName"]
+        .as_str()
+        .or_else(|| group["name"].as_str())?;
+    Some((id.to_string(), name.to_string()))
+}
+
 pub(super) fn cue_groups(item: &Value) -> CueGroups {
     let slides = item["slides"].as_array().map_or(&[][..], Vec::as_slice);
     let scope = item["id"].as_str().unwrap_or("presentation");
@@ -95,6 +105,7 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
             name,
             color,
             preset: group_id.map(str::to_owned),
+            application: declared.and_then(application_group),
             slides: vec![index],
         });
     }
@@ -110,6 +121,7 @@ pub(super) fn cue_groups(item: &Value) -> CueGroups {
                     name: group["name"].as_str().unwrap_or_default().to_string(),
                     color: group["color"].as_str().map(str::to_string),
                     preset: group["id"].as_str().map(str::to_string),
+                    application: application_group(group),
                     slides: Vec::new(),
                 });
             }
@@ -140,6 +152,9 @@ impl CueGroups {
                 put_color(3, color, &mut group);
             }
             if let Some(id) = preset.and_then(|p| p["id"].as_str()) {
+                put_uuid(5, id, &mut group);
+                put_string(6, name, &mut group);
+            } else if let Some((id, name)) = &section.application {
                 put_uuid(5, id, &mut group);
                 put_string(6, name, &mut group);
             }
@@ -382,7 +397,10 @@ pub(super) fn encode_actions(
     actions
 }
 
-fn encode_action(action: &Value, relative: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+pub(super) fn encode_action(
+    action: &Value,
+    relative: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
     if action["type"] == "media" {
         return media_bin_export::encode_imported_media_action(action, relative);
     }

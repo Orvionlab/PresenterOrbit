@@ -48,9 +48,15 @@ pub(super) fn encode_marker_action(action: &Value) -> Result<Vec<u8>, MarkerActi
         "stage" => (1, 27, encode_stage(details)?),
         "macro" => (23, 40, encode_collection_target(action_fields, 1)?),
         "clear-group" => (24, 41, encode_collection_target(action_fields, 1)?),
+        "audio-playlist" => (20, 17, encode_playlist_target(action_fields, details)?),
+        "playlist" if details.get("mediaBin") == Some(&Value::Bool(true)) => {
+            (21, 17, encode_playlist_target(action_fields, details)?)
+        }
+        "playlist" => (26, 17, encode_playlist_target(action_fields, details)?),
+        "video-input" => (2, 20, encode_video_input(action_fields, details)?),
         _ => {
             return Err(MarkerActionExportError::UnsupportedVariant(format!(
-                "Playback marker action type {kind:?} is not exported."
+                "Action type {kind:?} is not exported."
             )))
         }
     };
@@ -73,6 +79,62 @@ pub(super) fn encode_marker_action(action: &Value) -> Result<Vec<u8>, MarkerActi
     }
     validate_action_fields(action_fields, kind)?;
     Ok(encoded)
+}
+
+fn encode_playlist_target(
+    action: &Map<String, Value>,
+    details: &Map<String, Value>,
+) -> Result<Vec<u8>, MarkerActionExportError> {
+    let target = optional_string(action, "targetId")?
+        .filter(|target| !target.is_empty())
+        .ok_or("This action does not point to a playlist.")?;
+    let mut payload = Vec::new();
+    put_uuid(1, target, &mut payload);
+    if let Some(item) = optional_string(details, "itemId")?.filter(|item| !item.is_empty()) {
+        put_uuid(3, item, &mut payload);
+    }
+    for (field, key) in [(5, "selectPlaylist"), (6, "alwaysRetrigger")] {
+        let enabled = optional_bool(details, key)?.unwrap_or(false);
+        put_varint(field, u64::from(enabled), &mut payload);
+    }
+    validate_details(
+        details,
+        &["itemId", "selectPlaylist", "alwaysRetrigger", "mediaBin"],
+    )?;
+    Ok(payload)
+}
+
+/// ProPresenter triggers a video input as media whose live video names the input by position.
+fn encode_video_input(
+    action: &Map<String, Value>,
+    details: &Map<String, Value>,
+) -> Result<Vec<u8>, MarkerActionExportError> {
+    let index = action
+        .get("proPresenterVideoInputIndex")
+        .and_then(Value::as_u64)
+        .ok_or("This action does not point to a video input.")?;
+    let mut source = Vec::new();
+    put_varint(3, index, &mut source);
+    let mut properties = Vec::new();
+    put_message(3, source, &mut properties);
+    let mut element = Vec::new();
+    put_uuid(
+        1,
+        required_string_map(action, "id", "Action id is required.")?,
+        &mut element,
+    );
+    put_message(7, properties, &mut element);
+    let mut payload = Vec::new();
+    put_message(5, element, &mut payload);
+    put_message(9, Vec::new(), &mut payload);
+    let layer = match optional_string(details, "videoInputBehavior")? {
+        Some("background") => 0,
+        Some("foreground") => 1,
+        _ => 3,
+    };
+    put_varint(10, layer, &mut payload);
+    validate_details(details, &["videoInputBehavior"])?;
+    Ok(payload)
 }
 
 fn encode_clear(
@@ -252,7 +314,7 @@ fn encode_timer(
     Ok(payload)
 }
 
-fn encode_timer_configuration(
+pub(super) fn encode_timer_configuration(
     value: &Map<String, Value>,
 ) -> Result<Vec<u8>, MarkerActionExportError> {
     let kind = required_string_map(value, "type", "Timer configuration type is required.")?;
@@ -408,11 +470,14 @@ fn validate_action_fields(
         "clear" => fields.push("targetLayer"),
         "prop" => fields.extend(["targetId", "value"]),
         "timer" => fields.extend(["targetId", "value"]),
-        "mask" | "audience-look" | "macro" | "clear-group" => fields.push("targetId"),
+        "mask" | "audience-look" | "macro" | "clear-group" | "playlist" | "audio-playlist" => {
+            fields.push("targetId")
+        }
+        "video-input" => fields.extend(["targetId", "proPresenterVideoInputIndex"]),
         "stage" => (),
         _ => unreachable!("action type has already been matched"),
     }
-    reject_unknown_keys(action, &fields, "Playback marker action")
+    reject_unknown_keys(action, &fields, "Action")
 }
 
 fn validate_details(
@@ -421,7 +486,7 @@ fn validate_details(
 ) -> Result<(), MarkerActionExportError> {
     let mut fields = payload_fields.to_vec();
     fields.extend(["label", "labelColor"]);
-    reject_unknown_keys(details, &fields, "Playback marker action detail")
+    reject_unknown_keys(details, &fields, "Action detail")
 }
 
 fn reject_unknown_keys(

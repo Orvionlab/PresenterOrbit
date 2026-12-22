@@ -9,7 +9,9 @@ use orbit_ui::controls::{
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
-use super::pro_presenter_import::{choices_from_inventory, ProImport, WorkspaceEntry};
+use super::pro_presenter_import::{
+    choices_from_inventory, ExportReview, ProImport, WorkspaceEntry,
+};
 use super::rows::{column, group, select_row};
 use super::ui::OutputField;
 use super::ui::{action_row, heading, muted, stack, title};
@@ -242,7 +244,7 @@ impl SettingsView {
     fn can_start_pro_import(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(
             self.services.pro_import,
-            Some(ProImport::Scanning | ProImport::Importing)
+            Some(ProImport::Scanning | ProImport::Importing | ProImport::Exporting)
         ) {
             return false;
         }
@@ -267,15 +269,11 @@ impl SettingsView {
             Vec::new(),
             cx,
             |view, result, cx| {
-                match result.and_then(|value| {
-                    serde_json::from_value::<Vec<WorkspaceEntry>>(value)
-                        .map_err(|error| error.to_string())
-                }) {
-                    Ok(workspaces) => {
-                        view.services.pro_import = Some(ProImport::ChooseWorkspace(workspaces))
-                    }
-                    Err(error) => view.pro_import_failed(&error, cx),
-                }
+                view.services.pro_import =
+                    Some(ProImport::ChooseWorkspace(result.and_then(|value| {
+                        serde_json::from_value::<Vec<WorkspaceEntry>>(value)
+                            .map_err(|error| error.to_string())
+                    })));
                 cx.notify();
             },
         );
@@ -448,19 +446,80 @@ impl SettingsView {
         );
     }
 
+    fn show_export_progress(&mut self, cx: &mut Context<Self>) {
+        self.services.pro_import = Some(ProImport::Exporting);
+        self.services.import_status = None;
+        self.status = None;
+        self.runtime
+            .status
+            .update(cx, |status, _| status.import_progress = None);
+        cx.notify();
+    }
+
+    /// Finds what the export would lose, then asks where to export to.
     pub(super) fn export_pro_presenter(&mut self, cx: &mut Context<Self>) {
         let path = self.runtime.content.read(cx).workspace_path.clone();
-        if path.is_empty() {
+        if path.is_empty() || self.services.pro_import.is_some() {
             return;
         }
+        self.show_export_progress(cx);
+        let host = self.runtime.host.clone();
+        cx.spawn(async move |view, cx| {
+            let review = cx
+                .background_spawn(async move {
+                    ExportReview::parse(host.invoke("reviewProPresenterExport", vec![json!(path)])?)
+                })
+                .await;
+            view.update(cx, |view, cx| {
+                view.services.pro_import = None;
+                match review {
+                    Ok(review) => view.services.pro_import = Some(ProImport::ExportReview(review)),
+                    Err(error) => view.fail(error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn run_pro_export(&mut self, cx: &mut Context<Self>) {
+        let path = self.runtime.content.read(cx).workspace_path.clone();
+        let Some(ProImport::ExportReview(review)) = self.services.pro_import.take() else {
+            return;
+        };
+        let target = if review.in_pro_presenter {
+            "proPresenter"
+        } else {
+            "choose"
+        };
+        self.show_export_progress(cx);
         self.host_call(
             "exportProPresenterWorkspace",
-            vec![json!(path)],
+            vec![json!(path), review.revision, review.losses, json!(target)],
             cx,
             |view, result, cx| {
-                if let Err(error) = result {
-                    view.fail(error, cx);
+                let t = *cx.global::<Translator>();
+                view.services.pro_import = None;
+                match result {
+                    Ok(result) if result["canceled"] == json!(true) => {
+                        view.services.import_status = Some(t.t("presentationExport.canceled"));
+                    }
+                    Ok(result) => match (
+                        result["destinationPath"].as_str(),
+                        result["missingMedia"].as_u64(),
+                    ) {
+                        (Some(path), Some(missing)) => {
+                            view.services.pro_import = Some(ProImport::Exported {
+                                path: path.to_string(),
+                                missing,
+                            });
+                        }
+                        _ => view.fail("The ProPresenter export result is invalid.", cx),
+                    },
+                    Err(error) => view.fail(error, cx),
                 }
+                cx.notify();
             },
         );
     }
@@ -623,14 +682,6 @@ impl SettingsView {
                             )
                             .icon("library")
                             .on_click(cx.listener(|view, _, _, cx| view.import_pro_presenter(cx))),
-                        )
-                        .child(
-                            ActionButton::new(
-                                "import-legacy-pro-presenter",
-                                t.t("settings.import.importLegacyProPresenter"),
-                            )
-                            .variant(orbit_ui::controls::ButtonVariant::Secondary)
-                            .on_click(cx.listener(|view, _, _, cx| view.scan_pro_import(None, cx))),
                         )
                         .child(
                             ActionButton::new(

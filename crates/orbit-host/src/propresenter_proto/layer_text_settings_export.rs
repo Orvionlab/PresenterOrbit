@@ -455,6 +455,12 @@ pub(super) fn losses_with_context(
             );
         }
     } else {
+        if style["linesOnlyEnabled"] == true {
+            lost(
+                "textStyle/linesOnlyEnabled",
+                "the plain text export has no line mask",
+            );
+        }
         if active_scrolling(style) {
             lost(
                 "textStyle/scrollingEnabled",

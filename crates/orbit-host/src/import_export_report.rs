@@ -1,18 +1,6 @@
+use serde_json::json;
 use serde_json::Value;
-
-pub fn reviewed_export<T>(
-    confirm: impl FnOnce() -> bool,
-    choose_destination: impl FnOnce() -> Option<T>,
-    execute: impl FnOnce(T) -> Result<Value, String>,
-) -> Result<Value, String> {
-    if !confirm() {
-        return Ok(serde_json::json!({ "canceled": true }));
-    }
-    let Some(destination) = choose_destination() else {
-        return Ok(serde_json::json!({ "canceled": true }));
-    };
-    execute(destination)
-}
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(crate) fn present(value: &Value) -> bool {
     match value {
@@ -53,12 +41,10 @@ fn primary_text_layer_index(slide: &Value) -> Option<usize> {
         })
 }
 
-/// `layered` slides are presentation slides, whose layers and their order are exported.
 fn slide_losses(
     value: &Value,
     layer_source: Option<&Value>,
     reference: &str,
-    layered: bool,
     findings: &mut Vec<String>,
 ) {
     let Some(object) = value.as_object() else {
@@ -75,12 +61,11 @@ fn slide_losses(
             .and_then(|layers| layers.get(index))
             .or_else(|| value.get("layers").and_then(|layers| layers.get(index)))
     });
-    let scroller_encoded = layered
-        && primary_layer.is_some_and(|layer| {
-            let width = slide_width.unwrap_or(1920.0);
-            let height = slide_height.unwrap_or(1080.0);
-            !super::propresenter_proto::layer_export::is_plain_primary(layer, width, height)
-        });
+    let scroller_encoded = primary_layer.is_some_and(|layer| {
+        let width = slide_width.unwrap_or(1920.0);
+        let height = slide_height.unwrap_or(1080.0);
+        !super::propresenter_proto::layer_export::is_plain_primary(layer, width, height)
+    });
     let text_style = super::propresenter_proto::portable_text_style(style_source);
     super::propresenter_proto::layer_export::text_style_losses(
         &text_style,
@@ -96,52 +81,22 @@ fn slide_losses(
     for key in ["notesRuns", "contentRuns"] {
         rtf_run_losses(&value[key], &format!("{reference}/{key}"), findings);
     }
-    if layered {
-        for (index, layer) in style_source["layers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            rtf_run_losses(
-                &layer["textRuns"],
-                &format!("{reference}/layers/{index}/textRuns"),
-                findings,
-            );
-        }
+    for (index, layer) in style_source["layers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        rtf_run_losses(
+            &layer["textRuns"],
+            &format!("{reference}/layers/{index}/textRuns"),
+            findings,
+        );
     }
-    if layered {
-        super::propresenter_proto::layer_build_export::slide_losses(value, reference, findings);
-        super::propresenter_proto::cue_export::action_losses(value, reference, findings);
-    }
+    super::propresenter_proto::layer_build_export::slide_losses(value, reference, findings);
+    super::propresenter_proto::cue_export::action_losses(value, reference, findings);
     for (key, value) in object {
-        // The layered cue export writes these cue, group and action fields.
-        if layered
-            && matches!(
-                key.as_str(),
-                "themeLayerOrder"
-                    | "actions"
-                    | "notes"
-                    | "notesRuns"
-                    | "notesTextStyle"
-                    | "mediaBackgroundId"
-                    | "groupId"
-                    | "groupName"
-                    | "groupColor"
-                    | "sectionId"
-                    | "sourceGroupId"
-                    | "completionAction"
-                    | "completionActionId"
-                    | "completionTargetType"
-                    | "completionTargetCueId"
-                    | "completionTimeSeconds"
-                    | "triggerTimeSeconds"
-            )
-        {
-            continue;
-        }
-        if layered
-            && key == "labelColor"
+        if key == "labelColor"
             && value
                 .as_str()
                 .and_then(crate::native_compositor::parse_color)
@@ -149,7 +104,7 @@ fn slide_losses(
         {
             continue;
         }
-        if layered && key == "layers" {
+        if key == "layers" {
             let layers = style_source.get("layers").unwrap_or(value);
             for (index, layer) in layers.as_array().into_iter().flatten().enumerate() {
                 let layer_reference = format!("{reference}/layers/{index}");
@@ -188,7 +143,31 @@ fn slide_losses(
         if present(value)
             && !matches!(
                 key.as_str(),
-                "id" | "sourceCueId"
+                "id" | "name"
+                    | "sourceCueId"
+                    | "sourceSlideId"
+                    | "themeLayerOrder"
+                    | "actions"
+                    | "notes"
+                    | "notesRuns"
+                    | "notesTextStyle"
+                    | "mediaBackgroundId"
+                    | "groupId"
+                    | "groupName"
+                    | "groupColor"
+                    | "sectionId"
+                    | "sourceGroupId"
+                    | "completionAction"
+                    | "completionActionId"
+                    | "completionTargetType"
+                    | "completionTargetCueId"
+                    | "completionTimeSeconds"
+                    | "triggerTimeSeconds"
+                    // Slides are exported with their theme applied.
+                    | "presentationThemeId"
+                    | "presentationThemeName"
+                    | "presentationThemeSnapshot"
+                    | "themeLayerOverrides"
                     | "content"
                     | "contentRuns"
                     | "text"
@@ -207,7 +186,7 @@ fn slide_losses(
             )
         {
             findings.push(format!(
-                "{reference}/{key}: not included in the portable text-slide export"
+                "{reference}/{key}: not included in the ProPresenter export"
             ));
         }
     }
@@ -291,15 +270,97 @@ fn paragraph_losses(slide: &Value, reference: &str, findings: &mut Vec<String>) 
     paragraph_style_losses(&style, reference, "", findings);
 }
 
-pub fn export_losses(workspace: &Value) -> Vec<String> {
+fn item_losses(workspace: &Value, collection: &str, index: usize, item: &Value) -> Vec<String> {
+    let mut findings = Vec::new();
+    let title = location_title(item, index);
+    let reference = format!("{collection}/{title}");
+    let structure: &[&str] = if collection == "library" {
+        super::propresenter_proto::cue_export::arrangement_losses(item, &reference, &mut findings);
+        &["themeId", "presentationThemeId"]
+    } else {
+        &[
+            "groups",
+            "arrangements",
+            "selectedArrangementId",
+            "themeId",
+            "presentationThemeId",
+        ]
+    };
+    omitted(item, &reference, structure, &mut findings);
+    let portable = if collection == "library" {
+        super::content_themes::compose_item(workspace.as_object().unwrap(), item)
+    } else {
+        item.clone()
+    };
+    for (slide_index, slide) in portable["slides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        paragraph_losses(
+            slide,
+            &format!("{reference}/slides/{}", slide_index + 1),
+            &mut findings,
+        );
+    }
+    for (slide_index, slide) in item
+        .get("slides")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        slide_losses(
+            slide,
+            portable["slides"].get(slide_index),
+            &format!("{reference}/slides/{}", slide_index + 1),
+            &mut findings,
+        );
+    }
+    let actions = item["timeline"]["cues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|cue| cue.get("action"))
+        .collect::<Vec<_>>();
+    super::propresenter_proto::cue_export::action_losses(
+        &json!({ "actions": actions }),
+        &format!("{reference}/timeline"),
+        &mut findings,
+    );
+    findings
+}
+
+/// ProPresenter names these after their file. A number that keeps two equal names apart, or a
+/// space or dot Windows cannot end a file name with, loses nothing.
+fn renamed(title: &str, exported: &str) -> bool {
+    !exported
+        .strip_prefix(title.trim_end_matches(['.', ' ']))
+        .is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        })
+}
+
+/// Diagnostics split their location from their reason at the first colon.
+fn location_title(item: &Value, index: usize) -> String {
+    item["title"]
+        .as_str()
+        .map_or_else(|| (index + 1).to_string(), |title| title.replace(':', ""))
+}
+
+pub(super) fn export_losses(workspace: &Value, progress: super::Progress) -> Vec<String> {
     let mut findings = Vec::new();
     let mut library_names = crate::workspace_export::Names::default();
     for library in workspace["libraries"].as_array().into_iter().flatten() {
         if let Some(title) = library["title"].as_str() {
             let exported = library_names.folder(title, "Library");
-            if exported != title {
+            if renamed(title, &exported) {
                 findings.push(format!(
-                    "library/{title}: exported folder name is {exported}"
+                    "library/{title}: exported folder name is \"{exported}\""
                 ));
             }
         }
@@ -313,8 +374,8 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
             {
                 if let Some(title) = item["title"].as_str() {
                     let exported = item_names.folder(title, "Presentation");
-                    if exported != title {
-                        findings.push(format!("presentation/{title}: ProPresenter displays the exported filename {exported}"));
+                    if renamed(title, &exported) {
+                        findings.push(format!("presentation/{title}: ProPresenter displays the exported filename \"{exported}\""));
                     }
                 }
             }
@@ -324,8 +385,10 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
     for theme in workspace["themes"].as_array().into_iter().flatten() {
         if let Some(title) = theme["title"].as_str() {
             let exported = theme_names.folder(title, "Theme");
-            if exported != title {
-                findings.push(format!("theme/{title}: exported folder name is {exported}"));
+            if renamed(title, &exported) {
+                findings.push(format!(
+                    "theme/{title}: exported folder name is \"{exported}\""
+                ));
             }
         }
     }
@@ -337,9 +400,9 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
     {
         if let Some(title) = preset["title"].as_str() {
             let exported = effect_preset_names.preset(title, "Effect");
-            if exported != title {
+            if renamed(title, &exported) {
                 findings.push(format!(
-                    "effect preset/{title}: ProPresenter displays the exported filename {exported}"
+                    "effect preset/{title}: ProPresenter displays the exported filename \"{exported}\""
                 ));
             }
         }
@@ -352,7 +415,7 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
     {
         omitted(
             playlist,
-            &format!("playlist/{index}"),
+            &format!("playlist/{}", location_title(playlist, index)),
             &["targetedLayerId", "hotkey", "presentationThemeId"],
             &mut findings,
         );
@@ -362,87 +425,78 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
             .flatten()
             .enumerate()
         {
-            omitted(
-                entry,
-                &format!("playlist/{index}/items/{entry_index}"),
-                &["actions", "color", "tagIds", "musicKey"],
-                &mut findings,
-            );
-        }
-    }
-    for collection in ["library", "themes", "props"] {
-        for (index, item) in workspace
-            .get(collection)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
             let reference = format!(
-                "{collection}/{}",
-                item.get("id").and_then(Value::as_str).unwrap_or("unnamed")
+                "playlist/{}/items/{}",
+                location_title(playlist, index),
+                entry_index + 1
             );
-            let reference = format!("{reference}[{index}]");
-            let structure: &[&str] = if collection == "library" {
-                super::propresenter_proto::cue_export::arrangement_losses(
-                    item,
+            omitted(entry, &reference, &["tagIds", "musicKey"], &mut findings);
+            // Only headers keep actions, and their media files are not copied.
+            if entry["type"] == "header"
+                && entry["actions"]
+                    .as_array()
+                    .is_none_or(|actions| actions.iter().all(|action| action["type"] != "media"))
+            {
+                super::propresenter_proto::cue_export::action_losses(
+                    entry,
                     &reference,
                     &mut findings,
                 );
-                &["themeId", "presentationThemeId"]
             } else {
-                &[
-                    "groups",
-                    "arrangements",
-                    "selectedArrangementId",
-                    "themeId",
-                    "presentationThemeId",
-                ]
-            };
-            omitted(item, &reference, structure, &mut findings);
-            let portable = if collection == "library" {
-                super::content_themes::compose_item(workspace.as_object().unwrap(), item)
-            } else {
-                item.clone()
-            };
-            for (slide_index, slide) in portable["slides"]
+                omitted(entry, &reference, &["actions"], &mut findings);
+            }
+        }
+    }
+    for (index, message) in workspace["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let tokens = message["tokens"].as_array().map_or(&[][..], Vec::as_slice);
+        let reference = format!("messages/{}/tokens", location_title(message, index));
+        for token in tokens {
+            if super::propresenter_proto::encode_message_token(message, token).is_none() {
+                findings.push(format!(
+                    "{reference}: a token has settings that ProPresenter does not have"
+                ));
+            }
+        }
+        for name in message["tokenValues"]
+            .as_object()
+            .into_iter()
+            .flat_map(|values| values.keys())
+        {
+            if tokens.iter().all(|token| token["name"] != **name) {
+                findings.push(format!("{reference}: a value has no token in the message"));
+            }
+        }
+    }
+    let layered = ["library", "themes"]
+        .into_iter()
+        .flat_map(|collection| {
+            workspace[collection]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .enumerate()
-            {
-                paragraph_losses(
-                    slide,
-                    &format!("{reference}/slides/{slide_index}"),
-                    &mut findings,
-                );
-            }
-            for (slide_index, slide) in item
-                .get("slides")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                slide_losses(
-                    slide,
-                    portable["slides"].get(slide_index),
-                    &format!("{reference}/slides/{slide_index}"),
-                    matches!(collection, "library" | "themes"),
-                    &mut findings,
-                );
-                if collection == "themes" {
-                    // Template slides carry their name; the cue fields below do not apply.
-                    findings.retain(|finding| {
-                        finding
-                            != &format!(
-                                "{reference}/slides/{slide_index}/name: not included in the portable text-slide export"
-                            )
-                    });
-                }
-            }
-        }
-    }
+                .map(move |(index, item)| (collection, index, item))
+        })
+        .collect::<Vec<_>>();
+    let done = AtomicUsize::new(0);
+    findings.extend(
+        super::parallel_map(&layered, |(collection, index, item)| {
+            let findings = item_losses(workspace, collection, *index, item);
+            progress(
+                "exportReview",
+                done.fetch_add(1, Ordering::Relaxed) + 1,
+                layered.len(),
+            );
+            findings
+        })
+        .into_iter()
+        .flatten(),
+    );
     for collection in ["props", "masks", "stageLayouts"] {
         for (index, item) in workspace
             .get(collection)
@@ -451,20 +505,20 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
             .flatten()
             .enumerate()
         {
+            let title = location_title(item, index);
             let slide = item.get("slide").unwrap_or(item);
-            paragraph_losses(slide, &format!("{collection}/{index}/slide"), &mut findings);
+            paragraph_losses(slide, &format!("{collection}/{title}/slide"), &mut findings);
             if item.get("slide").is_some() {
                 slide_losses(
                     slide,
                     None,
-                    &format!("{collection}/{index}/slide"),
-                    collection != "stageLayouts",
+                    &format!("{collection}/{title}/slide"),
                     &mut findings,
                 );
             } else {
                 omitted(
                     item,
-                    &format!("{collection}/{index}"),
+                    &format!("{collection}/{title}"),
                     &["layers", "actions", "textStyle", "build", "transition"],
                     &mut findings,
                 );
@@ -478,19 +532,10 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
         .flatten()
         .enumerate()
     {
-        omitted(
-            item,
-            &format!("macros/{index}"),
-            &[
-                "actions",
-                "enabled",
-                "color",
-                "hotkey",
-                "imageData",
-                "collectionIds",
-            ],
-            &mut findings,
-        );
+        let title = location_title(item, index);
+        let reference = format!("macros/{title}");
+        omitted(item, &reference, &["enabled", "hotkey"], &mut findings);
+        super::propresenter_proto::cue_export::action_losses(item, &reference, &mut findings);
     }
     for (index, group) in workspace
         .get("clearGroups")
@@ -527,17 +572,14 @@ pub fn export_losses(workspace: &Value) -> Vec<String> {
         workspace,
         "workspace",
         &[
-            "screenConfig",
-            "audienceLooks",
             "scheduledEvents",
             "plans",
             "triggerBindings",
-            "communicationDevices",
             "capturePresets",
-            "recordingPresets",
         ],
         &mut findings,
     );
+    findings.extend(super::propresenter_proto::device_export::losses(workspace));
     findings
 }
 
@@ -573,6 +615,9 @@ pub fn import_findings(value: &Value, reference: &str, findings: &mut Vec<String
                         }
                         if kind == "audio-input" && action.get("targetId").is_none() {
                             findings.push(format!("{reference}/actions/{index}: imported audio-input action requires an explicit native device/channel mapping in Audio settings before use"));
+                        }
+                        if action["details"]["mediaBin"] == true {
+                            findings.push(format!("{reference}/actions/{index}: action for a playlist in the media bin is retained but is not executable in Orbit"));
                         }
                         if matches!(kind, "unknown") {
                             findings.push(format!("{reference}/actions/{index}: action '{kind}' is retained but is not executable in Orbit"));
