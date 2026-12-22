@@ -7029,11 +7029,43 @@ fn apply_runtime_screen_config(app: &Host, state: &AppState, value: &Value) -> R
     };
     // Populate the new screen's scene before its first frame is shown.
     if physical {
+        feed_new_ndi_outputs(state)?;
         synchronize_display_outputs_locked(app, state, &physical_config)?;
     }
     drop(snapshot_state);
     schedule_output_rss_refreshes(app, pending_rss_urls);
     Ok(())
+}
+
+/// A sender that starts after its scene was accepted has nothing to show until the next scene change.
+fn feed_new_ndi_outputs(state: &AppState) -> Result<(), String> {
+    let ids = state
+        .ndi
+        .lock()
+        .map_err(|_| "NDI state is unavailable.".to_string())?
+        .outputs_without_scene();
+    let mut scenes = serde_json::Map::new();
+    for id in ids {
+        let content = state
+            .output_content
+            .lock()
+            .map_err(|_| "Output state is unavailable.".to_string())?
+            .get(&id)
+            .cloned();
+        if let Some(content) = content {
+            // A running video joins at its current position.
+            let content = canonical_output_content(state, &id, content)?;
+            scenes.insert(id, content);
+        }
+    }
+    if scenes.is_empty() {
+        return Ok(());
+    }
+    state
+        .ndi
+        .lock()
+        .map_err(|_| "NDI state is unavailable.".to_string())?
+        .update_output_content(&Value::Object(scenes))
 }
 
 fn normalize_runtime_screen_config(value: &Value) -> Result<Value, String> {

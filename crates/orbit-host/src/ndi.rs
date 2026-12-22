@@ -1046,6 +1046,19 @@ impl NdiService {
         self.outputs.keys().cloned().collect()
     }
 
+    pub(crate) fn outputs_without_scene(&self) -> Vec<String> {
+        self.outputs
+            .iter()
+            .filter(|(_, output)| {
+                output
+                    .last_content
+                    .as_object()
+                    .is_some_and(|content| content.is_empty())
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub(crate) fn audio_available(&self) -> bool {
         self.runtime
             .as_ref()
