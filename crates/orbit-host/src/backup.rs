@@ -92,12 +92,7 @@ fn validate(
             .scopes
             .as_ref()
             .is_some_and(|s| s.is_empty() || !workspace_sync::valid_scopes(s))
-        || plan.workspaces.as_ref().is_some_and(|s| {
-            s.is_empty()
-                || saving
-                    && s.iter()
-                        .any(|path| !entries.iter().any(|e| &e.path == path))
-        })
+        || plan.workspaces.as_ref().is_some_and(Vec::is_empty)
     {
         return Err("Invalid backup selection.".into());
     }
@@ -321,8 +316,14 @@ pub(super) fn command(app: &Host, args: &[Value]) -> Result<Value, String> {
         ("load", [_]) => {}
         ("folder", [_]) => return Ok(json!(FileDialog::new().pick_folder())),
         ("save" | "now", [_, value]) => {
-            let plan: Plan = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-            validate(&plan, &entries(app)?, true)?;
+            let mut plan: Plan =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            let entries = entries(app)?;
+            // A chosen workspace may have been removed since; the picker no longer lists it.
+            if let Some(paths) = &mut plan.workspaces {
+                paths.retain(|path| entries.iter().any(|e| &e.path == path));
+            }
+            validate(&plan, &entries, true)?;
             catalog.plan = plan;
             catalog.error = None;
             save(app, &catalog)?;

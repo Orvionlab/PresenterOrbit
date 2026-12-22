@@ -448,7 +448,10 @@ impl SettingsView {
             .child(muted(t.t("backup.retention"), cx));
         let invalid = missing
             || data.entries.is_empty()
-            || plan.workspaces.as_ref().is_some_and(Vec::is_empty)
+            || plan
+                .workspaces
+                .as_ref()
+                .is_some_and(|paths| !data.entries.iter().any(|e| paths.contains(&e.path)))
             || plan.scopes.as_ref().is_some_and(Vec::is_empty);
         form = form.child(
             action_row(cx)
