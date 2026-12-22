@@ -6403,8 +6403,20 @@ fn paint_image_in_rect(
 ) {
     let target_width_f = target_width.max(1) as f64;
     let target_height_f = target_height.max(1) as f64;
-    let source_width = image.width().max(1) as f64;
-    let source_height = image.height().max(1) as f64;
+    let rotation = json_number(layer.get("mediaRotation"))
+        .map(normalize_degrees)
+        .unwrap_or(0.0);
+    // A quarter turn swaps the sides, so the turned picture is what has to fit the target.
+    let quarter_turn = rotation == 90.0 || rotation == 270.0;
+    let upright = |width, height| {
+        if quarter_turn {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    };
+    let (source_width, source_height) = upright(image.width().max(1), image.height().max(1));
+    let (source_width, source_height) = (f64::from(source_width), f64::from(source_height));
     let normalized_scale = scale.to_ascii_lowercase();
     let fit = if normalized_scale.contains("stretch") {
         "stretch"
@@ -6441,7 +6453,7 @@ fn paint_image_in_rect(
         && top >= 0
         && left as usize + target_width <= width
         && top as usize + target_height <= height
-        && json_number(layer.get("mediaRotation")).is_none_or(|angle| angle == 0.0)
+        && rotation == 0.0
         && ["mediaCrop", "mediaFlipX", "mediaFlipY"]
             .iter()
             .all(|key| layer.get(*key) != Some(&Value::Bool(true)))
@@ -6469,12 +6481,8 @@ fn paint_image_in_rect(
         Some(source) => std::borrow::Cow::Borrowed(source),
         None => std::borrow::Cow::Owned(image.to_rgba8()),
     };
-    let mut rendered = image::imageops::resize(
-        &*source,
-        rendered_width as u32,
-        rendered_height as u32,
-        filter,
-    );
+    let (resized_width, resized_height) = upright(rendered_width as u32, rendered_height as u32);
+    let rendered = image::imageops::resize(&*source, resized_width, resized_height, filter);
     let flip_x = layer
         .get("mediaFlipX")
         .and_then(Value::as_bool)
@@ -6483,15 +6491,28 @@ fn paint_image_in_rect(
         .get("mediaFlipY")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if flip_x {
-        rendered = image::imageops::flip_horizontal(&rendered);
-    }
-    if flip_y {
-        rendered = image::imageops::flip_vertical(&rendered);
-    }
+    let orient = |mut picture: image::RgbaImage| {
+        if flip_x {
+            image::imageops::flip_horizontal_in_place(&mut picture);
+        }
+        if flip_y {
+            image::imageops::flip_vertical_in_place(&mut picture);
+        }
+        if rotation == 90.0 {
+            image::imageops::rotate90(&picture)
+        } else if rotation == 270.0 {
+            image::imageops::rotate270(&picture)
+        } else {
+            picture
+        }
+    };
+    let rendered = orient(rendered);
     let backdrop = (normalized_scale.contains("blur")
         && (rendered_width < target_width || rendered_height < target_height))
-        .then(|| scale_blur_backdrop(image, target_width as u32, target_height as u32));
+        .then(|| {
+            let (width, height) = upright(target_width as u32, target_height as u32);
+            orient(scale_blur_backdrop(image, width, height))
+        });
     let alignment_x = alignment_factor(alignment, false);
     let alignment_y = alignment_factor(alignment, true);
     let rendered_left = left
@@ -6500,9 +6521,6 @@ fn paint_image_in_rect(
     let rendered_top = top
         + ((target_height as isize - rendered.height() as isize) as f64 * alignment_y).round()
             as isize;
-    let rotation = json_number(layer.get("mediaRotation"))
-        .map(normalize_degrees)
-        .unwrap_or(0.0);
     let crop = if layer
         .get("mediaCrop")
         .and_then(Value::as_bool)
@@ -6538,7 +6556,11 @@ fn paint_image_in_rect(
     } else {
         0
     };
-    let radians = rotation.to_radians();
+    let radians = if quarter_turn {
+        0.0
+    } else {
+        rotation.to_radians()
+    };
     let cos = radians.cos() as f32;
     let sin = radians.sin() as f32;
     let center_x = target_width as f32 * 0.5;
@@ -6583,13 +6605,7 @@ fn paint_image_in_rect(
                     (0..target_width as isize).contains(&rotated_x)
                         && (0..target_height as isize).contains(&rotated_y)
                 })
-                .map(|backdrop| {
-                    let x = rotated_x as u32;
-                    let y = rotated_y as u32;
-                    let x = if flip_x { backdrop.width() - 1 - x } else { x };
-                    let y = if flip_y { backdrop.height() - 1 - y } else { y };
-                    *backdrop.get_pixel(x, y)
-                });
+                .map(|backdrop| *backdrop.get_pixel(rotated_x as u32, rotated_y as u32));
             let source_x = rotated_x - (rendered_left - left);
             let source_y = rotated_y - (rendered_top - top);
             let foreground = ((0..rendered.width() as isize).contains(&source_x)
