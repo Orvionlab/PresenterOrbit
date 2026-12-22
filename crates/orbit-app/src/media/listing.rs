@@ -297,6 +297,7 @@ impl MediaBin {
                 "polaroid"
             }))
         };
+        let picture = picture.children(self.cloud_badge(text(item, "id"), cx));
         columns(
             [
                 div().child(index.to_string()).into_any_element(),

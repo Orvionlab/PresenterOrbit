@@ -117,6 +117,8 @@ pub struct MediaBin {
     preview_trim_drag: Option<preview_timeline::TrimDrag>,
     preview_marker_drag: Option<preview_timeline::MarkerDrag>,
     details: std::collections::HashMap<String, assets::AssetDetails>,
+    /// Shown media whose file is not downloaded to this computer.
+    cloud_only: HashSet<String>,
     preparation: preload::Preparation,
     grid_columns: usize,
     grid_size: Entity<orbit_ui::controls::SliderState>,
@@ -273,6 +275,7 @@ impl MediaBin {
             }
         })
         .detach();
+        Self::watch_cloud_files(cx);
         let host = runtime.host.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -406,6 +409,7 @@ impl MediaBin {
             effect_preset_dialog: None,
             motion_editor: None,
             effect_catalog: vec![],
+            cloud_only: HashSet::new(),
             inputs: Default::default(),
             preview,
             preview_generation: Arc::new(AtomicU64::new(0)),
@@ -1804,6 +1808,7 @@ impl MediaBin {
                             .child(label),
                     )
                 })
+                .children(self.cloud_badge(&id, cx))
                 .when(on_air, |frame| {
                     frame.child(
                         div()

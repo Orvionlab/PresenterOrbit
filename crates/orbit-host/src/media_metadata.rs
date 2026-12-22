@@ -24,6 +24,33 @@ pub(crate) fn cache_counts() -> (u64, u64) {
     (LOADS.load(Ordering::Relaxed), HITS.load(Ordering::Relaxed))
 }
 
+/// Whether a cloud provider still has to download this file's contents. Reads metadata only, so it never starts
+/// that download.
+pub fn is_cloud_only(path: &Path) -> Result<bool, String> {
+    let metadata = path.metadata().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        if metadata.file_attributes() & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0 {
+            return Ok(true);
+        }
+        crate::google_drive::is_cloud_only(path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        Ok(metadata.st_flags() & SF_DATALESS != 0)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = metadata;
+        Ok(false)
+    }
+}
+
 pub fn probe(source: &Value) -> Result<Value, String> {
     let path = crate::native_media::resolve_media_path(source)
         .filter(|path| path.is_file())

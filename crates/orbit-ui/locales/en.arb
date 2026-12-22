@@ -12976,6 +12976,8 @@
   "@media.view.grid": {"description": "Show graphics media as a thumbnail grid."},
   "media.view.list": "Column view",
   "@media.view.list": {"description": "Show graphics media as rows with metadata columns."},
+  "media.cloudOnly": "This file is in the cloud, not on this computer. Streaming it during playback can drop frames.",
+  "@media.cloudOnly": {"description": "Tooltip of the cloud icon on media whose file is not downloaded."},
   "media.table.layer": "Layer",
   "@media.table.layer": {"description": "Media column showing foreground or background behavior."},
   "media.table.thumbnail": "Thumbnail",

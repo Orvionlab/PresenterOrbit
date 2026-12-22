@@ -104,6 +104,8 @@ mod keynote_import_commands;
 mod library_search;
 pub use library_search::library_item_search_text;
 pub use workspace::cached_presentations;
+#[cfg(windows)]
+mod google_drive;
 mod linked_services;
 mod local_text;
 pub mod lyrics;
@@ -112,6 +114,7 @@ mod macro_image;
 mod media_cleanup;
 pub use media_cleanup::media_trash_candidates;
 mod media_metadata;
+pub use media_metadata::is_cloud_only;
 mod media_relink;
 mod media_thumbnail;
 pub mod midi_input;

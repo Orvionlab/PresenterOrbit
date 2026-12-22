@@ -26,6 +26,80 @@ pub(super) fn details_key(workspace: &str, item: &Value) -> Value {
 }
 
 impl MediaBin {
+    /// Files are downloaded and freed outside the app, so the shown media is checked again every few seconds.
+    pub(super) fn watch_cloud_files(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let Ok(shown) = this.update(cx, |this, _| {
+                let cards = this.card_bounds.borrow();
+                this.rows
+                    .iter()
+                    .filter(|item| cards.contains_key(text(item, "id")))
+                    .filter_map(|item| {
+                        let path = std::path::PathBuf::from(item["sourcePath"].as_str()?);
+                        Some((text(item, "id").to_string(), path))
+                    })
+                    .collect::<Vec<_>>()
+            }) else {
+                break;
+            };
+            if shown.is_empty() {
+                continue;
+            }
+            let checked = cx
+                .background_spawn(async move {
+                    shown
+                        .into_iter()
+                        .map(|(id, path)| {
+                            // An unreadable file is already reported as missing media.
+                            (
+                                id,
+                                orbit_host::is_cloud_only(&path).is_ok_and(|cloud| cloud),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let updated = this.update(cx, |this, cx| {
+                let mut changed = false;
+                for (id, cloud) in checked {
+                    changed |= if cloud {
+                        this.cloud_only.insert(id)
+                    } else {
+                        this.cloud_only.remove(&id)
+                    };
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+            if updated.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn cloud_badge(&self, id: &str, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if !self.cloud_only.contains(id) {
+            return None;
+        }
+        let theme = *cx.theme();
+        let label = cx.global::<Translator>().t("media.cloudOnly");
+        Some(
+            div()
+                .id(SharedString::from(format!("media-cloud-{id}")))
+                .absolute()
+                .left(theme.metrics.space_xs)
+                .top(theme.metrics.space_xs)
+                .px(theme.metrics.space_xs)
+                .bg(theme.colors.preview_matte_bg.opacity(0.75))
+                .aria_label(label.clone())
+                .tooltip(orbit_ui::controls::tooltip_text(label))
+                .child(orbit_ui::icon("clear-cloud").text_color(theme.colors.text_strong)),
+        )
+    }
+
     pub(super) fn request_details(&mut self, item: &Value, cx: &mut Context<Self>) {
         let id = text(item, "id").to_string();
         let key = details_key(&self.workspace, item);

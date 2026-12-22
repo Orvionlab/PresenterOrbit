@@ -5961,6 +5961,7 @@
   "media.view.label": "Mediaweergave",
   "media.view.grid": "Rasterweergave",
   "media.view.list": "Kolomweergave",
+  "media.cloudOnly": "Dit bestand staat in de cloud en niet op deze computer. Streamen tijdens het afspelen kan framedrops geven.",
   "media.table.layer": "Laag",
   "media.table.thumbnail": "Miniatuur",
   "media.table.transition": "Overgang",
