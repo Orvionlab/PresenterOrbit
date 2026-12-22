@@ -77,7 +77,10 @@ fn next(plan: &Plan, stamp: &str) -> Result<Option<NaiveDate>, String> {
 }
 
 fn entries(app: &Host) -> Result<Vec<workspace_registry::Entry>, String> {
-    workspace_registry::parse(&read_settings(app)?["presenterOrbitWorkspaces"])
+    let mut entries = workspace_registry::parse(&read_settings(app)?["presenterOrbitWorkspaces"])?;
+    // Workspaces in the retired JSON format stay registered, but Orbit cannot open or back them up.
+    entries.retain(|entry| legacy_workspace_file(Path::new(&entry.path)).is_none());
+    Ok(entries)
 }
 
 fn validate(
