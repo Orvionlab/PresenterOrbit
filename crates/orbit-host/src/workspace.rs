@@ -10370,6 +10370,20 @@ fn write_media(
     }
     let mut smart_sources: HashMap<&str, std::collections::BTreeSet<&str>> = HashMap::new();
     let workspace_media = workspace.get("media").and_then(Value::as_array);
+    // Marker actions target other records, so stored markers must not outlive their media item.
+    let sources = workspace_media
+        .into_iter()
+        .flatten()
+        .filter_map(|media| media["sourcePath"].as_str())
+        .map(|path| path.replace('\\', "/"))
+        .collect::<HashSet<_>>();
+    for (path, entry) in &mut settings {
+        if !sources.contains(&path.replace('\\', "/")) {
+            if let Some(entry) = entry.as_object_mut() {
+                entry.remove("markers");
+            }
+        }
+    }
     for media in workspace_media.into_iter().flatten() {
         if let (Some(library_id), Some(path)) = (
             media
@@ -10414,7 +10428,8 @@ fn write_media(
     }))
 }
 
-const MEDIA_TRANSFORM_FIELDS: [&str; 10] = [
+const MEDIA_ITEM_FIELDS: [&str; 11] = [
+    "markers",
     "mediaScale",
     "mediaAlignment",
     "mediaFlipX",
@@ -10475,7 +10490,7 @@ fn store_media_background_settings(
         "backgroundTransition",
     ]
     .iter()
-    .chain(&MEDIA_TRANSFORM_FIELDS)
+    .chain(&MEDIA_ITEM_FIELDS)
     .any(|key| media.get(key).is_some())
     {
         return Ok(());
@@ -10503,7 +10518,7 @@ fn store_media_background_settings(
         "audioPreviewTrim",
     ]
     .into_iter()
-    .chain(MEDIA_TRANSFORM_FIELDS)
+    .chain(MEDIA_ITEM_FIELDS)
     {
         if let Some(field) = media.get(key) {
             value[key] = field.clone();
@@ -10858,8 +10873,8 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
         item.insert("missing".into(), json!(!path.is_file()));
         if external_path.is_some() {
             apply_media_background_settings(&mut item, &path, media_index);
-            // Settings are shared per file; each linked item keeps its own transform.
-            for key in MEDIA_TRANSFORM_FIELDS {
+            // Settings are shared per file; each linked item keeps its own markers and transform.
+            for key in MEDIA_ITEM_FIELDS {
                 match entry.get(key) {
                     Some(value) => item.insert(key.into(), value.clone()),
                     None => item.remove(key),
