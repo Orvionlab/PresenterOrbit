@@ -1442,6 +1442,11 @@
   "@backup.custom": {"description": "Choose specific workspaces or categories to back up."},
   "backup.all": "All workspaces",
   "@backup.all": {"description": "Workspace backup settings, backup.all."},
+  "backup.chosen": "{count} of {total} selected",
+  "@backup.chosen": {
+    "description": "Number of workspaces chosen to back up or restore, out of all listed workspaces.",
+    "placeholders": {"count": {"type": "String"}, "total": {"type": "String"}}
+  },
   "backup.what": "What should Orbit save?",
   "@backup.what": {"description": "Workspace backup settings, backup.what."},
   "backup.full": "Everything",

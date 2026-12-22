@@ -742,6 +742,7 @@
   "backup.which": "Welke werkruimtes?",
   "backup.custom": "Zelf kiezen",
   "backup.all": "Alle werkruimtes",
+  "backup.chosen": "{count} van {total} gekozen",
   "backup.what": "Wat wil je bewaren?",
   "backup.full": "Alles",
   "backup.included": "Inclusief liederen, playlists, beheerde media en werkruimte-instellingen. Gekoppelde bestanden buiten de werkruimte blijven op hun eigen plek.",

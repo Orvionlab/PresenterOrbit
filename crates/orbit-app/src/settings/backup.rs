@@ -35,6 +35,9 @@ pub(super) struct Backup {
     busy: bool,
     restoring: bool,
     selected: Vec<String>,
+    /// The individual choices, kept while the plan covers everything.
+    workspaces: Vec<String>,
+    scopes: Vec<String>,
     stamp: String,
     status: Option<&'static str>,
     loaded: bool,
@@ -45,6 +48,16 @@ fn toggle(list: &mut Vec<String>, value: &str, enabled: bool) {
     list.retain(|v| v != value);
     if enabled {
         list.push(value.to_owned());
+    }
+}
+
+fn switch_mode(choice: &mut Option<Vec<String>>, kept: &mut Vec<String>, all: bool) {
+    if all {
+        if let Some(list) = choice.take() {
+            *kept = list;
+        }
+    } else if choice.is_none() {
+        *choice = Some(std::mem::take(kept));
     }
 }
 
@@ -201,6 +214,51 @@ impl SettingsView {
             })
     }
 
+    fn backup_picker(
+        &self,
+        id: &'static str,
+        items: Vec<(&String, &String)>,
+        checked: &[String],
+        change: impl Fn(&mut Backup, String) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Select<String> {
+        let t = *cx.global::<Translator>();
+        let chosen: Vec<_> = items
+            .iter()
+            .filter(|(path, _)| checked.contains(path))
+            .map(|(_, name)| name.as_str())
+            .collect();
+        let mut summary = t.format(
+            "backup.chosen",
+            &[
+                ("count", &chosen.len().to_string()),
+                ("total", &items.len().to_string()),
+            ],
+        );
+        if !chosen.is_empty() {
+            summary = format!("{summary}: {}", chosen.join(", "));
+        }
+        let options = items
+            .into_iter()
+            .map(|(path, name)| SelectOption::new(path.clone(), name.clone()))
+            .collect();
+        let weak = cx.weak_entity();
+        Select::new(id, options, None)
+            .multiple(checked.to_vec())
+            .value_label(Some(summary))
+            .scrollbar(8)
+            .label(t.t("backup.which"))
+            .disabled(self.backup.busy)
+            .on_change(move |path, _, cx| {
+                weak.update(cx, |view, cx| {
+                    change(&mut view.backup, path);
+                    view.backup.status = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+    }
+
     pub(super) fn backup_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let weak = cx.weak_entity();
@@ -304,31 +362,20 @@ impl SettingsView {
                 "backup-all",
                 "backup.all",
                 plan.workspaces.is_none(),
-                |b, all| b.data.plan.workspaces = (!all).then(Vec::new),
+                |b, all| switch_mode(&mut b.data.plan.workspaces, &mut b.workspaces, all),
                 cx,
             ));
         if let Some(paths) = &plan.workspaces {
-            for (i, item) in data.entries.iter().enumerate() {
-                let path = item.path.clone();
-                form = form.child(self.backup_check(
-                    format!("backup-workspace-{i}"),
-                    item.name.clone(),
-                    paths.contains(&path),
-                    move |b, on| {
-                        if let Some(list) = &mut b.data.plan.workspaces {
-                            toggle(list, &path, on);
-                        }
-                    },
-                    cx,
-                ));
-            }
-        } else {
-            form = form.child(muted(
-                data.entries
-                    .iter()
-                    .map(|e| e.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+            form = form.child(self.backup_picker(
+                "backup-workspaces",
+                data.entries.iter().map(|e| (&e.path, &e.name)).collect(),
+                paths,
+                |b, path| {
+                    if let Some(list) = &mut b.data.plan.workspaces {
+                        let on = !list.contains(&path);
+                        toggle(list, &path, on);
+                    }
+                },
                 cx,
             ));
         }
@@ -338,7 +385,7 @@ impl SettingsView {
                 "backup-full",
                 "backup.full",
                 plan.scopes.is_none(),
-                |b, all| b.data.plan.scopes = (!all).then(Vec::new),
+                |b, all| switch_mode(&mut b.data.plan.scopes, &mut b.scopes, all),
                 cx,
             ));
         if let Some(scopes) = &plan.scopes {
@@ -467,15 +514,27 @@ impl SettingsView {
                     cx,
                 ),
             );
-            for (i, item) in b
+            let copies: Vec<_> = b
                 .data
                 .copies
                 .iter()
                 .filter(|c| c.stamp == b.stamp)
-                .enumerate()
-            {
-                let path = item.path.clone();
-                let kind = match &item.scopes {
+                .collect();
+            form = form
+                .child(heading(t.t("backup.which"), cx))
+                .child(self.backup_picker(
+                    "restore-workspaces",
+                    copies.iter().map(|c| (&c.path, &c.name)).collect(),
+                    &b.selected,
+                    |b, path| {
+                        let on = !b.selected.contains(&path);
+                        toggle(&mut b.selected, &path, on);
+                    },
+                    cx,
+                ));
+            // Copies with one stamp come from one run, so they share their scopes.
+            if let Some(copy) = copies.first() {
+                let kind = match &copy.scopes {
                     None => t.t("backup.complete"),
                     Some(scopes) => scopes
                         .iter()
@@ -483,13 +542,7 @@ impl SettingsView {
                         .collect::<Vec<_>>()
                         .join(", "),
                 };
-                form = form.child(self.backup_check(
-                    format!("restore-{i}"),
-                    format!("{} · {kind}", item.name),
-                    b.selected.contains(&path),
-                    move |b, on| toggle(&mut b.selected, &path, on),
-                    cx,
-                ));
+                form = form.child(muted(kind, cx));
             }
             form = form.child(action_row(cx).child(self.backup_button(
                 "restore",
