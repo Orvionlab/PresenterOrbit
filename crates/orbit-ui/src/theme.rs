@@ -119,7 +119,7 @@ fn dark() -> Colors {
         overlay_bg: alpha(0x000000, 0.56),
         menu_separator: alpha(0xffffff, 0.18),
         menu_icon_bg: alpha(0x000000, 0.14),
-        resize_handle: rgb(0x707070),
+        resize_handle: rgb(0x606060),
         disabled_text: alpha(0xffffff, 0.45),
     }
 }
@@ -194,7 +194,7 @@ fn red() -> Colors {
         overlay_bg: alpha(0x0f0506, 0.62),
         menu_separator: alpha(0xfff1f1, 0.18),
         menu_icon_bg: alpha(0x0f0506, 0.22),
-        resize_handle: rgb(0x945c60),
+        resize_handle: rgb(0x7c4d50),
         ..dark()
     }
 }
