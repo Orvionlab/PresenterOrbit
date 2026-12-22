@@ -67,10 +67,10 @@ pub(crate) fn thumbnail_image(
     if !matches!(item["type"].as_str(), Some("image" | "video")) {
         return Err("Thumbnails require an image or video asset.".into());
     }
-    let image = if let Some(file) = item["thumbnailFile"]
+    let stored = item["thumbnailFile"]
         .as_str()
-        .filter(|_| item["thumbnailMissing"] != true)
-    {
+        .filter(|_| item["thumbnailMissing"] != true);
+    let image = if let Some(file) = stored {
         let folder = workspace_path
             .parent()
             .ok_or("Workspace folder is required.")?;
@@ -91,13 +91,19 @@ pub(crate) fn thumbnail_image(
     if item["type"] == "image" {
         return crate::native_compositor::image_thumbnail(image, item);
     }
-    let mut pixels = image.to_rgba8().into_raw();
+    let mut picture = image.into_rgba8();
+    // A captured thumbnail already shows the transform it was captured with.
+    if stored.is_none() {
+        picture = crate::native_compositor::oriented_still(picture, item);
+    }
+    let (width, height) = (picture.width() as usize, picture.height() as usize);
+    let mut pixels = picture.into_raw();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Ok(crate::native_compositor::NativeFrame {
-        width: image.width() as usize,
-        height: image.height() as usize,
+        width,
+        height,
         pixels,
         dynamic_media: false,
     })

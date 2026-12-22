@@ -6376,6 +6376,42 @@ fn text_media_fill_has_source(style: &serde_json::Map<String, Value>) -> bool {
         })
 }
 
+/// Flips a picture, then turns it when `rotation` is 90 or 270 degrees. Other angles are left to the caller.
+fn flip_and_quarter_turn(
+    mut picture: image::RgbaImage,
+    flip_x: bool,
+    flip_y: bool,
+    rotation: f64,
+) -> image::RgbaImage {
+    if flip_x {
+        image::imageops::flip_horizontal_in_place(&mut picture);
+    }
+    if flip_y {
+        image::imageops::flip_vertical_in_place(&mut picture);
+    }
+    if rotation == 90.0 {
+        image::imageops::rotate90(&picture)
+    } else if rotation == 270.0 {
+        image::imageops::rotate270(&picture)
+    } else {
+        picture
+    }
+}
+
+/// An asset's still turned and flipped as on the output, for the right angles the inspector offers.
+pub(crate) fn oriented_still(picture: image::RgbaImage, asset: &Value) -> image::RgbaImage {
+    let rotation = json_number(asset.get("mediaRotation"))
+        .map(normalize_degrees)
+        .unwrap_or(0.0);
+    let half_turn = rotation == 180.0;
+    flip_and_quarter_turn(
+        picture,
+        (asset["mediaFlipX"] == true) != half_turn,
+        (asset["mediaFlipY"] == true) != half_turn,
+        rotation,
+    )
+}
+
 fn paint_image_in_rect(
     PixelSurface {
         pixels,
@@ -6491,21 +6527,7 @@ fn paint_image_in_rect(
         .get("mediaFlipY")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let orient = |mut picture: image::RgbaImage| {
-        if flip_x {
-            image::imageops::flip_horizontal_in_place(&mut picture);
-        }
-        if flip_y {
-            image::imageops::flip_vertical_in_place(&mut picture);
-        }
-        if rotation == 90.0 {
-            image::imageops::rotate90(&picture)
-        } else if rotation == 270.0 {
-            image::imageops::rotate270(&picture)
-        } else {
-            picture
-        }
-    };
+    let orient = |picture| flip_and_quarter_turn(picture, flip_x, flip_y, rotation);
     let rendered = orient(rendered);
     let backdrop = (normalized_scale.contains("blur")
         && (rendered_width < target_width || rendered_height < target_height))

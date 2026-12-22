@@ -18,7 +18,10 @@ pub(super) fn details_key(workspace: &str, item: &Value) -> Value {
         item["thumbnailTimeSeconds"],
         item["thumbnailMissing"],
         item["css"],
-        (item["type"] == "image").then(|| orbit_host::image_appearance(item))
+        (item["type"] == "image").then(|| orbit_host::image_appearance(item)),
+        item["mediaRotation"],
+        item["mediaFlipX"],
+        item["mediaFlipY"]
     ])
 }
 
