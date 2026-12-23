@@ -1,6 +1,6 @@
 //! `GeneralSettingsPanel.tsx` and the general half of `settings-actions.ts`.
 
-use super::ui::{Field, OutputField};
+use super::ui::Field;
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::controls::{
     ActionButton, BusyDialog, ButtonVariant, CheckboxField, Select, SelectOption, TextInput,
@@ -10,12 +10,11 @@ use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
 use super::persist::{self, general_payload};
-use super::ui::{action_row, heading, muted, stack};
+use super::ui::{heading, muted, stack};
 use super::view::SettingsView;
 
 #[derive(Default)]
 pub struct General {
-    pub diagnostics: Option<SharedString>,
     pub desktop_error: Option<SharedString>,
     pub saving_desktop: bool,
 }
@@ -84,44 +83,6 @@ impl SettingsView {
         })
         .detach();
         cx.notify();
-    }
-
-    fn choose_logo(&mut self, cx: &mut Context<Self>) {
-        self.host_call(
-            "selectLogoImage",
-            Vec::new(),
-            cx,
-            |view, result, cx| match result {
-                Ok(result) if result["canceled"] == json!(true) => {}
-                Ok(result) => view.patch_general(
-                    json!({
-                        "logoImagePath": result["filePath"].as_str().unwrap_or(""),
-                        "logoImageUrl": result["fileUrl"].as_str().unwrap_or(""),
-                    }),
-                    cx,
-                ),
-                Err(error) => view.fail(error, cx),
-            },
-        );
-    }
-
-    fn export_diagnostics(&mut self, cx: &mut Context<Self>) {
-        let t = *cx.global::<Translator>();
-        self.general.diagnostics = Some(t.t("settings.general.diagnosticsExporting").into());
-        cx.notify();
-        self.host_call("exportDiagnostics", Vec::new(), cx, |view, result, cx| {
-            let t = *cx.global::<Translator>();
-            let exported = matches!(&result, Ok(result) if result["canceled"] != json!(true));
-            view.general.diagnostics = Some(
-                t.t(if exported {
-                    "settings.general.diagnosticsExported"
-                } else {
-                    "settings.general.diagnosticsFailed"
-                })
-                .into(),
-            );
-            cx.notify();
-        });
     }
 
     /// `WorkspaceSettingsList.tsx`: the active workspace, a choice among the registered ones, and the way to the
@@ -292,7 +253,6 @@ impl SettingsView {
         let flag = |key: &str| general[key] == json!(true);
         let weak = cx.weak_entity();
         let (language_weak, playlist_weak) = (weak.clone(), weak.clone());
-        let logo = text("logoImagePath");
         let mut panel = stack(cx)
             .id("settings-general")
             .child(heading(t.t("settings.general.title"), cx))
@@ -345,52 +305,6 @@ impl SettingsView {
                         .ok();
                 }),
             ))
-            .child(OutputField::new(
-                t.t("settings.general.logoImage"),
-                if logo.is_empty() {
-                    t.t("settings.general.noLogoSelected")
-                } else {
-                    logo
-                },
-            ))
-            .child(
-                action_row(cx)
-                    .child(
-                        ActionButton::new(
-                            "general-select-logo",
-                            t.t("settings.general.selectLogoImage"),
-                        )
-                        .icon("polaroid")
-                        .on_click(cx.listener(|view, _, _, cx| view.choose_logo(cx))),
-                    )
-                    .child(
-                        ActionButton::new("general-clear-logo", t.t("settings.general.clear"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.patch_general(
-                                    json!({"logoImagePath": "", "logoImageUrl": ""}),
-                                    cx,
-                                )
-                            })),
-                    ),
-            )
-            .child(
-                action_row(cx)
-                    .child(
-                        ActionButton::new(
-                            "general-export-diagnostics",
-                            t.t("settings.general.exportDiagnostics"),
-                        )
-                        .icon("settings")
-                        .on_click(cx.listener(|view, _, _, cx| view.export_diagnostics(cx))),
-                    )
-                    .children(
-                        self.general
-                            .diagnostics
-                            .clone()
-                            .map(|status| muted(status, cx)),
-                    ),
-            )
             .child(self.copyright_settings(general, window, cx))
             .child(heading(t.t("settings.general.system"), cx));
         for name in DESKTOP_SETTINGS {

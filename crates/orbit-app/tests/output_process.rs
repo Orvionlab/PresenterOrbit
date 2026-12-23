@@ -39,7 +39,7 @@ fn scene(session: &str, text: &str) -> Value {
             "library": [], "libraries": [], "playlist": [],
             "screenConfig": { "screen": { "type": "audience", "label": "Screen" } },
             "themes": [], "props": [], "stageLayouts": [], "stageScreenAssignments": [], "masks": [],
-            "backgroundId": null, "backgrounds": [], "media": [], "logoImagePath": "", "logoImageUrl": "",
+            "backgroundId": null, "backgrounds": [], "media": [],
             "backgroundScale": "fit", "backgroundPlayback": "stop", "backgroundEndBehavior": "hold",
             "backgroundPlaybackState": null, "backgroundSelectionId": null, "backgroundTransition": "none",
             "audioId": null, "selectedAudio": null, "activeMessageText": "",

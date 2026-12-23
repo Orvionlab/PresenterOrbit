@@ -310,7 +310,7 @@ pub struct AuxiliaryView {
     status: Status,
     about: AboutView,
     licenses: Option<Entity<licenses::Licenses>>,
-    log_status: Option<SharedString>,
+    support_status: Option<SharedString>,
     settings: Option<Entity<crate::settings::SettingsView>>,
     manage: Option<Entity<crate::workspaces::manage::ManageView>>,
     prompt: Option<Entity<crate::workspaces::prompt::PromptView>>,
@@ -327,7 +327,7 @@ impl AuxiliaryView {
             about: AboutView::Overview,
             licenses: (kind == Kind::About)
                 .then(|| cx.new(|cx| licenses::Licenses::new(host.clone(), window, cx))),
-            log_status: None,
+            support_status: None,
             settings: None,
             manage: None,
             prompt: None,
@@ -424,9 +424,35 @@ impl AuxiliaryView {
                 .await;
             view.update(cx, |view, cx| {
                 let t = *cx.global::<Translator>();
-                view.log_status = match opened {
+                view.support_status = match opened {
                     Ok(result) if result["ok"] == json!(true) => None,
                     _ => Some(t.t("about.logsFailed").into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn export_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        self.support_status = Some(
+            cx.global::<Translator>()
+                .t("about.diagnosticsExporting")
+                .into(),
+        );
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let exported = cx
+                .background_spawn(async move { host.invoke("exportDiagnostics", Vec::new()) })
+                .await;
+            view.update(cx, |view, cx| {
+                let t = *cx.global::<Translator>();
+                view.support_status = match exported {
+                    Ok(result) if result["canceled"] == json!(true) => None,
+                    Ok(_) => Some(t.t("about.diagnosticsExported").into()),
+                    Err(_) => Some(t.t("about.diagnosticsFailed").into()),
                 };
                 cx.notify();
             })
@@ -457,6 +483,7 @@ impl AuxiliaryView {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap(theme.metrics.control_gap)
                         .child(
                             ActionButton::new("about-licenses-open", t.t("about.licenses"))
@@ -472,10 +499,18 @@ impl AuxiliaryView {
                             ActionButton::new("about-open-logs", t.t("about.openLogs"))
                                 .variant(ButtonVariant::Secondary)
                                 .on_click(cx.listener(|view, _, _, cx| view.open_logs(cx))),
+                        )
+                        .child(
+                            ActionButton::new(
+                                "about-export-diagnostics",
+                                t.t("about.exportDiagnostics"),
+                            )
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|view, _, _, cx| view.export_diagnostics(cx))),
                         ),
                 )
                 .children(
-                    self.log_status
+                    self.support_status
                         .clone()
                         .map(|status| div().text_color(theme.colors.text_muted).child(status)),
                 )

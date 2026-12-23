@@ -522,15 +522,13 @@ impl SceneInput {
             .as_object()
             .ok_or("The workspace has no group settings.")?;
         scene.insert("groupSettings".into(), Value::Object(groups.clone()));
-        for key in ["logoImagePath", "logoImageUrl", "ignoreBackgroundColors"] {
-            scene.insert(
-                key.into(),
-                self.settings["generalSettings"]
-                    .get(key)
-                    .ok_or_else(|| format!("Output settings have no {key}."))?
-                    .clone(),
-            );
-        }
+        scene.insert(
+            "ignoreBackgroundColors".into(),
+            self.settings["generalSettings"]
+                .get("ignoreBackgroundColors")
+                .ok_or("Output settings have no ignoreBackgroundColors.")?
+                .clone(),
+        );
         for key in [
             "ccliDisplayEnabled",
             "ccliDisplayLocation",

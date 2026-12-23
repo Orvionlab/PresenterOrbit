@@ -1884,37 +1884,9 @@
   "@settings.general.language": {
     "description": "Label for the app language setting."
   },
-  "settings.general.logoImage": "Logo image",
-  "@settings.general.logoImage": {
-    "description": "Label for selecting a logo image."
-  },
-  "settings.general.noLogoSelected": "No logo selected",
-  "@settings.general.noLogoSelected": {
-    "description": "Empty state shown when no logo image has been selected."
-  },
-  "settings.general.selectLogoImage": "Select logo image",
-  "@settings.general.selectLogoImage": {
-    "description": "Button text for selecting a logo image."
-  },
   "settings.general.clear": "Clear",
-  "settings.general.exportDiagnostics": "Export diagnostics",
-  "@settings.general.exportDiagnostics": {
-    "description": "Button text for exporting a privacy-safe support diagnostics bundle."
-  },
-  "settings.general.diagnosticsExporting": "Exporting privacy-safe diagnostics…",
-  "@settings.general.diagnosticsExporting": {
-    "description": "Status text while the support diagnostics bundle is being written."
-  },
-  "settings.general.diagnosticsExported": "Diagnostics exported.",
-  "@settings.general.diagnosticsExported": {
-    "description": "Status text shown after diagnostics export succeeds."
-  },
-  "settings.general.diagnosticsFailed": "Diagnostics export failed.",
-  "@settings.general.diagnosticsFailed": {
-    "description": "Status text shown when diagnostics export fails."
-  },
   "@settings.general.clear": {
-    "description": "Button text for clearing the selected logo image."
+    "description": "Button text for clearing an assigned shortcut or MIDI trigger."
   },
   "settings.general.workspace": "Presenter Orbit workspace",
   "@settings.general.workspace": {
@@ -2623,6 +2595,22 @@
   "about.logsFailed": "Could not open the error-log folder.",
   "@about.logsFailed": {
     "description": "Error message shown when the error-log folder cannot be opened."
+  },
+  "about.exportDiagnostics": "Export diagnostics",
+  "@about.exportDiagnostics": {
+    "description": "Button text for exporting a privacy-safe support diagnostics bundle."
+  },
+  "about.diagnosticsExporting": "Exporting privacy-safe diagnostics…",
+  "@about.diagnosticsExporting": {
+    "description": "Status text while the support diagnostics bundle is being written."
+  },
+  "about.diagnosticsExported": "Diagnostics exported.",
+  "@about.diagnosticsExported": {
+    "description": "Status text shown after diagnostics export succeeds."
+  },
+  "about.diagnosticsFailed": "Diagnostics export failed.",
+  "@about.diagnosticsFailed": {
+    "description": "Status text shown when diagnostics export fails."
   },
   "about.licenseSeeText": "See license text",
   "@about.licenseSeeText": {

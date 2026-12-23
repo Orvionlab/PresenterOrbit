@@ -347,10 +347,6 @@ pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub media: Vec<Value>,
     #[serde(default)]
-    pub logo_image_path: String,
-    #[serde(default)]
-    pub logo_image_url: String,
-    #[serde(default)]
     pub ignore_background_colors: bool,
     #[serde(default)]
     pub background_scale: String,
@@ -774,8 +770,6 @@ const OUTPUT_SCENE_PATCH_FIELDS: &[&str] = &[
     "backgroundId",
     "backgrounds",
     "media",
-    "logoImagePath",
-    "logoImageUrl",
     "ignoreBackgroundColors",
     "backgroundScale",
     "backgroundBehavior",
@@ -2178,13 +2172,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     let mut playback = default_playback;
     let mut end_behavior = default_end_behavior;
 
-    if background_id.as_deref() == Some("__presenter-orbit-logo") {
-        if !input.logo_image_url.is_empty() {
-            media_type = "image".to_string();
-            media_path = input.logo_image_path.clone();
-            media_url = input.logo_image_url.clone();
-        }
-    } else if let Some(media) = background_id.as_deref().and_then(|id| {
+    if let Some(media) = background_id.as_deref().and_then(|id| {
         input.media.iter().find(|media| {
             media.get("id").and_then(Value::as_str) == Some(id)
                 && matches!(

@@ -792,31 +792,11 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
         ),
     );
     normalized.insert(
-        "logoImagePath".to_string(),
-        Value::String(
-            configured
-                .get("logoImagePath")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        ),
-    );
-    normalized.insert(
         "syncRepositoryPath".to_string(),
         serde_json::json!(configured
             .get("syncRepositoryPath")
             .and_then(Value::as_str)
             .unwrap_or_default()),
-    );
-    normalized.insert(
-        "logoImageUrl".to_string(),
-        Value::String(
-            configured
-                .get("logoImageUrl")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        ),
     );
     for (key, default) in [
         ("manageMediaAutomatically", true),

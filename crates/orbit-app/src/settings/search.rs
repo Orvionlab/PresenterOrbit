@@ -22,8 +22,6 @@ const SETTINGS: &[(&str, &[&str])] = &[
             "workspace.activeLabel",
             "settings.general.continuousPlaylist",
             "settings.general.language",
-            "settings.general.logoImage",
-            "settings.general.exportDiagnostics",
             "settings.copyright.enabled",
             "settings.copyright.placement",
             "settings.copyright.license",
