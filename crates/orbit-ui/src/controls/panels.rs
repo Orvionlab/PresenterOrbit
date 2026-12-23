@@ -167,6 +167,7 @@ pub struct Disclosure {
     id: ElementId,
     summary: SharedString,
     open: bool,
+    band: bool,
     children: Vec<AnyElement>,
     on_toggle: Option<Handler<bool>>,
 }
@@ -177,9 +178,16 @@ impl Disclosure {
             id: id.into(),
             summary: summary.into(),
             open,
+            band: false,
             children: Vec::new(),
             on_toggle: None,
         }
+    }
+
+    /// A full-width header band with padded rows below it, for a panel that is a stack of sections.
+    pub fn band(mut self) -> Self {
+        self.band = true;
+        self
     }
 
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -195,7 +203,7 @@ impl ParentElement for Disclosure {
 }
 
 impl RenderOnce for Disclosure {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
         let open = self.open;
         div()
@@ -212,6 +220,14 @@ impl RenderOnce for Disclosure {
                     .text_color(theme.colors.text)
                     .text_size(theme.metrics.font_sm)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .when(self.band, |header| {
+                        header
+                            .h(theme.metrics.tabbar_height)
+                            .px(theme.metrics.space_sm)
+                            .bg(theme.colors.surface_raised_bg)
+                            .border_t_1()
+                            .border_color(theme.colors.border)
+                    })
                     .focus_visible(|style| focus_ring(style, cx))
                     .when_some(self.on_toggle, |this, handler| {
                         this.on_click(move |_, window, cx| handler(!open, window, cx))
@@ -226,6 +242,17 @@ impl RenderOnce for Disclosure {
                     )
                     .child(self.summary),
             )
+            .when(open && self.band, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.metrics.space_sm)
+                        .px(theme.metrics.space_md)
+                        .py(theme.metrics.space_sm)
+                        .children(self.children.drain(..)),
+                )
+            })
             .when(open, |this| this.children(self.children))
     }
 }

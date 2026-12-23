@@ -2192,16 +2192,11 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             motion_design = media.get("motionBackground").cloned();
             if let Some(design) = motion_design.as_mut() {
                 if let Some(layers) = design["studio"]["layers"].as_array() {
-                    let sources = layers
-                        .iter()
-                        .filter_map(|l| l["mediaId"].as_str())
-                        .filter_map(|id| input.media.iter().find(|m| m["id"] == id))
-                        .map(|item| {
-                            json!({
-                                "id":item["id"],"sourcePath":item["sourcePath"],"type":item["type"]
-                            })
-                        })
-                        .collect::<Vec<_>>();
+                    let sources = crate::motion_background::sources(
+                        layers.iter().filter_map(|l| l["mediaId"].as_str()),
+                        &input.media,
+                        &input.video_inputs,
+                    );
                     if !sources.is_empty() {
                         design["sources"] = Value::Array(sources);
                     }

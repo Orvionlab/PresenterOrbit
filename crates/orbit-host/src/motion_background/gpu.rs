@@ -1,17 +1,20 @@
 use std::sync::{Mutex, OnceLock};
 
-use super::{color_channels, presets, Design, Finish, Look};
+use super::{color_channels, presets, Design, Look};
 
 const SCENE: &str = include_str!("scene.glsl");
+const PATTERNS: &str = include_str!("patterns.glsl");
+const FILTERS: &str = include_str!("filters.glsl");
 const VERTEX_AND_DOWNSAMPLE: &str = r"
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) index: u32,
 }
 @vertex
-fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
+fn vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Vertex {
     let uv = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
-    return Vertex(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), uv);
+    return Vertex(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), uv, instance);
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
@@ -30,16 +33,43 @@ fn downsample(@location(0) uv: vec2f) -> @location(0) vec4f {
 fn enlarge(@location(0) uv: vec2f) -> @location(0) vec4f {
     return textureSample(source, linear_sampler, uv);
 }
+
+@fragment
+fn layer(@location(0) uv: vec2f) -> @location(0) vec4f {
+    return textureSample(source, linear_sampler, uv);
+}
+
+@fragment
+fn layer_screen(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let color = textureSample(source, linear_sampler, uv);
+    return vec4f(min(color.rgb, vec3f(1.0)) * color.a, 1.0);
+}
+
+@fragment
+fn layer_multiply(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let color = textureSample(source, linear_sampler, uv);
+    return vec4f(mix(vec3f(1.0), color.rgb, color.a), 1.0);
+}
 ";
 const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const UNIFORM_BYTES: u64 = 43 * 16;
+/// Rows of the uniform block in `scene.glsl`: the design, then each layer, the sound and the filters.
+const LAYER: usize = 17;
+const LAYER_ROWS: usize = 11;
+const BANDS: usize = LAYER + LAYER_ROWS * super::Studio::LAYER_CAPACITY;
+const FILTER: usize = BANDS + 2;
+const ROWS: usize = FILTER + super::Studio::MAX_FILTERS;
+const UNIFORM_BYTES: u64 = ROWS as u64 * 16;
+/// The patterns are split over several shaders, which the driver compiles side by side.
+const GROUPS: usize = 7;
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    scene: wgpu::RenderPipeline,
-    linear_scene: wgpu::RenderPipeline,
+    layers: [wgpu::RenderPipeline; GROUPS],
+    /// One per blend mode, in the order of `Blend`.
+    combine: [wgpu::RenderPipeline; 4],
+    filter: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     lens: wgpu::RenderPipeline,
     enlarge: wgpu::RenderPipeline,
@@ -90,12 +120,13 @@ fn pipeline(
     vertex: &wgpu::ShaderModule,
     fragment: &wgpu::ShaderModule,
     entry: &str,
-    format: wgpu::TextureFormat,
+    target: wgpu::ColorTargetState,
+    layout: Option<&wgpu::PipelineLayout>,
     label: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
-        layout: None,
+        layout,
         vertex: wgpu::VertexState {
             module: vertex,
             entry_point: Some("vertex"),
@@ -109,11 +140,7 @@ fn pipeline(
             module: fragment,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(target)],
         }),
         multiview: None,
         cache: None,
@@ -147,33 +174,144 @@ impl Gpu {
             label: Some("Motion fullscreen triangle and downsample"),
             source: wgpu::ShaderSource::Wgsl(VERTEX_AND_DOWNSAMPLE.into()),
         });
-        let shader = |lens: bool| {
+        let shader = |label, source: String, group: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(if lens { "Motion lens" } else { "Motion scene" }),
+                label: Some(label),
                 source: wgpu::ShaderSource::Glsl {
-                    shader: SCENE.into(),
+                    shader: source.into(),
                     stage: wgpu::naga::ShaderStage::Fragment,
-                    defines: &[("LENS_COMPOSITE", if lens { "1" } else { "0" })],
+                    defines: &[
+                        ("LENS_COMPOSITE", if group == "lens" { "1" } else { "0" }),
+                        ("GROUP", if group == "lens" { "0" } else { group }),
+                    ],
                 },
             })
         };
-        let scene_shader = shader(false);
-        let lens_shader = shader(true);
-        // The driver takes seconds over this shader the first time, so both variants compile side by side.
-        let compile =
-            |format, label| pipeline(&device, &vertex, &scene_shader, "main", format, label);
-        let (scene, linear_scene) = std::thread::scope(|scope| {
-            let plain = scope.spawn(|| compile(OUTPUT, "Motion scene"));
-            let linear = compile(LIGHT, "Motion scene with lens");
-            (plain.join(), linear)
+        let resources = |label, dimension| {
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: dimension,
+                        multisampled: false,
+                    },
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
+                    binding: binding as u32,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty,
+                    count: None,
+                })
+                .collect::<Vec<_>>(),
+            });
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[&layout],
+                push_constant_ranges: &[],
+            })
+        };
+        let layer_layout = resources("Motion layer", wgpu::TextureViewDimension::D2Array);
+        let filter_layout = resources("Motion filter", wgpu::TextureViewDimension::D2);
+        let compile = |source: String, group: usize, layout, label| {
+            let module = shader(label, source, &group.to_string());
+            pipeline(
+                &device,
+                &vertex,
+                &module,
+                "main",
+                LIGHT.into(),
+                Some(layout),
+                label,
+            )
+        };
+        // The driver takes seconds over these shaders the first time.
+        let (layers, filter) = std::thread::scope(|scope| {
+            let (compile, layer_layout) = (&compile, &layer_layout);
+            let layers: [_; GROUPS] = std::array::from_fn(|group| {
+                scope.spawn(move || {
+                    compile(
+                        format!("{SCENE}{PATTERNS}"),
+                        group,
+                        layer_layout,
+                        "Motion layer",
+                    )
+                })
+            });
+            let filter = compile(
+                format!("{SCENE}{FILTERS}"),
+                0,
+                &filter_layout,
+                "Motion filter",
+            );
+            (layers.map(std::thread::ScopedJoinHandle::join), filter)
         });
-        let scene = scene.map_err(|_| "The motion shader could not compile.")?;
+        let mut compiled = Vec::with_capacity(GROUPS);
+        for layer in layers {
+            compiled.push(layer.map_err(|_| "The motion shader could not compile.")?);
+        }
+        let layers = compiled
+            .try_into()
+            .map_err(|_| "The motion shader is incomplete.")?;
+        let lens_shader = shader("Motion lens", SCENE.into(), "lens");
+        let combine = [
+            (
+                "layer",
+                wgpu::BlendFactor::SrcAlpha,
+                wgpu::BlendFactor::OneMinusSrcAlpha,
+            ),
+            ("layer", wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::One),
+            (
+                "layer_screen",
+                wgpu::BlendFactor::One,
+                wgpu::BlendFactor::OneMinusSrc,
+            ),
+            (
+                "layer_multiply",
+                wgpu::BlendFactor::Zero,
+                wgpu::BlendFactor::Src,
+            ),
+        ]
+        .map(|(entry, src_factor, dst_factor)| {
+            pipeline(
+                &device,
+                &vertex,
+                &vertex,
+                entry,
+                wgpu::ColorTargetState {
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor,
+                            dst_factor,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    ..LIGHT.into()
+                },
+                None,
+                "Motion layer blending",
+            )
+        });
         let downsample = pipeline(
             &device,
             &vertex,
             &vertex,
             "downsample",
-            LIGHT,
+            LIGHT.into(),
+            None,
             "Motion lens downsample",
         );
         let lens = pipeline(
@@ -181,7 +319,8 @@ impl Gpu {
             &vertex,
             &lens_shader,
             "main",
-            OUTPUT,
+            OUTPUT.into(),
+            None,
             "Motion lens composite",
         );
         let enlarge = pipeline(
@@ -189,7 +328,8 @@ impl Gpu {
             &vertex,
             &vertex,
             "enlarge",
-            OUTPUT,
+            OUTPUT.into(),
+            None,
             "Motion output scaling",
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -203,8 +343,9 @@ impl Gpu {
         Ok(Self {
             device,
             queue,
-            scene,
-            linear_scene,
+            layers,
+            combine,
+            filter,
             downsample,
             lens,
             enlarge,
@@ -245,9 +386,17 @@ impl Target {
     }
 }
 
-struct Lens {
-    raw: Target,
-    reduced: Target,
+/// One layer over the ones before it.
+struct Step {
+    index: u32,
+    pipeline: usize,
+    blend: usize,
+}
+
+/// A full picture on the graphics card with the resources that read it.
+struct Picture {
+    target: Target,
+    filter: wgpu::BindGroup,
     downsample: wgpu::BindGroup,
     composite: wgpu::BindGroup,
 }
@@ -255,12 +404,20 @@ struct Lens {
 pub struct Renderer {
     gpu: &'static Gpu,
     target: Target,
-    lens: Option<Lens>,
+    layer: Target,
+    combine: [wgpu::BindGroup; 4],
+    layers: Vec<Step>,
+    filters: Vec<u32>,
+    /// The filters read one picture and draw the other.
+    pictures: Vec<Picture>,
+    reduced: Target,
+    optics: bool,
+    clear: wgpu::Color,
     enlarged: Option<(Target, wgpu::BindGroup)>,
     scene_binding: wgpu::BindGroup,
     params: wgpu::Buffer,
     pixels: wgpu::Buffer,
-    settings: [[f32; 4]; 43],
+    settings: [[f32; 4]; ROWS],
     duration_ratio: f32,
     pulse: (f32, f32),
     audio_source: super::AudioSource,
@@ -298,6 +455,8 @@ fn draw(
     target: &wgpu::TextureView,
     pipeline: &wgpu::RenderPipeline,
     binding: &wgpu::BindGroup,
+    index: u32,
+    load: wgpu::LoadOp<wgpu::Color>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Motion shader pass"),
@@ -306,7 +465,7 @@ fn draw(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                load,
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -316,7 +475,138 @@ fn draw(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, binding, &[]);
-    pass.draw(0..3, 0..1);
+    pass.draw(0..3, index..index + 1);
+}
+
+fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: wgpu::Color) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Motion background without layers"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(color),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        timestamp_writes: None,
+    });
+}
+
+/// The shader group that draws a look and its number there.
+fn pattern(look: Look) -> (usize, u32) {
+    match look {
+        Look::Empty => (0, 99),
+        Look::Aurora => (0, 0),
+        Look::Flow => (0, 1),
+        Look::Mesh => (0, 2),
+        Look::Rays => (0, 3),
+        Look::Lines => (0, 4),
+        Look::Bokeh => (0, 5),
+        Look::Smoke => (0, 6),
+        Look::Orb => (0, 7),
+        Look::Cross => (0, 8),
+        Look::Bands => (0, 9),
+        Look::Vortex => (0, 10),
+        Look::Sphere => (0, 11),
+        Look::Pools => (0, 12),
+        Look::Beams => (0, 13),
+        Look::Chrome => (0, 14),
+        Look::Horizon => (0, 15),
+        Look::Wave => (0, 16),
+        Look::Ripple => (0, 17),
+        Look::Grid => (0, 18),
+        Look::Lava => (1, 19),
+        Look::Velvet => (1, 20),
+        Look::Candles => (1, 21),
+        Look::Bethlehem => (1, 22),
+        Look::Disco => (1, 23),
+        Look::Mountains => (1, 24),
+        Look::Ocean => (1, 25),
+        Look::Window => (1, 26),
+        Look::Silk => (1, 27),
+        Look::Galaxy => (1, 28),
+        Look::DanceFloor => (1, 29),
+        Look::Pines => (1, 30),
+        Look::Sunrise => (1, 31),
+        Look::Clouds => (1, 32),
+        Look::Cathedral => (1, 33),
+        Look::Fireworks => (1, 34),
+        Look::SnowVillage => (1, 35),
+        Look::Drape => (3, 40),
+        Look::FlareWall => (3, 41),
+        Look::Glow => (3, 42),
+        Look::Spots => (3, 43),
+        Look::Haze => (3, 44),
+        Look::Tubes => (3, 45),
+        Look::Pass => (3, 46),
+        Look::LensStreaks => (3, 47),
+        Look::Water => (3, 48),
+        Look::Ink => (3, 49),
+        Look::Marble => (3, 50),
+        Look::Flame => (3, 51),
+        Look::Molten => (3, 52),
+        Look::Cells => (3, 53),
+        Look::Contours => (3, 54),
+        Look::Ridges => (3, 55),
+        Look::Ring => (4, 56),
+        Look::Arches => (4, 57),
+        Look::LineGrid => (4, 58),
+        Look::Floor => (4, 59),
+        Look::Chevrons => (4, 60),
+        Look::Hex => (4, 61),
+        Look::TileWall => (4, 62),
+        Look::Facets => (4, 63),
+        Look::Bars => (4, 64),
+        Look::Stripes => (4, 65),
+        Look::DotScreen => (4, 66),
+        Look::Sunburst => (4, 67),
+        Look::Weave => (4, 68),
+        Look::Stained => (4, 69),
+        Look::Wheel => (4, 70),
+        Look::Spiral => (4, 71),
+        Look::Slats => (4, 72),
+        Look::Squares => (4, 73),
+        Look::Mandala => (4, 74),
+        Look::WordWall => (4, 75),
+        Look::Marquee => (4, 76),
+        Look::TitleWords => (4, 77),
+        Look::WordRing => (4, 78),
+        Look::WordVortex => (4, 79),
+        Look::StoryCrawl => (4, 80),
+        Look::VerseReveal => (4, 81),
+        Look::Typewriter => (4, 82),
+        Look::WordRain => (4, 83),
+        Look::Fireflies => (5, 84),
+        Look::LightStreaks => (5, 85),
+        Look::Warp => (5, 86),
+        Look::StarTravel => (5, 87),
+        Look::MilkyWay => (5, 88),
+        Look::Constellations => (5, 89),
+        Look::Nebula => (5, 90),
+        Look::ShootingStars => (5, 91),
+        Look::StarTrails => (5, 92),
+        Look::Leaves => (5, 93),
+        Look::Petals => (5, 94),
+        Look::Lanterns => (5, 95),
+        Look::Flock => (5, 96),
+        Look::SkyLight => (5, 97),
+        Look::BethlehemStar => (6, 98),
+        Look::AdventCandles => (6, 99),
+        Look::CandleRow => (6, 100),
+        Look::EmptyTomb => (6, 101),
+        Look::Palms => (6, 102),
+        Look::TonguesOfFire => (6, 103),
+        Look::Crown => (6, 104),
+        Look::TrinityKnot => (6, 105),
+        Look::Tracery => (6, 106),
+        Look::PulseRings => (6, 107),
+        Look::WaveField => (6, 108),
+        Look::Speaker => (6, 109),
+    }
 }
 
 impl Renderer {
@@ -342,6 +632,7 @@ impl Renderer {
         wait: bool,
     ) -> Result<Self, String> {
         super::validate_design(design)?;
+        let design = &design.clone().chained();
         let gpu = context()?;
         let device = &gpu.device;
         let limit = device.limits().max_texture_dimension_2d;
@@ -393,60 +684,74 @@ impl Renderer {
             );
             (target, binding)
         });
-        let lens = (effects.soften > 0.0 || style.glow > 0.0 || effects.streak > 0.0).then(|| {
-            let raw = Target::new(
+        let optics = effects.soften > 0.0 || style.glow > 0.0 || effects.streak > 0.0;
+        let light = |width, height| {
+            Target::new(
                 device,
                 width,
                 height,
                 LIGHT,
                 wgpu::TextureUsages::TEXTURE_BINDING,
-            );
-            let reduced = Target::new(
-                device,
-                width.div_ceil(4),
-                height.div_ceil(4),
-                LIGHT,
-                wgpu::TextureUsages::TEXTURE_BINDING,
-            );
-            let downsample = bind(
-                device,
-                &gpu.downsample,
-                &[
-                    wgpu::BindingResource::TextureView(&raw.view),
-                    wgpu::BindingResource::Sampler(&gpu.sampler),
-                ],
-            );
-            let composite = bind(
-                device,
-                &gpu.lens,
-                &[
-                    params.as_entire_binding(),
-                    wgpu::BindingResource::TextureView(&raw.view),
-                    wgpu::BindingResource::TextureView(&reduced.view),
-                    wgpu::BindingResource::Sampler(&gpu.sampler),
-                ],
-            );
-            Lens {
-                raw,
-                reduced,
-                downsample,
-                composite,
-            }
-        });
-        let scene = if lens.is_some() {
-            &gpu.linear_scene
-        } else {
-            &gpu.scene
+            )
         };
+        let sampler = wgpu::BindingResource::Sampler(&gpu.sampler);
+        let layer = light(width, height);
+        let combine = std::array::from_fn(|blend| {
+            bind(
+                device,
+                &gpu.combine[blend],
+                &[
+                    wgpu::BindingResource::TextureView(&layer.view),
+                    sampler.clone(),
+                ],
+            )
+        });
+        let filters: Vec<u32> = (0..)
+            .zip(&design.studio.filters)
+            .filter_map(|(index, filter)| filter.visible.then_some(index))
+            .collect();
+        let reduced = if optics {
+            light(width.div_ceil(4), height.div_ceil(4))
+        } else {
+            light(1, 1)
+        };
+        let pictures = (0..if filters.is_empty() { 1 } else { 2 })
+            .map(|_| {
+                let target = light(width, height);
+                let view = wgpu::BindingResource::TextureView(&target.view);
+                let filter = bind(
+                    device,
+                    &gpu.filter,
+                    &[params.as_entire_binding(), view.clone(), sampler.clone()],
+                );
+                let downsample = bind(device, &gpu.downsample, &[view.clone(), sampler.clone()]);
+                let composite = bind(
+                    device,
+                    &gpu.lens,
+                    &[
+                        params.as_entire_binding(),
+                        view,
+                        wgpu::BindingResource::TextureView(&reduced.view),
+                        sampler.clone(),
+                    ],
+                );
+                Picture {
+                    target,
+                    filter,
+                    downsample,
+                    composite,
+                }
+            })
+            .collect();
         let media =
             super::media::Media::new(device, &gpu.queue, design, (width, height), items, wait)?;
         let scene_binding = bind(
             device,
-            scene,
+            &gpu.layers[0],
             &[
                 params.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&media.view),
-                wgpu::BindingResource::Sampler(&gpu.sampler),
+                sampler,
             ],
         );
         let mut stops = design.clone();
@@ -457,57 +762,6 @@ impl Renderer {
         let color = |hex: &str| {
             color_channels(hex)
                 .map(|[b, g, r]| [r, g, b, 0].map(|channel| f32::from(channel) / 255.0))
-        };
-        let look = match style.look {
-            Look::Aurora => 0,
-            Look::Flow => 1,
-            Look::Mesh => 2,
-            Look::Rays => 3,
-            Look::Lines => 4,
-            Look::Bokeh => 5,
-            Look::Smoke => 6,
-            Look::Orb => 7,
-            Look::Cross => 8,
-            Look::Bands => 9,
-            Look::Vortex => 10,
-            Look::Sphere => 11,
-            Look::Pools => 12,
-            Look::Beams => 13,
-            Look::Chrome => 14,
-            Look::Horizon => 15,
-            Look::Wave => 16,
-            Look::Ripple => 17,
-            Look::Grid => 18,
-            Look::Lava => 19,
-            Look::Velvet => 20,
-            Look::Candles => 21,
-            Look::Bethlehem => 22,
-            Look::Disco => 23,
-            Look::Mountains => 24,
-            Look::Ocean => 25,
-            Look::Window => 26,
-            Look::Silk => 27,
-            Look::Galaxy => 28,
-            Look::DanceFloor => 29,
-            Look::Pines => 30,
-            Look::Sunrise => 31,
-            Look::Clouds => 32,
-            Look::Cathedral => 33,
-            Look::Fireworks => 34,
-            Look::SnowVillage => 35,
-        };
-        let finish = match effects.finish {
-            Finish::None => 0,
-            Finish::Reeded => 1,
-            Finish::Halftone => 2,
-            Finish::Mosaic => 3,
-            Finish::Prism => 4,
-            Finish::Ripple => 5,
-            Finish::Blinds => 6,
-            Finish::Frosted => 7,
-            Finish::Bloom => 8,
-            Finish::Mirror => 9,
-            Finish::Panels => 10,
         };
         let base = [
             color(&design.dark_color)?,
@@ -541,7 +795,7 @@ impl Renderer {
                 effects.space,
                 effects.space_size,
             ],
-            [look, finish, u32::from(lens.is_some()), 0].map(f32::from_bits),
+            [0, 0, u32::from(optics), 0].map(f32::from_bits),
             [
                 effects.soften,
                 style.glow,
@@ -549,7 +803,7 @@ impl Renderer {
                 effects.streak,
             ],
         ];
-        let mut settings = [[0.0; 4]; 43];
+        let mut settings = [[0.0; 4]; ROWS];
         settings[..13].copy_from_slice(&base);
         let studio = &design.studio;
         let [lx, ly] = studio.light.unwrap_or([0.24, 0.18]);
@@ -572,17 +826,49 @@ impl Renderer {
                 f32::from(t.count_up),
             ];
         }
+        let mut layers = Vec::new();
         for (i, l) in studio.layers.iter().enumerate() {
-            let row = 17 + i * 3;
-            settings[row] = [
-                l.kind as u8 as f32,
-                if l.visible { l.opacity } else { 0. },
-                l.size,
-                f32::from(l.speed),
-            ];
-            settings[row + 1] = [l.x, l.y, l.blend as u8 as f32, 0.];
+            let row = LAYER + i * LAYER_ROWS;
+            settings[row] = [l.kind as u8 as f32, l.opacity, l.size, f32::from(l.speed)];
+            settings[row + 1] = [l.x, l.y, 0., 0.];
             settings[row + 2] = color(&l.color)?;
+            let (group, code) = l.look.map_or((2, 0), pattern);
+            settings[row + 3] = [code as f32, l.shape, l.texture, 0.];
+            settings[row + 9] = [l.level, l.contrast, l.rotation.to_radians(), l.variation];
+            settings[row + 10] = [
+                if studio.sensitivity > 0. { l.react } else { 0. },
+                l.react_to as u8 as f32,
+                0.,
+                0.,
+            ];
+            let own = l.palette.as_ref();
+            let shared = [
+                &design.dark_color,
+                &first,
+                &second,
+                &third,
+                &design.light_color,
+            ];
+            for (stop, shared) in shared.into_iter().enumerate() {
+                settings[row + 4 + stop] = color(own.map_or(shared, |colors| &colors[stop]))?;
+            }
+            if l.visible && l.opacity > 0. {
+                layers.push(Step {
+                    index: i as u32,
+                    pipeline: group,
+                    blend: l.blend as usize,
+                });
+            }
         }
+        for (i, f) in studio.filters.iter().enumerate() {
+            settings[FILTER + i] = [f.kind as u8 as f32, f.amount, f.size, 0.];
+        }
+        for frame in &media.frames {
+            let row = LAYER + frame.layer * LAYER_ROWS;
+            settings[row + 1][2] = frame.rows;
+            settings[row + 3][3] = frame.count;
+        }
+        let [red, green, blue, _] = settings[0].map(f64::from);
         Ok(Self {
             duration_ratio,
             audio_source: studio.audio_source.clone(),
@@ -596,7 +882,19 @@ impl Renderer {
             caption: super::studio::Caption::new(design, output.0 as usize, output.1 as usize)?,
             gpu,
             target,
-            lens,
+            layer,
+            combine,
+            layers,
+            filters,
+            pictures,
+            reduced,
+            optics,
+            clear: wgpu::Color {
+                r: red,
+                g: green,
+                b: blue,
+                a: 1.,
+            },
             enlarged,
             scene_binding,
             params,
@@ -645,6 +943,17 @@ impl Renderer {
         } = &mut *media;
         let elapsed = f64::from(turns * self.duration_ratio * *seconds);
         for (index, frame) in frames.iter_mut().enumerate() {
+            if let Some(image) = frame.input.as_ref().map(super::media::Input::frame) {
+                if let Some(image) = image?.filter(|image| {
+                    frame
+                        .shown
+                        .as_ref()
+                        .is_none_or(|shown| !std::sync::Arc::ptr_eq(shown, image))
+                }) {
+                    frame.upload(&self.gpu.queue, texture, index, &image);
+                    frame.shown = Some(image);
+                }
+            }
             if let Some(video) = frame.video.as_mut() {
                 if let Some(image) =
                     video.sample((elapsed * f64::from(frame.speed)).max(0.), *wait)?
@@ -652,7 +961,7 @@ impl Renderer {
                     frame.upload(&self.gpu.queue, texture, index, &image);
                 }
             }
-            let row = 17 + frame.layer * 3;
+            let row = LAYER + frame.layer * LAYER_ROWS;
             settings[row + 1][3] = index as f32;
             settings[row + 2][0] = frame.scale[0];
             settings[row + 2][1] = frame.scale[1];
@@ -668,7 +977,7 @@ impl Renderer {
             let bass = spectrum[0].max(spectrum[1]);
             for (i, value) in spectrum.into_iter().enumerate() {
                 let level = if self.bass_only { bass } else { value };
-                settings[41 + i / 4][i % 4] = level * sensitivity;
+                settings[BANDS + i / 4][i % 4] = level * sensitivity;
                 pulse = pulse.max(level * sensitivity);
             }
         }
@@ -689,35 +998,70 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Motion shader render and readback"),
             });
-        if let Some(lens) = &self.lens {
+        let blank = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut picture = &self.pictures[0];
+        let mut base = wgpu::LoadOp::Clear(self.clear);
+        if self.layers.is_empty() {
+            clear(&mut command, &picture.target.view, self.clear);
+        }
+        for step in &self.layers {
             draw(
                 &mut command,
-                &lens.raw.view,
-                &self.gpu.linear_scene,
+                &self.layer.view,
+                &self.gpu.layers[step.pipeline],
                 &self.scene_binding,
+                step.index,
+                blank,
             );
             draw(
                 &mut command,
-                &lens.reduced.view,
+                &picture.target.view,
+                &self.gpu.combine[step.blend],
+                &self.combine[step.blend],
+                0,
+                base,
+            );
+            base = wgpu::LoadOp::Load;
+        }
+        for (turn, index) in self.filters.iter().enumerate() {
+            let next = &self.pictures[(turn + 1) % 2];
+            draw(
+                &mut command,
+                &next.target.view,
+                &self.gpu.filter,
+                &picture.filter,
+                *index,
+                blank,
+            );
+            picture = next;
+        }
+        if self.optics {
+            draw(
+                &mut command,
+                &self.reduced.view,
                 &self.gpu.downsample,
-                &lens.downsample,
-            );
-            draw(
-                &mut command,
-                &self.target.view,
-                &self.gpu.lens,
-                &lens.composite,
-            );
-        } else {
-            draw(
-                &mut command,
-                &self.target.view,
-                &self.gpu.scene,
-                &self.scene_binding,
+                &picture.downsample,
+                0,
+                blank,
             );
         }
+        draw(
+            &mut command,
+            &self.target.view,
+            &self.gpu.lens,
+            &picture.composite,
+            0,
+            blank,
+        );
         let target = if let Some((enlarged, binding)) = &self.enlarged {
-            draw(&mut command, &enlarged.view, &self.gpu.enlarge, binding);
+            draw(
+                &mut command,
+                &enlarged.view,
+                &self.gpu.enlarge,
+                binding,
+                0,
+                blank,
+            );
             enlarged
         } else {
             &self.target

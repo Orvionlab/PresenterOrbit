@@ -1,9 +1,33 @@
+use super::{Finish, Look};
 use serde::{Deserialize, Serialize};
+
+/// The records the renderer needs for the media files and live video inputs with these IDs.
+pub(crate) fn sources<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    media: &[serde_json::Value],
+    inputs: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    ids.filter_map(|id| {
+        if let Some(item) = media.iter().find(|item| item["id"] == id) {
+            return Some(serde_json::json!({
+                "id":item["id"],"sourcePath":item["sourcePath"],"type":item["type"]
+            }));
+        }
+        let input = inputs.iter().find(|input| input["id"] == id)?;
+        Some(serde_json::json!({
+            "id":input["id"],"type":"video-input",
+            "cameraSource":input["cameraSource"],"ndiSource":input["ndiSource"]
+        }))
+    })
+    .collect()
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Studio {
     pub layers: Vec<Layer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Filter>,
     pub timer: Option<Timer>,
     pub folder: String,
     pub favorite: bool,
@@ -28,6 +52,7 @@ impl Default for Studio {
     fn default() -> Self {
         Self {
             layers: Vec::new(),
+            filters: Vec::new(),
             timer: None,
             folder: String::new(),
             favorite: false,
@@ -50,25 +75,44 @@ impl Default for Studio {
     }
 }
 impl Studio {
-    pub const MAX_LAYERS: usize = 8;
-    pub fn sources(&self, media: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    /// What the editor lets an operator stack.
+    pub const MAX_LAYERS: usize = 6;
+    pub const MAX_FILTERS: usize = 3;
+    /// Designs saved before the base look became a layer hold up to eight effects on top of it.
+    pub(super) const LAYER_CAPACITY: usize = 9;
+
+    pub fn sources(
+        &self,
+        media: &[serde_json::Value],
+        inputs: &[serde_json::Value],
+    ) -> Vec<serde_json::Value> {
+        sources(
+            self.layers
+                .iter()
+                .filter_map(|layer| layer.media_id.as_deref()),
+            media,
+            inputs,
+        )
+    }
+
+    pub fn uses_input(&self, inputs: &[serde_json::Value]) -> bool {
         self.layers
             .iter()
             .filter_map(|layer| layer.media_id.as_deref())
-            .filter_map(|id| media.iter().find(|m| m["id"] == id))
-            .map(|item| {
-                serde_json::json!({
-                    "id":item["id"],"sourcePath":item["sourcePath"],"type":item["type"]
-                })
-            })
-            .collect()
+            .any(|id| inputs.iter().any(|input| input["id"] == id))
     }
+
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
     }
     pub(super) fn validate(&self) -> Result<(), String> {
         let unit = |v: f32| (0.0..=1.0).contains(&v);
-        if self.layers.len() > Self::MAX_LAYERS
+        if self.layers.len() > Self::LAYER_CAPACITY
+            || self.filters.len() > Self::MAX_FILTERS
+            || self
+                .filters
+                .iter()
+                .any(|f| f.kind == Finish::None || !unit(f.amount) || !unit(f.size))
             || self.folder.chars().count() > 80
             || self.folder.contains(char::is_control)
             || !unit(self.readability)
@@ -97,11 +141,26 @@ impl Studio {
                     || l.media_id
                         .as_ref()
                         .is_some_and(|s| s.trim().is_empty() || s.len() > 256)
+                    || (l.kind == Overlay::Scene) != l.look.is_some_and(|look| look != Look::Empty)
+                    || !unit(l.shape)
+                    || !unit(l.texture)
+                    || l.text
+                        .as_ref()
+                        .is_some_and(|text| text.chars().count() > Layer::MAX_TEXT)
+                    || l.palette
+                        .iter()
+                        .flatten()
+                        .any(|color| super::color_channels(color).is_err())
                     || !unit(l.opacity)
                     || !unit(l.size)
                     || !unit(l.x)
                     || !unit(l.y)
                     || !(-4..=4).contains(&l.speed)
+                    || !(0.0..=2.0).contains(&l.level)
+                    || !(0.0..=2.0).contains(&l.contrast)
+                    || !(-180.0..=180.0).contains(&l.rotation)
+                    || !(0.0..=50.0).contains(&l.variation)
+                    || !unit(l.react)
                     || super::color_channels(&l.color).is_err()
             })
         {
@@ -138,6 +197,34 @@ pub enum Overlay {
     Waveform,
     PulseDots,
     Media,
+    Scene,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Filter {
+    pub kind: Finish,
+    pub amount: f32,
+    pub size: f32,
+    pub visible: bool,
+}
+impl Filter {
+    pub fn new(kind: Finish) -> Self {
+        Self {
+            kind,
+            amount: match kind {
+                Finish::Mirror
+                | Finish::Kaleido
+                | Finish::ArchMask
+                | Finish::Strips
+                | Finish::LedWall
+                | Finish::TwoColor => 1.,
+                _ => 0.7,
+            },
+            size: 0.35,
+            visible: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -164,8 +251,65 @@ pub struct Layer {
     pub visible: bool,
     pub locked: bool,
     pub blend: Blend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+    #[serde(default = "half")]
+    pub shape: f32,
+    #[serde(default = "half")]
+    pub texture: f32,
+    /// Colors of its own instead of those of the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<[String; 5]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default = "one")]
+    pub level: f32,
+    #[serde(default = "one")]
+    pub contrast: f32,
+    /// Degrees, on top of the angle of the whole design.
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default)]
+    pub variation: f32,
+    /// How strongly the light of this layer follows the sound.
+    #[serde(default)]
+    pub react: f32,
+    #[serde(default)]
+    pub react_to: Band,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum Band {
+    #[default]
+    All,
+    Bass,
+    Mids,
+    Highs,
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+fn one() -> f32 {
+    1.
+}
+
 impl Layer {
+    pub const MAX_TEXT: usize = 250;
+
+    pub fn scene(look: Look) -> Self {
+        Self {
+            look: Some(look),
+            opacity: 1.,
+            size: 0.5,
+            y: 0.5,
+            ..Self::new(Overlay::Scene, "#ffffff".into())
+        }
+    }
+
     pub fn new(kind: Overlay, color: String) -> Self {
         let festive = matches!(kind, Overlay::Baubles | Overlay::StringLights);
         Self {
@@ -186,6 +330,17 @@ impl Layer {
             visible: true,
             locked: false,
             blend: Blend::Normal,
+            look: None,
+            shape: 0.5,
+            texture: 0.5,
+            palette: None,
+            text: None,
+            level: 1.,
+            contrast: 1.,
+            rotation: 0.,
+            variation: 0.,
+            react: 0.,
+            react_to: Band::All,
         }
     }
 }

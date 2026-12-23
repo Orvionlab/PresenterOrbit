@@ -330,6 +330,7 @@ pub struct IconButton {
     caption: Option<SharedString>,
     toolbar: bool,
     dropdown: bool,
+    tile: Option<(gpui::Pixels, gpui::Pixels)>,
     on_click: Option<ClickHandler>,
 }
 
@@ -354,6 +355,7 @@ impl IconButton {
             caption: None,
             toolbar: false,
             dropdown: false,
+            tile: None,
             on_click: None,
         }
     }
@@ -383,6 +385,12 @@ impl IconButton {
 
     pub fn dropdown(mut self) -> Self {
         self.dropdown = true;
+        self
+    }
+
+    /// A bordered place for a new thumbnail, as large as the thumbnails beside it.
+    pub fn tile(mut self, width: gpui::Pixels, height: gpui::Pixels) -> Self {
+        self.tile = Some((width, height));
         self
     }
 
@@ -462,6 +470,12 @@ impl RenderOnce for IconButton {
             .accessibility_label(self.label.clone())
             .tooltip(tooltip_text(self.label))
             .size(size)
+            .when_some(self.tile, |this, (width, height)| {
+                this.w(width)
+                    .h(height)
+                    .border_1()
+                    .border_color(theme.colors.control_border)
+            })
             .when(self.caption.is_some(), |this| {
                 this.relative()
                     .h(size + theme.metrics.space_snug)
@@ -522,6 +536,9 @@ impl RenderOnce for IconButton {
             .child(
                 icon(&self.icon)
                     .when(self.large_icon, |icon| icon.size_5())
+                    .when(self.tile.is_some(), |icon| {
+                        icon.size(theme.metrics.space_lg * 2.)
+                    })
                     .when(
                         self.large_icon && self.foreground_hover == Some(true),
                         |icon| icon.size(theme.metrics.space_lg + theme.metrics.space_sm),

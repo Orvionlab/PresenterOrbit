@@ -1,7 +1,12 @@
+#[path = "motion_background/chain.rs"]
+mod chain;
+#[path = "motion_background/inspector.rs"]
+mod inspector;
 #[path = "motion_background/studio.rs"]
 mod studio;
 use super::{MediaBin, MotionEditorChanged};
 use crate::resolution::{self, SizeDialog};
+use chain::Part;
 use gpui::{
     div, prelude::*, AnyElement, Context, Entity, Focusable, ScrollHandle, Subscription, Window,
 };
@@ -11,13 +16,14 @@ use orbit_host::motion_background::{
 };
 use orbit_host::motion_background::{AudioSource, Blend, Dial, Layer, Overlay, Studio, Timer};
 use orbit_ui::controls::{
-    hex_to_rgb, input_state, range_state, rgb_to_hex, ActionButton, ButtonVariant, ColorPicker,
-    ContextMenu, Disclosure, Field, IconButton, InputEvent, InputState, MenuItem, PanelHeader,
-    RangeInput, Scrollbar, SegmentedControl, SegmentedOption, Select, SelectOption, SliderEvent,
-    SliderState, TabItem, TabList, TextInput,
+    hex_to_rgb, input_state, range_state, rgb_to_hex, textarea_state, ActionButton, ButtonVariant,
+    ColorPicker, ContextMenu, Disclosure, Field, IconButton, InputEvent, InputState, MenuItem,
+    PanelHeader, RangeInput, Scrollbar, SegmentedControl, SegmentedOption, Select, SelectOption,
+    SliderEvent, SliderState, TabItem, TabList, TextInput, TextareaState,
 };
 use orbit_ui::{ActiveTheme, FrameSize, FrameView, Translator};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,6 +32,17 @@ pub(super) const SAVE: &str = "saveMotionBackground";
 
 fn gallery_keys() -> impl Iterator<Item = &'static str> {
     presets::THEMES.iter().flat_map(presets::Theme::keys)
+}
+
+/// Where a new background starts: a loop of 20 seconds in Full HD.
+fn new_design(look: Look) -> Design {
+    let mut design = Design::preset(look);
+    design.style = Some(Style {
+        resolution: Resolution::FullHd,
+        loop_seconds: 20.,
+        ..design.style()
+    });
+    design
 }
 
 struct Parameter {
@@ -62,8 +79,6 @@ const PARAMETERS: &[(&str, &[Parameter])] = &[
             style_parameter!(detail, "detail", 1.0, 6.0, 0.05),
             style_parameter!(warp, "warp", 0.0, 1.5, 0.01),
             style_parameter!(softness, "softness", 0.0, 1.0, 0.01),
-            effect_parameter!(shape, "shapeAmount"),
-            effect_parameter!(texture, "textureAmount"),
             style_parameter!(angle, "rotation", -180.0, 180.0, 1.0),
             style_parameter!(variation, "variation", 0.0, 50.0, 0.01),
             effect_parameter!(space, "space"),
@@ -76,18 +91,20 @@ const PARAMETERS: &[(&str, &[Parameter])] = &[
         ],
     ),
     (
-        "motion",
-        &[
-            style_parameter!(loop_seconds, "loopSeconds", 4.0, 30.0, 0.5),
-            style_parameter!(movement, "movement", 0.0, 1.5, 0.01),
-            style_parameter!(cycles, "cycles", 1.0, 4.0, 1.0),
-        ],
+        "screenSection",
+        &[style_parameter!(
+            loop_seconds,
+            "loopSeconds",
+            4.0,
+            30.0,
+            0.5
+        )],
     ),
     (
-        "finish",
+        "motion",
         &[
-            effect_parameter!(finish_amount, "amount"),
-            effect_parameter!(finish_size, "size"),
+            style_parameter!(movement, "movement", 0.0, 1.5, 0.01),
+            style_parameter!(cycles, "cycles", 1.0, 4.0, 1.0),
         ],
     ),
     (
@@ -147,7 +164,8 @@ pub(super) struct MotionEditor {
     playing_since: Option<Instant>,
     anchor: f32,
     detailed_preview: bool,
-    sections: [bool; 12],
+    /// The open sections of the settings.
+    sections: HashSet<&'static str>,
     search: Entity<InputState>,
     folder: Entity<InputState>,
     collection: String,
@@ -163,14 +181,22 @@ pub(super) struct MotionEditor {
     keep_effects: bool,
     keep_shape: bool,
     keep_palette: bool,
-    locks: [bool; 5],
     audio_test: bool,
-    audio_present: bool,
+    /// The loudest band, in percent.
+    audio_level: u8,
     low_contrast: bool,
     sample_text: bool,
     target_ball: bool,
     caption: Entity<InputState>,
-    layer_index: usize,
+    part: Part,
+    picker: Option<chain::Picker>,
+    category: &'static str,
+    picker_focus: gpui::FocusHandle,
+    picker_scroll: ScrollHandle,
+    chain_scroll: ScrollHandle,
+    settings_scroll: ScrollHandle,
+    tiles: Vec<chain::Tile>,
+    layer_text: Entity<TextareaState>,
     size_dialog: Option<Entity<SizeDialog>>,
     saved_gallery: bool,
     webm_supported: bool,
@@ -335,7 +361,8 @@ impl MediaBin {
             let Some(item) = self.rows.iter().find(|item| item["id"] == self.selected) else {
                 return;
             };
-            let Ok(design) = serde_json::from_value(item["motionBackground"].clone()) else {
+            let Ok(design) = serde_json::from_value::<Design>(item["motionBackground"].clone())
+            else {
                 crate::cues::actions::error(&self.runtime, cx, t.t("media.orbitContent.invalid"));
                 return;
             };
@@ -349,10 +376,11 @@ impl MediaBin {
             (
                 None,
                 t.t("media.orbitContent.wave"),
-                Design::preset(Look::Wave),
+                new_design(Look::Wave),
                 false,
             )
         };
+        let design = design.chained();
         let preview = cx.new(|cx| FrameView::new(|_, _| {}, cx));
         let progress = range_state(0.0, 1.0, 0.001, 0.0, cx);
         cx.subscribe(&progress, |this, progress, event: &SliderEvent, cx| {
@@ -401,6 +429,34 @@ impl MediaBin {
             })
             .detach();
         }
+        let layer_text = textarea_state("", window, cx);
+        cx.subscribe(&layer_text, |this, field, event: &InputEvent, cx| {
+            let Some(editor) = &mut this.motion_editor else {
+                return;
+            };
+            if editor.layer_text != field || editor.selected_text().is_none() {
+                return;
+            }
+            match event {
+                InputEvent::Change => {
+                    if let Part::Layer(i) = editor.part() {
+                        let text = field.read(cx).value().to_string();
+                        // The preview loop puts the stored words back in the field when these are too long.
+                        if text.chars().count() <= Layer::MAX_TEXT {
+                            editor.design.studio.layers[i].text = Some(text);
+                            editor.saved = false;
+                        }
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    editor.record_edit(cx);
+                    cx.notify();
+                }
+                _ => {}
+            }
+        })
+        .detach();
         self.motion_editor = Some(MotionEditor {
             id,
             title,
@@ -414,7 +470,7 @@ impl MediaBin {
             playing_since: Some(Instant::now()),
             anchor: 0.0,
             detailed_preview: true,
-            sections: [false; 12],
+            sections: inspector::OPEN.into(),
             search,
             folder,
             collection: String::new(),
@@ -429,14 +485,21 @@ impl MediaBin {
             keep_effects: false,
             keep_shape: false,
             keep_palette: false,
-            locks: [false; 5],
             audio_test: false,
-            audio_present: false,
+            audio_level: 0,
             low_contrast: false,
             sample_text: false,
             target_ball: false,
             caption,
-            layer_index: 0,
+            part: Part::Layer(0),
+            picker: None,
+            category: presets::CATALOG[0].0,
+            picker_focus: cx.focus_handle(),
+            picker_scroll: ScrollHandle::new(),
+            chain_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
+            tiles: chain::tiles(cx),
+            layer_text,
             size_dialog: None,
             saved_gallery: false,
             webm_supported: false,
@@ -451,6 +514,7 @@ impl MediaBin {
             saved: false,
             error: String::new(),
         });
+        self.paint_tiles(preview.clone(), cx);
         self.start_motion_preview(preview, window, cx);
         cx.emit(MotionEditorChanged);
         cx.notify();
@@ -508,10 +572,11 @@ impl MediaBin {
 
     fn apply_motion_preset(
         &mut self,
-        mut design: Design,
+        design: Design,
         preset: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
+        let mut design = design.chained();
         let Some(editor) = self.motion_editor.as_mut() else {
             return;
         };
@@ -536,20 +601,20 @@ impl MediaBin {
         if design.studio.sensitivity == 0. && !audio_preset {
             design.studio.sensitivity = editor.design.studio.sensitivity;
         }
-        if studio::needs_live(&design) {
+        if studio::needs_live(&design, chain::video_inputs(&self.source)) {
             editor.live = true;
         } else if audio_preset && editor.id.is_none() {
             editor.live = false;
         }
         if design.studio.sensitivity > 0. {
-            editor.sections[11] = true;
+            editor.sections.insert("musicEffects");
         }
         design
             .studio
             .folder
             .clone_from(&editor.design.studio.folder);
         studio::retain_colors(editor, &mut design);
-        editor.layer_index = 0;
+        editor.part = Part::Layer(0);
         let export = editor.design(cx).style();
         design.style = Some(Style {
             resolution: export.resolution,
@@ -557,6 +622,7 @@ impl MediaBin {
             format: export.format,
             loops: export.loops,
             quality: export.quality,
+            loop_seconds: export.loop_seconds,
             ..design.style()
         });
         Self::set_motion_design(editor, design, cx);
@@ -774,6 +840,14 @@ impl MediaBin {
                     editor.last_save_progress = progress;
                     cx.notify();
                 }
+                if let Some(text) = editor.selected_text() {
+                    if editor.layer_text.read(cx).value() != text {
+                        let text = text.to_owned();
+                        editor
+                            .layer_text
+                            .update(cx, |field, cx| field.set_value(text, window, cx));
+                    }
+                }
                 let design = editor.design(cx);
                 let phase = editor.phase(studio::duration(&design));
                 if editor.playing_since.is_some() && !this.busy {
@@ -798,7 +872,10 @@ impl MediaBin {
                         &this.source["audioInputs"],
                         &editor.design.studio.audio_source,
                     ),
-                    editor.design.studio.sources(&this.media),
+                    editor
+                        .design
+                        .studio
+                        .sources(&this.media, chain::video_inputs(&this.source)),
                 ))
             }) {
                 let (design, size, phase, busy, audio_test, host, input, media) = plan;
@@ -845,7 +922,7 @@ impl MediaBin {
                                 renderer,
                                 frame,
                                 contrast,
-                                bands.iter().any(|v| *v > 0.01),
+                                (bands.into_iter().fold(0., f32::max) * 100.) as u8,
                             ))
                         })
                         .await;
@@ -863,9 +940,9 @@ impl MediaBin {
                             return;
                         }
                         match rendered {
-                            Ok((renderer, image, contrast, audio_present)) => {
-                                if editor.audio_present != audio_present {
-                                    editor.audio_present = audio_present;
+                            Ok((renderer, image, contrast, audio_level)) => {
+                                if editor.audio_level != audio_level {
+                                    editor.audio_level = audio_level;
                                     cx.notify();
                                 }
                                 if editor.low_contrast != contrast {
@@ -994,15 +1071,38 @@ impl MediaBin {
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(editor) = this.motion_editor.as_mut() {
                             on_change(editor, value);
-                            if matches!(id, "motion-look" | "motion-finish" | "motion-palette") {
-                                editor.selected_preset = None;
-                                editor.record_edit(cx);
-                            }
                             cx.notify();
                         }
                     });
                 }),
         )
+        .inline()
+        .label_width(inspector::label_width(cx))
+    }
+
+    /// Starts a new background without layers. Undo brings the previous design back.
+    fn empty_motion_design(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.motion_editor else {
+            return;
+        };
+        let title = studio::tr(cx, "newBackground");
+        for (field, text) in [
+            (&editor.title, title),
+            (&editor.caption, String::new()),
+            (&editor.folder, String::new()),
+        ] {
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+        }
+        editor.id = None;
+        editor.live = false;
+        editor.audio_test = false;
+        editor.anchor = 0.;
+        editor.playing_since = Some(Instant::now());
+        editor.error.clear();
+        editor.part = Part::Layer(0);
+        Self::set_motion_design(editor, new_design(Look::Empty), cx);
+        editor.record_edit(cx);
+        cx.notify();
     }
 
     fn load_motion_design(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1017,6 +1117,7 @@ impl MediaBin {
         let Some(editor) = &mut self.motion_editor else {
             return;
         };
+        let design = design.chained();
         let title = super::text(item, "title").to_owned();
         editor
             .title
@@ -1027,7 +1128,7 @@ impl MediaBin {
         editor.folder.update(cx, |field, cx| {
             field.set_value(design.studio.folder.clone(), window, cx)
         });
-        editor.layer_index = 0;
+        editor.part = Part::Layer(0);
         editor.id = Some(id.to_owned());
         editor.live = item["motionBackgroundLive"] == true;
         editor.variant_request += 1;
@@ -1048,81 +1149,11 @@ impl MediaBin {
         cx.notify();
     }
 
-    pub(super) fn motion_page(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let editor = self.motion_editor.as_ref()?;
-        let t = *cx.global::<Translator>();
-        let label = |key| t.t(&format!("media.orbitContent.{key}"));
-        let theme = *cx.theme();
-        let metrics = theme.metrics;
-        let mut colors = editor.design.clone();
-        presets::enable_color_stops(&mut colors);
-        let set_color = |index, key: &'static str, value: &String| {
-            let weak = cx.weak_entity();
-            Field::new(
-                label(key),
-                ColorPicker::new(key, label(key), value.clone())
-                    .disabled(self.busy)
-                    .close_on_selection()
-                    .on_change(move |color, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if let Some(editor) = this.motion_editor.as_mut() {
-                                let color = rgb_to_hex(hex_to_rgb(&color), 255);
-                                match index {
-                                    0 => editor.design.dark_color = color,
-                                    4 => editor.design.light_color = color,
-                                    index => {
-                                        presets::enable_color_stops(&mut editor.design);
-                                        if let Some(stops) = &mut editor.design.mid_colors {
-                                            stops[index - 1] = color;
-                                        }
-                                    }
-                                }
-                                editor.selected_preset = None;
-                                editor.record_edit(cx);
-                                cx.notify();
-                            }
-                        });
-                    }),
-            )
-        };
-        let palette = self.motion_select(
-            "motion-palette",
-            label("palette"),
-            PALETTES
-                .iter()
-                .enumerate()
-                .map(|(index, (key, _))| SelectOption::new(index, label(key)))
-                .collect(),
-            PALETTES.iter().position(|(_, colors)| {
-                let mut comparison = editor.design.clone();
-                presets::apply_palette(&mut comparison, *colors);
-                comparison == editor.design
-            }),
-            |editor, index| studio::set_palette(editor, PALETTES[index].1),
-            cx,
-        );
-        let look = self.motion_select(
-            "motion-look",
-            label("look"),
-            LOOKS
-                .iter()
-                .map(|(look, key, _)| SelectOption::new(*look, label(key)))
-                .collect(),
-            editor.style.look,
-            |editor, look| editor.style.look = look,
-            cx,
-        );
-        let finish = self.motion_select(
-            "motion-finish",
-            label("finish"),
-            FINISHES
-                .iter()
-                .map(|(finish, key)| SelectOption::new(*finish, label(key)))
-                .collect(),
-            editor.style.effects.finish,
-            |editor, finish| editor.style.effects.finish = finish,
-            cx,
-        );
+    /// The size, length and file settings of the background.
+    fn export_controls(&self, editor: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
+        let label = |key| studio::tr(cx, key);
+        let metrics = cx.theme().metrics;
+        let label_width = inspector::label_width(cx);
         let format = self.motion_select(
             "motion-format",
             label("format"),
@@ -1168,10 +1199,6 @@ impl MediaBin {
             |editor, loops| editor.style.loops = loops,
             cx,
         );
-        let look_labels = LOOKS
-            .iter()
-            .find(|(look, _, _)| *look == editor.style.look)
-            .map(|(_, _, labels)| *labels);
         let weak = cx.weak_entity();
         let current = editor.style.resolution.dimensions();
         let extra = [
@@ -1247,7 +1274,55 @@ impl MediaBin {
                 }
             });
         });
-        let needs_live = studio::needs_live(&editor.design);
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics.space_sm)
+            .child(
+                Field::new(label("resolution"), resolution)
+                    .inline()
+                    .label_width(label_width),
+            )
+            .children(self.parameters(editor, "screenSection", cx))
+            .when(!editor.live, |panel| {
+                panel
+                    .child(
+                        Field::new(label("fps"), fps)
+                            .inline()
+                            .label_width(label_width),
+                    )
+                    .when(editor.design.studio.timer.is_none(), |panel| {
+                        panel.child(loops)
+                    })
+                    .child(format)
+                    .child(quality)
+            })
+            .child(
+                Field::new(
+                    label("folder"),
+                    TextInput::new("studio-folder", &editor.folder)
+                        .compact()
+                        .label(label("folder"))
+                        .disabled(self.busy),
+                )
+                .inline()
+                .label_width(label_width),
+            )
+            .child(div().flex().child(self.studio_action(
+                "favorite",
+                editor.design.studio.favorite,
+                cx,
+                |e| e.design.studio.favorite = !e.design.studio.favorite,
+            )))
+    }
+
+    pub(super) fn motion_page(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let editor = self.motion_editor.as_ref()?;
+        let t = *cx.global::<Translator>();
+        let label = |key| t.t(&format!("media.orbitContent.{key}"));
+        let theme = *cx.theme();
+        let metrics = theme.metrics;
+        let needs_live = studio::needs_live(&editor.design, chain::video_inputs(&self.source));
         let mode = SegmentedControl::new(
             "motion-mode",
             label("mode"),
@@ -1283,17 +1358,25 @@ impl MediaBin {
             .border_r_1()
             .border_color(theme.colors.border_soft)
             .child(
-                PanelHeader::new(label("gallery")).action(
-                    IconButton::new("motion-random", "arrows-shuffle", label("randomize"))
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.apply_motion_preset(
-                                presets::random_design(*uuid::Uuid::new_v4().as_bytes()),
-                                None,
-                                cx,
-                            );
-                        })),
-                ),
+                PanelHeader::new(label("gallery"))
+                    .action(
+                        IconButton::new("motion-new", "plus", label("newBackground"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.empty_motion_design(window, cx)
+                            })),
+                    )
+                    .action(
+                        IconButton::new("motion-random", "arrows-shuffle", label("randomize"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.apply_motion_preset(
+                                    presets::random_design(*uuid::Uuid::new_v4().as_bytes()),
+                                    None,
+                                    cx,
+                                );
+                            })),
+                    ),
             )
             .child(
                 TabList::new(
@@ -1412,19 +1495,23 @@ impl MediaBin {
             )
             .child(
                 div()
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .pt(metrics.space_md)
+                    .px(metrics.space_md)
+                    .child(self.chain_strip(editor, cx)),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_h_0()
                     .p(metrics.space_md)
                     .relative()
                     .child(editor.preview.clone())
-                    .when(
-                        !self.busy
-                            && matches!(
-                                editor.style.look,
-                                Look::Disco | Look::Velvet | Look::Window | Look::Cathedral
-                            ),
-                        |panel| panel.child(self.light_target(editor, cx)),
-                    )
+                    .when(!self.busy && editor.lit_look().is_some(), |panel| {
+                        panel.child(self.light_target(editor, cx))
+                    })
                     .when(editor.sample_text, |canvas| {
                         canvas.child(
                             div()
@@ -1434,7 +1521,9 @@ impl MediaBin {
                                 .items_center()
                                 .justify_center()
                                 .text_size(metrics.font_2xl)
-                                .text_color(orbit_ui::controls::data_color(&colors.light_color))
+                                .text_color(orbit_ui::controls::data_color(
+                                    &editor.design.light_color,
+                                ))
                                 .child(label("sampleLyrics")),
                         )
                     }),
@@ -1507,126 +1596,33 @@ impl MediaBin {
             .flex()
             .flex_col()
             .flex_none()
-            .w(metrics.space_lg * 19.)
+            .w(metrics.space_lg * 23.)
             .bg(theme.colors.panel_bg)
             .border_l_1()
             .border_color(theme.colors.border_soft)
-            .child(PanelHeader::new(label("settings")))
+            .child(self.part_tabs(editor, cx))
             .child(
                 div()
-                    .id("motion-settings")
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .min_h_0()
+                    .relative()
                     .flex()
                     .flex_col()
-                    .gap(metrics.space_sm)
-                    .p(metrics.panel_padding)
-                    .child(Field::new(
-                        t.t("common.name"),
-                        TextInput::new("orbit-content-title", &editor.title)
-                            .label(t.t("common.name"))
-                            .disabled(self.busy),
-                    ))
-                    .child(look)
-                    .child(palette)
-                    .child(self.palette_tools(editor, cx))
-                    .child(self.studio_tools(editor, cx))
-                    .child(
-                        Disclosure::new(
-                            "studio-export",
-                            label("outputOptions"),
-                            editor.sections[8],
-                        )
-                        .on_toggle(cx.processor(|this, open, _, cx| {
-                            if let Some(e) = &mut this.motion_editor {
-                                e.sections[8] = open;
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(metrics.space_sm)
-                                .child(Field::new(label("resolution"), resolution))
-                                .when(!editor.live, |panel| {
-                                    panel
-                                        .child(Field::new(label("fps"), fps))
-                                        .when(editor.design.studio.timer.is_none(), |panel| {
-                                            panel.child(loops)
-                                        })
-                                        .child(format)
-                                        .child(quality)
-                                }),
-                        ),
-                    )
+                    .flex_1()
+                    .min_h_0()
                     .child(
                         div()
+                            .id("motion-settings")
+                            .overflow_y_scroll()
+                            .track_scroll(&editor.settings_scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .pr(metrics.scrollbar_width())
                             .flex()
-                            .gap(metrics.control_gap)
-                            .flex_wrap()
-                            .child(set_color(0, "dark", &colors.dark_color))
-                            .children(
-                                colors
-                                    .mid_colors
-                                    .iter()
-                                    .flatten()
-                                    .zip(["colorLow", "colorMid", "colorHigh"])
-                                    .enumerate()
-                                    .map(|(i, (color, key))| set_color(i + 1, key, color)),
-                            )
-                            .child(set_color(4, "light", &colors.light_color)),
+                            .flex_col()
+                            .child(self.part_controls(editor, cx)),
                     )
-                    .child(finish)
-                    .children(PARAMETERS.iter().zip(&editor.controls).enumerate().map(
-                        |(index, ((group, _), controls))| {
-                            Disclosure::new(
-                                format!("motion-{group}"),
-                                label(group),
-                                editor.sections[index],
-                            )
-                            .on_toggle(cx.processor(move |this, open, _, cx| {
-                                if let Some(editor) = this.motion_editor.as_mut() {
-                                    editor.sections[index] = open;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(div().flex().flex_col().children(controls.iter().map(
-                                |control| {
-                                    let key = match (control.parameter.key, look_labels) {
-                                        ("shapeAmount", Some(labels)) => labels[0],
-                                        ("textureAmount", Some(labels)) => labels[1],
-                                        (key, _) => key,
-                                    };
-                                    let value = control.state.read(cx).value().end();
-                                    let number = format!("{value:.2}");
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(metrics.space_xs)
-                                        .child(
-                                            div().flex_1().child(
-                                                Field::new(
-                                                    label(key),
-                                                    RangeInput::new(&control.state)
-                                                        .label(label(key))
-                                                        .disabled(self.busy),
-                                                )
-                                                .inline()
-                                                .label_width(metrics.space_lg * 7.),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(metrics.space_lg * 2.5)
-                                                .text_right()
-                                                .text_color(theme.colors.text_muted)
-                                                .child(number),
-                                        )
-                                },
-                            )))
-                        },
+                    .child(Scrollbar::vertical(
+                        "motion-settings-scroll",
+                        &editor.settings_scroll,
                     )),
             )
             .child(
@@ -1714,7 +1710,21 @@ impl MediaBin {
                                 })),
                         )
                     })
-                    .child(Field::new(label("mode"), mode))
+                    .child(
+                        Field::new(
+                            t.t("common.name"),
+                            TextInput::new("orbit-content-title", &editor.title)
+                                .label(t.t("common.name"))
+                                .disabled(self.busy),
+                        )
+                        .inline()
+                        .label_width(inspector::label_width(cx)),
+                    )
+                    .child(
+                        Field::new(label("mode"), mode)
+                            .inline()
+                            .label_width(inspector::label_width(cx)),
+                    )
                     .when(needs_live, |panel| {
                         panel.child(
                             div()

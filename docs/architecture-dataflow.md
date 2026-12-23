@@ -87,19 +87,28 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   No browser runtime is needed to edit or play these designs.
   A video save reports the number of frames submitted to FFmpeg, then finalizes the asset
   and commits it to the workspace. PNG stills use the current preview position.
-  The design stores its folder, favorite flag, light and subject positions, up to eight
-  ordered effect layers, caption, audio response, and timer settings. Gallery filters,
-  pinned factory presets, color locks, recent choices and generated alternatives belong
+  A background is a chain: up to six ordered layers, up to three ordered filters, then the
+  palette and output size. A layer is a scene, an effect, or a media file or live video input,
+  with its own blend mode, position, speed and, for scenes, an optional palette. `CATALOG` and
+  `FINISHES` in `presets.rs` list what the pickers offer. Designs from before the chain keep
+  their stored form; `Design::chained` turns their base look into the first layer and their
+  finish into the first filter when they are opened or rendered. Such a design can hold more than
+  six layers, and all of them still render.
+  The design also stores its folder, favorite flag, light and subject positions, caption,
+  audio response, and timer settings. Gallery filters,
+  pinned factory presets, recent choices and generated alternatives belong
   to the current editor session. Each saved design supplies a reusable palette.
   The gallery generates thumbnails in batches and animates the hovered preset.
-  The shader composites effect layers before lens processing and draws timer graphics
-  after color grading. The host rasterizes the caption once per renderer and composites
+  Each visible layer renders into its own texture and the graphics card blends those in order.
+  Each visible filter is one more pass over the picture so far. Lens processing and color grading
+  follow, and timer graphics are drawn last. The host rasterizes the caption once per renderer and composites
   its glyphs over the frame. Surface projection uses local luminance to modulate and
   displace the caption. Optional live slide projection uses the underlying image to
   warp the slide before the compositor draws foreground video and later overlays.
-  Image and video layers store workspace media IDs. The editor, save worker and scene
+  Image, video and live input layers store workspace IDs. The editor, save worker and scene
   builder resolve those references for rendering. The shader samples a texture array
-  in layer order. Video frames come from the native decoder without an audio player.
+  in layer order. The words of a text layer are rasterized into the same array. A live video
+  input requires live mode and shares the capture of the process that renders it. Video frames come from the native decoder without an audio player.
   An independent timer uses the preview position, the encoded frame index or the
   elapsed time since the live selection first rendered. A timed video plays once.
   A linked timer requires live mode and reads the existing timer run from the scene's

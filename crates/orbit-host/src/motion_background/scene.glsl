@@ -39,31 +39,34 @@ layout(std140, set = 0, binding = 0) uniform Scene {
     vec4 studio;
     vec4 dial;
     vec4 timer;
-    vec4 layers[24];
+    // Eleven rows per layer: kind, opacity, size, speed / x, y, media / color / look, shape, texture, words /
+    // five of palette / level, contrast, rotation, variation / sound reaction, band.
+    vec4 layers[99];
     vec4 bands[2];
+    vec4 filters[3];
 } params;
 
+#if LENS_COMPOSITE
 #define uBg params.background.rgb
 #define uC0 params.color0.rgb
 #define uC1 params.color1.rgb
 #define uC2 params.color2.rgb
 #define uC3 params.color3.rgb
+#else
+// Each layer brings its own colors, pace and shape; its main() fills these in.
+vec3 uBg,uC0,uC1,uC2,uC3;
+float uPhase,uScale,uP1,uP2,uSeed;
+int uLook;
+#endif
 #define uRes params.resolution
-#define uPhase params.phase
 #define uFrame params.frame
-#define uScale params.scale
 #define uDetail params.detail
 #define uWarp params.warp
 #define uMotion params.motion
 #define uCycles params.cycles
 #define uIntensity params.intensity
 #define uSoftness params.softness
-#define uP1 params.shape
-#define uP2 params.textureAmount
 #define uAngle params.angle
-#define uSeed params.seed
-#define uFinishAmt params.finishAmount
-#define uFinishSize params.finishSize
 #define uGrain params.grain
 #define uVignette params.vignette
 #define uContrast params.contrast
@@ -71,8 +74,6 @@ layout(std140, set = 0, binding = 0) uniform Scene {
 #define uBrightness params.brightness
 #define uSpace params.space
 #define uSpaceSize params.spaceSize
-#define uLook params.modes.x
-#define uFinish params.modes.y
 #define uRaw params.modes.z
 
 float segmentDistance(vec2 p,vec2 a,vec2 b){
@@ -213,12 +214,10 @@ void main() {
     color += lensTint(max(streak - 0.3, 0.0)) * params.optics.w * 2.5;
   }
   vec3 shoulder = 0.75 + 0.25 * (1.0 - exp(-max(color - 0.75, 0.0) / 0.25));
-  color = mix(color, shoulder, step(0.75, color));
+  if (uRaw == 1) color = mix(color, shoulder, step(0.75, color));
   outColor = vec4(postProcess(color, frag, (frag - 0.5 * uRes) / uRes.y), 1.0);
 }
 #else
-layout(set=0,binding=1) uniform texture2DArray mediaTexture;
-layout(set=0,binding=2) uniform sampler mediaSampler;
 #define TAU 6.28318530718
 
 // ---------------------------------------------------------------------------
@@ -1630,191 +1629,5 @@ vec3 lookOrbit(vec2 p){
   if(uLook==16) return lightWave(p);
   if(uLook==17) return ripples(p);
   return lampWall(p);
-}
-
-vec3 composeLayers(vec3 col,vec2 p){
-  for(int i=0;i<int(params.studio.w);i++){
-    vec4 fx=params.layers[3*i];
-    if(fx.y<=0.) continue;
-    vec4 pos=params.layers[3*i+1];
-    vec3 tint=params.layers[3*i+2].rgb;
-    vec2 local=p-stagePoint(pos.xy);
-    float seed=float(i)*17.+uSeed;
-    float alpha;
-    if(fx.x==23.){
-      if(tint.y<=0.)continue;
-      float aspect=tint.x*tint.z/tint.y;
-      vec2 uv=local*vec2(1./aspect,-1.)/max(.02,fx.z*2.)+.5;
-      if(any(lessThan(uv,vec2(0.))) || any(greaterThan(uv,vec2(1.))))continue;
-      vec4 texel=textureLod(sampler2DArray(mediaTexture,mediaSampler),vec3(uv*tint.xy,pos.w),0.);
-      tint=texel.rgb;
-      alpha=texel.a;
-    }else if(fx.x>=19.){
-      alpha=audioShape(int(fx.x),local,fx.z,uPhase*fx.w);
-      tint=mix(uC2,tint,clamp(alpha,0.,1.));
-    }else if(fx.x==17. || fx.x==18.){
-      vec4 ornament;
-      if(fx.x==17.) ornament=baubles(local,fx.z,uPhase*fx.w,tint,seed);
-      else ornament=garland(local,fx.z,uPhase*fx.w,tint,seed);
-      tint=ornament.rgb;
-      alpha=ornament.a;
-    }else{
-      alpha=layerMask(int(fx.x),local,fx.z,uPhase*fx.w,seed);
-    }
-    vec3 blended=tint;
-    if(pos.z==1.) blended=col+tint;
-    if(pos.z==2.) blended=1.-(1.-col)*(1.-tint);
-    if(pos.z==3.) blended=col*tint;
-    col=mix(col,blended,clamp(fx.y*alpha,0.,1.));
-  }
-  return col;
-}
-
-vec3 look(vec2 p){
-  // global transform: rotate, then scale
-  float ca = cos(uAngle), sa = sin(uAngle);
-  p = (mat2(ca, sa, -sa, ca) * p) / max(uScale, 0.05);
-  if (uLook == 0) return lookAurora(p);
-  if (uLook == 1) return lookFlow(p);
-  if (uLook == 2) return lookMesh(p);
-  if (uLook == 3) return lookRays(p);
-  if (uLook == 4) return lookLines(p);
-  if (uLook == 5) return lookBokeh(p);
-  if (uLook == 6) return lookSmoke(p);
-  if (uLook == 7) return lookOrb(p);
-  if (uLook == 8) return lookCross(p);
-  if (uLook == 9) return lookBands(p);
-  if (uLook == 10) return lookVortex(p);
-  if (uLook == 11) return lookSphere(p);
-  if (uLook == 12) return lookPools(p);
-  if (uLook == 13) return lookBeams(p);
-  if (uLook == 14) return lookChrome(p);
-  if (uLook == 15) return lookHorizon(p);
-  if(uLook>=19) return studioLook(p)*uIntensity;
-  return lookOrbit(p);
-}
-
-// -------------------------------------------------------------- finishes ---
-
-// Every finish is written as "take n samples of the look, then combine them".
-// There is exactly ONE call to look() below, inside a loop whose length comes
-// from a uniform, so the compiled shader stays small no matter how many looks
-// and finishes exist (each call site would otherwise inline every look).
-vec3 finish(vec2 p){
-  float amt = uFinishAmt;
-  float cell = mix(0.012, 0.12, uFinishSize);
-  int n = 1;
-  if (uFinish == 2 || uFinish == 3 || uFinish == 9) n = 2;
-  else if (uFinish == 4) n = 3;
-  else if (uFinish == 7 || uFinish == 8) n = 9;
-
-  // per-finish values shared by the sampling loop and the combine step
-  float u = 0.0;
-  vec2 htCenter = p, htCell = vec2(0.0);
-  vec2 mosaicCenter = p, mosaicF = vec2(0.0);
-  vec2 prismOff = vec2(0.0);
-  vec2 mirrorQ = p;
-  float wave = 0.0;
-  float blurRad = 0.0;
-  float edge = 1.0;
-  vec2 panelOff = vec2(0.0);
-
-  if (uFinish == 1){ u = fract(p.x / cell); }
-  else if (uFinish == 2){
-    mat2 rot = mat2(0.7071, 0.7071, -0.7071, 0.7071);
-    vec2 gr = rot * (p / cell);
-    htCell = fract(gr) - 0.5;
-    htCenter = transpose(rot) * (floor(gr) + 0.5) * cell;
-  }
-  else if (uFinish == 3){ mosaicCenter = (floor(p / cell) + 0.5) * cell; mosaicF = fract(p / cell); }
-  else if (uFinish == 4){ prismOff = normalize(p + 1e-4) * amt * 0.03 * (0.3 + length(p)); }
-  else if (uFinish == 5){
-    float d = length(p);
-    wave = sin(d * mix(20.0, 70.0, 1.0 - uFinishSize) - loopAngle() * 2.0);
-  }
-  else if (uFinish == 6){ u = fract(p.y / (cell * 0.6)); }
-  else if (uFinish == 7){ blurRad = amt * mix(0.015, 0.08, uFinishSize); }
-  else if (uFinish == 8){ blurRad = mix(0.03, 0.12, uFinishSize); }
-  else if (uFinish == 9){ mirrorQ = vec2(abs(p.x), uFinishSize >= 0.5 ? abs(p.y) : p.y); }
-  else if (uFinish == 10){
-    float w = mix(0.08, 0.4, uFinishSize);
-    float id = floor(p.x / w);
-    float uu = fract(p.x / w);
-    panelOff = (vec2(hash12(vec2(id, 3.1)), hash12(vec2(id, 7.7))) - 0.5) * amt * vec2(0.08, 0.35);
-    edge = smoothstep(0.0, 0.04, uu) * (1.0 - smoothstep(0.96, 1.0, uu));
-  }
-
-  vec3 first = vec3(0.0), rest = vec3(0.0);
-  for (int i = 0; i < n; i++){
-    float fi = float(i);
-    vec2 q = p;
-    vec3 w = vec3(1.0);
-    if (uFinish == 1) q = p + vec2((u - 0.5) * cell * 2.5 * amt, 0.0);
-    else if (uFinish == 2) q = i == 0 ? htCenter : p;
-    else if (uFinish == 3) q = i == 0 ? mosaicCenter : p;
-    else if (uFinish == 4){
-      q = i == 0 ? p + prismOff : (i == 1 ? p : p - prismOff);
-      w = i == 0 ? vec3(1.0, 0.0, 0.0) : (i == 1 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
-    }
-    else if (uFinish == 5){ float d = length(p); q = p + (p / max(d, 1e-3)) * wave * amt * 0.012; }
-    else if (uFinish == 6) q = p + vec2(0.0, (u - 0.5) * cell * 1.2 * amt);
-    else if (uFinish == 7){
-      float a = fi * 2.39996;
-      q = p + sqrt((fi + 0.5) / 9.0) * blurRad * vec2(cos(a), sin(a));
-    }
-    else if (uFinish == 8 && i > 0){
-      float k = fi - 1.0;
-      float a = k * 2.39996;
-      q = p + sqrt((k + 0.5) / 8.0) * blurRad * vec2(cos(a), sin(a));
-    }
-    else if (uFinish == 9) q = i == 0 ? p : mirrorQ;
-    else if (uFinish == 10) q = p + panelOff;
-
-    vec3 c = look(q) * w;
-    if (i == 0) first = c; else rest += c;
-  }
-
-  if (uFinish == 1){                       // Reeded glass (vertical flutes)
-    float shade = 0.85 + 0.25 * sin(u * 3.14159) - 0.1 * smoothstep(0.92, 1.0, u);
-    return first * mix(1.0, shade, min(amt * 2.0, 1.0));
-  }
-  if (uFinish == 2){                       // Halftone dots
-    vec3 c = first;
-    float lum = dot(c, vec3(0.299, 0.587, 0.114));
-    float d = length(htCell);
-    float dotR = sqrt(clamp(lum * 1.15, 0.0, 1.0)) * 0.62;
-    float m = (1.0 - smoothstep(dotR - 0.04, dotR + 0.04, d));
-    vec3 ht = mix(uBg * 0.6, c * 1.15, m);
-    return mix(rest, ht, amt);
-  }
-  if (uFinish == 3){                       // Mosaic tiles
-    if (amt <= 0.0) return rest;
-    vec2 f = mosaicF;
-    float e = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-    float bevel = smoothstep(0.0, 0.12, e);
-    vec3 c = first * (0.75 + 0.25 * bevel + 0.08 * (f.x - f.y));
-    return c * amt + rest * (1.0 - amt);
-  }
-  if (uFinish == 4) return first + rest;   // Prism / chromatic split
-  if (uFinish == 5) return first + wave * amt * 0.04;   // Water ripples
-  if (uFinish == 6) return first * mix(1.0, 0.8 + 0.3 * sin(u * 3.14159), amt);   // Blinds
-  if (uFinish == 7) return (first + rest) / 9.0;        // Frosted glass
-  if (uFinish == 8){                       // Bloom: glow around the bright parts
-    vec3 hi = max(rest / 8.0 - 0.5, 0.0);
-    return first + hi * amt;
-  }
-  if (uFinish == 9) return mix(first, rest, amt);       // Mirror
-  if (uFinish == 10) return first * mix(1.0, 0.82 + 0.18 * edge, amt);   // Panels
-  return first;
-}
-
-// ------------------------------------------------------------------ post ---
-
-void main(){
-  vec2 frag = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-  vec2 p = (frag - 0.5 * uRes) / uRes.y;
-  vec3 col = composeLayers(finish(p),p);
-  if (uRaw == 1){ outColor = vec4(max(col, 0.0), 1.0); return; }
-  outColor = vec4(postProcess(col, frag, p), 1.0);
 }
 #endif

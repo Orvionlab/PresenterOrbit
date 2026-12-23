@@ -5,7 +5,8 @@
 
 use super::{Design, Finish, Layer, Look, Overlay, Style};
 
-pub const LOOKS: [(Look, &str, [&str; 2]); 36] = [
+/// Every scene with its name and the names of its two own settings; an empty name marks a setting it ignores.
+pub const LOOKS: [(Look, &str, [&str; 2]); 106] = [
     (Look::Lava, "lava", ["blobCount", "viscosity"]),
     (Look::Velvet, "velvet", ["folds", "opening"]),
     (Look::Candles, "candles", ["candleCount", "defocus"]),
@@ -14,11 +15,11 @@ pub const LOOKS: [(Look, &str, [&str; 2]); 36] = [
     (Look::Mountains, "mountains", ["height", "skyGlow"]),
     (Look::Ocean, "ocean", ["height", "waves"]),
     (Look::Window, "window", ["spread", "streaks"]),
-    (Look::Silk, "silk", ["folds", "gloss"]),
+    (Look::Silk, "lookFabric", ["folds", "gloss"]),
     (Look::Galaxy, "galaxy", ["arms", "twist"]),
     (Look::DanceFloor, "danceFloor", ["tiles", "glow"]),
     (Look::Pines, "pines", ["height", "skyGlow"]),
-    (Look::Sunrise, "easterSun", ["height", "skyGlow"]),
+    (Look::Sunrise, "lookThreeCrosses", ["height", "skyGlow"]),
     (Look::Clouds, "clouds", ["coverage", "skyGlow"]),
     (Look::Cathedral, "cathedral", ["tiles", "glow"]),
     (Look::Fireworks, "fireworks", ["spread", "streaks"]),
@@ -38,10 +39,352 @@ pub const LOOKS: [(Look, &str, [&str; 2]); 36] = [
     (Look::Bands, "bands", ["size", "bandCount"]),
     (Look::Vortex, "vortex", ["arms", "twist"]),
     (Look::Sphere, "sphere", ["dotDensity", "dotSize"]),
-    (Look::Pools, "pools", ["coverage", "glow"]),
+    (Look::Pools, "lookUnderwater", ["coverage", "glow"]),
     (Look::Beams, "beams", ["beamCount", "beamLength"]),
     (Look::Chrome, "chrome", ["gloss", "iridescence"]),
     (Look::Horizon, "horizon", ["height", "glowReach"]),
+    (Look::Drape, "lookDrape", ["folds", "topLight"]),
+    (Look::FlareWall, "lookFlareWall", ["height", ""]),
+    (Look::Glow, "lookGlow", ["size", ""]),
+    (Look::Spots, "lookSpots", ["beamCount", "spread"]),
+    (Look::Haze, "lookHaze", ["coverage", ""]),
+    (Look::Tubes, "lookTubes", ["count", "edgeFade"]),
+    (Look::Pass, "lookPass", ["size", "glowReach"]),
+    (Look::LensStreaks, "lookLensStreaks", ["count", ""]),
+    (Look::Water, "lookWater", ["count", "glow"]),
+    (Look::Ink, "lookInk", ["coverage", ""]),
+    (Look::Marble, "lookMarble", ["", "streaks"]),
+    (Look::Flame, "lookFlame", ["height", ""]),
+    (Look::Molten, "lookMolten", ["count", "glow"]),
+    (Look::Cells, "lookCells", ["count", "glow"]),
+    (Look::Contours, "lookContours", ["lineCount", "thickness"]),
+    (Look::Ridges, "lookRidges", ["height", "detail"]),
+    (Look::Ring, "lookRing", ["size", "thickness"]),
+    (Look::Arches, "lookArches", ["lineCount", "thickness"]),
+    (Look::LineGrid, "lookLineGrid", ["count", "thickness"]),
+    (Look::Floor, "lookFloor", ["height", "glowReach"]),
+    (Look::Chevrons, "lookChevrons", ["count", "thickness"]),
+    (Look::Hex, "lookHex", ["count", ""]),
+    (Look::TileWall, "lookTileWall", ["count", "contrast"]),
+    (Look::Facets, "lookFacets", ["count", "contrast"]),
+    (Look::Bars, "lookBars", ["count", "glow"]),
+    (Look::Stripes, "lookStripes", ["count", "thickness"]),
+    (Look::DotScreen, "lookDotScreen", ["dotDensity", "dotSize"]),
+    (Look::Sunburst, "lookSunburst", ["count", "edgeFade"]),
+    (Look::Weave, "lookWeave", ["count", ""]),
+    (Look::Stained, "lookStained", ["count", "brightness"]),
+    (Look::Wheel, "lookWheel", ["count", "glow"]),
+    (Look::Spiral, "lookSpiral", ["arms", "twist"]),
+    (Look::Slats, "lookSlats", ["count", "thickness"]),
+    (Look::Squares, "lookSquares", ["count", "thickness"]),
+    (Look::Mandala, "lookMandala", ["count", "thickness"]),
+    (Look::WordWall, "lookWordWall", ["count", "variation"]),
+    (Look::Marquee, "lookMarquee", ["size", ""]),
+    (Look::TitleWords, "lookTitleWords", ["", ""]),
+    (Look::WordRing, "lookWordRing", ["size", ""]),
+    (Look::WordVortex, "lookWordVortex", ["count", ""]),
+    (Look::StoryCrawl, "lookStoryCrawl", ["", ""]),
+    (Look::VerseReveal, "lookVerseReveal", ["", ""]),
+    (Look::Typewriter, "lookTypewriter", ["", ""]),
+    (Look::WordRain, "lookWordRain", ["count", ""]),
+    (Look::Fireflies, "lookFireflies", ["count", ""]),
+    (Look::LightStreaks, "lookLightStreaks", ["count", ""]),
+    (Look::Warp, "lookWarp", ["count", "streaks"]),
+    (Look::StarTravel, "lookStarTravel", ["count", "streaks"]),
+    (Look::MilkyWay, "lookMilkyWay", ["size", "glow"]),
+    (
+        Look::Constellations,
+        "lookConstellations",
+        ["count", "lineCount"],
+    ),
+    (Look::Nebula, "lookNebula", ["coverage", "glow"]),
+    (
+        Look::ShootingStars,
+        "lookShootingStars",
+        ["count", "streaks"],
+    ),
+    (Look::StarTrails, "lookStarTrails", ["count", "streaks"]),
+    (Look::Leaves, "lookLeaves", ["count", ""]),
+    (Look::Petals, "lookPetals", ["count", ""]),
+    (Look::Lanterns, "lookLanterns", ["count", ""]),
+    (Look::Flock, "lookFlock", ["count", ""]),
+    (Look::SkyLight, "lookSkyLight", ["count", "skyGlow"]),
+    (
+        Look::BethlehemStar,
+        "lookBethlehemStar",
+        ["starSize", "beamLength"],
+    ),
+    (
+        Look::AdventCandles,
+        "lookAdventCandles",
+        ["candleCount", "variation"],
+    ),
+    (Look::CandleRow, "lookCandleRow", ["candleCount", "height"]),
+    (Look::EmptyTomb, "lookEmptyTomb", ["", "glowReach"]),
+    (Look::Palms, "lookPalms", ["size", ""]),
+    (
+        Look::TonguesOfFire,
+        "lookTonguesOfFire",
+        ["count", "softness"],
+    ),
+    (Look::Crown, "lookCrown", ["size", "glow"]),
+    (Look::TrinityKnot, "lookTrinityKnot", ["size", "ring"]),
+    (Look::Tracery, "lookTracery", ["glow", "rim"]),
+    (Look::PulseRings, "lookPulseRings", ["count", "thickness"]),
+    (Look::WaveField, "lookWaveField", ["height", "glow"]),
+    (Look::Speaker, "lookSpeaker", ["size", "rim"]),
+];
+
+pub const EFFECTS: [(Overlay, &str); 22] = [
+    (Overlay::Snow, "fxSnow"),
+    (Overlay::Dust, "fxDust"),
+    (Overlay::Confetti, "fxConfetti"),
+    (Overlay::Stars, "fxStars"),
+    (Overlay::Rain, "fxRain"),
+    (Overlay::Mist, "fxMist"),
+    (Overlay::Spotlight, "fxSpotlight"),
+    (Overlay::Sparks, "fxSparks"),
+    (Overlay::Bubbles, "fxBubbles"),
+    (Overlay::Beams, "fxBeams"),
+    (Overlay::Shade, "fxShade"),
+    (Overlay::Halo, "fxHalo"),
+    (Overlay::Flare, "fxFlare"),
+    (Overlay::Stripes, "fxStripes"),
+    (Overlay::Rays, "fxRays"),
+    (Overlay::Glitter, "fxGlitter"),
+    (Overlay::Baubles, "fxBaubles"),
+    (Overlay::StringLights, "fxStringLights"),
+    (Overlay::AudioRing, "fxRing"),
+    (Overlay::Equalizer, "fxEq"),
+    (Overlay::Waveform, "fxWave"),
+    (Overlay::PulseDots, "fxDots"),
+];
+
+/// Something an operator can add as a layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece {
+    Scene(Look),
+    Effect(Overlay),
+}
+
+impl Piece {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Scene(look) => LOOKS
+                .iter()
+                .find(|(l, ..)| *l == look)
+                .map(|(_, key, _)| *key),
+            Self::Effect(kind) => EFFECTS
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map(|(_, key)| *key),
+        }
+        .unwrap_or_default()
+    }
+
+    pub fn hears_sound(self) -> bool {
+        match self {
+            Self::Scene(look) => look.hears_sound(),
+            Self::Effect(kind) => matches!(
+                kind,
+                Overlay::AudioRing | Overlay::Equalizer | Overlay::Waveform | Overlay::PulseDots
+            ),
+        }
+    }
+
+    pub fn layer(self, design: &Design) -> Layer {
+        match self {
+            Self::Scene(look) => Layer::scene(look),
+            Self::Effect(kind) => {
+                let mut layer = Layer::new(
+                    kind,
+                    match kind {
+                        Overlay::Shade => design.dark_color.clone(),
+                        Overlay::Baubles => PALETTES[11].1[3].into(),
+                        Overlay::StringLights => PALETTES[4].1[3].into(),
+                        _ => design.light_color.clone(),
+                    },
+                );
+                if self.hears_sound() {
+                    layer.opacity = 1.;
+                }
+                layer
+            }
+        }
+    }
+}
+
+pub const CATALOG: [(&str, &[Piece]); 9] = [
+    (
+        "lightLayers",
+        &[
+            Piece::Scene(Look::Drape),
+            Piece::Scene(Look::FlareWall),
+            Piece::Scene(Look::Beams),
+            Piece::Scene(Look::Rays),
+            Piece::Scene(Look::Glow),
+            Piece::Scene(Look::Spots),
+            Piece::Scene(Look::Horizon),
+            Piece::Scene(Look::Haze),
+            Piece::Scene(Look::Tubes),
+            Piece::Scene(Look::Pass),
+            Piece::Scene(Look::LensStreaks),
+            Piece::Scene(Look::Orb),
+            Piece::Scene(Look::Window),
+            Piece::Scene(Look::Velvet),
+            Piece::Scene(Look::Candles),
+            Piece::Scene(Look::Disco),
+            Piece::Effect(Overlay::Spotlight),
+            Piece::Effect(Overlay::Flare),
+            Piece::Effect(Overlay::Halo),
+            Piece::Effect(Overlay::Shade),
+        ],
+    ),
+    (
+        "fluidLayers",
+        &[
+            Piece::Scene(Look::Silk),
+            Piece::Scene(Look::Smoke),
+            Piece::Scene(Look::Water),
+            Piece::Scene(Look::Ink),
+            Piece::Scene(Look::Marble),
+            Piece::Scene(Look::Flame),
+            Piece::Scene(Look::Aurora),
+            Piece::Scene(Look::Molten),
+            Piece::Scene(Look::Lava),
+            Piece::Scene(Look::Cells),
+            Piece::Scene(Look::Contours),
+            Piece::Scene(Look::Lines),
+            Piece::Scene(Look::Ridges),
+            Piece::Scene(Look::Ripple),
+            Piece::Scene(Look::Wave),
+            Piece::Scene(Look::Flow),
+            Piece::Scene(Look::Mesh),
+            Piece::Scene(Look::Chrome),
+        ],
+    ),
+    (
+        "geometryLayers",
+        &[
+            Piece::Scene(Look::Cross),
+            Piece::Scene(Look::Ring),
+            Piece::Scene(Look::Arches),
+            Piece::Scene(Look::LineGrid),
+            Piece::Scene(Look::Floor),
+            Piece::Scene(Look::Chevrons),
+            Piece::Scene(Look::Hex),
+            Piece::Scene(Look::TileWall),
+            Piece::Scene(Look::Facets),
+            Piece::Scene(Look::Bars),
+            Piece::Scene(Look::Stripes),
+            Piece::Scene(Look::DotScreen),
+            Piece::Scene(Look::Sunburst),
+            Piece::Scene(Look::Weave),
+            Piece::Scene(Look::Stained),
+            Piece::Scene(Look::Wheel),
+            Piece::Scene(Look::Spiral),
+            Piece::Scene(Look::Slats),
+            Piece::Scene(Look::Squares),
+            Piece::Scene(Look::Mandala),
+            Piece::Scene(Look::Grid),
+            Piece::Scene(Look::Sphere),
+            Piece::Scene(Look::Bands),
+            Piece::Scene(Look::Vortex),
+            Piece::Scene(Look::DanceFloor),
+        ],
+    ),
+    (
+        "particlesLayers",
+        &[
+            Piece::Effect(Overlay::Stars),
+            Piece::Effect(Overlay::Snow),
+            Piece::Effect(Overlay::Sparks),
+            Piece::Effect(Overlay::Dust),
+            Piece::Scene(Look::Bokeh),
+            Piece::Effect(Overlay::Bubbles),
+            Piece::Effect(Overlay::Confetti),
+            Piece::Effect(Overlay::Glitter),
+            Piece::Scene(Look::Fireflies),
+            Piece::Scene(Look::LightStreaks),
+            Piece::Scene(Look::Warp),
+            Piece::Effect(Overlay::Rain),
+        ],
+    ),
+    (
+        "spaceLayers",
+        &[
+            Piece::Scene(Look::StarTravel),
+            Piece::Scene(Look::MilkyWay),
+            Piece::Scene(Look::Constellations),
+            Piece::Scene(Look::Nebula),
+            Piece::Scene(Look::ShootingStars),
+            Piece::Scene(Look::Galaxy),
+            Piece::Scene(Look::StarTrails),
+        ],
+    ),
+    (
+        "natureLayers",
+        &[
+            Piece::Scene(Look::Ocean),
+            Piece::Scene(Look::Clouds),
+            Piece::Scene(Look::Mountains),
+            Piece::Scene(Look::Leaves),
+            Piece::Scene(Look::Petals),
+            Piece::Scene(Look::Lanterns),
+            Piece::Scene(Look::Flock),
+            Piece::Scene(Look::Pools),
+            Piece::Scene(Look::SkyLight),
+            Piece::Scene(Look::Pines),
+            Piece::Scene(Look::SnowVillage),
+            Piece::Scene(Look::Fireworks),
+            Piece::Effect(Overlay::Mist),
+        ],
+    ),
+    (
+        "symbolsLayers",
+        &[
+            Piece::Scene(Look::BethlehemStar),
+            Piece::Scene(Look::AdventCandles),
+            Piece::Scene(Look::CandleRow),
+            Piece::Scene(Look::Sunrise),
+            Piece::Scene(Look::EmptyTomb),
+            Piece::Scene(Look::Palms),
+            Piece::Scene(Look::TonguesOfFire),
+            Piece::Scene(Look::Crown),
+            Piece::Scene(Look::TrinityKnot),
+            Piece::Scene(Look::Tracery),
+            Piece::Scene(Look::Cathedral),
+            Piece::Scene(Look::Bethlehem),
+            Piece::Effect(Overlay::Baubles),
+            Piece::Effect(Overlay::StringLights),
+        ],
+    ),
+    (
+        "soundLayers",
+        &[
+            Piece::Effect(Overlay::Waveform),
+            Piece::Effect(Overlay::Equalizer),
+            Piece::Effect(Overlay::AudioRing),
+            Piece::Scene(Look::PulseRings),
+            Piece::Scene(Look::WaveField),
+            Piece::Scene(Look::Speaker),
+            Piece::Effect(Overlay::PulseDots),
+        ],
+    ),
+    (
+        "wordsLayers",
+        &[
+            Piece::Scene(Look::WordWall),
+            Piece::Scene(Look::Marquee),
+            Piece::Scene(Look::TitleWords),
+            Piece::Scene(Look::WordRing),
+            Piece::Scene(Look::WordVortex),
+            Piece::Scene(Look::StoryCrawl),
+            Piece::Scene(Look::VerseReveal),
+            Piece::Scene(Look::Typewriter),
+            Piece::Scene(Look::WordRain),
+        ],
+    ),
 ];
 
 type Collection = (Look, [(&'static str, usize, Overlay); 4]);
@@ -619,18 +962,39 @@ fn scene_preset(key: &str) -> Option<Design> {
     None
 }
 
-pub const FINISHES: [(Finish, &str); 11] = [
-    (Finish::None, "noFinish"),
+pub const FINISHES: [(Finish, &str); 32] = [
     (Finish::Reeded, "reeded"),
-    (Finish::Halftone, "halftone"),
-    (Finish::Mosaic, "mosaic"),
-    (Finish::Prism, "prism"),
-    (Finish::Ripple, "rippleFinish"),
-    (Finish::Blinds, "blinds"),
     (Finish::Frosted, "frosted"),
-    (Finish::Bloom, "bloom"),
     (Finish::Mirror, "mirror"),
+    (Finish::Kaleido, "filterKaleido"),
+    (Finish::Mosaic, "mosaic"),
+    (Finish::ShiftedTiles, "filterShiftedTiles"),
     (Finish::Panels, "panels"),
+    (Finish::Ripple, "rippleFinish"),
+    (Finish::Slices, "filterSlices"),
+    (Finish::Prism, "prism"),
+    (Finish::Halftone, "halftone"),
+    (Finish::Lines, "filterLines"),
+    (Finish::Strips, "filterStrips"),
+    (Finish::Seams, "filterSeams"),
+    (Finish::Blinds, "blinds"),
+    (Finish::ArchMask, "filterArchMask"),
+    (Finish::Fade, "filterFade"),
+    (Finish::Vignette, "filterVignette"),
+    (Finish::Posterize, "filterPosterize"),
+    (Finish::Shine, "filterShine"),
+    (Finish::Spotlight, "filterSpotlight"),
+    (Finish::Bloom, "bloom"),
+    (Finish::Trails, "filterTrails"),
+    (Finish::RainGlass, "filterRainGlass"),
+    (Finish::HeatShimmer, "filterHeatShimmer"),
+    (Finish::ColorSplit, "filterColorSplit"),
+    (Finish::BorderGlow, "filterBorderGlow"),
+    (Finish::OldFilm, "filterOldFilm"),
+    (Finish::ScanLines, "filterScanLines"),
+    (Finish::LedWall, "filterLedWall"),
+    (Finish::TwoColor, "filterTwoColor"),
+    (Finish::LightLeaks, "filterLightLeaks"),
 ];
 
 pub const PALETTES: [(&str, [&str; 5]); 27] = [
@@ -851,7 +1215,12 @@ pub fn enable_color_stops(design: &mut Design) {
 }
 
 pub fn random_design(seed: [u8; 16]) -> Design {
-    let look = LOOKS[usize::from(seed[0]) % LOOKS.len()].0;
+    let looks: Vec<Look> = LOOKS
+        .iter()
+        .map(|(look, ..)| *look)
+        .filter(|look| !look.is_words() && !look.hears_sound())
+        .collect();
+    let look = looks[usize::from(seed[0]) % looks.len()];
     let mut design = Design::preset(look);
     apply_palette(
         &mut design,
@@ -865,7 +1234,10 @@ pub fn random_design(seed: [u8; 16]) -> Design {
         movement: 0.35 + unit(6) * 0.6,
         glow: unit(7) * 0.48,
         effects: super::Effects {
-            finish: FINISHES[usize::from(seed[2]) % FINISHES.len()].0,
+            // Half of the designs stay without a filter.
+            finish: FINISHES
+                .get(usize::from(seed[2]) % (FINISHES.len() * 2))
+                .map_or(Finish::None, |(finish, _)| *finish),
             space: unit(8) * 0.7,
             shape: unit(9),
             texture: unit(10),

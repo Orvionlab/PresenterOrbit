@@ -11,6 +11,7 @@ use std::time::Instant;
 mod gpu;
 mod media;
 mod studio;
+mod words;
 pub use studio::*;
 pub mod presets;
 pub use gpu::warm_up;
@@ -100,6 +101,99 @@ pub enum Look {
     Cathedral,
     Fireworks,
     SnowVillage,
+    /// No base picture: the layers make the whole background.
+    Empty,
+    Drape,
+    FlareWall,
+    Glow,
+    Spots,
+    Haze,
+    Tubes,
+    Pass,
+    LensStreaks,
+    Water,
+    Ink,
+    Marble,
+    Flame,
+    Molten,
+    Cells,
+    Contours,
+    Ridges,
+    Ring,
+    Arches,
+    LineGrid,
+    Floor,
+    Chevrons,
+    Hex,
+    TileWall,
+    Facets,
+    Bars,
+    Stripes,
+    DotScreen,
+    Sunburst,
+    Weave,
+    Stained,
+    Wheel,
+    Spiral,
+    Slats,
+    Squares,
+    Mandala,
+    WordWall,
+    Marquee,
+    TitleWords,
+    WordRing,
+    WordVortex,
+    StoryCrawl,
+    VerseReveal,
+    Typewriter,
+    WordRain,
+    Fireflies,
+    LightStreaks,
+    Warp,
+    StarTravel,
+    MilkyWay,
+    Constellations,
+    Nebula,
+    ShootingStars,
+    StarTrails,
+    Leaves,
+    Petals,
+    Lanterns,
+    Flock,
+    SkyLight,
+    BethlehemStar,
+    AdventCandles,
+    CandleRow,
+    EmptyTomb,
+    Palms,
+    TonguesOfFire,
+    Crown,
+    TrinityKnot,
+    Tracery,
+    PulseRings,
+    WaveField,
+    Speaker,
+}
+
+impl Look {
+    pub fn is_words(self) -> bool {
+        matches!(
+            self,
+            Self::WordWall
+                | Self::Marquee
+                | Self::TitleWords
+                | Self::WordRing
+                | Self::WordVortex
+                | Self::StoryCrawl
+                | Self::VerseReveal
+                | Self::Typewriter
+                | Self::WordRain
+        )
+    }
+
+    pub fn hears_sound(self) -> bool {
+        matches!(self, Self::PulseRings | Self::WaveField | Self::Speaker)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -117,6 +211,28 @@ pub enum Finish {
     Bloom,
     Mirror,
     Panels,
+    Kaleido,
+    ShiftedTiles,
+    Slices,
+    Lines,
+    Strips,
+    Seams,
+    ArchMask,
+    Fade,
+    Vignette,
+    Posterize,
+    Shine,
+    Spotlight,
+    Trails,
+    RainGlass,
+    HeatShimmer,
+    ColorSplit,
+    BorderGlow,
+    OldFilm,
+    ScanLines,
+    LedWall,
+    TwoColor,
+    LightLeaks,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -292,6 +408,31 @@ impl Design {
             loop_seconds: 8.0 / self.speed,
             ..Style::default()
         })
+    }
+
+    /// The same background with its base look as the first layer and its finish as the first filter,
+    /// so that every part has a place in the order.
+    pub fn chained(mut self) -> Self {
+        let mut style = self.style();
+        let look = std::mem::replace(&mut style.look, Look::Empty);
+        if look != Look::Empty {
+            let mut layer = Layer::scene(look);
+            layer.shape = style.effects.shape;
+            layer.texture = style.effects.texture;
+            self.studio.layers.insert(0, layer);
+        }
+        let finish = std::mem::take(&mut style.effects.finish);
+        if finish != Finish::None {
+            let filter = Filter {
+                kind: finish,
+                amount: style.effects.finish_amount,
+                size: style.effects.finish_size,
+                visible: true,
+            };
+            self.studio.filters.insert(0, filter);
+        }
+        self.style = Some(style);
+        self
     }
 
     pub fn preset(look: Look) -> Self {

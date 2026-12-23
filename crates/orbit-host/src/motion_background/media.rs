@@ -1,7 +1,10 @@
-use super::Design;
+use super::{words::Words, Design, Overlay};
 use crate::native_render::{decode_image, MotionVideo};
+use crate::{camera_devices::CameraSource, ndi_input::NdiSource};
+use image::DynamicImage;
 use serde_json::Value;
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) struct Media {
     pub texture: wgpu::Texture,
@@ -15,6 +18,31 @@ pub(super) struct Frame {
     pub video: Option<MotionVideo>,
     pub scale: [f32; 2],
     pub speed: i8,
+    pub input: Option<Input>,
+    pub shown: Option<Arc<DynamicImage>>,
+    /// How a word layer divides its picture.
+    pub rows: f32,
+    pub count: f32,
+}
+pub(super) enum Input {
+    Camera(CameraSource),
+    Ndi(NdiSource),
+}
+impl Input {
+    fn new(item: &Value) -> Result<Self, String> {
+        let parsed = if item["cameraSource"].is_object() {
+            serde_json::from_value(item["cameraSource"].clone()).map(Self::Camera)
+        } else {
+            serde_json::from_value(item["ndiSource"].clone()).map(Self::Ndi)
+        };
+        parsed.map_err(|_| "The video input has no source.".into())
+    }
+    pub fn frame(&self) -> Result<Option<Arc<DynamicImage>>, String> {
+        match self {
+            Self::Camera(source) => crate::camera_input::frame(source),
+            Self::Ndi(source) => crate::ndi_input::frame(source),
+        }
+    }
 }
 impl Media {
     pub fn new(
@@ -30,7 +58,7 @@ impl Media {
             .layers
             .iter()
             .enumerate()
-            .filter_map(|(i, l)| l.media_id.as_ref().map(|id| (i, id, l.speed)))
+            .filter(|(_, l)| l.kind == Overlay::Media || l.look.is_some_and(|look| look.is_words()))
             .collect::<Vec<_>>();
         let (w, h) = if layers.is_empty() {
             (1, 1)
@@ -56,23 +84,41 @@ impl Media {
             ..Default::default()
         });
         let mut frames = Vec::new();
-        for (index, (layer, id, speed)) in layers.into_iter().enumerate() {
+        for (index, (layer, settings)) in layers.into_iter().enumerate() {
+            let mut frame = Frame {
+                layer,
+                video: None,
+                scale: [0.; 2],
+                speed: settings.speed,
+                input: None,
+                shown: None,
+                rows: 0.,
+                count: 0.,
+            };
+            let Some(id) = &settings.media_id else {
+                if let Some(words) = Words::new(settings, (w, h)) {
+                    frame.rows = words.rows;
+                    frame.count = words.count;
+                    frame.upload(queue, &texture, index, &words.image);
+                }
+                frames.push(frame);
+                continue;
+            };
             let item = items
                 .iter()
                 .find(|item| item["id"] == id.as_str())
                 .ok_or("Referenced background media is missing.")?;
+            if item["type"] == "video-input" {
+                frame.input = Some(Input::new(item)?);
+                frames.push(frame);
+                continue;
+            }
             let path = Path::new(
                 item["sourcePath"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .ok_or("Background media has no path.")?,
             );
-            let mut frame = Frame {
-                layer,
-                video: None,
-                scale: [0.; 2],
-                speed,
-            };
             match item["type"].as_str() {
                 Some("image") => frame.upload(queue, &texture, index, &decode_image(path)?),
                 Some("video") => {
@@ -97,7 +143,7 @@ impl Frame {
         queue: &wgpu::Queue,
         texture: &wgpu::Texture,
         index: usize,
-        image: &image::DynamicImage,
+        image: &DynamicImage,
     ) {
         let size = texture.size();
         let data = if image.width() > size.width || image.height() > size.height {

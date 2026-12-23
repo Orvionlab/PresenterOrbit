@@ -3724,7 +3724,13 @@ fn save_motion_background(
                 return Err("Select an existing audio track for the background.".into());
             }
         }
-        let sources = request.design.studio.sources(media);
+        let inputs = workspace["videoInputs"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        if !request.live && request.design.studio.uses_input(inputs) {
+            return Err("A background with a live video input requires live mode.".into());
+        }
+        let sources = request.design.studio.sources(media, inputs);
         if request
             .id
             .as_ref()

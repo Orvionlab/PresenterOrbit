@@ -1,7 +1,7 @@
 use super::*;
 use orbit_ui::controls::{data_color, hsv_to_rgb, rgb_to_hue};
 
-fn tr(cx: &gpui::App, key: &str) -> String {
+pub(super) fn tr(cx: &gpui::App, key: &str) -> String {
     cx.global::<Translator>()
         .t(&format!("media.orbitContent.{key}"))
 }
@@ -18,29 +18,13 @@ pub(super) fn colors(d: &Design) -> [String; 5] {
     [d.dark_color, a, b, c, d.light_color]
 }
 pub(super) fn retain_colors(editor: &MotionEditor, d: &mut Design) {
-    if editor.keep_palette || editor.locks.contains(&true) {
+    if editor.keep_palette {
         let old = colors(&editor.design);
-        let mut next = colors(d);
-        for (i, slot) in next.iter_mut().enumerate() {
-            if editor.keep_palette || editor.locks[i] {
-                slot.clone_from(&old[i]);
-            }
-        }
-        presets::apply_palette(d, next.each_ref().map(String::as_str));
+        presets::apply_palette(d, old.each_ref().map(String::as_str));
     }
 }
 pub(super) fn set_palette(editor: &mut MotionEditor, palette: [&str; 5]) {
-    let old = colors(&editor.design);
-    presets::apply_palette(
-        &mut editor.design,
-        std::array::from_fn(|i| {
-            if editor.locks[i] {
-                old[i].as_str()
-            } else {
-                palette[i]
-            }
-        }),
-    );
+    presets::apply_palette(&mut editor.design, palette);
 }
 pub(super) fn matches_saved(e: &MotionEditor, item: &Value, cx: &gpui::App) -> bool {
     let s = &item["motionBackground"]["studio"];
@@ -114,7 +98,7 @@ fn cards(e: &MotionEditor, cx: &gpui::App) -> Vec<Card> {
 }
 
 impl MediaBin {
-    fn studio_action(
+    pub(super) fn studio_action(
         &self,
         key: &'static str,
         selected: bool,
@@ -134,7 +118,7 @@ impl MediaBin {
                 }
             }))
     }
-    fn studio_select<T: Clone + PartialEq + 'static>(
+    pub(super) fn studio_select<T: Clone + PartialEq + 'static>(
         &self,
         key: &'static str,
         items: Vec<SelectOption<T>>,
@@ -160,6 +144,7 @@ impl MediaBin {
                 }),
         )
         .inline()
+        .label_width(inspector::label_width(cx))
     }
     pub(super) fn gallery_cards(&self, e: &MotionEditor, cx: &Context<Self>) -> Vec<AnyElement> {
         let m = cx.theme().metrics;
@@ -492,14 +477,11 @@ impl MediaBin {
             .gap(m.space_xs)
             .child(self.image_palette(cx))
             .child(
-                div()
-                    .grid()
-                    .grid_cols(4)
-                    .gap(m.space_xs)
-                    .children(PALETTES.map(|(key, c)| strip(tr(cx, key), c.map(str::to_owned)))),
-            )
-            .child(
                 row()
+                    .child(self.studio_action("randomColors", false, cx, |e| {
+                        let pick = usize::from(uuid::Uuid::new_v4().as_bytes()[0]);
+                        set_palette(e, PALETTES[pick % PALETTES.len()].1);
+                    }))
                     .child(self.studio_action("keepPalette", e.keep_palette, cx, |e| {
                         e.keep_palette = !e.keep_palette
                     }))
@@ -521,285 +503,10 @@ impl MediaBin {
                         set_palette(e, c.each_ref().map(String::as_str));
                     })),
             )
-            .child(row().children((0..5).map(|i| {
-                IconButton::new(
-                    format!("lock-color-{i}"),
-                    if e.locks[i] { "lock" } else { "lock-open" },
-                    format!("{} {}", tr(cx, "lockColor"), i + 1),
-                )
-                .selected(e.locks[i])
-                .disabled(self.busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = &mut this.motion_editor {
-                        e.locks[i] = !e.locks[i];
-                        cx.notify();
-                    }
-                }))
-            })))
             .child(
-                self.studio_section(e, 7, "savedColors", cx)
+                self.section(e, "savedColors", tr(cx, "savedColors"), cx)
                     .child(div().grid().grid_cols(3).gap(m.space_xs).children(saved)),
             )
-    }
-
-    fn studio_section(
-        &self,
-        e: &MotionEditor,
-        index: usize,
-        key: &'static str,
-        cx: &Context<Self>,
-    ) -> Disclosure {
-        Disclosure::new(format!("studio-{key}"), tr(cx, key), e.sections[index]).on_toggle(
-            cx.processor(move |this, open, _, cx| {
-                if let Some(e) = &mut this.motion_editor {
-                    e.sections[index] = open;
-                    cx.notify();
-                }
-            }),
-        )
-    }
-
-    fn fraction(
-        &self,
-        key: &'static str,
-        value: f32,
-        cx: &Context<Self>,
-        change: impl Fn(&mut MotionEditor, f32) + 'static,
-    ) -> Field {
-        self.studio_select(
-            key,
-            (0..=20)
-                .map(|i| SelectOption::new(i, format!("{}%", i * 5)))
-                .collect(),
-            Some((value * 20.).round() as i32),
-            cx,
-            move |e, i| change(e, i as f32 / 20.),
-        )
-    }
-
-    pub(super) fn studio_tools(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
-        let m = cx.theme().metrics;
-        let s = &e.design.studio;
-        let row = || div().flex().flex_wrap().gap(m.space_xs);
-        let profile = ["quiet", "gentle", "regular", "dynamic", "energetic"]
-            .into_iter()
-            .enumerate()
-            .map(|(i, key)| {
-                ActionButton::new(format!("profile-{i}"), tr(cx, key))
-                    .compact()
-                    .variant(ButtonVariant::Secondary)
-                    .disabled(self.busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(e) = &mut this.motion_editor {
-                            let mut d = e.design(cx);
-                            let mut style = d.style();
-                            style.movement = [0.1, 0.3, 0.6, 1., 1.4][i];
-                            style.loop_seconds = [30., 22., 15., 10., 6.][i];
-                            style.cycles = [1., 1., 1., 1., 2.][i];
-                            d.style = Some(style);
-                            Self::set_motion_design(e, d, cx);
-                            e.record_edit(cx);
-                            cx.notify();
-                        }
-                    }))
-            });
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(m.space_sm)
-            .child(
-                Field::new(
-                    tr(cx, "folder"),
-                    TextInput::new("studio-folder", &e.folder)
-                        .compact()
-                        .label(tr(cx, "folder"))
-                        .disabled(self.busy),
-                )
-                .inline(),
-            )
-            .child(
-                row()
-                    .child(self.studio_action("favorite", s.favorite, cx, |e| {
-                        e.design.studio.favorite = !e.design.studio.favorite
-                    }))
-                    .child(self.studio_action("sampleText", e.sample_text, cx, |e| {
-                        e.sample_text = !e.sample_text
-                    }))
-                    .child(self.studio_action("reverse", s.reverse, cx, |e| {
-                        e.design.studio.reverse = !e.design.studio.reverse
-                    })),
-            )
-            .child(self.fraction("readability", s.readability, cx, |e, v| {
-                e.design.studio.readability = v
-            }))
-            .child(row().children(profile))
-            .child(
-                self.studio_section(e, 9, "captionSound", cx).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(m.space_sm)
-                        .child(Field::new(
-                            tr(cx, "caption"),
-                            TextInput::new("studio-caption", &e.caption)
-                                .label(tr(cx, "caption"))
-                                .disabled(self.busy),
-                        ))
-                        .child(self.fraction("captionY", s.caption_height, cx, |e, v| {
-                            e.design.studio.caption_height = v
-                        }))
-                        .child(self.fraction("captionSize", s.caption_size, cx, |e, v| {
-                            e.design.studio.caption_size = v
-                        }))
-                        .child(
-                            row()
-                                .child(self.studio_action(
-                                    "projectSlide",
-                                    s.project_slide,
-                                    cx,
-                                    |e| {
-                                        e.design.studio.project_slide =
-                                            !e.design.studio.project_slide;
-                                        if e.design.studio.project_slide {
-                                            e.live = true;
-                                        }
-                                    },
-                                ))
-                                .child(self.studio_action("project", s.project, cx, |e| {
-                                    e.design.studio.project = !e.design.studio.project
-                                }))
-                                .child(
-                                    self.studio_action("endOnly", s.end_only, cx, |e| {
-                                        e.design.studio.end_only = !e.design.studio.end_only
-                                    })
-                                    .disabled(self.busy || s.timer.is_none()),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                self.studio_section(e, 11, "musicEffects", cx).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(m.space_sm)
-                        .child(self.audio_source(e, cx))
-                        .child(
-                            row().children(
-                                [
-                                    (Overlay::AudioRing, "fxRing"),
-                                    (Overlay::Equalizer, "fxEq"),
-                                    (Overlay::Waveform, "fxWave"),
-                                    (Overlay::PulseDots, "fxDots"),
-                                ]
-                                .map(|(kind, key)| {
-                                    self.studio_action(
-                                        key,
-                                        s.layers.iter().any(|l| l.kind == kind),
-                                        cx,
-                                        move |e| {
-                                            let mut layer =
-                                                Layer::new(kind, e.design.light_color.clone());
-                                            layer.opacity = 1.;
-                                            e.layer_index = e.design.studio.layers.len();
-                                            e.design.studio.layers.push(layer);
-                                            enable_audio(e);
-                                        },
-                                    )
-                                    .disabled(self.busy || s.layers.len() >= Studio::MAX_LAYERS)
-                                }),
-                            ),
-                        )
-                        .child(
-                            row()
-                                .child(self.studio_action("bassOnly", s.bass_only, cx, |e| {
-                                    e.design.studio.bass_only = !e.design.studio.bass_only;
-                                    enable_audio(e);
-                                }))
-                                .child(self.studio_action("testSound", e.audio_test, cx, |e| {
-                                    e.audio_test = !e.audio_test;
-                                    enable_audio(e);
-                                })),
-                        )
-                        .when(s.sensitivity > 0., |panel| {
-                            panel.child(
-                                div()
-                                    .text_size(m.font_sm)
-                                    .text_color(cx.theme().colors.text_muted)
-                                    .child(tr(
-                                        cx,
-                                        if e.audio_test {
-                                            "testOnly"
-                                        } else if e.audio_present {
-                                            "audioDetected"
-                                        } else {
-                                            "audioSilent"
-                                        },
-                                    )),
-                            )
-                        })
-                        .child(self.fraction("audioReaction", s.sensitivity, cx, |e, v| {
-                            e.design.studio.sensitivity = v;
-                            if v > 0. {
-                                e.live = true;
-                            }
-                        }))
-                        .child(
-                            self.studio_select(
-                                "bpm",
-                                std::iter::once(SelectOption::new(None, tr(cx, "noPulse")))
-                                    .chain(
-                                        (30..=240)
-                                            .map(|v| SelectOption::new(Some(v), v.to_string())),
-                                    )
-                                    .collect(),
-                                Some(s.bpm),
-                                cx,
-                                |e, v| e.design.studio.bpm = v,
-                            ),
-                        ),
-                ),
-            )
-            .child(
-                self.studio_section(e, 5, "layers", cx)
-                    .child(self.layer_controls(e, cx)),
-            )
-            .child(
-                self.studio_section(e, 6, "timer", cx)
-                    .child(self.timer_controls(e, cx)),
-            );
-        if matches!(
-            e.style.look,
-            Look::Velvet | Look::Disco | Look::Window | Look::Cathedral
-        ) {
-            let light = s.light.unwrap_or([0.24, 0.18]);
-            panel = panel
-                .child(self.fraction("lightX", light[0], cx, |e, v| {
-                    e.design.studio.light.get_or_insert([0.24, 0.18])[0] = v
-                }))
-                .child(self.fraction("lightY", light[1], cx, |e, v| {
-                    e.design.studio.light.get_or_insert([0.24, 0.18])[1] = v
-                }));
-        }
-        if e.style.look == Look::Disco {
-            let pos = s.subject.unwrap_or([0.5, 0.38]);
-            panel = panel
-                .child(self.studio_action("moveBall", e.target_ball, cx, |e| {
-                    e.target_ball = !e.target_ball
-                }))
-                .child(self.fraction("ballX", pos[0], cx, |e, v| {
-                    e.design.studio.subject.get_or_insert([0.5, 0.38])[0] = v
-                }))
-                .child(self.fraction("ballY", pos[1], cx, |e, v| {
-                    e.design.studio.subject.get_or_insert([0.5, 0.38])[1] = v
-                }))
-                .child(
-                    self.studio_action("reflectionsOnly", s.reflections_only, cx, |e| {
-                        e.design.studio.reflections_only = !e.design.studio.reflections_only
-                    }),
-                );
-        }
-        panel
     }
 
     pub(super) fn light_target(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
@@ -826,7 +533,7 @@ impl MediaBin {
             if !(0.0..=1.).contains(&x) || !(0.0..=1.).contains(&y) {
                 return;
             }
-            let target = if e.style.look == Look::Disco && e.target_ball {
+            let target = if e.lit_look() == Some(Look::Disco) && e.target_ball {
                 &mut e.design.studio.subject
             } else {
                 &mut e.design.studio.light
@@ -871,7 +578,7 @@ impl MediaBin {
                 }),
             )
     }
-    fn audio_source(&self, e: &MotionEditor, cx: &Context<Self>) -> Field {
+    pub(super) fn audio_source(&self, e: &MotionEditor, cx: &Context<Self>) -> Field {
         let mut sources = vec![
             SelectOption::new(AudioSource::Program, tr(cx, "programMix")),
             SelectOption::new(AudioSource::Music, tr(cx, "musicOnly")),
@@ -916,298 +623,7 @@ impl MediaBin {
         )
     }
 
-    fn layer_controls(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
-        let m = cx.theme().metrics;
-        let layers = &e.design.studio.layers;
-        let i = e.layer_index.min(layers.len().saturating_sub(1));
-        let kinds = [
-            (Overlay::Snow, "fxSnow"),
-            (Overlay::Dust, "fxDust"),
-            (Overlay::Confetti, "fxConfetti"),
-            (Overlay::Stars, "fxStars"),
-            (Overlay::Rain, "fxRain"),
-            (Overlay::Mist, "fxMist"),
-            (Overlay::Spotlight, "fxSpotlight"),
-            (Overlay::Sparks, "fxSparks"),
-            (Overlay::Bubbles, "fxBubbles"),
-            (Overlay::Beams, "fxBeams"),
-            (Overlay::Shade, "fxShade"),
-            (Overlay::Halo, "fxHalo"),
-            (Overlay::Flare, "fxFlare"),
-            (Overlay::Stripes, "fxStripes"),
-            (Overlay::Rays, "fxRays"),
-            (Overlay::Glitter, "fxGlitter"),
-            (Overlay::Baubles, "fxBaubles"),
-            (Overlay::StringLights, "fxStringLights"),
-            (Overlay::AudioRing, "fxRing"),
-            (Overlay::Equalizer, "fxEq"),
-            (Overlay::Waveform, "fxWave"),
-            (Overlay::PulseDots, "fxDots"),
-        ];
-        let mut panel = div().flex().flex_col().gap(m.space_sm);
-        if layers.len() + 2 <= Studio::MAX_LAYERS {
-            let looks = [
-                ("cinematicFx", Overlay::Mist, Overlay::Flare),
-                ("dreamFx", Overlay::Bubbles, Overlay::Halo),
-                ("warmFx", Overlay::Dust, Overlay::Spotlight),
-                ("heavenFx", Overlay::Rays, Overlay::Mist),
-                ("goldFx", Overlay::Dust, Overlay::Glitter),
-                ("winterFx", Overlay::Snow, Overlay::Stars),
-                ("festivalFx", Overlay::Beams, Overlay::Confetti),
-                ("christmasFx", Overlay::StringLights, Overlay::Baubles),
-            ];
-            panel = panel.child(
-                self.studio_select(
-                    "effectPack",
-                    looks
-                        .map(|(key, a, b)| SelectOption::new((a, b), tr(cx, key)))
-                        .to_vec(),
-                    None,
-                    cx,
-                    |e, (a, b)| {
-                        let c = colors(&e.design);
-                        for (kind, color) in [(a, c[3].clone()), (b, c[4].clone())] {
-                            let mut l = Layer::new(kind, color);
-                            l.opacity = if matches!(
-                                kind,
-                                Overlay::Mist | Overlay::Spotlight | Overlay::Rays | Overlay::Beams
-                            ) {
-                                0.15
-                            } else {
-                                0.42
-                            };
-                            l.blend = Blend::Screen;
-                            if matches!(kind, Overlay::StringLights | Overlay::Baubles) {
-                                l = Layer::new(
-                                    kind,
-                                    if kind == Overlay::Baubles {
-                                        PALETTES[11].1[3]
-                                    } else {
-                                        PALETTES[4].1[3]
-                                    }
-                                    .into(),
-                                );
-                            }
-                            if matches!(kind, Overlay::Spotlight | Overlay::Flare | Overlay::Rays) {
-                                l.x = 0.28;
-                                l.y = 0.12;
-                            }
-                            e.layer_index = e.design.studio.layers.len();
-                            e.design.studio.layers.push(l);
-                        }
-                    },
-                ),
-            );
-        }
-        if layers.len() < Studio::MAX_LAYERS {
-            panel = panel.child(
-                self.studio_select(
-                    "addLayer",
-                    kinds
-                        .map(|(kind, key)| SelectOption::new(kind, tr(cx, key)))
-                        .to_vec(),
-                    None,
-                    cx,
-                    |e, kind| {
-                        e.layer_index = e.design.studio.layers.len();
-                        if matches!(
-                            kind,
-                            Overlay::AudioRing
-                                | Overlay::Equalizer
-                                | Overlay::Waveform
-                                | Overlay::PulseDots
-                        ) {
-                            enable_audio(e);
-                        }
-                        e.design.studio.layers.push(Layer::new(
-                            kind,
-                            match kind {
-                                Overlay::Shade => e.design.dark_color.clone(),
-                                Overlay::Baubles => PALETTES[11].1[3].into(),
-                                Overlay::StringLights => PALETTES[4].1[3].into(),
-                                _ => e.design.light_color.clone(),
-                            },
-                        ));
-                    },
-                ),
-            );
-        }
-        if layers.len() < Studio::MAX_LAYERS {
-            let options = self
-                .media
-                .iter()
-                .filter(|item| {
-                    matches!(item["type"].as_str(), Some("image" | "video"))
-                        && item["missing"] != true
-                        && item["id"].as_str() != e.id.as_deref()
-                })
-                .filter_map(|item| {
-                    Some(SelectOption::new(
-                        item["id"].as_str()?.to_owned(),
-                        super::super::text(item, "title").to_owned(),
-                    ))
-                })
-                .collect();
-            panel = panel.child(
-                self.studio_select("addMediaLayer", options, None, cx, |e, id| {
-                    let mut layer = Layer::new(Overlay::Media, e.design.light_color.clone());
-                    layer.media_id = Some(id);
-                    layer.size = 0.5;
-                    layer.opacity = 1.;
-                    e.layer_index = e.design.studio.layers.len();
-                    e.design.studio.layers.push(layer);
-                }),
-            );
-        }
-        let Some(layer) = layers.get(i) else {
-            return panel;
-        };
-        let list = layers
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(index, l)| {
-                if let Some(id) = &l.media_id {
-                    let name = self
-                        .media
-                        .iter()
-                        .find(|item| item["id"] == id.as_str())
-                        .map_or_else(
-                            || tr(cx, "missingMedia"),
-                            |item| super::super::text(item, "title").to_owned(),
-                        );
-                    return SelectOption::new(index, format!("{} · {name}", index + 1));
-                }
-                let key = kinds[l.kind as usize - 1].1;
-                SelectOption::new(index, format!("{} · {}", index + 1, tr(cx, key)))
-            })
-            .collect();
-        panel = panel
-            .child(
-                self.studio_select("activeLayer", list, Some(i), cx, |e, index| {
-                    e.layer_index = index
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(m.space_xs)
-                    .child(self.studio_action("lockLayer", layer.locked, cx, move |e| {
-                        let l = &mut e.design.studio.layers[i];
-                        l.locked = !l.locked;
-                    }))
-                    .child(
-                        self.studio_action("visible", layer.visible, cx, move |e| {
-                            let l = &mut e.design.studio.layers[i];
-                            l.visible = !l.visible;
-                        })
-                        .disabled(self.busy || layer.locked),
-                    ),
-            );
-        if layer.locked {
-            return panel;
-        }
-        let weak = cx.weak_entity();
-        panel
-            .when(layer.kind != Overlay::Media, |panel| {
-                panel.child(
-                    Field::new(
-                        tr(cx, "layerColor"),
-                        ColorPicker::new("layer-color", tr(cx, "layerColor"), layer.color.clone())
-                            .disabled(self.busy)
-                            .close_on_selection()
-                            .on_change(move |color, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    if let Some(e) = &mut this.motion_editor {
-                                        if let Some(l) =
-                                            e.design.studio.layers.get_mut(i).filter(|l| !l.locked)
-                                        {
-                                            l.color = rgb_to_hex(hex_to_rgb(&color), 255);
-                                            e.record_edit(cx);
-                                            cx.notify();
-                                        }
-                                    }
-                                });
-                            }),
-                    )
-                    .inline(),
-                )
-            })
-            .child(self.fraction("opacity", layer.opacity, cx, move |e, v| {
-                e.design.studio.layers[i].opacity = v
-            }))
-            .child(self.fraction("layerSize", layer.size, cx, move |e, v| {
-                e.design.studio.layers[i].size = v
-            }))
-            .child(self.fraction("horizontal", layer.x, cx, move |e, v| {
-                e.design.studio.layers[i].x = v
-            }))
-            .child(self.fraction("vertical", layer.y, cx, move |e, v| {
-                e.design.studio.layers[i].y = v
-            }))
-            .child(
-                self.studio_select(
-                    "layerSpeed",
-                    ((if layer.kind == Overlay::Media { 0 } else { -4 })..=4)
-                        .map(|v| SelectOption::new(v, format!("{v}×")))
-                        .collect(),
-                    Some(layer.speed),
-                    cx,
-                    move |e, v| e.design.studio.layers[i].speed = v,
-                ),
-            )
-            .child(
-                self.studio_select(
-                    "blend",
-                    [
-                        (Blend::Normal, "regular"),
-                        (Blend::Add, "additive"),
-                        (Blend::Screen, "screen"),
-                        (Blend::Multiply, "multiply"),
-                    ]
-                    .map(|(v, k)| SelectOption::new(v, tr(cx, k)))
-                    .to_vec(),
-                    Some(layer.blend),
-                    cx,
-                    move |e, v| e.design.studio.layers[i].blend = v,
-                ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(m.space_xs)
-                    .child(
-                        self.studio_action("raiseLayer", false, cx, move |e| {
-                            e.design.studio.layers.swap(i, i + 1);
-                            e.layer_index = i + 1;
-                        })
-                        .disabled(self.busy || layers.get(i + 1).is_none_or(|l| l.locked)),
-                    )
-                    .child(
-                        self.studio_action("lowerLayer", false, cx, move |e| {
-                            e.design.studio.layers.swap(i, i - 1);
-                            e.layer_index = i - 1;
-                        })
-                        .disabled(self.busy || i == 0 || layers[i - 1].locked),
-                    )
-                    .child(
-                        self.studio_action("copyLayer", false, cx, move |e| {
-                            let layers = &mut e.design.studio.layers;
-                            layers.insert(i + 1, layers[i].clone());
-                            e.layer_index = i + 1;
-                        })
-                        .disabled(self.busy || layers.len() >= Studio::MAX_LAYERS),
-                    )
-                    .child(self.studio_action("removeLayer", false, cx, move |e| {
-                        e.design.studio.layers.remove(i);
-                        e.layer_index = i.saturating_sub(1);
-                    })),
-            )
-    }
-
-    fn timer_controls(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn timer_controls(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
         let m = cx.theme().metrics;
         let mut panel = div().flex().flex_col().gap(m.space_sm);
         let Some(t) = &e.design.studio.timer else {
@@ -1449,15 +865,17 @@ impl MediaBin {
                 if !e.keep_shape {
                     style.variation = r.variation;
                     style.scale = r.scale;
-                    style.effects.shape = r.effects.shape;
-                    style.effects.texture = r.effects.texture;
+                    for layer in d.studio.layers.iter_mut().filter(|layer| !layer.locked) {
+                        layer.shape = r.effects.shape;
+                        layer.texture = r.effects.texture;
+                    }
                 }
                 if !e.keep_motion {
                     style.movement = r.movement;
                     style.loop_seconds = [8., 12., 16., 20.][i];
                 }
                 if !e.keep_effects {
-                    style.effects.finish = r.effects.finish;
+                    d.studio.filters = random.clone().chained().studio.filters;
                     style.glow = r.glow;
                 }
                 if !e.keep_palette {
@@ -1472,7 +890,9 @@ impl MediaBin {
         let preview = e.preview.clone();
         e.variant_request += 1;
         let token = e.variant_request;
-        let media = base.studio.sources(&self.media);
+        let media = base
+            .studio
+            .sources(&self.media, chain::video_inputs(&self.source));
         cx.spawn(async move |this, cx| {
             let size = FrameSize {
                 width: 192,
@@ -1523,77 +943,78 @@ impl MediaBin {
     pub(super) fn variant_tools(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
         let m = cx.theme().metrics;
         let row = || div().flex().flex_wrap().gap(m.space_xs);
-        self.studio_section(e, 10, "variations", cx).child(
-            div()
-                .flex()
-                .flex_col()
-                .p(m.space_sm)
-                .gap(m.space_xs)
-                .child(
-                    row()
-                        .child(self.studio_action("keepShape", e.keep_shape, cx, |e| {
-                            e.keep_shape = !e.keep_shape
-                        }))
-                        .child(self.studio_action("keepMotion", e.keep_motion, cx, |e| {
-                            e.keep_motion = !e.keep_motion
-                        }))
-                        .child(self.studio_action("keepFx", e.keep_effects, cx, |e| {
-                            e.keep_effects = !e.keep_effects
-                        })),
-                )
-                .child(
-                    row().children(
-                        [(false, "generate"), (true, "makePack")].map(|(pack, key)| {
-                            ActionButton::new(key, tr(cx, key))
-                                .compact()
-                                .variant(ButtonVariant::Secondary)
-                                .disabled(self.busy)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.make_variants(pack, cx)),
+        self.section(e, "variations", tr(cx, "variations"), cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(m.space_sm)
+                    .gap(m.space_xs)
+                    .child(
+                        row()
+                            .child(self.studio_action("keepShape", e.keep_shape, cx, |e| {
+                                e.keep_shape = !e.keep_shape
+                            }))
+                            .child(self.studio_action("keepMotion", e.keep_motion, cx, |e| {
+                                e.keep_motion = !e.keep_motion
+                            }))
+                            .child(self.studio_action("keepFx", e.keep_effects, cx, |e| {
+                                e.keep_effects = !e.keep_effects
+                            })),
+                    )
+                    .child(
+                        row().children([(false, "generate"), (true, "makePack")].map(
+                            |(pack, key)| {
+                                ActionButton::new(key, tr(cx, key))
+                                    .compact()
+                                    .variant(ButtonVariant::Secondary)
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.make_variants(pack, cx)
+                                    }))
+                            },
+                        )),
+                    )
+                    .child(div().grid().grid_cols(2).gap(m.space_xs).children(
+                        e.variants.iter().enumerate().map(|(i, (name, _, view))| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(div().h(m.space_lg * 3.).child(view.clone()))
+                                .child(
+                                    ActionButton::new(format!("variant-{i}"), name.clone())
+                                        .variant(ButtonVariant::Ghost)
+                                        .compact()
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(e) = &mut this.motion_editor {
+                                                let Some((name, d, _)) = e.variants.get(i).cloned()
+                                                else {
+                                                    return;
+                                                };
+                                                e.caption.update(cx, |field, cx| {
+                                                    field.set_value(
+                                                        d.studio.caption.clone(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                                e.title.update(cx, |field, cx| {
+                                                    field.set_value(name, window, cx)
+                                                });
+                                                e.id = None;
+                                                e.anchor = 0.;
+                                                e.playing_since = Some(Instant::now());
+                                                e.selected_preset = None;
+                                                Self::set_motion_design(e, d, cx);
+                                                e.record_edit(cx);
+                                                cx.notify();
+                                            }
+                                        })),
                                 )
                         }),
-                    ),
-                )
-                .child(div().grid().grid_cols(2).gap(m.space_xs).children(
-                    e.variants.iter().enumerate().map(|(i, (name, _, view))| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(div().h(m.space_lg * 3.).child(view.clone()))
-                            .child(
-                                ActionButton::new(format!("variant-{i}"), name.clone())
-                                    .variant(ButtonVariant::Ghost)
-                                    .compact()
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(e) = &mut this.motion_editor {
-                                            let Some((name, d, _)) = e.variants.get(i).cloned()
-                                            else {
-                                                return;
-                                            };
-                                            e.caption.update(cx, |field, cx| {
-                                                field.set_value(
-                                                    d.studio.caption.clone(),
-                                                    window,
-                                                    cx,
-                                                )
-                                            });
-                                            e.title.update(cx, |field, cx| {
-                                                field.set_value(name, window, cx)
-                                            });
-                                            e.id = None;
-                                            e.anchor = 0.;
-                                            e.playing_since = Some(Instant::now());
-                                            e.selected_preset = None;
-                                            Self::set_motion_design(e, d, cx);
-                                            e.record_edit(cx);
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                    }),
-                )),
-        )
+                    )),
+            )
     }
 }
 
@@ -1625,10 +1046,12 @@ pub(super) fn low_contrast(pixels: &[u8], size: FrameSize, color: &str) -> bool 
     poor >= 3
 }
 
-/// Sound, the live slide and linked timers only exist while the show runs, so a video cannot hold them.
-pub(super) fn needs_live(design: &Design) -> bool {
+/// Sound, live video, the live slide and linked timers only exist while the show runs, so a video cannot
+/// hold them.
+pub(super) fn needs_live(design: &Design, inputs: &[Value]) -> bool {
     let studio = &design.studio;
     studio.sensitivity > 0.
+        || studio.uses_input(inputs)
         || studio.project_slide
         || studio
             .timer
@@ -1636,11 +1059,11 @@ pub(super) fn needs_live(design: &Design) -> bool {
             .is_some_and(|t| t.source.is_some() || t.end_macro.is_some())
 }
 
-fn enable_audio(e: &mut MotionEditor) {
+pub(super) fn enable_audio(e: &mut MotionEditor) {
     if e.design.studio.sensitivity == 0. {
         e.design.studio.sensitivity = 0.8;
     }
-    e.sections[11] = true;
+    e.sections.insert("musicEffects");
     e.live = true;
 }
 

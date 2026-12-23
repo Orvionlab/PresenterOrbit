@@ -268,6 +268,11 @@ impl ShowcaseView {
                 )
                 .child(IconButton::new(id("icon"), "search", "Search").disabled(disabled))
                 .child(
+                    IconButton::new(id("icon-tile"), "plus", "Add")
+                        .tile(theme.metrics.space_lg * 6., theme.metrics.space_lg * 3.)
+                        .disabled(disabled),
+                )
+                .child(
                     IconButton::new(
                         id("icon-transport"),
                         "transport-jump-end",
