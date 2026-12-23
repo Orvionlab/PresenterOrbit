@@ -5,7 +5,7 @@
 
 use super::{Design, Finish, Layer, Look, Overlay, Style};
 
-/// Every scene with its name and the names of its two own settings; an empty name marks a setting it ignores.
+/// Every scene with its name and its shape and texture labels; an empty name marks a setting it ignores.
 pub const LOOKS: [(Look, &str, [&str; 2]); 106] = [
     (Look::Lava, "lava", ["blobCount", "viscosity"]),
     (Look::Velvet, "velvet", ["folds", "opening"]),
@@ -129,7 +129,7 @@ pub const LOOKS: [(Look, &str, [&str; 2]); 106] = [
     ),
     (Look::Crown, "lookCrown", ["size", "glow"]),
     (Look::TrinityKnot, "lookTrinityKnot", ["size", "ring"]),
-    (Look::Tracery, "lookTracery", ["glow", "rim"]),
+    (Look::Tracery, "lookTracery", ["petals", "shimmer"]),
     (Look::PulseRings, "lookPulseRings", ["count", "thickness"]),
     (Look::WaveField, "lookWaveField", ["height", "glow"]),
     (Look::Speaker, "lookSpeaker", ["size", "rim"]),

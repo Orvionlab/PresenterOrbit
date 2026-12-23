@@ -144,6 +144,7 @@ impl Studio {
                     || (l.kind == Overlay::Scene) != l.look.is_some_and(|look| look != Look::Empty)
                     || !unit(l.shape)
                     || !unit(l.texture)
+                    || !unit(l.lead)
                     || l.text
                         .as_ref()
                         .is_some_and(|text| text.chars().count() > Layer::MAX_TEXT)
@@ -257,6 +258,8 @@ pub struct Layer {
     pub shape: f32,
     #[serde(default = "half")]
     pub texture: f32,
+    #[serde(default = "default_lead")]
+    pub lead: f32,
     /// Colors of its own instead of those of the background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<[String; 5]>,
@@ -289,6 +292,10 @@ pub enum Band {
     Highs,
 }
 
+fn default_lead() -> f32 {
+    0.4
+}
+
 fn half() -> f32 {
     0.5
 }
@@ -303,6 +310,8 @@ impl Layer {
     pub fn scene(look: Look) -> Self {
         Self {
             look: Some(look),
+            speed: if look == Look::Tracery { 4 } else { 1 },
+            variation: if look == Look::Tracery { 40. } else { 0. },
             opacity: 1.,
             size: 0.5,
             y: 0.5,
@@ -333,6 +342,7 @@ impl Layer {
             look: None,
             shape: 0.5,
             texture: 0.5,
+            lead: default_lead(),
             palette: None,
             text: None,
             level: 1.,

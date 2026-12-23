@@ -713,20 +713,115 @@ vec3 trinityKnot(vec2 p){
   v=max(v,(1.-aaStep(.007,circle,px))*over*uP2);
   return lit((v+.25*glow)*(.85+.15*sin(atan(q.y,q.x)-loopAngle())));
 }
+// A pane has its own phase and transmission. Only its illumination changes over time.
+float paneLight(float pane,float band){
+  vec2 seed=hash22(vec2(pane+17.,band+3.)+uSeed);
+  float phase=TAU*seed.x;
+  float t=loopAngle();
+  float light=sin(phase+t)+.28*sin(2.*t+TAU*seed.y);
+  return clamp(.45+.35*(seed.y-.5)+mix(.32*sin(phase),.97*light,uP2),0.,1.);
+}
+
 vec3 tracery(vec2 p){
-  float r=length(p)/.45,ang=atan(p.y,p.x)+uPhase*uCycles*TAU/6.,px=pixel()/.45,line=0.; vec3 glass=vec3(0.);
-  line=max(line,1.-aaStep(.02,abs(r-.97),px));
-  for(int i=0;i<3;i++){
-    float n=i==0?6.:12.,at=i==0?.3:(i==1?.57:.83),size=i==0?.125:(i==1?.135:.105);
-    float sector=TAU/n,shift=i==2?.5:0.; float id=floor(ang/sector+shift+.5),t=ang-(id-shift)*sector;
-    vec2 q=vec2(sin(t)*r,cos(t)*r-at); float d=length(q)-size;
-    line=max(line,1.-aaStep(.011,abs(d),px));
-    float cusp=abs(length(q)-size*(.6+.18*cos(atan(q.y,q.x)*4.))); line=max(line,(1.-aaStep(.006,cusp,px))*uP2*1.6*.6);
-    float k=.5+.5*sin(loopAngle()+3.*atan(p.y,p.x)+float(i)*2.);
-    glass+=ramp(.2+.5*k)*(1.-aaStep(0.,d,px))*(.25+.5*k);
+  p/=.47;
+  float r=length(p),px=.54*pixel()/.47;
+  float halo=exp(-abs(r-1.)*42.);
+  vec3 wall=uBg+uC0*(.82*halo+.35*exp(-r*r))+.13*uC2*halo*halo;
+  if(r>1.+px) return wall;
+
+  // Fold into radial sectors with a second, staggered row of round windows.
+  float count=6.+floor(10.*uP1+.5),stepAngle=TAU/count;
+  float sector=atan(-p.y,-p.x)/stepAngle;
+  float id=floor(sector+.5),a=abs(sector-id)*stepAngle;
+  float b=.5*stepAngle-a;
+  float side=r*sin(b),along=r*cos(a);
+  float petalRadius=.43*sin(.5*stepAngle);
+  float petal=length(vec2(r*sin(a),along-.43))/petalRadius;
+  // The straight sides meet the cap at the tangent points.
+  float petalEdge=r<.43*cos(.5*stepAngle)?side:(1.-petal)*petalRadius;
+  float outerRadius=min(.164,.58*sin(.5*stepAngle));
+  float outer=length(vec2(r*sin(b),r*cos(b)-.71))/outerRadius;
+  float w=.0035+.015*layerRow(3).w;
+  float seam=min(abs(r-.29),abs(r-.14));
+  float transmission=0.,light=0.;
+  float innerId=mod(id,count),outerId=mod(floor(sector),count);
+
+  if(r<.14){
+    seam=min(seam,min(abs(r-.045),abs(r-.079)));
+    // The core and its ring dim together, with a small delay in the glass.
+    transmission=r<.045?1.04:.91;
+    float phase=loopAngle()+TAU*hash12(vec2(uSeed,6.));
+    light=.67+.46*uP2*(2.-uP2)*cos(phase+(r<.045?0.:.45));
+  }else if(r<.29){
+    seam=min(seam,side);
+    transmission=1.;
+    light=.19+.84*paneLight(innerId,1.);
+  }else if(petalEdge>=0.){
+    seam=min(seam,min(petalEdge,abs(petal-.39)*petalRadius));
+    transmission=petal<.39?.94:1.;
+    light=.22+.88*paneLight(innerId,petal<.39?8.:2.);
+  }else if(outer<1.){
+    seam=min((1.-outer)*outerRadius,abs(outer-.45)*outerRadius);
+    transmission=outer<.45?1.06:.93;
+    light=.025+.94*paneLight(outerId,outer<.45?9.:3.);
+  }else if(r<.886){
+    // Each outer roundel sits inside a separate four-sided pane.
+    seam=min(min(-petalEdge,(outer-1.)*outerRadius),min(.886-r,r*sin(a)));
+    transmission=.44;
+    light=paneLight(outerId,4.);
+  }else{
+    // Radial joints coincide with the boundaries of the independently lit tiles.
+    const float tilesPerRoundel=2.;
+    float tile=sector*tilesPerRoundel;
+    float joint=r*sin(abs(fract(tile+.5)-.5)*stepAngle/tilesPerRoundel);
+    seam=min(min(abs(r-.886),abs(r-.967)),joint);
+    transmission=.79;
+    light=paneLight(mod(floor(tile),count*tilesPerRoundel),5.);
   }
-  line=max(line,1.-aaStep(.012,abs(r-.11),px)); glass+=ramp(.9)*(1.-aaStep(.1,r,px))*.8;
-  float lead=min(line,1.); return uBg+glass*(1.-lead)*step(r,.97)+ramp(.8)*lead*(.5+.6*uP1)+uC1*.2*exp(-abs(r-1.)*8.);
+
+  // Spread a few split panes around each row. Variation selects their positions
+  // independently of time, so the boundaries stay fixed throughout the loop.
+  bool inner=r>.14 && (r<.29 || petalEdge>=0.);
+  if(inner || outer<1.){
+    float pane=inner?innerId:outerId;
+    float splits=max(2.,floor(count*(inner?.30:.20)+.5));
+    float variation=floor(layerRow(9).w*10.+.5);
+    float offset=floor(count*fract(variation*(inner?.381966:.618034)+(inner?.27:.73)));
+    if(mod(pane*splits+offset,count)<splits){
+      // Follow the radial axis through both the inset and its surrounding glass.
+      float axis=inner?id:floor(sector)+.5;
+      float halfPane=aaStep(0.,r*sin((sector-axis)*stepAngle),px);
+      float phase=loopAngle()+TAU*hash12(vec2(pane+uSeed,inner?11.:12.));
+      float split=mix(cos(phase+2.35),cos(phase),halfPane);
+      light=mix(light,.5+.5*split,uP2*(2.-uP2));
+    }
+  }
+
+  // Light gathers inside the glass. Keep the lead silhouette at pixel resolution.
+  float inset=max(seam-w,0.);
+  float bevel=smoothstep(0.,.019+px,inset);
+  float grain=hash12(floor(p*480.))-.5;
+  float ripple=.045*snoise(vec3(p*33.,1.))+.024*snoise(vec3(p*89.,4.));
+  float energy=transmission*light;
+  float value=energy*(.54+.46*bevel+ripple+.04*grain);
+  vec3 glass=mix(uC0*.62,uC1,smoothstep(.04,.44,value));
+  glass=mix(glass,uC2,smoothstep(.22,.77,value));
+  glass=mix(glass,uC3,smoothstep(.81,1.08,value));
+
+  // A luminous band follows the centre of each annulus; smaller panes catch a fine reflection.
+  float band=abs(inset-.022);
+  if(r<.14 && r>.079) band=abs(r-.1095);
+  else if(r>.29 && petalEdge>=0. && petal>.39) band=abs(petal-.695)*petalRadius;
+  else if(r>.29 && petalEdge<0. && outer>.45 && outer<1.) band=abs(outer-.725)*outerRadius;
+  float glow=exp(-band*48.);
+  float glint=exp(-abs(inset-.009)*210.);
+  vec3 radiance=mix(uC2,uC3,smoothstep(.35,1.,energy));
+  glass+=(1.-glass)*radiance*min(energy,1.)*(.48*glow+.19*glint+.05*bevel);
+  vec3 metal=uBg*.6+uC0*.21;
+  vec3 col=mix(metal,glass,aaStep(w,seam,px));
+  vec3 rim=mix(uC1,uC2,.4)*(.52+.48*exp(-abs(r-.985)*110.));
+  col=mix(col,rim,aaStep(.97,r,px));
+  return mix(col,wall,aaStep(1.,r,px));
 }
 vec3 pulseRings(vec2 p){
   float d=length(p),v=0.; int count=4+int(uP1*5.99);

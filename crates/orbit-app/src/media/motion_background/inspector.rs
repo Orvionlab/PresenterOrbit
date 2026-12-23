@@ -515,6 +515,11 @@ impl MediaBin {
                             section.child(self.fraction(texture, layer.texture, cx, move |e, v| {
                                 e.design.studio.layers[i].texture = v
                             }))
+                        })
+                        .when(layer.look == Some(Look::Tracery), |section| {
+                            section.child(self.fraction("lead", layer.lead, cx, move |e, v| {
+                                e.design.studio.layers[i].lead = v
+                            }))
                         }),
                 )
             })

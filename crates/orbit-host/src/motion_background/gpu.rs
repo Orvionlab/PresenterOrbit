@@ -833,7 +833,7 @@ impl Renderer {
             settings[row + 1] = [l.x, l.y, 0., 0.];
             settings[row + 2] = color(&l.color)?;
             let (group, code) = l.look.map_or((2, 0), pattern);
-            settings[row + 3] = [code as f32, l.shape, l.texture, 0.];
+            settings[row + 3] = [code as f32, l.shape, l.texture, l.lead];
             settings[row + 9] = [l.level, l.contrast, l.rotation.to_radians(), l.variation];
             settings[row + 10] = [
                 if studio.sensitivity > 0. { l.react } else { 0. },
