@@ -46,11 +46,12 @@ pub fn rms_percent(rms: f64) -> f32 {
 fn relative_level(rms: f32, (floor, peak): &mut (f32, f32)) -> f32 {
     let level = 20. * rms.max(1e-4).log10();
     let span = *peak - *floor;
-    // Per window of 20 ms: the range follows the music within a few seconds.
-    *floor = level.min(*floor + span * 0.006);
-    *peak = level.max(*peak - span * 0.003).max(QUIET.1);
+    // Per window of 10 ms: the range follows the music within a few seconds.
+    *floor = level.min(*floor + span * 0.003);
+    *peak = level.max(*peak - span * 0.0015).max(QUIET.1);
     let bottom = floor.max(*peak - 24.).min(*peak - 9.);
-    ((level - bottom) / (*peak - bottom)).clamp(0., 1.)
+    // Squared, so a beat stands out from the sustained sound around it.
+    ((level - bottom) / (*peak - bottom)).clamp(0., 1.).powi(2)
 }
 
 impl Tap {
@@ -76,7 +77,7 @@ impl Tap {
             sums: vec![0.; shared.channels],
             shared,
             frames: 0,
-            window: (sample_rate as usize / 50).max(1),
+            window: (sample_rate as usize / 100).max(1),
         }
     }
 
@@ -118,7 +119,7 @@ impl Tap {
             .zip(&self.shared.bands)
         {
             let target = relative_level((*sum / self.frames as f32).sqrt(), range);
-            *level = target.max(*level * 0.84);
+            *level = target.max(*level * 0.775);
             slot.store(level.to_bits(), Ordering::Relaxed);
             *sum = 0.;
         }

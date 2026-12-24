@@ -663,14 +663,23 @@ impl Renderer {
         items: &[serde_json::Value],
         wait: bool,
     ) -> Result<Self, String> {
-        Self::enlarged(design, (width, height), (width, height), items, wait)
+        Self::enlarged(
+            design,
+            (width, height),
+            (width, height),
+            (width, height),
+            items,
+            wait,
+        )
     }
 
     /// Runs the shader at one size and lets the graphics card scale the picture to the output size.
+    /// Only the middle of `visible` size is read back, unless a caption still has to be drawn over it all.
     pub(super) fn enlarged(
         design: &Design,
         (width, height): (u32, u32),
         output: (u32, u32),
+        visible: (u32, u32),
         items: &[serde_json::Value],
         wait: bool,
     ) -> Result<Self, String> {
@@ -694,11 +703,16 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let row_bytes = output.0 * 4;
+        let read = if design.studio.caption.trim().is_empty() {
+            visible
+        } else {
+            output
+        };
+        let row_bytes = read.0 * 4;
         let pitch = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let pixels = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Motion shader readback"),
-            size: u64::from(pitch) * u64::from(output.1),
+            size: u64::from(pitch) * u64::from(read.1),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -971,11 +985,16 @@ impl Renderer {
             params,
             pixels,
             settings,
-            width: output.0,
-            height: output.1,
+            width: read.0,
+            height: read.1,
             pitch,
             render: Mutex::new(media),
         })
+    }
+
+    /// The size of the pictures `paint` returns.
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     pub fn paint(&self, turns: f32, pixels: &mut [u8]) -> Result<(), String> {
@@ -1146,7 +1165,14 @@ impl Renderer {
             &self.target
         };
         command.copy_texture_to_buffer(
-            target.texture.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: (target.texture.width() - self.width) / 2,
+                    y: (target.texture.height() - self.height) / 2,
+                    z: 0,
+                },
+                ..target.texture.as_image_copy()
+            },
             wgpu::TexelCopyBufferInfo {
                 buffer: &self.pixels,
                 layout: wgpu::TexelCopyBufferLayout {

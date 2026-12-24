@@ -93,7 +93,8 @@ impl ProgramMonitor {
 }
 
 impl Host {
-    /// Keep the decoder and text layout at program resolution while the display is hidden.
+    /// Keep the decoder and text layout at program resolution while the display is hidden. `None` lets the
+    /// controller render the scene itself.
     pub fn standby_video_frame(
         &self,
         id: &str,
@@ -108,7 +109,12 @@ impl Host {
                 .lock()
                 .map_err(|_| "Output state unavailable.")?;
             let Some(content) = outputs.get(id).filter(|scene| {
-                scene["backgroundMediaType"] == "video" && scene["testPattern"].is_null()
+                // Program audio plays in the output process, so a design that follows it moves only here.
+                let follows_sound = scene["backgroundMotionDesign"]["studio"]["sensitivity"]
+                    .as_f64()
+                    .is_some_and(|sensitivity| sensitivity > 0.);
+                (scene["backgroundMediaType"] == "video" || follows_sound)
+                    && scene["testPattern"].is_null()
             }) else {
                 return Ok(None);
             };

@@ -593,6 +593,9 @@ pub(crate) struct LiveFrame {
     last_used: f64,
     selection: Value,
     pixels: Vec<u8>,
+    /// New pictures per second. The output timer runs at 30 and drifts past equal ticks, which repeats
+    /// pictures, so a design that follows sound changes twice as often.
+    rate: f64,
     tick: Option<u64>,
 }
 
@@ -625,9 +628,10 @@ fn placed_size(
     {
         return None;
     }
-    // A narrow design that fills a wide output would mostly render pixels outside the picture.
+    // A landscape design that fills a portrait output is 3.2 times its size. The graphics card scales that
+    // far faster than the compositor, which needs hundreds of milliseconds per picture.
     (size.0.max(size.1) <= 8192
-        && u64::from(size.0) * u64::from(size.1) <= 2 * u64::from(width) * u64::from(height))
+        && u64::from(size.0) * u64::from(size.1) <= 4 * u64::from(width) * u64::from(height))
     .then_some(size)
 }
 
@@ -665,7 +669,6 @@ pub(crate) fn live_frame<'a>(
 ) -> Result<LiveImage<'a>, String> {
     const LONGEST_SHADER_SIDE: u32 = 1920;
     let elapsed = live_clock();
-    let tick = (elapsed * 30.0) as u64;
     let output = output.map_or_else(Default::default, |(scale, size)| (scale.to_owned(), size));
     let mut frame = if let Some(index) = cache.iter().position(|frame| {
         frame.output == output && frame.design == *design && frame.selection == *selection
@@ -689,18 +692,22 @@ pub(crate) fn live_frame<'a>(
         } else {
             largest
         };
+        let visible = placed.map_or(size, |_| (size.0.min(output.1 .0), size.1.min(output.1 .1)));
+        let renderer = Renderer::enlarged(
+            &settings,
+            shader,
+            size,
+            visible,
+            media
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+            false,
+        )?;
+        let size = renderer.size();
         LiveFrame {
             design: design.clone(),
-            renderer: Renderer::enlarged(
-                &settings,
-                shader,
-                size,
-                media
-                    .as_ref()
-                    .and_then(Value::as_array)
-                    .map_or(&[], Vec::as_slice),
-                false,
-            )?,
+            renderer,
             size,
             output,
             placed: placed.is_some(),
@@ -718,17 +725,23 @@ pub(crate) fn live_frame<'a>(
             last_used: elapsed,
             selection: selection.clone(),
             pixels: vec![0; size.0 as usize * size.1 as usize * 4],
+            rate: if settings.studio.sensitivity > 0. {
+                60.0
+            } else {
+                30.0
+            },
             tick: None,
         }
     };
     frame.last_used = elapsed;
+    let tick = (elapsed * frame.rate) as u64;
     if frame.tick != Some(tick) {
         let phase = match frame.timer_duration {
             Some(duration) => timer_seconds.map_or_else(
                 || (elapsed - frame.start) as f32 / duration,
                 |remaining| 1.0 - remaining / duration,
             ),
-            None => ((tick as f64 / 30.0) / frame.loop_seconds).fract() as f32,
+            None => ((tick as f64 / frame.rate) / frame.loop_seconds).fract() as f32,
         };
         frame.renderer.paint(phase, &mut frame.pixels)?;
         frame.tick = Some(tick);
