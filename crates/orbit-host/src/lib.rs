@@ -4264,12 +4264,22 @@ fn visibility_only(cached: &OutputSnapshotCache, screen_config: &Value) -> bool 
             if old == config {
                 return true;
             }
-            if !old["enabled"].is_boolean() || !config["enabled"].is_boolean() {
+            let (Some(old), Some(config)) = (old.as_object(), config.as_object()) else {
                 return false;
-            }
-            let mut switched = old.clone();
-            switched["enabled"] = config["enabled"].clone();
-            switched == *config
+            };
+            let enabled = |screen: &serde_json::Map<String, Value>| {
+                screen.get("enabled").is_some_and(Value::is_boolean)
+            };
+            // The live scene leaves out fields that the saved screens hold as null.
+            let field = |screen: &serde_json::Map<String, Value>, key: &str| {
+                screen.get(key).filter(|value| !value.is_null()).cloned()
+            };
+            enabled(old)
+                && enabled(config)
+                && old
+                    .keys()
+                    .chain(config.keys())
+                    .all(|key| key == "enabled" || field(old, key) == field(config, key))
         })
 }
 
