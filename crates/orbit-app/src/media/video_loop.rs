@@ -111,7 +111,7 @@ impl LoopNumber {
 }
 
 pub(super) struct LoopDialog {
-    id: String,
+    ids: Vec<String>,
     field: LoopNumber,
     input: Entity<InputState>,
 }
@@ -185,16 +185,12 @@ impl LoopEdit {
 impl MediaBin {
     fn open_video_loop(
         &mut self,
-        id: &str,
+        ids: Vec<String>,
         field: LoopNumber,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let item = match &self.macro_media {
-            Some(edit) => Some(&edit.asset).filter(|item| item["id"] == id),
-            None => self.media.iter().find(|item| item["id"] == id),
-        };
-        let Some(item) = item else {
+        let Some(item) = self.inspector_asset() else {
             return;
         };
         let initial = item["mediaTransport"]["loopOptions"][field.transport_key()]
@@ -202,17 +198,13 @@ impl MediaBin {
             .map_or_else(|| field.initial().to_string(), ToString::to_string);
         let input = input_state(initial, window, cx);
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        self.loop_dialog = Some(LoopDialog {
-            id: id.to_owned(),
-            field,
-            input,
-        });
+        self.loop_dialog = Some(LoopDialog { ids, field, input });
         cx.notify();
     }
 
-    fn edit_video_loop(&mut self, id: &str, edit: LoopEdit, cx: &mut Context<Self>) {
+    fn edit_video_loop(&mut self, ids: &[String], edit: LoopEdit, cx: &mut Context<Self>) {
         if let Some(target) = &mut self.macro_media {
-            if target.asset["id"] == id {
+            if ids.iter().any(|id| target.asset["id"] == *id) {
                 edit.apply(&mut target.asset);
                 for key in ["backgroundPlayback", "mediaTransport"] {
                     if let Some(value) = target.asset.get(key) {
@@ -225,13 +217,12 @@ impl MediaBin {
             return;
         }
         let mut media = self.media.clone();
-        let Some(item) = media
+        for item in media
             .iter_mut()
-            .find(|item| item["id"] == id && item["type"] == "video")
-        else {
-            return;
-        };
-        edit.apply(item);
+            .filter(|item| item["type"] == "video" && ids.iter().any(|id| item["id"] == *id))
+        {
+            edit.clone().apply(item);
+        }
         if media != self.media {
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }
@@ -239,25 +230,27 @@ impl MediaBin {
 
     pub(super) fn video_loop_entries(&self, item: &Value, cx: &Context<Self>) -> [MenuEntry; 2] {
         let t = *cx.global::<Translator>();
-        let id = item["id"].as_str().unwrap_or_default();
+        let ids = self.selected_ids();
         let settings = &item["mediaTransport"]["loopOptions"];
         let mode = bin_playback(item);
         let command = |label, checked, make_edit: fn() -> LoopEdit| {
-            let (id, owner) = (id.to_owned(), cx.weak_entity());
+            let (ids, owner) = (ids.clone(), cx.weak_entity());
             MenuItem::new(t.t(label))
                 .checked(checked)
                 .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.edit_video_loop(&id, make_edit(), cx));
+                    let _ =
+                        owner.update(cx, |this, cx| this.edit_video_loop(&ids, make_edit(), cx));
                 })
                 .into()
         };
         let prompt = |field: LoopNumber, checked| {
-            let (id, owner) = (id.to_owned(), cx.weak_entity());
+            let (ids, owner) = (ids.clone(), cx.weak_entity());
             MenuItem::new(t.t(field.title()))
                 .checked(checked)
                 .on_click(move |_, window, cx| {
-                    let _ =
-                        owner.update(cx, |this, cx| this.open_video_loop(&id, field, window, cx));
+                    let _ = owner.update(cx, |this, cx| {
+                        this.open_video_loop(ids.clone(), field, window, cx)
+                    });
                 })
                 .into()
         };
@@ -308,8 +301,8 @@ impl MediaBin {
                 .into_iter()
                 .filter_map(|field| Some(SelectOption::new(field.playback()?, t.t(field.title())))),
         );
-        let id = item["id"].as_str().unwrap_or_default().to_owned();
-        let style_id = id.clone();
+        let ids = vec![item["id"].as_str().unwrap_or_default().to_owned()];
+        let style_ids = ids.clone();
         let owner = cx.weak_entity();
         let style_owner = owner.clone();
         let field = |label, select| {
@@ -332,9 +325,9 @@ impl MediaBin {
                                 .into_iter()
                                 .find(|field| field.playback() == Some(mode))
                             {
-                                this.open_video_loop(&id, field, window, cx);
+                                this.open_video_loop(ids.clone(), field, window, cx);
                             } else {
-                                this.edit_video_loop(&id, LoopEdit::Playback(mode == LOOP), cx);
+                                this.edit_video_loop(&ids, LoopEdit::Playback(mode == LOOP), cx);
                             }
                         });
                     }),
@@ -358,9 +351,14 @@ impl MediaBin {
                 .on_change(move |mode, window, cx| {
                     let _ = style_owner.update(cx, |this, cx| {
                         if mode == "soft" {
-                            this.open_video_loop(&style_id, LoopNumber::SoftLoop, window, cx);
+                            this.open_video_loop(
+                                style_ids.clone(),
+                                LoopNumber::SoftLoop,
+                                window,
+                                cx,
+                            );
                         } else {
-                            this.edit_video_loop(&style_id, LoopEdit::Standard, cx);
+                            this.edit_video_loop(&style_ids, LoopEdit::Standard, cx);
                         }
                     });
                 }),
@@ -380,9 +378,9 @@ impl MediaBin {
     }
 
     pub(super) fn render_video_loop_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {
-        let LoopDialog { id, field, input } = self.loop_dialog.as_ref()?;
+        let LoopDialog { ids, field, input } = self.loop_dialog.as_ref()?;
         let owner = cx.weak_entity();
-        let id = id.clone();
+        let ids = ids.clone();
         let field = *field;
         let value = field.parse(input.read(cx).value().as_ref());
         let t = *cx.global::<Translator>();
@@ -411,7 +409,7 @@ impl MediaBin {
                             if let Some(value) = &value {
                                 this.loop_dialog = None;
                                 this.edit_video_loop(
-                                    &id,
+                                    &ids,
                                     LoopEdit::Number(field, value.clone()),
                                     cx,
                                 );

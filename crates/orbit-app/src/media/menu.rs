@@ -73,6 +73,12 @@ impl MediaBin {
         })
     }
 
+    pub(super) fn selected_ids(&self) -> Vec<String> {
+        self.selected_items()
+            .map(|item| text(item, "id").to_owned())
+            .collect()
+    }
+
     fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
         let mut media = Vec::new();
         let mut backgrounds = Vec::new();
@@ -454,7 +460,9 @@ impl MediaBin {
                         MenuItem::new(t.t(label)).on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 this.menu_position = None;
-                                this.patch_asset(field, json!(value), cx);
+                                let types: &[&str] =
+                                    if end { &["video"] } else { &["image", "video"] };
+                                this.patch_selected_assets(types, field, json!(value), cx);
                             });
                         })
                     },
@@ -479,7 +487,12 @@ impl MediaBin {
                     .on_click(move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.menu_position = None;
-                            this.patch_asset("audioPlayback", json!(value), cx);
+                            this.patch_selected_assets(
+                                &["audio"],
+                                "audioPlayback",
+                                json!(value),
+                                cx,
+                            );
                         });
                     })
                     .into()

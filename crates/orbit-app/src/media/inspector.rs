@@ -228,19 +228,27 @@ impl MediaBin {
             let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
                 return;
             };
-            if key == "backgroundScale" {
-                if let Some(scale) = value.as_str() {
-                    item["mediaScale"] = json!(orbit_host::video_input_media_scale(scale));
-                }
-            } else if key == "mediaScale" {
-                if let Some((scale, _)) = model::MEDIA_SCALES
-                    .iter()
-                    .find(|(scale, _)| value == orbit_host::video_input_media_scale(scale))
-                {
-                    item["backgroundScale"] = json!(scale);
-                }
-            }
-            item[key] = value;
+            set_asset_field(item, key, value);
+            self.mutate("saveMediaSettings", vec![json!(media)], cx);
+        }
+    }
+
+    /// A choice from the context menu goes to every selected item of the given types.
+    pub(super) fn patch_selected_assets(
+        &mut self,
+        types: &[&str],
+        key: &str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.selected_ids();
+        let mut media = self.media.clone();
+        for item in media.iter_mut().filter(|item| {
+            types.contains(&text(item, "type")) && ids.iter().any(|id| item["id"] == *id)
+        }) {
+            set_asset_field(item, key, value.clone());
+        }
+        if media != self.media {
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }
     }
@@ -1337,6 +1345,22 @@ impl MediaBin {
             .into_any_element()
     }
 }
+fn set_asset_field(item: &mut Value, key: &str, value: Value) {
+    if key == "backgroundScale" {
+        if let Some(scale) = value.as_str() {
+            item["mediaScale"] = json!(orbit_host::video_input_media_scale(scale));
+        }
+    } else if key == "mediaScale" {
+        if let Some((scale, _)) = model::MEDIA_SCALES
+            .iter()
+            .find(|(scale, _)| value == orbit_host::video_input_media_scale(scale))
+        {
+            item["backgroundScale"] = json!(scale);
+        }
+    }
+    item[key] = value;
+}
+
 pub(super) fn inspector_tab_offered(item: &Value, tab: usize) -> bool {
     match tab {
         2 => matches!(
