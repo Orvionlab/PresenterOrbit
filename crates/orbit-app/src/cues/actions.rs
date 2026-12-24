@@ -361,7 +361,11 @@ pub fn navigate(runtime: &Runtime, direction: i8, cx: &mut App) {
     if crate::external::step(runtime, direction, cx) {
         return;
     }
-    if direction > 0 && step_from_playlist_header(runtime, cx) {
+    // Browsing to another row must not interrupt the live presentation.
+    if direction > 0
+        && runtime.output.read(cx).live["liveItemId"].is_null()
+        && step_from_playlist_header(runtime, cx)
+    {
         return;
     }
     run_native(
@@ -391,9 +395,7 @@ pub(super) fn continuous(runtime: &Runtime, cx: &App) -> bool {
 }
 
 fn step_from_playlist_header(runtime: &Runtime, cx: &mut App) -> bool {
-    let Some((playlist, index)) =
-        selected_occurrence(runtime, cx).filter(|_| continuous(runtime, cx))
-    else {
+    let Some((playlist, index)) = selected_occurrence(runtime, cx) else {
         return false;
     };
     let content = runtime.content.read(cx);
@@ -487,7 +489,10 @@ pub(super) fn navigation_target(
     }
 }
 fn cross_document(runtime: &Runtime, direction: i8, cx: &mut App) {
-    if direction > 0 && continuous(runtime, cx) {
+    if direction > 0 {
+        if step_from_playlist_header(runtime, cx) {
+            return;
+        }
         let live = &runtime.output.read(cx).live;
         let playlist = live["livePlaylistId"]
             .as_str()
