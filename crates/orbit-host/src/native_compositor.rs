@@ -686,6 +686,11 @@ impl NativeLayeredFrame {
                     if source[3] == 0 {
                         continue;
                     }
+                    let offset = (y * self.width + x) * 4;
+                    if pixels[offset + 3] == 0 {
+                        pixels[offset..offset + 4].copy_from_slice(source);
+                        continue;
+                    }
                     blend_pixel(&mut pixels, self.width, x, y, *source, 1.0);
                 }
             }
@@ -7726,19 +7731,25 @@ pub(crate) fn blend_pixel(
     if source_alpha <= 0.0 {
         return;
     }
-    let destination_alpha = pixels[offset + 3] as f32 / 255.0;
+    let destination = &mut pixels[offset..offset + 4];
+    let destination_alpha = destination[3] as f32 / 255.0;
     let result_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
-    for channel in 0..3 {
+    let mut values = [0.0; 4];
+    for channel in 0..4 {
         let source_value = source[channel] as f32 * source_alpha;
         let destination_value =
-            pixels[offset + channel] as f32 * destination_alpha * (1.0 - source_alpha);
-        pixels[offset + channel] = if result_alpha > 0.0 {
-            ((source_value + destination_value) / result_alpha).round() as u8
-        } else {
-            0
-        };
+            destination[channel] as f32 * destination_alpha * (1.0 - source_alpha);
+        values[channel] = (source_value + destination_value) / result_alpha;
     }
-    pixels[offset + 3] = (result_alpha * 255.0).round() as u8;
+    values[3] = result_alpha * 255.0;
+    // The same result as `round() as u8`, in a form the compiler turns into SIMD: from 2^23 on an f32 has
+    // no fraction, so adding it rounds ties to even and leaves the integer in the low bits.
+    const WHOLE: f32 = 8_388_608.0;
+    for (output, value) in destination.iter_mut().zip(values) {
+        let even = (value + WHOLE) - WHOLE;
+        let tie = if value - even >= 0.5 { 1.0 } else { 0.0 };
+        *output = (even + tie + WHOLE).to_bits() as u8;
+    }
 }
 
 fn paint_css_background(pixels: &mut [u8], width: usize, height: usize, css: &str) {
