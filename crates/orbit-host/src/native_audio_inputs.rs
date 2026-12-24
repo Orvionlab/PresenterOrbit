@@ -347,14 +347,20 @@ impl Inputs {
     }
 }
 
-pub(super) fn device_name(description: &cpal::DeviceDescription) -> &str {
+pub(crate) fn device_name(description: &cpal::DeviceDescription) -> String {
     // WASAPI exposes the endpoint's full friendly name in the first extended line.
     if cfg!(windows) {
         if let Some(name) = description.extended().first() {
-            return name;
+            return name.clone();
         }
     }
-    description.name()
+    // ALSA lists one card under several PCMs with the same name; only the PCM ID in `driver` tells them apart.
+    if cfg!(target_os = "linux") {
+        if let Some(pcm) = description.driver() {
+            return format!("{} ({pcm})", description.name());
+        }
+    }
+    description.name().to_owned()
 }
 
 pub(crate) fn list_devices() -> Result<Value, String> {

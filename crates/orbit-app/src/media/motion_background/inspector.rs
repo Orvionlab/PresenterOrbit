@@ -1050,11 +1050,13 @@ impl MediaBin {
                 .child(bpm);
         }
         let status = if e.audio_test {
-            "testOnly"
+            tr(cx, "testOnly")
         } else if e.audio_level > 0 {
-            "audioDetected"
+            tr(cx, "audioDetected")
+        } else if let Some(error) = &e.audio_error {
+            error.clone()
         } else {
-            "audioSilent"
+            tr(cx, "audioSilent")
         };
         panel
             .child(self.audio_source(e, cx))
@@ -1105,7 +1107,7 @@ impl MediaBin {
                 div()
                     .text_size(m.font_sm)
                     .text_color(theme.colors.text_muted)
-                    .child(tr(cx, status)),
+                    .child(status),
             )
     }
 

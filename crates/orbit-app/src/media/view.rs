@@ -868,6 +868,13 @@ impl MediaBin {
         let original_video_inputs = (method == "saveWorkspaceContent"
             && args[0].get("videoInputs").is_some())
         .then(|| self.video_inputs.read(cx).inputs(cx));
+        let original_audio_inputs =
+            (method == "saveWorkspaceContent" && args[0].get("audioInputs").is_some()).then(|| {
+                self.source["audioInputs"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            });
         let motion_progress = self
             .motion_editor
             .as_ref()
@@ -875,18 +882,16 @@ impl MediaBin {
             .map(|editor| editor.save_progress.clone());
         let answer = runtime.lanes.workspace(&path, move |_revision| {
             let mut args = args;
+            let mut keys = vec![
+                "media",
+                "mediaLibraries",
+                "mediaEffectPresets",
+                "videoInputs",
+            ];
+            keys.extend(original_audio_inputs.is_some().then_some("audioInputs"));
             let snapshot = host.invoke(
                 "readWorkspaceKeys",
-                vec![
-                    json!(expected),
-                    json!([
-                        "media",
-                        "mediaLibraries",
-                        "mediaEffectPresets",
-                        "videoInputs"
-                    ]),
-                    Value::Null,
-                ],
+                vec![json!(expected), json!(keys), Value::Null],
             )?;
             let revision = snapshot["revision"]
                 .as_u64()
@@ -897,6 +902,7 @@ impl MediaBin {
                     ("mediaLibraries", original_libraries.as_ref()),
                     ("mediaEffectPresets", Some(&original_presets)),
                     ("videoInputs", original_video_inputs.as_ref()),
+                    ("audioInputs", original_audio_inputs.as_ref()),
                 ] {
                     if let Some(requested) = patch.get(field) {
                         patch[field] = json!(model::merge_media(
@@ -1080,6 +1086,7 @@ impl MediaBin {
                             cx,
                         );
                         this.refresh(cx);
+                        this.finish_sound_device(cx);
                         if method == motion_background::SAVE {
                             this.finish_motion_save(&response, cx);
                         }

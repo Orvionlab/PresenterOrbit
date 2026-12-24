@@ -103,6 +103,7 @@ mod keynote_import;
 mod keynote_import_commands;
 mod library_search;
 pub use library_search::library_item_search_text;
+mod microphone;
 pub use workspace::cached_presentations;
 #[cfg(windows)]
 mod google_drive;

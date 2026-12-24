@@ -190,6 +190,7 @@ fn open(
     writer.reset(Duration::ZERO);
     let routing = Arc::new(config.routing_plan());
     let prepare = || -> Result<_, String> {
+        crate::microphone::require_access()?;
         let host = rodio::cpal::default_host();
         let device = host
             .input_devices()
@@ -275,11 +276,18 @@ fn open(
         };
     }
     let stream = match format.sample_format() {
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::U8 => build!(u8),
         SampleFormat::F32 => build!(f32),
         SampleFormat::F64 => build!(f64),
         SampleFormat::I16 => build!(i16),
         SampleFormat::U16 => build!(u16),
+        SampleFormat::I24 => build!(rodio::cpal::I24),
+        SampleFormat::U24 => build!(rodio::cpal::U24),
         SampleFormat::I32 => build!(i32),
+        SampleFormat::U32 => build!(u32),
+        SampleFormat::I64 => build!(i64),
+        SampleFormat::U64 => build!(u64),
         _ => Err(rodio::cpal::BuildStreamError::StreamConfigNotSupported),
     };
     let recover = move || {

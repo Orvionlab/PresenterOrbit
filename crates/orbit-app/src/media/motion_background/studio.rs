@@ -126,6 +126,22 @@ impl MediaBin {
         cx: &Context<Self>,
         change: impl Fn(&mut MotionEditor, T) + 'static,
     ) -> Field {
+        self.studio_select_with(key, items, value, cx, move |this, value, cx| {
+            if let Some(e) = &mut this.motion_editor {
+                change(e, value);
+                e.record_edit(cx);
+                cx.notify();
+            }
+        })
+    }
+    fn studio_select_with<T: Clone + PartialEq + 'static>(
+        &self,
+        key: &'static str,
+        items: Vec<SelectOption<T>>,
+        value: Option<T>,
+        cx: &Context<Self>,
+        change: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+    ) -> Field {
         let weak = cx.weak_entity();
         Field::new(
             tr(cx, key),
@@ -134,13 +150,7 @@ impl MediaBin {
                 .compact()
                 .disabled(self.busy)
                 .on_change(move |value, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        if let Some(e) = &mut this.motion_editor {
-                            change(e, value);
-                            e.record_edit(cx);
-                            cx.notify();
-                        }
-                    });
+                    let _ = weak.update(cx, |this, cx| change(this, value, cx));
                 }),
         )
         .inline()
@@ -580,8 +590,8 @@ impl MediaBin {
     }
     pub(super) fn audio_source(&self, e: &MotionEditor, cx: &Context<Self>) -> Field {
         let mut sources = vec![
-            SelectOption::new(AudioSource::Program, tr(cx, "programMix")),
-            SelectOption::new(AudioSource::Music, tr(cx, "musicOnly")),
+            SelectOption::new(Sound::Source(AudioSource::Program), tr(cx, "programMix")),
+            SelectOption::new(Sound::Source(AudioSource::Music), tr(cx, "musicOnly")),
         ];
         sources.extend(
             self.source["audioInputs"]
@@ -592,10 +602,28 @@ impl MediaBin {
                     let title = input["title"].as_str()?;
                     Some(
                         SelectOption::new(
-                            AudioSource::Input(input["id"].as_str()?.to_owned()),
+                            Sound::Source(AudioSource::Input(input["id"].as_str()?.to_owned())),
                             format!("{} · {title}", tr(cx, "liveInput")),
                         )
                         .disabled(!input["capture"].is_object()),
+                    )
+                }),
+        );
+        let configured = |name: &str| {
+            self.source["audioInputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|input| input["capture"]["deviceName"] == name)
+        };
+        sources.extend(
+            e.audio_devices
+                .iter()
+                .filter(|(name, _)| !configured(name))
+                .map(|(name, channels)| {
+                    SelectOption::new(
+                        Sound::Device(name.clone(), *channels),
+                        format!("{} · {name}", tr(cx, "liveInput")),
                     )
                 }),
         );
@@ -605,22 +633,120 @@ impl MediaBin {
                 .filter(|item| item["type"] == "audio")
                 .filter_map(|item| {
                     Some(SelectOption::new(
-                        AudioSource::Track(item["id"].as_str()?.to_owned()),
+                        Sound::Source(AudioSource::Track(item["id"].as_str()?.to_owned())),
                         format!("{} · {}", tr(cx, "musicOnly"), item["title"].as_str()?),
                     ))
                 }),
         );
-        self.studio_select(
+        self.studio_select_with(
             "soundSource",
             sources,
-            Some(e.design.studio.audio_source.clone()),
+            Some(Sound::Source(e.design.studio.audio_source.clone())),
             cx,
-            |e, v| {
-                e.design.studio.audio_source = v;
-                e.audio_test = false;
-                enable_audio(e);
+            |this, sound, cx| match sound {
+                Sound::Source(source) => this.set_sound_source(source, cx),
+                Sound::Device(name, channels) => this.add_sound_device(name, channels, cx),
             },
         )
+    }
+
+    fn set_sound_source(&mut self, source: AudioSource, cx: &mut Context<Self>) {
+        if let Some(e) = &mut self.motion_editor {
+            e.design.studio.audio_source = source;
+            e.audio_test = false;
+            enable_audio(e);
+            e.record_edit(cx);
+            cx.notify();
+        }
+    }
+
+    /// Designs refer to workspace inputs, so a device first becomes one. It stays off: it is heard nowhere.
+    fn add_sound_device(&mut self, name: String, channels: u64, cx: &mut Context<Self>) {
+        let mut input = crate::settings::new_audio_input();
+        input["title"] = json!(name);
+        crate::settings::AudioSource::Device(name, channels).apply(&mut input);
+        let mut inputs = self.source["audioInputs"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(e) = &mut self.motion_editor {
+            e.pending_input = input["id"].as_str().map(str::to_owned);
+        }
+        inputs.push(input);
+        self.mutate_saved(
+            "saveWorkspaceContent",
+            vec![json!({"audioInputs": inputs})],
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Selects the input of `add_sound_device` once the workspace holds it.
+    pub(in crate::media) fn finish_sound_device(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .motion_editor
+            .as_mut()
+            .and_then(|e| e.pending_input.take())
+        else {
+            return;
+        };
+        if self.source["audioInputs"]
+            .as_array()
+            .is_some_and(|inputs| inputs.iter().any(|input| input["id"] == id.as_str()))
+        {
+            self.set_sound_source(AudioSource::Input(id), cx);
+        }
+    }
+
+    /// Keeps the device list current while the sound settings of this editor are in use.
+    pub(super) fn poll_sound_devices(&self, preview: Entity<FrameView>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(Some((host, listening))) = this.update(cx, |this, _| {
+                let e = this
+                    .motion_editor
+                    .as_ref()
+                    .filter(|e| e.preview == preview)?;
+                Some((this.runtime.host.clone(), e.design.studio.sensitivity > 0.))
+            }) {
+                if listening {
+                    let devices = cx
+                        .background_spawn(async move { host.list_audio_input_devices() })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(e) = this.motion_editor.as_mut() else {
+                            return;
+                        };
+                        match devices {
+                            Ok(list) => {
+                                let devices = list
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|d| {
+                                        Some((
+                                            d["name"].as_str()?.to_owned(),
+                                            d["channels"].as_u64()?,
+                                        ))
+                                    })
+                                    .filter(|(_, channels)| *channels > 0)
+                                    .collect();
+                                if e.audio_devices != devices {
+                                    e.audio_devices = devices;
+                                    cx.notify();
+                                }
+                            }
+                            Err(error) if e.error != error => {
+                                e.error = error;
+                                cx.notify();
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
     }
 
     pub(super) fn timer_controls(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
@@ -1059,6 +1185,13 @@ pub(super) fn needs_live(design: &Design, inputs: &[Value]) -> bool {
             .is_some_and(|t| t.source.is_some() || t.end_macro.is_some())
 }
 
+#[derive(Clone, PartialEq)]
+enum Sound {
+    Source(AudioSource),
+    /// A device of this computer that is not a workspace input yet, with its channel count.
+    Device(String, u64),
+}
+
 pub(super) fn enable_audio(e: &mut MotionEditor) {
     if e.design.studio.sensitivity == 0. {
         e.design.studio.sensitivity = 0.8;
@@ -1080,16 +1213,18 @@ pub(super) fn input_capture(inputs: &Value, source: &AudioSource) -> Option<(Str
 }
 
 /// The strongest reading per band: program audio plays in the output process, auditions and the input that
-/// the editor listens to run in this one.
+/// the editor listens to run in this one. Also answers why that input cannot be captured.
 pub(super) fn spectrum(
     host: &orbit_host::Host,
     source: &AudioSource,
     input: Option<(String, Value)>,
-) -> Result<[f32; 8], String> {
+) -> Result<([f32; 8], Option<String>), String> {
     let bands = |value| serde_json::from_value::<[f32; 8]>(value).map_err(|e| e.to_string());
     let request = vec![json!(source)];
+    let mut capture_error = None;
     if let Some((id, capture)) = input {
-        host.invoke("previewAudioInput", vec![capture, json!(false), json!(id)])?;
+        let status = host.invoke("previewAudioInput", vec![capture, json!(false), json!(id)])?;
+        capture_error = status["error"].as_str().map(str::to_owned);
     }
     let local = bands(host.invoke("getMotionSpectrum", request.clone())?)?;
     let program = bands(crate::state::runtime::output_call(
@@ -1097,5 +1232,8 @@ pub(super) fn spectrum(
         "getMotionSpectrum",
         request,
     )?)?;
-    Ok(std::array::from_fn(|i| local[i].max(program[i])))
+    Ok((
+        std::array::from_fn(|i| local[i].max(program[i])),
+        capture_error,
+    ))
 }

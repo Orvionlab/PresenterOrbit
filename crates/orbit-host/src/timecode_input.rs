@@ -597,6 +597,7 @@ fn open_audio(
     decode: bool,
     tap: AudioTap,
 ) -> Result<(cpal::Stream, NonZeroU32), String> {
+    crate::microphone::require_access()?;
     let host = cpal::default_host();
     let device_name = &config.audio_device;
     let channel = config.audio_channel;
@@ -699,10 +700,7 @@ pub fn list_devices() -> Result<Value, String> {
             let id = device.id().ok()?.to_string();
             let description = device.description().ok()?;
             let name = description.name();
-            #[cfg(target_os = "windows")]
-            let label = description.extended().first().map_or(name, String::as_str);
-            #[cfg(not(target_os = "windows"))]
-            let label = name;
+            let label = crate::native_audio::inputs::device_name(&description);
             let channels = audio_formats(&device).map(|config| config.channels()).max()?;
             Some(json!({ "id": id, "name": label, "legacyName": name, "channels": channels.min(MAX_CHANNEL) }))
         })

@@ -185,6 +185,11 @@ pub(super) struct MotionEditor {
     audio_test: bool,
     /// The loudest band, in percent.
     audio_level: u8,
+    /// Why the chosen live input cannot be captured.
+    audio_error: Option<String>,
+    audio_devices: Vec<(String, u64)>,
+    /// The workspace input that is being added for a chosen device.
+    pending_input: Option<String>,
     low_contrast: bool,
     sample_text: bool,
     target_ball: bool,
@@ -488,6 +493,9 @@ impl MediaBin {
             keep_palette: false,
             audio_test: false,
             audio_level: 0,
+            audio_error: None,
+            audio_devices: Vec::new(),
+            pending_input: None,
             low_contrast: false,
             sample_text: false,
             target_ball: false,
@@ -516,6 +524,7 @@ impl MediaBin {
             error: String::new(),
         });
         self.paint_tiles(preview.clone(), cx);
+        self.poll_sound_devices(preview.clone(), cx);
         self.start_motion_preview(preview, window, cx);
         cx.emit(MotionEditorChanged);
         cx.notify();
@@ -908,10 +917,10 @@ impl MediaBin {
                             };
                             let mut pixels =
                                 vec![0; size.width as usize * size.height as usize * 4];
-                            let bands = if settings.studio.sensitivity == 0. {
-                                [0.; 8]
+                            let (bands, audio_error) = if settings.studio.sensitivity == 0. {
+                                ([0.; 8], None)
                             } else if audio_test {
-                                demo_spectrum(phase)
+                                (demo_spectrum(phase), None)
                             } else {
                                 studio::spectrum(&host, &settings.studio.audio_source, input)?
                             };
@@ -924,6 +933,7 @@ impl MediaBin {
                                 frame,
                                 contrast,
                                 (bands.into_iter().fold(0., f32::max) * 100.) as u8,
+                                audio_error,
                             ))
                         })
                         .await;
@@ -941,7 +951,11 @@ impl MediaBin {
                             return;
                         }
                         match rendered {
-                            Ok((renderer, image, contrast, audio_level)) => {
+                            Ok((renderer, image, contrast, audio_level, audio_error)) => {
+                                if editor.audio_error != audio_error {
+                                    editor.audio_error = audio_error;
+                                    cx.notify();
+                                }
                                 if editor.audio_level != audio_level {
                                     editor.audio_level = audio_level;
                                     cx.notify();

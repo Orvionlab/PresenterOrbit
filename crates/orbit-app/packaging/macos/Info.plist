@@ -24,6 +24,10 @@
   <string>public.app-category.video</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Presenter Orbit uses microphones and audio interfaces as live audio inputs, for timecode, and to let backgrounds react to sound.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Presenter Orbit shows cameras and capture devices as live video inputs.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Presenter Orbit controls Keynote and PowerPoint for presentation cues and reads and controls Spotify and Music in the computer audio tab.</string>
   <key>CFBundleDocumentTypes</key>
