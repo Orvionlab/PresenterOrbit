@@ -189,6 +189,7 @@ mod rss;
 mod rss_output;
 mod scene;
 mod settings;
+mod shared_background;
 mod slide_composition;
 mod test_pattern;
 mod ticker_commands;
@@ -202,6 +203,7 @@ pub use video_input::{
     media_scale as video_input_media_scale, VISUAL_FIELDS as VIDEO_INPUT_VISUAL_FIELDS,
 };
 pub mod web_capture;
+mod worker_pool;
 mod workspace;
 pub use workspace::{
     add_media_assets_to_library, import_pro_presenter_workspace_media, plan_media_library_move,

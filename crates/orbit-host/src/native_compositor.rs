@@ -18,6 +18,7 @@ use crate::output_playback::scroll_content_key_for_value;
 use crate::scene::{
     parse_scene_slide, parse_scene_slide_with_build_layers, SceneLayer, SceneLayerKind, SceneSlide,
 };
+use crate::shared_background::{self, Background};
 
 #[path = "native_chart.rs"]
 mod native_chart;
@@ -871,11 +872,7 @@ struct CachedLayerPixels {
 struct CachedBackgroundImage {
     transform: Option<serde_json::Map<String, Value>>,
     effects: Vec<crate::native_media_effects::ResolvedEffect>,
-    desaturate: bool,
-    brightness: f64,
-    contrast: f64,
-    hue: f64,
-    saturation: f64,
+    colors: ColorAdjustment,
     source_image: Arc<DynamicImage>,
     width: usize,
     height: usize,
@@ -1286,6 +1283,8 @@ impl NativeCompositor {
         width: usize,
         height: usize,
     ) -> Result<NativeLayeredFrame, String> {
+        self.renderer.output.clear();
+        self.renderer.output.push_str(namespace);
         if let Some(value) = content
             .get("keyFillSignal")
             .filter(|value| !value.is_null())
@@ -2626,13 +2625,10 @@ struct FrameResources<'a> {
     cache: &'a mut NativeLayerCache,
 }
 
+#[derive(Clone, Copy)]
 struct ImageEffects<'a> {
     effects: &'a [crate::native_media_effects::ResolvedEffect],
-    desaturate: bool,
-    brightness: f64,
-    contrast: f64,
-    hue: f64,
-    saturation: f64,
+    colors: ColorAdjustment,
 }
 
 struct ImagePlacement<'a> {
@@ -4928,6 +4924,20 @@ fn paint_background_media(
             .is_some_and(|source| !source.trim().is_empty());
         return;
     };
+    // The output scene validated the chain; an invalid one leaves the CSS background.
+    let Ok(effects) = content
+        .get("backgroundEffects")
+        .map_or(Ok(Vec::new()), crate::native_media_effects::resolve_chain)
+    else {
+        return;
+    };
+    let colors = ColorAdjustment::of_background(content);
+    let changed = !effects.is_empty() || !colors.is_neutral();
+    let applied = ImageEffects {
+        effects: &effects,
+        colors,
+    };
+    let mut shared = false;
     let (image, cacheable) = match content
         .get("backgroundMotionDesign")
         .filter(|_| !renderer.static_images)
@@ -4940,37 +4950,63 @@ fn paint_background_media(
             let Ok(seconds) = background_timer_seconds(content, design) else {
                 return;
             };
-            let scale = content["backgroundScale"].as_str().unwrap_or("fit");
-            let size = (output.width as u32, output.height as u32);
-            let Ok(live) = crate::motion_background::live_frame(
-                &mut renderer.motion_frames,
-                design,
-                seconds,
-                &content["backgroundSelectionId"],
-                background_unmoved(content).then_some((scale, size)),
-            ) else {
-                return;
-            };
-            if live.placed {
-                let colors = ColorAdjustment::of_background(content);
-                let picture = live.picture.as_bytes();
-                let adjusted = (!colors.is_neutral()).then(|| {
-                    let mut pixels = picture.to_vec();
-                    colors.apply(&mut pixels, 2);
-                    pixels
-                });
-                copy_centered(
-                    output.pixels,
-                    (output.width, output.height),
-                    adjusted.as_deref().unwrap_or(picture),
-                    (
+            if changed && !background_unmoved(content) {
+                let output_name = renderer.output.clone();
+                let selection = &content["backgroundSelectionId"];
+                let picture = shared_background::picture(
+                    Background {
+                        source: [design, selection],
+                        effects: &effects,
+                        colors,
+                    },
+                    &output_name,
+                    || {
+                        let live = crate::motion_background::live_frame(
+                            &mut renderer.motion_frames,
+                            design,
+                            seconds,
+                            selection,
+                            None,
+                        )
+                        .ok()?;
+                        changed_background_image(live.picture, applied).map(Arc::new)
+                    },
+                );
+                shared = true;
+                (picture, false)
+            } else {
+                let scale = content["backgroundScale"].as_str().unwrap_or("fit");
+                let size = (output.width as u32, output.height as u32);
+                let Ok(live) = crate::motion_background::live_frame(
+                    &mut renderer.motion_frames,
+                    design,
+                    seconds,
+                    &content["backgroundSelectionId"],
+                    background_unmoved(content).then_some((scale, size)),
+                ) else {
+                    return;
+                };
+                if live.placed {
+                    let size = (
                         live.picture.width() as usize,
                         live.picture.height() as usize,
-                    ),
-                );
-                return;
+                    );
+                    let target = (output.width, output.height);
+                    let picture = live.picture.as_bytes();
+                    if colors.is_neutral() {
+                        copy_centered(output.pixels, target, picture, size);
+                    } else if size.0 >= target.0 && size.1 >= target.1 {
+                        copy_centered(output.pixels, target, picture, size);
+                        colors.apply(output.pixels, 2);
+                    } else {
+                        let mut adjusted = picture.to_vec();
+                        colors.apply(&mut adjusted, 2);
+                        copy_centered(output.pixels, target, &adjusted, size);
+                    }
+                    return;
+                }
+                (Some(Arc::clone(live.picture)), false)
             }
-            (Some(Arc::clone(live.picture)), false)
         }
         None if video_picture.is_some() => (video_picture, false),
         None => background_media_image(
@@ -4992,16 +5028,32 @@ fn paint_background_media(
             && (media_type.eq_ignore_ascii_case("image") || !path.exists()));
         return;
     };
-    // The output scene validated the chain; an invalid one leaves the CSS background.
-    let Ok(effects) = content
-        .get("backgroundEffects")
-        .map_or(Ok(Vec::new()), crate::native_media_effects::resolve_chain)
-    else {
-        return;
-    };
     let animated = effects.iter().any(|effect| effect.animates());
     output.dynamic_media |= animated;
     let cacheable = cacheable && !animated;
+    let unchanged = ImageEffects {
+        effects: &[],
+        colors: ColorAdjustment::NEUTRAL,
+    };
+    let (image, applied) = if shared {
+        (image, unchanged)
+    } else if changed && !cacheable && outgoing_elapsed.is_none() {
+        let background = Background {
+            source: [
+                source.unwrap_or(&Value::Null),
+                &content["backgroundPlaybackState"],
+            ],
+            effects: &effects,
+            colors,
+        };
+        let compute = || changed_background_image(&image, applied).map(Arc::new);
+        let Some(image) = shared_background::picture(background, &renderer.output, compute) else {
+            return;
+        };
+        (image, unchanged)
+    } else {
+        (image, applied)
+    };
     let scale = content
         .get("backgroundScale")
         .and_then(Value::as_str)
@@ -5018,26 +5070,7 @@ fn paint_background_media(
         // physical output; Lanczos can visibly stall the transition.
         image::imageops::FilterType::Triangle },
         cacheable.then_some(background_image_cache),
-        ImageEffects {
-            effects: &effects,
-            desaturate: content.get("backgroundDesaturate").and_then(Value::as_bool) == Some(true),
-            brightness: content
-                .get("backgroundBrightness")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
-            contrast: content
-                .get("backgroundContrast")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0),
-            hue: content
-                .get("backgroundHue")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
-            saturation: content
-                .get("backgroundSaturation")
-                .and_then(Value::as_f64)
-                .unwrap_or(1.0),
-        },
+        applied,
     );
 }
 
@@ -5219,11 +5252,13 @@ pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<Nati
         None,
         ImageEffects {
             effects: &effects,
-            desaturate: asset["mediaDesaturate"] == true,
-            brightness: asset["mediaBrightness"].as_f64().unwrap_or(0.0),
-            contrast: asset["mediaContrast"].as_f64().unwrap_or(1.0),
-            hue: asset["mediaHue"].as_f64().unwrap_or(0.0),
-            saturation: asset["mediaSaturation"].as_f64().unwrap_or(1.0),
+            colors: ColorAdjustment {
+                desaturate: asset["mediaDesaturate"] == true,
+                brightness: asset["mediaBrightness"].as_f64().unwrap_or(0.0),
+                contrast: asset["mediaContrast"].as_f64().unwrap_or(1.0),
+                hue: asset["mediaHue"].as_f64().unwrap_or(0.0),
+                saturation: asset["mediaSaturation"].as_f64().unwrap_or(1.0),
+            },
         },
     );
     Ok(NativeFrame {
@@ -5247,14 +5282,7 @@ fn paint_image_background(
         filter,
     }: ImagePlacement<'_>,
     cache: Option<&mut VecDeque<CachedBackgroundImage>>,
-    ImageEffects {
-        effects,
-        desaturate,
-        brightness,
-        contrast,
-        hue,
-        saturation,
-    }: ImageEffects<'_>,
+    ImageEffects { effects, colors }: ImageEffects<'_>,
 ) {
     // FFmpeg supplies opaque RGB. Write directly into the output plane when no
     // resampling or effects are needed, avoiding a full RGBA allocation and scan.
@@ -5263,11 +5291,7 @@ fn paint_image_background(
         && image.width() as usize == width
         && image.height() as usize == height
         && effects.is_empty()
-        && !desaturate
-        && brightness == 0.
-        && contrast == 1.
-        && hue == 0.
-        && saturation == 1.
+        && colors.is_neutral()
     {
         if let Some(rgb) = image.as_rgb8() {
             write_opaque_rgb(pixels, rgb.as_raw());
@@ -5283,11 +5307,7 @@ fn paint_image_background(
                 && cached.transform.as_ref() == transform
                 && cached.scale == normalized_scale
                 && cached.effects == effects
-                && cached.desaturate == desaturate
-                && cached.brightness == brightness
-                && cached.contrast == contrast
-                && cached.hue == hue
-                && cached.saturation == saturation
+                && cached.colors == colors
         });
         if let Some(index) = cache_index {
             let cached = cache.remove(index).expect("cached background exists");
@@ -5298,11 +5318,7 @@ fn paint_image_background(
         let cached = CachedBackgroundImage {
             transform: transform.cloned(),
             effects: effects.to_vec(),
-            desaturate,
-            brightness,
-            contrast,
-            hue,
-            saturation,
+            colors,
             source_image: Arc::clone(image),
             width,
             height,
@@ -5315,14 +5331,7 @@ fn paint_image_background(
                     transform,
                     filter,
                 },
-                ImageEffects {
-                    effects,
-                    desaturate,
-                    brightness,
-                    contrast,
-                    hue,
-                    saturation,
-                },
+                ImageEffects { effects, colors },
             ),
         };
         paint_background_layers(pixels, width, height, &cached.layers);
@@ -5349,14 +5358,7 @@ fn paint_image_background(
         transform,
         filter,
     };
-    let effects = ImageEffects {
-        effects,
-        desaturate,
-        brightness,
-        contrast,
-        hue,
-        saturation,
-    };
+    let effects = ImageEffects { effects, colors };
     if transform.is_none() && scale.eq_ignore_ascii_case("blur") {
         let layers = render_background_layers((width, height), image, placement, effects);
         paint_background_layers(pixels, width, height, &layers);
@@ -5375,16 +5377,9 @@ fn paint_image_background(
 /// The background with its color adjustments and effects, or `None` without any.
 fn changed_background_image(
     image: &DynamicImage,
-    ImageEffects {
-        effects,
-        desaturate,
-        brightness,
-        contrast,
-        hue,
-        saturation,
-    }: ImageEffects<'_>,
+    ImageEffects { effects, colors }: ImageEffects<'_>,
 ) -> Option<DynamicImage> {
-    let adjusted = adjusted_media_image(image, desaturate, brightness, contrast, hue, saturation);
+    let adjusted = adjusted_media_image(image, colors);
     if effects.is_empty() {
         return adjusted;
     }
@@ -5458,7 +5453,7 @@ fn media_hue_matrix(degrees: f64) -> [[f64; 3]; 3] {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct ColorAdjustment {
+pub(crate) struct ColorAdjustment {
     desaturate: bool,
     brightness: f64,
     contrast: f64,
@@ -5528,21 +5523,7 @@ impl ColorAdjustment {
     }
 }
 
-fn adjusted_media_image(
-    image: &DynamicImage,
-    desaturate: bool,
-    brightness: f64,
-    contrast: f64,
-    hue: f64,
-    saturation: f64,
-) -> Option<DynamicImage> {
-    let colors = ColorAdjustment {
-        desaturate,
-        brightness,
-        contrast,
-        hue,
-        saturation,
-    };
+fn adjusted_media_image(image: &DynamicImage, colors: ColorAdjustment) -> Option<DynamicImage> {
     (!colors.is_neutral()).then(|| {
         let mut pixels = image.to_rgba8();
         colors.apply(&mut pixels, 0);
@@ -5567,11 +5548,13 @@ fn adjusted_object_media_image(
     };
     let adjusted = adjusted_media_image(
         image,
-        false,
-        number("Brightness", 0.0),
-        number("Contrast", 1.0),
-        number("Hue", 0.0),
-        number("Saturation", 1.0),
+        ColorAdjustment {
+            desaturate: false,
+            brightness: number("Brightness", 0.0),
+            contrast: number("Contrast", 1.0),
+            hue: number("Hue", 0.0),
+            saturation: number("Saturation", 1.0),
+        },
     )
     .map(Arc::new)
     .unwrap_or_else(|| image.clone());

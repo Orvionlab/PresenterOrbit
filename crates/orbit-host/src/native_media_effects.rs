@@ -5,6 +5,7 @@
 //! ProPresenter's shaders are not used. A media asset carries an ordered chain
 //! of effects (`mediaEffects`) that is applied after its color adjustments.
 
+use crate::worker_pool;
 use image::RgbaImage;
 
 use serde_json::{json, Value};
@@ -634,11 +635,9 @@ pub(crate) fn for_each_row<T: Send>(
     if row_length == 0 || pixels.is_empty() {
         return;
     }
-    // A small picture is done before more threads have started.
+    // A small picture is done before more threads have woken.
     const THREAD_BYTES: usize = 256 * 1024;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .min(std::mem::size_of_val(pixels).div_ceil(THREAD_BYTES));
+    let threads = worker_pool::threads().min(std::mem::size_of_val(pixels).div_ceil(THREAD_BYTES));
     let rows = (pixels.len() / row_length).div_ceil(threads * 4).max(1);
     let parts = std::sync::Mutex::new(pixels.chunks_mut(rows * row_length).enumerate());
     let work = || loop {
@@ -650,12 +649,7 @@ pub(crate) fn for_each_row<T: Send>(
             row(index * rows + offset, pixels);
         }
     };
-    std::thread::scope(|scope| {
-        for _ in 1..threads {
-            scope.spawn(work);
-        }
-        work();
-    });
+    worker_pool::run(threads, &work);
 }
 
 /// Computes every output pixel from its coordinates, across all CPU threads.

@@ -76,7 +76,9 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   a PNG cover through the workspace revision lane. Audience scenes carry the live
   design of the selected background to the native compositor, which renders it at
   up to 30 frames per second with a 1920-pixel long edge and scales it to the output
-  on the graphics card. Applying edits replaces
+  on the graphics card. Effects and color adjustments on a moving background are computed
+  once per picture and shared by the display and NDI compositors (`shared_background.rs`);
+  all per-pixel work runs on one group of threads (`worker_pool.rs`). Applying edits replaces
   the saved design on the same media ID, so the active selection stays in place.
   The gallery uses native adaptations of the Peek MBG Designer shaders and preset data.
   WGPU renders the GLSL into an offscreen texture, with reduced-resolution optics when

@@ -253,6 +253,8 @@ pub struct NativeRenderRuntime {
     pub(crate) stage_preview_frames: HashMap<String, Arc<crate::native_compositor::NativeFrame>>,
     pub(crate) static_images: bool,
     pub(crate) motion_frames: std::collections::VecDeque<crate::motion_background::LiveFrame>,
+    /// The namespace of the output being rendered.
+    pub(crate) output: String,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
     pub(crate) cut_out_backdrop: Option<CutOutBackdrop>,
     pub(crate) text_animation: Option<TextAnimation>,
@@ -844,6 +846,7 @@ impl NativeRenderRuntime {
             stage_preview_frames: HashMap::new(),
             static_images: false,
             motion_frames: Default::default(),
+            output: String::new(),
             cut_out_backdrop: None,
             text_animation: None,
             canvas_text_layer: None,
@@ -949,6 +952,7 @@ impl NativeRenderRuntime {
             .retain(|_, clock| clock.last_used_frame == current_frame);
         self.video_failures.retain(|path, _| path.is_file());
         crate::motion_background::release_unused(&mut self.motion_frames);
+        crate::shared_background::release_unused();
     }
 
     pub fn image_frame(&mut self, path: &Path) -> Result<NativeImageFrame, String> {
