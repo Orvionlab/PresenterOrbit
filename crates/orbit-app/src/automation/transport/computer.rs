@@ -201,16 +201,25 @@ impl Render for Player {
         let Some(track) = &self.track else {
             return panel.child(t.t(self.message));
         };
-        let mut metadata = div().flex().items_center().gap(m.space_sm);
-        if let Some(image) = &self.cover {
-            metadata = metadata.child(
-                gpui::img(image.clone())
-                    .size(m.row_height + m.space_md)
-                    .flex_none()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded(m.radius_sm),
-            );
-        }
+        let cover_size = m.row_height + m.space_md;
+        // The cover and timeline keep their space while a player has not published them yet.
+        let cover = match &self.cover {
+            Some(image) => gpui::img(image.clone())
+                .size(cover_size)
+                .flex_none()
+                .object_fit(gpui::ObjectFit::Cover)
+                .rounded(m.radius_sm)
+                .into_any_element(),
+            None => div()
+                .size(cover_size)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(orbit_ui::icon("music").text_color(c.text_muted))
+                .into_any_element(),
+        };
+        let mut metadata = div().flex().items_center().gap(m.space_sm).child(cover);
         let title = if track.title.is_empty() {
             &track.source
         } else {
@@ -274,11 +283,11 @@ impl Render for Player {
                     })),
             );
         }
-        panel.child(metadata).child(controls).when_some(
+        let timeline = div().h(m.row_height).flex_none().when_some(
             track.timeline,
             |el, (position, duration)| {
                 let position = self.preview.unwrap_or(position);
-                let interactive = track.seekable && !self.busy;
+                let interactive = track.seekable;
                 if self.preview.is_none() {
                     self.progress.update(cx, |state, cx| {
                         state.set_value((position / duration) as f32, window, cx)
@@ -286,6 +295,7 @@ impl Render for Player {
                 }
                 el.child(
                     div()
+                        .h_full()
                         .flex()
                         .items_center()
                         .gap(m.space_sm)
@@ -315,6 +325,7 @@ impl Render for Player {
                         .child(clock(duration)),
                 )
             },
-        )
+        );
+        panel.child(metadata).child(controls).child(timeline)
     }
 }
