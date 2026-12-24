@@ -1,4 +1,11 @@
-use gpui::{container_query, div, prelude::*, px, ContainerQuery, Pixels, Point, Size};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    canvas, container_query, div, prelude::*, px, ContainerQuery, MouseButton, MouseMoveEvent,
+    Pixels, PlatformInput, Point, Size,
+};
 use gpui_base::{Scrollbar as Track, ScrollbarHandle, ScrollbarMode};
 
 use super::IconButton;
@@ -13,6 +20,62 @@ impl Scrollbar {
 
     pub fn horizontal<H: ScrollbarHandle + Clone>(id: &'static str, handle: &H) -> ContainerQuery {
         Self::overlay(id, handle.clone(), false)
+    }
+
+    /// Scrolls the list while a drag is held near its top or bottom edge. Goes after the tracked content.
+    pub fn scroll_on_drag<H: ScrollbarHandle + Clone>(handle: &H) -> impl IntoElement {
+        const PIXELS_PER_SECOND: f32 = 600.;
+        let handle = handle.clone();
+        canvas(
+            move |_, window, cx| {
+                let offset = handle.offset();
+                let state = window
+                    .use_keyed_state("scroll-on-drag", cx, |_, _| {
+                        Rc::new(Cell::new((offset, None::<Instant>)))
+                    })
+                    .read(cx)
+                    .clone();
+                let (last_offset, last_step) = state.replace((offset, None));
+                let bounds = handle.viewport_bounds();
+                let mouse = window.mouse_position();
+                if !cx.has_active_drag() {
+                    return;
+                }
+                let mut speed = 0.;
+                if bounds.contains(&mouse) {
+                    let edge = cx.theme().metrics.row_height.min(bounds.size.height / 4.);
+                    let above = (bounds.top() + edge - mouse.y).max(px(0.));
+                    let below = (mouse.y - bounds.bottom() + edge).max(px(0.));
+                    speed = (above - below) / edge * PIXELS_PER_SECOND;
+                }
+                let end = (bounds.size.height - handle.content_size().height).min(px(0.));
+                if speed > 0. && offset.y < px(0.) || speed < 0. && offset.y > end {
+                    let now = Instant::now();
+                    let elapsed = last_step.map_or(Duration::ZERO, |last| {
+                        (now - last).min(Duration::from_millis(32))
+                    });
+                    let y = (offset.y + px(speed * elapsed.as_secs_f32())).clamp(end, px(0.));
+                    handle.set_offset(Point::new(offset.x, y));
+                    state.set((offset, Some(now)));
+                } else if offset == last_offset {
+                    return;
+                }
+                // The rows moved under a pointer that may be still, so the drop target has to follow.
+                window.on_next_frame(move |window, cx| {
+                    if cx.has_active_drag() {
+                        let event = MouseMoveEvent {
+                            position: window.mouse_position(),
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: window.modifiers(),
+                        };
+                        window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 
     fn overlay<H: ScrollbarHandle + Clone>(

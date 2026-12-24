@@ -499,39 +499,30 @@ pub fn reordered_playlists(
 pub fn reorder_playlists(
     runtime: &Runtime,
     cx: &mut App,
-    dragged: &str,
+    dragged: &[String],
     target: &str,
     mode: DropMode,
 ) -> Option<Task<()>> {
-    reordered_playlists(&runtime.content.read(cx).playlists, dragged, target, mode)?;
-    let (dragged, target) = (dragged.to_string(), target.to_string());
-    Some(runtime.save_mutation(
-        cx,
-        Kind::Playlist,
-        json!({ "type": "reorder", "playlistId": dragged, "targetPlaylistId": target, "placement": mode.as_str() })))
-}
-
-/// `movePlaylistToParent`: an empty `parent_id` moves it to the root.
-pub fn move_playlist_to_parent(
-    runtime: &Runtime,
-    cx: &mut App,
-    playlist_id: &str,
-    parent_id: &str,
-) -> Option<Task<()>> {
-    {
-        let playlists = &runtime.content.read(cx).playlists;
-        if !playlists.iter().any(|p| p.id == playlist_id)
-            || playlist_id == parent_id
-            || is_descendant(playlists, parent_id, playlist_id)
-        {
-            return None;
-        }
+    let playlists = &runtime.content.read(cx).playlists;
+    for id in dragged {
+        reordered_playlists(playlists, id, target, mode)?;
     }
     Some(runtime.save_mutation(
         cx,
         Kind::Playlist,
-        json!({ "type": "moveParent", "playlistId": playlist_id, "parentId": parent_id }),
-    ))
+        json!({ "type": "reorder", "playlistIds": dragged, "targetPlaylistId": target, "placement": mode.as_str() })))
+}
+
+pub fn move_playlists_to_root(
+    runtime: &Runtime,
+    cx: &mut App,
+    playlist_ids: &[String],
+) -> Task<()> {
+    runtime.save_mutation(
+        cx,
+        Kind::Playlist,
+        json!({ "type": "moveParent", "playlistIds": playlist_ids, "parentId": "" }),
+    )
 }
 
 pub fn toggle_playlist_collapsed(

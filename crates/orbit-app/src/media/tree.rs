@@ -15,7 +15,7 @@ pub(super) struct LibraryRename {
 
 #[derive(Clone)]
 pub(super) struct LibraryDrag {
-    pub id: String,
+    pub ids: Vec<String>,
     pub audio: bool,
     pub title: String,
 }
@@ -336,7 +336,7 @@ impl MediaBin {
     }
     fn move_library(
         &mut self,
-        source: &str,
+        sources: &[String],
         target: &str,
         placement: &str,
         audio: bool,
@@ -344,7 +344,7 @@ impl MediaBin {
     ) {
         match orbit_host::plan_media_library_move(
             &self.libraries,
-            source,
+            sources,
             target,
             placement,
             if audio { "audio" } else { "graphics" },
@@ -356,6 +356,36 @@ impl MediaBin {
                 cx.notify();
             }),
         }
+    }
+    fn open_folder_after_delay(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
+        if self
+            .folder_open
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == id)
+        {
+            return;
+        }
+        let folder = id.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::collections::drag::FOLDER_OPEN_DELAY)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.folder_open = None;
+                let hovered = this
+                    .library_drop
+                    .as_ref()
+                    .is_some_and(|(target, mode)| *target == folder && mode == "inside");
+                let collapsed = this
+                    .libraries
+                    .iter()
+                    .any(|library| library["id"] == folder && library["collapsed"] == true);
+                if hovered && collapsed && cx.has_active_drag() {
+                    this.toggle_folder(&folder, audio, cx);
+                }
+            });
+        });
+        self.folder_open = Some((id.to_owned(), task));
     }
     fn toggle_folder(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
         let mut libraries = self.libraries.clone();
@@ -576,6 +606,7 @@ impl MediaBin {
         let theme = *cx.theme();
         let mut rows_out = vec![];
         let rows = visible(&self.libraries, audio);
+        let order = library_order(&self.libraries, audio);
         self.library_selection_mut(audio)
             .retain(|id| rows.iter().any(|(library, _)| library["id"] == id));
         for (library, depth) in rows {
@@ -588,7 +619,7 @@ impl MediaBin {
                 self.library_for(audio) == &id
             };
             let drag = LibraryDrag {
-                id: id.clone(),
+                ids: selection.targets(&id, &order),
                 audio,
                 title: title.clone(),
             };
@@ -749,7 +780,12 @@ impl MediaBin {
                     this.open_media_library(&id, audio, cx);
                 }))
                 .on_drag(drag, |drag, _, _, cx| {
-                    cx.new(|_| DragLabel(drag.title.clone()))
+                    let label = if drag.ids.len() > 1 {
+                        format!("{} ({})", drag.title, drag.ids.len())
+                    } else {
+                        drag.title.clone()
+                    };
+                    cx.new(|_| DragLabel(label))
                 })
                 .on_drag_move::<LibraryDrag>(cx.listener(
                     move |this, event: &gpui::DragMoveEvent<LibraryDrag>, _, cx| {
@@ -759,7 +795,7 @@ impl MediaBin {
                             return;
                         }
                         cx.stop_propagation();
-                        if event.drag(cx).id == over {
+                        if event.drag(cx).ids.contains(&over) {
                             this.library_drop = None;
                             cx.notify();
                             return;
@@ -775,12 +811,15 @@ impl MediaBin {
                             "after"
                         };
                         this.library_drop = Some((over.clone(), mode.into()));
+                        if collapsed && mode == "inside" {
+                            this.open_folder_after_delay(&over, audio, cx);
+                        }
                         cx.notify();
                     },
                 ))
                 .on_drop::<LibraryDrag>(cx.listener(move |this, drag: &LibraryDrag, _, cx| {
                     cx.stop_propagation();
-                    if drag.audio != audio || drag.id == drop {
+                    if drag.audio != audio || drag.ids.contains(&drop) {
                         return;
                     }
                     let Some((target, placement)) = this
@@ -791,7 +830,7 @@ impl MediaBin {
                         return;
                     };
                     cx.notify();
-                    this.move_library(&drag.id, &target, &placement, audio, cx);
+                    this.move_library(&drag.ids, &target, &placement, audio, cx);
                 }))
                 .on_drop::<AssetDrag>(cx.listener(move |this, drag: &AssetDrag, _, cx| {
                     if drag.audio == audio && !folder {
@@ -845,7 +884,7 @@ impl MediaBin {
             }),
         )
         .on_drop::<LibraryDrag>(cx.listener(|this, drag: &LibraryDrag, _, cx| {
-            this.move_library(&drag.id, "", "root", drag.audio, cx)
+            this.move_library(&drag.ids, "", "root", drag.audio, cx)
         }))
         .into_any_element()
     }
@@ -944,7 +983,8 @@ impl MediaBin {
                     .child(Scrollbar::vertical(
                         "media-libraries-scrollbar",
                         &self.graphics_library_scroll,
-                    )),
+                    ))
+                    .child(Scrollbar::scroll_on_drag(&self.graphics_library_scroll)),
             )
             .into_any_element()
     }

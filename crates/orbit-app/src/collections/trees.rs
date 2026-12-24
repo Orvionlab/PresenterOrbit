@@ -15,6 +15,7 @@ use orbit_ui::{icon, ActiveTheme, Translator};
 
 use super::drag::{
     after_folder_as_root, is_noop_library_drop, is_noop_playlist_drop, tree_drop_mode, TreeKind,
+    FOLDER_OPEN_DELAY,
 };
 use super::model::{parent_id, DropMode, Library, Playlist};
 use super::selection::{
@@ -33,7 +34,8 @@ use crate::state::slices::{CreateMenu, CreateMenuKind, TreeMenu};
 #[derive(Clone)]
 pub struct TreeDrag {
     kind: TreeKind,
-    id: String,
+    /// The dragged rows in display order.
+    ids: Vec<String>,
     title: SharedString,
 }
 
@@ -76,6 +78,7 @@ pub struct TreesView {
     rename: Option<Rename>,
     confirm_delete: Option<Vec<String>>,
     indicator: Option<Indicator>,
+    folder_open: Option<(String, gpui::Task<()>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,6 +169,7 @@ impl TreesView {
             rename: None,
             confirm_delete: None,
             indicator: None,
+            folder_open: None,
             _subscriptions: subscriptions,
         }
     }
@@ -401,32 +405,71 @@ impl TreesView {
         cx: &mut Context<Self>,
     ) {
         let drag = event.drag(cx).clone();
-        if drag.kind != kind || drag.id == id || !event.bounds.contains(&event.event.position) {
+        if drag.kind != kind
+            || drag.ids.iter().any(|dragged| dragged == id)
+            || !event.bounds.contains(&event.event.position)
+        {
             return;
         }
         let offset = f32::from(event.event.position.y - event.bounds.origin.y);
         let height = f32::from(event.bounds.size.height);
         let content = self.runtime.content.read(cx);
-        let (is_folder, nested_last) = match kind {
-            TreeKind::Library => (false, false),
+        let (is_folder, collapsed, nested_last) = match kind {
+            TreeKind::Library => (false, false, false),
             TreeKind::Playlist => (
                 content
                     .playlist(id)
                     .is_some_and(|playlist| playlist.is_folder()),
+                content
+                    .playlist(id)
+                    .is_some_and(|playlist| playlist.collapsed),
                 after_folder_as_root(&content.playlists, id),
             ),
         };
         let mode = tree_drop_mode(offset, height, kind, is_folder, nested_last);
-        let noop = match kind {
-            TreeKind::Library => is_noop_library_drop(&content.libraries, &drag.id, id, mode),
-            TreeKind::Playlist => is_noop_playlist_drop(&content.playlists, &drag.id, id, mode),
-        };
+        let noop = drag.ids.iter().all(|dragged| match kind {
+            TreeKind::Library => is_noop_library_drop(&content.libraries, dragged, id, mode),
+            TreeKind::Playlist => is_noop_playlist_drop(&content.playlists, dragged, id, mode),
+        });
         self.indicator = (!noop).then(|| Indicator {
             kind,
             target: id.to_string(),
             mode,
         });
+        if collapsed && mode == DropMode::Inside {
+            self.open_folder_after_delay(id, cx);
+        }
         cx.notify();
+    }
+
+    fn open_folder_after_delay(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self
+            .folder_open
+            .as_ref()
+            .is_some_and(|(pending, _)| pending == id)
+        {
+            return;
+        }
+        let folder = id.to_string();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FOLDER_OPEN_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.folder_open = None;
+                let hovered = this.indicator.as_ref().is_some_and(|indicator| {
+                    indicator.target == folder && indicator.mode == DropMode::Inside
+                });
+                let runtime = this.runtime.clone();
+                let collapsed = runtime
+                    .content
+                    .read(cx)
+                    .playlist(&folder)
+                    .is_some_and(|playlist| playlist.collapsed);
+                if hovered && collapsed && cx.has_active_drag() {
+                    tree_actions::toggle_playlist_collapsed(&runtime, cx, &folder).detach_task();
+                }
+            });
+        });
+        self.folder_open = Some((id.to_string(), task));
     }
 
     fn drop_on(&mut self, kind: TreeKind, id: &str, drag: &TreeDrag, cx: &mut Context<Self>) {
@@ -441,23 +484,25 @@ impl TreesView {
         let runtime = self.runtime.clone();
         match kind {
             TreeKind::Library => {
-                tree_actions::reorder_libraries(
-                    &runtime,
-                    cx,
-                    &drag.id,
-                    id,
-                    indicator.mode == DropMode::After,
-                )
-                .detach_task();
+                for dragged in &drag.ids {
+                    tree_actions::reorder_libraries(
+                        &runtime,
+                        cx,
+                        dragged,
+                        id,
+                        indicator.mode == DropMode::After,
+                    )
+                    .detach_task();
+                }
             }
             TreeKind::Playlist => {
-                tree_actions::reorder_playlists(&runtime, cx, &drag.id, id, indicator.mode)
+                tree_actions::reorder_playlists(&runtime, cx, &drag.ids, id, indicator.mode)
                     .detach_task();
             }
         }
     }
 
-    /// A drop below the last playlist row moves the playlist to the root.
+    /// A drop below the last playlist row moves the playlists to the root.
     fn drop_on_root(&mut self, drag: &TreeDrag, cx: &mut Context<Self>) {
         self.indicator = None;
         cx.notify();
@@ -465,7 +510,7 @@ impl TreesView {
             return;
         }
         let runtime = self.runtime.clone();
-        tree_actions::move_playlist_to_parent(&runtime, cx, &drag.id, "").detach_task();
+        tree_actions::move_playlists_to_root(&runtime, cx, &drag.ids).detach();
     }
 
     /// A row's insertion line, drawn over the row's edge.
@@ -514,7 +559,7 @@ impl TreesView {
         let renaming = self.rename_field(&format!("library:{id}"), "library-rename");
         let drag = TreeDrag {
             kind: TreeKind::Library,
-            id: id.clone(),
+            ids: vec![id.clone()],
             title: title.clone(),
         };
         let line = self.insertion_line(TreeKind::Library, &id, 18., cx);
@@ -569,10 +614,10 @@ impl TreesView {
 
     fn playlist_row(
         &self,
-        index: usize,
-        depth: usize,
+        (index, depth): (usize, usize),
         has_children: bool,
         playlist: &Playlist,
+        selection: &[String],
         t: Translator,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -590,8 +635,16 @@ impl TreesView {
         let indent = 18. + depth as f32 * 18.;
         let drag = TreeDrag {
             kind: TreeKind::Playlist,
-            id: id.clone(),
-            title: title.clone(),
+            title: if selected && selection.len() > 1 {
+                format!("{title} ({})", selection.len()).into()
+            } else {
+                title.clone()
+            },
+            ids: if selected && !selection.is_empty() {
+                selection.to_vec()
+            } else {
+                vec![id.clone()]
+            },
         };
         let line = self.insertion_line(TreeKind::Playlist, &id, indent + 14., cx);
         let collapse = (playlist.is_folder() && has_children).then(|| {
@@ -905,14 +958,22 @@ impl Render for TreesView {
             .map(|(index, library)| self.library_row(index, library, cx))
             .collect();
         let rows = playlist_rows(&playlists);
+        let selection: Vec<String> = {
+            let selected = &self.runtime.ui.read(cx).selected_playlist_ids;
+            rows.iter()
+                .map(|(index, _)| &playlists[*index].id)
+                .filter(|id| selected.contains(id))
+                .cloned()
+                .collect()
+        };
         let playlist_elements: Vec<AnyElement> = rows
             .iter()
-            .map(|(index, depth)| {
-                let playlist = &playlists[*index];
+            .map(|row| {
+                let playlist = &playlists[row.0];
                 let has_children = playlists
                     .iter()
                     .any(|child| parent_id(&playlists, child) == playlist.id);
-                self.playlist_row(*index, *depth, has_children, playlist, t, cx)
+                self.playlist_row(*row, has_children, playlist, &selection, t, cx)
             })
             .collect();
         let section =
@@ -931,7 +992,8 @@ impl Render for TreesView {
                             .flex_1()
                             .min_h_0()
                             .child(body)
-                            .child(Scrollbar::vertical(id, scroll)),
+                            .child(Scrollbar::vertical(id, scroll))
+                            .child(Scrollbar::scroll_on_drag(scroll)),
                     )
             };
         let add_button =

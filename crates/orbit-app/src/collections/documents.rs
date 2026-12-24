@@ -2113,6 +2113,7 @@ impl Render for DocumentsView {
                     .child(list)
                     .when(!self.visible.is_empty(), |list| {
                         list.child(Scrollbar::vertical("documents-scrollbar", &self.scroll))
+                            .child(Scrollbar::scroll_on_drag(&self.scroll))
                     }),
             )
             .children(hidden_button)

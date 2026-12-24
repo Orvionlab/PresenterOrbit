@@ -6984,11 +6984,7 @@ pub fn mutate_presentation_playlist(
             }
         }
         "reorder" => {
-            let playlist_id = required_mutation_string(
-                mutation,
-                "playlistId",
-                "Presentation playlist id is required.",
-            )?;
+            let mut playlist_ids = moved_playlist_ids(&playlists, mutation)?;
             let target_id = required_mutation_string(
                 mutation,
                 "targetPlaylistId",
@@ -7002,28 +6998,30 @@ pub fn mutate_presentation_playlist(
             if !matches!(placement, "before" | "after" | "after-root" | "inside") {
                 return Err("Presentation playlist reorder placement is invalid.".to_string());
             }
-            reorder_presentation_playlist(&mut playlists, playlist_id, target_id, placement)?;
+            if matches!(placement, "after" | "after-root") {
+                // Each one lands directly after the target, so the last goes first.
+                playlist_ids.reverse();
+            }
+            for playlist_id in &playlist_ids {
+                reorder_presentation_playlist(&mut playlists, playlist_id, target_id, placement)?;
+            }
         }
         "moveParent" => {
-            let playlist_id = required_mutation_string(
-                mutation,
-                "playlistId",
-                "Presentation playlist id is required.",
-            )?;
+            let playlist_ids = moved_playlist_ids(&playlists, mutation)?;
             let parent_id = mutation
                 .get("parentId")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "Presentation playlist parent id is required.".to_string())?;
-            if !playlist_exists(&playlists, playlist_id) {
-                return Err("Presentation playlist was not found.".to_string());
-            }
-            if playlist_id == parent_id
-                || playlist_is_descendant(&playlists, parent_id, playlist_id)
-            {
+            if playlist_ids.iter().any(|playlist_id| {
+                playlist_id == parent_id
+                    || playlist_is_descendant(&playlists, parent_id, playlist_id)
+            }) {
                 return Ok(unchanged_presentation_playlist_result(workspace));
             }
-            playlist_object_mut(&mut playlists, playlist_id)?
-                .insert("parentId".to_string(), json!(parent_id));
+            for playlist_id in &playlist_ids {
+                playlist_object_mut(&mut playlists, playlist_id)?
+                    .insert("parentId".to_string(), json!(parent_id));
+            }
         }
         "setCollapsed" => {
             let playlist_id = required_mutation_string(
@@ -8587,6 +8585,29 @@ fn playlist_descendant_ids(playlists: &[Value], playlist_id: &str) -> HashSet<St
     }
 }
 
+/// The playlists a move names. One inside a folder that moves along keeps its place in that folder.
+fn moved_playlist_ids(
+    playlists: &[Value],
+    mutation: &Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    let ids = dedupe_mutation_strings(required_mutation_string_array(
+        mutation,
+        "playlistIds",
+        "Presentation playlist ids are required.",
+    )?);
+    if !ids.iter().all(|id| playlist_exists(playlists, id)) {
+        return Err("Presentation playlist was not found.".to_string());
+    }
+    Ok(ids
+        .iter()
+        .filter(|id| {
+            !ids.iter()
+                .any(|other| playlist_is_descendant(playlists, id, other))
+        })
+        .cloned()
+        .collect())
+}
+
 fn reorder_presentation_playlist(
     playlists: &mut Vec<Value>,
     playlist_id: &str,
@@ -9079,18 +9100,34 @@ fn media_library_is_descendant(libraries: &[Value], candidate_id: &str, ancestor
 
 pub fn plan_media_library_move(
     libraries: &[Value],
-    source: &str,
+    sources: &[String],
     target: &str,
     placement: &str,
     media_type: &str,
 ) -> Result<Vec<Value>, String> {
-    let mut libraries = libraries.to_vec();
-    if placement == "root" {
-        move_media_library_parent(&mut libraries, source, "", media_type)?;
-    } else if matches!(placement, "before" | "after" | "inside") {
-        reorder_media_library(&mut libraries, source, target, placement, media_type)?;
-    } else {
+    if !matches!(placement, "root" | "before" | "after" | "inside") {
         return Err("Media library reorder placement is invalid.".into());
+    }
+    // A library inside a folder that moves along keeps its place in that folder.
+    let mut moved: Vec<_> = sources
+        .iter()
+        .filter(|id| {
+            !sources
+                .iter()
+                .any(|other| media_library_is_descendant(libraries, id, other))
+        })
+        .collect();
+    if placement == "after" {
+        // Each one lands directly after the target, so the last goes first.
+        moved.reverse();
+    }
+    let mut libraries = libraries.to_vec();
+    for source in moved {
+        if placement == "root" {
+            move_media_library_parent(&mut libraries, source, "", media_type)?;
+        } else {
+            reorder_media_library(&mut libraries, source, target, placement, media_type)?;
+        }
     }
     Ok(libraries)
 }

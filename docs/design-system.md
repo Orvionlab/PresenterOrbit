@@ -86,7 +86,7 @@ Use `Select` for values and `ContextMenu` for commands. For multiple choices, `S
 | Collapsible section | `Disclosure` (`.band()` for a panel that is a stack of sections) |
 | Panel header | `PanelHeader` (`.contrast()` for stronger separation between adjacent list sections) |
 | List row | `list_row`, or `list_row_without_hover` when only selection changes its background |
-| Scrollbar | `Scrollbar::vertical` or `Scrollbar::horizontal` as an overlay after the tracked content, with step arrows at the ends when the content overflows |
+| Scrollbar | `Scrollbar::vertical` or `Scrollbar::horizontal` as an overlay after the tracked content, with step arrows at the ends when the content overflows. `Scrollbar::scroll_on_drag` beside it scrolls a list whose rows can be dragged |
 | Draggable panel edge | `resize_handle` |
 | Empty region | `EmptyState` |
 | Modal | `Dialog` (the only dialog skin), `BusyDialog` while waiting (`.page()` for centered full-page loading) |

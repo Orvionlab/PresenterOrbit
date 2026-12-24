@@ -409,7 +409,8 @@ impl MediaBin {
                         .child(Scrollbar::vertical(
                             "audio-libraries-scrollbar",
                             &self.audio_library_scroll,
-                        )),
+                        ))
+                        .child(Scrollbar::scroll_on_drag(&self.audio_library_scroll)),
                 )
             });
         let library = self

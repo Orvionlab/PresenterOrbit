@@ -5,6 +5,9 @@ use super::model::{
     DropMode, Library, Playlist,
 };
 
+/// How long a drag rests on a collapsed folder before the folder opens.
+pub(crate) const FOLDER_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(700);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeKind {
     Library,
