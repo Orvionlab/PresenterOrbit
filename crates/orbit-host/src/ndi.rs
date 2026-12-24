@@ -455,6 +455,10 @@ struct NdiOutput {
     audio_settings_key: String,
     dynamic_media: bool,
     video_delay: crate::output_delay::OutputDelay,
+    /// The compositor had every source of the last rendered scene.
+    scene_complete: bool,
+    /// The preview follows this output from its first complete picture. A new sender starts blank.
+    previewed: bool,
 }
 
 unsafe impl Send for NdiOutput {}
@@ -480,6 +484,7 @@ impl NdiOutput {
             now,
         )? {
             self.pixels = self.config.alpha_mode.convert(frame.pixels);
+            self.previewed |= self.scene_complete;
         }
         Ok(())
     }
@@ -983,7 +988,12 @@ impl NdiService {
             audio_settings_key: String::new(),
             dynamic_media: false,
             video_delay: Default::default(),
+            scene_complete: false,
+            previewed: false,
         };
+        // The first scene must not fade in from what this screen showed before.
+        self.compositor
+            .forget_transitions(&format!("ndi:{screen_id}"));
         if self.key_fill_pair_members.contains_key(screen_id) {
             if let Some(source_screen_id) = self.key_fill_pair_members.get(screen_id) {
                 if let Some(state) = self.key_fill_pair_states.get(source_screen_id) {
@@ -994,8 +1004,6 @@ impl NdiService {
             self.output_errors.remove(screen_id);
             return Ok(());
         }
-        let frame = render_ndi_frame(&mut self.compositor, screen_id, &json!({}), &output.config)?;
-        output.accept_frame(frame, Instant::now())?;
         if let Err(error) = self.send_frame(&mut output) {
             runtime.destroy_sender(sender);
             return Err(error);
@@ -1137,7 +1145,10 @@ impl NdiService {
                 &output.last_content,
                 &output.config,
             ) {
-                Ok(frame) => composed.push((output, Some(frame))),
+                Ok(frame) => {
+                    output.scene_complete = !self.compositor.first_frame_pending();
+                    composed.push((output, Some(frame)));
+                }
                 Err(error) => {
                     failure.get_or_insert(error);
                 }
@@ -1213,6 +1224,12 @@ impl NdiService {
         else {
             return Ok(false);
         };
+        let complete = !self.compositor.first_frame_pending();
+        for screen_id in [&pair.source_screen_id, &pair.key_screen_id] {
+            if let Some(output) = self.outputs.get_mut(screen_id) {
+                output.previewed |= complete;
+            }
+        }
         let fill_signal: crate::key_fill::KeyFillSignal = serde_json::from_value(
             source_content
                 .get("keyFillSignal")
@@ -1347,6 +1364,7 @@ impl NdiService {
             let frame = canonical(screen_id, &output.last_content).and_then(|content| {
                 let frame =
                     render_ndi_frame(&mut self.compositor, screen_id, &content, &output.config)?;
+                output.scene_complete = !self.compositor.first_frame_pending();
                 output.last_content = content;
                 Ok(frame)
             });
@@ -1757,12 +1775,14 @@ fn send_frame_with_runtime(runtime: &NdiRuntime, output: &mut NdiOutput) -> Resu
         output.in_flight = Some((frame, Arc::clone(&output.pixels)));
         output.frames_sent = output.frames_sent.saturating_add(1);
     }
-    output.monitor.publish_pixels(
-        output.config.width,
-        output.config.height,
-        Arc::clone(&output.pixels),
-        output.dynamic_media,
-    );
+    if output.previewed {
+        output.monitor.publish_pixels(
+            output.config.width,
+            output.config.height,
+            Arc::clone(&output.pixels),
+            output.dynamic_media,
+        );
+    }
     Ok(())
 }
 

@@ -1135,6 +1135,13 @@ impl NativeCompositor {
             .set_preview_video_max_size(size, std::time::Duration::ZERO);
     }
 
+    /// The next frame of this output appears without a transition.
+    pub(crate) fn forget_transitions(&mut self, namespace: &str) {
+        self.layer_transitions
+            .retain(|(output, _), _| output != namespace);
+        self.look_transitions.remove(namespace);
+    }
+
     pub(crate) fn first_frame_pending(&self) -> bool {
         self.renderer.first_frame_pending()
     }
