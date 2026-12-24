@@ -27,7 +27,7 @@ type InitializeFn = unsafe extern "C" fn() -> bool;
 type DestroyFn = unsafe extern "C" fn();
 type SendCreateFn = unsafe extern "C" fn(*const NDIlibSendCreate) -> *mut c_void;
 type SendDestroyFn = unsafe extern "C" fn(*mut c_void);
-type SendVideoV2Fn = unsafe extern "C" fn(*mut c_void, *const NDIlibVideoFrameV2);
+type SendVideoAsyncV2Fn = unsafe extern "C" fn(*mut c_void, *const NDIlibVideoFrameV2);
 type SendConnectionsFn = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
 type SendAudioV3Fn = unsafe extern "C" fn(*mut c_void, *const NDIlibAudioFrameV3);
 
@@ -40,6 +40,7 @@ struct NDIlibSendCreate {
 }
 
 #[repr(C)]
+#[derive(Debug)]
 struct NDIlibVideoFrameV2 {
     xres: c_int,
     yres: c_int,
@@ -325,7 +326,7 @@ pub(crate) struct NdiRuntime {
     destroy: DestroyFn,
     send_create: SendCreateFn,
     send_destroy: SendDestroyFn,
-    send_video_v2: SendVideoV2Fn,
+    send_video_async_v2: SendVideoAsyncV2Fn,
     send_connections: SendConnectionsFn,
     send_audio_v3: Option<SendAudioV3Fn>,
 }
@@ -364,7 +365,8 @@ impl NdiRuntime {
         let destroy: DestroyFn = library.symbol(b"NDIlib_destroy\0")?;
         let send_create: SendCreateFn = library.symbol(b"NDIlib_send_create\0")?;
         let send_destroy: SendDestroyFn = library.symbol(b"NDIlib_send_destroy\0")?;
-        let send_video_v2: SendVideoV2Fn = library.symbol(b"NDIlib_send_send_video_v2\0")?;
+        let send_video_async_v2: SendVideoAsyncV2Fn =
+            library.symbol(b"NDIlib_send_send_video_async_v2\0")?;
         let send_connections: SendConnectionsFn =
             library.symbol(b"NDIlib_send_get_no_connections\0")?;
         // NDI 4 introduced the v3 floating-point audio frame. Keep the
@@ -384,7 +386,7 @@ impl NdiRuntime {
             destroy,
             send_create,
             send_destroy,
-            send_video_v2,
+            send_video_async_v2,
             send_connections,
             send_audio_v3,
         })
@@ -434,6 +436,8 @@ struct NdiOutput {
     sender: *mut c_void,
     /// Already in the configured alpha mode; shared with the monitor and resent while nothing changes.
     pixels: Arc<Vec<u8>>,
+    /// The frame NDI may still be reading. It stays here until the next send returns or the sender is destroyed.
+    in_flight: Option<(Box<NDIlibVideoFrameV2>, Arc<Vec<u8>>)>,
     /// The layers `pixels` was made from; `None` when it came from elsewhere.
     composed: Option<NativeLayeredFrame>,
     timecode: i64,
@@ -962,6 +966,7 @@ impl NdiService {
         let mut output = NdiOutput {
             monitor: Default::default(),
             pixels: normalized.blank_pixels(),
+            in_flight: None,
             composed: None,
             config: normalized,
             sender,
@@ -1731,7 +1736,7 @@ fn deliver_frames(
 }
 
 fn send_frame_with_runtime(runtime: &NdiRuntime, output: &mut NdiOutput) -> Result<(), String> {
-    let frame = NDIlibVideoFrameV2 {
+    let frame = Box::new(NDIlibVideoFrameV2 {
         xres: output.config.width as c_int,
         yres: output.config.height as c_int,
         four_cc: BGRA_FOURCC,
@@ -1744,10 +1749,12 @@ fn send_frame_with_runtime(runtime: &NdiRuntime, output: &mut NdiOutput) -> Resu
         line_stride_in_bytes: (output.config.width * 4) as c_int,
         p_metadata: std::ptr::null(),
         timestamp: output.timestamp,
-    };
+    });
     // The SDK converts every submitted picture, even when no receiver is connected.
     if unsafe { (runtime.send_connections)(output.sender, 0) } > 0 {
-        unsafe { (runtime.send_video_v2)(output.sender, &frame) };
+        unsafe { (runtime.send_video_async_v2)(output.sender, &*frame) };
+        // The call has waited for the previous frame, so that one can be released now.
+        output.in_flight = Some((frame, Arc::clone(&output.pixels)));
         output.frames_sent = output.frames_sent.saturating_add(1);
     }
     output.monitor.publish_pixels(
