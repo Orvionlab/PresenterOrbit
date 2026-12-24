@@ -948,8 +948,7 @@ impl NdiService {
                     .as_ref()
                     .ok_or_else(|| "NDI sender is unavailable.".to_string())?;
                 send_frame_with_runtime(runtime, output)?;
-                output.next_frame_at =
-                    next_frame_deadline(output.config.frame_interval(), Instant::now());
+                output.next_frame_at = Instant::now() + output.config.frame_interval();
                 return Ok(());
             }
         }
@@ -1130,10 +1129,12 @@ impl NdiService {
                 &output.last_content,
                 &output.config,
             )?;
-            output.accept_frame(frame, Instant::now())?;
+            let interval = output.config.frame_interval();
+            let slot = frame_slot(output.next_frame_at, interval, now);
+            output.accept_frame(frame, slot)?;
             output.timecode = next_timecode(output.timecode, 0);
             send_frame_with_runtime(&runtime, output)?;
-            output.next_frame_at = next_frame_deadline(output.config.frame_interval(), now);
+            output.next_frame_at = slot + interval;
         }
         for source_screen_id in pair_sources {
             let pair = self
@@ -1224,12 +1225,12 @@ impl NdiService {
             return Err("Paired NDI frame clock has stale fill mode.".into());
         }
         state.generation = state.generation.saturating_add(1);
-        let frames = state
-            .delay
-            .push(frames, pair.video_delay, pair.frame_interval(), now)?;
+        let interval = pair.frame_interval();
+        let slot = frame_slot(state.next_frame_at, interval, now);
+        let frames = state.delay.push(frames, pair.video_delay, interval, slot)?;
         state.dynamic_media = frames.0.dynamic_media || frames.1.dynamic_media;
         let timecode = next_timecode(source_timecode.max(key_timecode).max(state.timecode), 0);
-        let next_frame_at = next_frame_deadline(pair.frame_interval(), now);
+        let next_frame_at = slot + interval;
         state.timecode = timecode;
         state.next_frame_at = next_frame_at;
         send_key_fill_pair_with_runtime(
@@ -1329,16 +1330,18 @@ impl NdiService {
             if now < output.next_frame_at {
                 continue;
             }
+            let interval = output.config.frame_interval();
+            let slot = frame_slot(output.next_frame_at, interval, now);
             if output.dynamic_media && !self.frozen {
                 let content = canonical(screen_id, &output.last_content)?;
                 let frame =
                     render_ndi_frame(&mut self.compositor, screen_id, &content, &output.config)?;
-                output.accept_frame(frame, now)?;
+                output.accept_frame(frame, slot)?;
                 output.last_content = content;
             }
             output.timecode = next_timecode(output.timecode, 0);
             send_frame_with_runtime(&runtime, output)?;
-            output.next_frame_at = next_frame_deadline(output.config.frame_interval(), now);
+            output.next_frame_at = slot + interval;
             sent += 1;
         }
         Ok(sent)
@@ -1416,7 +1419,8 @@ impl NdiService {
         }
         state.generation = state.generation.saturating_add(1);
         let timecode = next_timecode(source_timecode.max(key_timecode).max(state.timecode), 0);
-        let next_frame_at = next_frame_deadline(pair.frame_interval(), now);
+        let interval = pair.frame_interval();
+        let next_frame_at = frame_slot(state.next_frame_at, interval, now) + interval;
         state.timecode = timecode;
         state.next_frame_at = next_frame_at;
         send_key_fill_pair_with_runtime(
@@ -1437,13 +1441,19 @@ impl NdiService {
             .as_ref()
             .ok_or_else(|| "NDI sender is unavailable.".to_string())?;
         send_frame_with_runtime(runtime, output)?;
-        output.next_frame_at = next_frame_deadline(output.config.frame_interval(), Instant::now());
+        output.next_frame_at = Instant::now() + output.config.frame_interval();
         Ok(())
     }
 }
 
-fn next_frame_deadline(interval: Duration, now: Instant) -> Instant {
-    now.checked_add(interval).unwrap_or(now)
+/// The clock position of a frame sent at `now`. A frame that is less than one interval late keeps its
+/// planned position, so ticker latency does not lower the frame rate; any other frame restarts the clock.
+fn frame_slot(planned: Instant, interval: Duration, now: Instant) -> Instant {
+    if planned <= now && now.duration_since(planned) < interval {
+        planned
+    } else {
+        now
+    }
 }
 
 fn next_timecode(previous: i64, requested: i64) -> i64 {
