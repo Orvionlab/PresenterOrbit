@@ -1104,16 +1104,18 @@ impl NdiService {
             output.last_content = content.clone();
         }
 
-        let mut pair_sources = HashSet::new();
-        for screen_id in changed_ids {
-            if let Some(source_screen_id) = self.key_fill_pair_members.get(&screen_id) {
-                pair_sources.insert(source_screen_id.clone());
+        let pair_sources: HashSet<String> = changed_ids
+            .iter()
+            .filter_map(|screen_id| self.key_fill_pair_members.get(screen_id).cloned())
+            .collect();
+        let mut composed = Vec::new();
+        let mut failure = None;
+        for (screen_id, output) in &mut self.outputs {
+            if !changed_ids.contains(screen_id)
+                || self.key_fill_pair_members.contains_key(screen_id)
+            {
                 continue;
             }
-            let output = self
-                .outputs
-                .get_mut(&screen_id)
-                .ok_or_else(|| format!("NDI output '{screen_id}' is not active."))?;
             if output.last_content.get("keyFillSourceId").is_some()
                 || output.last_content.get("keyFillPartnerId").is_some()
             {
@@ -1121,20 +1123,24 @@ impl NdiService {
                     "NDI screen '{screen_id}' has key/fill scene metadata without an active paired sender."
                 );
                 self.output_errors.insert(screen_id.clone(), error.clone());
-                return Err(error);
+                failure.get_or_insert(error);
+                continue;
             }
-            let frame = render_ndi_frame(
+            match render_ndi_frame(
                 &mut self.compositor,
-                &screen_id,
+                screen_id,
                 &output.last_content,
                 &output.config,
-            )?;
-            let interval = output.config.frame_interval();
-            let slot = frame_slot(output.next_frame_at, interval, now);
-            output.accept_frame(frame, slot)?;
-            output.timecode = next_timecode(output.timecode, 0);
-            send_frame_with_runtime(&runtime, output)?;
-            output.next_frame_at = slot + interval;
+            ) {
+                Ok(frame) => composed.push((output, Some(frame))),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        deliver_frames(&runtime, composed, now)?;
+        if let Some(error) = failure {
+            return Err(error);
         }
         for source_screen_id in pair_sources {
             let pair = self
@@ -1323,26 +1329,33 @@ impl NdiService {
                 }
             }
         }
+        let mut composed = Vec::new();
+        let mut failure = None;
         for (screen_id, output) in self.outputs.iter_mut() {
-            if self.key_fill_pair_members.contains_key(screen_id) {
+            if self.key_fill_pair_members.contains_key(screen_id) || now < output.next_frame_at {
                 continue;
             }
-            if now < output.next_frame_at {
+            if !output.dynamic_media || self.frozen {
+                composed.push((output, None));
                 continue;
             }
-            let interval = output.config.frame_interval();
-            let slot = frame_slot(output.next_frame_at, interval, now);
-            if output.dynamic_media && !self.frozen {
-                let content = canonical(screen_id, &output.last_content)?;
+            let frame = canonical(screen_id, &output.last_content).and_then(|content| {
                 let frame =
                     render_ndi_frame(&mut self.compositor, screen_id, &content, &output.config)?;
-                output.accept_frame(frame, slot)?;
                 output.last_content = content;
+                Ok(frame)
+            });
+            match frame {
+                Ok(frame) => composed.push((output, Some(frame))),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
-            output.timecode = next_timecode(output.timecode, 0);
-            send_frame_with_runtime(&runtime, output)?;
-            output.next_frame_at = slot + interval;
-            sent += 1;
+        }
+        sent += composed.len();
+        deliver_frames(&runtime, composed, now)?;
+        if let Some(error) = failure {
+            return Err(error);
         }
         Ok(sent)
     }
@@ -1679,6 +1692,42 @@ fn json_number(value: &Value) -> Option<f64> {
         Value::String(value) => value.trim().parse::<f64>().ok(),
         _ => None,
     }
+}
+
+/// Flattens, converts and sends each composed frame on its own thread, so one output does not wait for the
+/// pixels of another. `None` sends the previous picture again.
+fn deliver_frames(
+    runtime: &NdiRuntime,
+    mut frames: Vec<(&mut NdiOutput, Option<NativeLayeredFrame>)>,
+    now: Instant,
+) -> Result<(), String> {
+    let deliver = |(output, frame): (&mut NdiOutput, Option<NativeLayeredFrame>)| {
+        let interval = output.config.frame_interval();
+        let slot = frame_slot(output.next_frame_at, interval, now);
+        if let Some(frame) = frame {
+            output.accept_frame(frame, slot)?;
+        }
+        output.timecode = next_timecode(output.timecode, 0);
+        send_frame_with_runtime(runtime, output)?;
+        output.next_frame_at = slot + interval;
+        Ok(())
+    };
+    let Some(last) = frames.pop() else {
+        return Ok(());
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = frames
+            .into_iter()
+            .map(|frame| scope.spawn(|| deliver(frame)))
+            .collect();
+        let result = deliver(last);
+        others.into_iter().fold(result, |result, other| {
+            let other = other
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            result.and(other)
+        })
+    })
 }
 
 fn send_frame_with_runtime(runtime: &NdiRuntime, output: &mut NdiOutput) -> Result<(), String> {

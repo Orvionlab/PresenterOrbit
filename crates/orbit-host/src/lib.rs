@@ -9241,7 +9241,7 @@ pub fn start_host(app: &Host) -> Result<Value, String> {
     Ok(general_settings)
 }
 
-/// Starts the thread that drives output frames, NDI, automation, and messages.
+/// Starts the threads that drive NDI and output frames, automation, and messages.
 pub fn start_tickers(app: &Host) -> std::io::Result<()> {
     backup::start(app)?;
     start_ticker_thread(app, false)
@@ -9296,136 +9296,20 @@ pub fn stop_output_host(app: &Host) {
 }
 
 const TICKER_PASS: std::time::Duration = std::time::Duration::from_millis(2);
+const IDLE_TICKER_PASS: std::time::Duration = std::time::Duration::from_millis(25);
 
-fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> {
+/// Runs `pass` until the host stops, sleeping for the time each pass returns.
+fn spawn_ticker(
+    app: &Host,
+    name: &str,
+    output_process: bool,
+    mut pass: impl FnMut(&Host) -> std::time::Duration + Send + 'static,
+) -> std::io::Result<()> {
     let ticker_app = app.clone();
     let ticker_stop = app.state::<AppState>().ndi_ticker_stop.clone();
     std::thread::Builder::new()
-        .name("presenter-orbit-ndi-ticker".to_string())
+        .name(name.to_string())
         .spawn(move || {
-            let native_frame_interval = std::time::Duration::from_nanos(1_000_000_000 / 30);
-            let mut next_native_output_frame = std::time::Instant::now();
-            let mut next_automation_tick = std::time::Instant::now();
-            let mut hovered_display_outputs = HashSet::new();
-            let mut completion_scene_error = None;
-            let mut ndi_tick_error = None;
-            let mut message_tick_error = None;
-            let mut audio_marker_tick_error = None;
-            let mut next_cache_keepalive = std::time::Instant::now();
-            let mut pass = |ticker_app: &Host| {
-                if let Some(state) = ticker_app.try_state::<AppState>() {
-                    if let Ok(mut ndi) = state.ndi.lock() {
-                        match ndi.tick(std::time::Instant::now(), |id, content| {
-                            canonical_output_content(state, id, content.clone())
-                        }) {
-                            Ok(_) => ndi_tick_error = None,
-                            Err(error) => {
-                                if ndi_tick_error.as_ref() != Some(&error) {
-                                    eprintln!("NDI frame projection failed: {error}");
-                                    ndi_tick_error = Some(error);
-                                }
-                            }
-                        }
-                    }
-                    let _ = tick_ndi_audio(state);
-                    let now = std::time::Instant::now();
-                    if now >= next_native_output_frame {
-                        native_render::expire_prepared_seek(now);
-                        let _ = tick_display_output_controls(
-                            ticker_app,
-                            state,
-                            &mut hovered_display_outputs,
-                        );
-                        let _ = tick_native_outputs(state);
-                        if let Ok(mut audio) = state.native_audio.lock() {
-                            audio.tick_crossfades(now);
-                            audio.expire_audio_input_preview(now);
-                        }
-                        next_native_output_frame += native_frame_interval;
-                        if next_native_output_frame <= now {
-                            next_native_output_frame = now + native_frame_interval;
-                        }
-                    }
-                    if output_process {
-                        let _ = tick_audio_playlist_events(ticker_app, state);
-                    }
-                    if output_process && now >= next_cache_keepalive {
-                        native_media::keep_cache_session_alive();
-                        next_cache_keepalive = now + std::time::Duration::from_secs(60 * 60);
-                    }
-                    if !output_process && now >= next_automation_tick {
-                        match state.native_audio.lock() {
-                            Ok(audio) => {
-                                audio.publish_music_marker_positions();
-                                audio_marker_tick_error = None;
-                            }
-                            Err(error) => {
-                                let error = error.to_string();
-                                if audio_marker_tick_error.as_ref() != Some(&error) {
-                                    eprintln!("Audio marker position publication failed: {error}");
-                                    audio_marker_tick_error = Some(error);
-                                }
-                            }
-                        }
-                        match tick_native_messages(ticker_app, state) {
-                            Ok(()) => message_tick_error = None,
-                            Err(error) => {
-                                if message_tick_error.as_ref() != Some(&error) {
-                                    eprintln!("Message refresh failed: {error}");
-                                    message_tick_error = Some(error);
-                                }
-                            }
-                        }
-                        let completion_scene = match completion_program_scene(state) {
-                            Ok(scene) => {
-                                completion_scene_error = None;
-                                scene
-                            }
-                            Err(error) => {
-                                if completion_scene_error.as_ref() != Some(&error) {
-                                    eprintln!("Failed to bind media-end completion: {error}");
-                                    completion_scene_error = Some(error);
-                                }
-                                Value::Null
-                            }
-                        };
-                        let due = state
-                            .native_automation
-                            .lock()
-                            .map(|mut scheduler| {
-                                scheduler.update_completion_media(&completion_scene);
-                                scheduler.tick_now()
-                            })
-                            .unwrap_or_default();
-                        tick_timeline_soundtrack(ticker_app, state);
-                        for event in due {
-                            let event = apply_native_output_due_event(ticker_app, state, &event)
-                                .ok()
-                                .flatten()
-                                .unwrap_or(event);
-                            let _ = ticker_app.emit("automation-due", event);
-                        }
-                        let _ = tick_audio_playlist_events(ticker_app, state);
-                        next_automation_tick = now + std::time::Duration::from_millis(25);
-                    }
-                    // NDI senders and audio recording need the short pass; everything else runs on its own deadline.
-                    let paced = state
-                        .ndi
-                        .lock()
-                        .is_ok_and(|ndi| !ndi.active_output_ids().is_empty())
-                        || state.capture_audio.source_screen_id().is_some();
-                    if !paced {
-                        let mut due = next_native_output_frame;
-                        if !output_process {
-                            due = due.min(next_automation_tick);
-                        }
-                        return due
-                            .saturating_duration_since(std::time::Instant::now())
-                            .clamp(TICKER_PASS, std::time::Duration::from_millis(25));
-                    }
-                }
-                TICKER_PASS
-            };
             while !ticker_stop.load(Ordering::Acquire) {
                 let wait = if output_process {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(&ticker_app)))
@@ -9449,6 +9333,144 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
             }
         })?;
     Ok(())
+}
+
+/// NDI has its own thread, so drawing the display outputs does not delay its frames and audio.
+fn start_ndi_ticker(app: &Host, output_process: bool) -> std::io::Result<()> {
+    let mut ndi_tick_error = None;
+    spawn_ticker(
+        app,
+        "presenter-orbit-ndi-ticker",
+        output_process,
+        move |ticker_app| {
+            let Some(state) = ticker_app.try_state::<AppState>() else {
+                return TICKER_PASS;
+            };
+            let mut active = false;
+            if let Ok(mut ndi) = state.ndi.lock() {
+                match ndi.tick(std::time::Instant::now(), |id, content| {
+                    canonical_output_content(state, id, content.clone())
+                }) {
+                    Ok(_) => ndi_tick_error = None,
+                    Err(error) => {
+                        if ndi_tick_error.as_ref() != Some(&error) {
+                            eprintln!("NDI frame projection failed: {error}");
+                            ndi_tick_error = Some(error);
+                        }
+                    }
+                }
+                active = !ndi.active_output_ids().is_empty();
+            }
+            let _ = tick_ndi_audio(state);
+            if active || state.capture_audio.source_screen_id().is_some() {
+                TICKER_PASS
+            } else {
+                IDLE_TICKER_PASS
+            }
+        },
+    )
+}
+
+fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> {
+    start_ndi_ticker(app, output_process)?;
+    let native_frame_interval = std::time::Duration::from_nanos(1_000_000_000 / 30);
+    let mut next_native_output_frame = std::time::Instant::now();
+    let mut next_automation_tick = std::time::Instant::now();
+    let mut hovered_display_outputs = HashSet::new();
+    let mut completion_scene_error = None;
+    let mut message_tick_error = None;
+    let mut audio_marker_tick_error = None;
+    let mut next_cache_keepalive = std::time::Instant::now();
+    let pass = move |ticker_app: &Host| {
+        if let Some(state) = ticker_app.try_state::<AppState>() {
+            let now = std::time::Instant::now();
+            if now >= next_native_output_frame {
+                native_render::expire_prepared_seek(now);
+                let _ =
+                    tick_display_output_controls(ticker_app, state, &mut hovered_display_outputs);
+                let _ = tick_native_outputs(state);
+                if let Ok(mut audio) = state.native_audio.lock() {
+                    audio.tick_crossfades(now);
+                    audio.expire_audio_input_preview(now);
+                }
+                next_native_output_frame += native_frame_interval;
+                if next_native_output_frame <= now {
+                    next_native_output_frame = now + native_frame_interval;
+                }
+            }
+            if output_process {
+                let _ = tick_audio_playlist_events(ticker_app, state);
+            }
+            if output_process && now >= next_cache_keepalive {
+                native_media::keep_cache_session_alive();
+                next_cache_keepalive = now + std::time::Duration::from_secs(60 * 60);
+            }
+            if !output_process && now >= next_automation_tick {
+                match state.native_audio.lock() {
+                    Ok(audio) => {
+                        audio.publish_music_marker_positions();
+                        audio_marker_tick_error = None;
+                    }
+                    Err(error) => {
+                        let error = error.to_string();
+                        if audio_marker_tick_error.as_ref() != Some(&error) {
+                            eprintln!("Audio marker position publication failed: {error}");
+                            audio_marker_tick_error = Some(error);
+                        }
+                    }
+                }
+                match tick_native_messages(ticker_app, state) {
+                    Ok(()) => message_tick_error = None,
+                    Err(error) => {
+                        if message_tick_error.as_ref() != Some(&error) {
+                            eprintln!("Message refresh failed: {error}");
+                            message_tick_error = Some(error);
+                        }
+                    }
+                }
+                let completion_scene = match completion_program_scene(state) {
+                    Ok(scene) => {
+                        completion_scene_error = None;
+                        scene
+                    }
+                    Err(error) => {
+                        if completion_scene_error.as_ref() != Some(&error) {
+                            eprintln!("Failed to bind media-end completion: {error}");
+                            completion_scene_error = Some(error);
+                        }
+                        Value::Null
+                    }
+                };
+                let due = state
+                    .native_automation
+                    .lock()
+                    .map(|mut scheduler| {
+                        scheduler.update_completion_media(&completion_scene);
+                        scheduler.tick_now()
+                    })
+                    .unwrap_or_default();
+                tick_timeline_soundtrack(ticker_app, state);
+                for event in due {
+                    let event = apply_native_output_due_event(ticker_app, state, &event)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(event);
+                    let _ = ticker_app.emit("automation-due", event);
+                }
+                let _ = tick_audio_playlist_events(ticker_app, state);
+                next_automation_tick = now + std::time::Duration::from_millis(25);
+            }
+            let mut due = next_native_output_frame;
+            if !output_process {
+                due = due.min(next_automation_tick);
+            }
+            return due
+                .saturating_duration_since(std::time::Instant::now())
+                .clamp(TICKER_PASS, IDLE_TICKER_PASS);
+        }
+        TICKER_PASS
+    };
+    spawn_ticker(app, "presenter-orbit-output-ticker", output_process, pass)
 }
 
 /// Stops background services and native outputs when the application exits.
