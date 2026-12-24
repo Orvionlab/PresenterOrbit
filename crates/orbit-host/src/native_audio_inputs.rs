@@ -179,7 +179,10 @@ impl Inputs {
                         frame: vec![0.0; 256 * track.capture.bus_channels.max(2)],
                         cursor: 256 * track.capture.bus_channels.max(2),
                     };
-                    player.append(RoutedSource::new(source, audio_routing(main)));
+                    player.append(
+                        RoutedSource::new(source, audio_routing(main))
+                            .metered(crate::motion_background::AudioSource::Program),
+                    );
                     track.player = Some(player);
                     track.sink_key = route_key;
                 }

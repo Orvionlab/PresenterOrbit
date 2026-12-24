@@ -122,7 +122,8 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
 - Audio visualizers read eight smoothed bands from the output process. Each band is scaled to
   its own recent quiet and loud levels. Routed playback
   supplies program, music and individual track readings. Each configured, active input
-  supplies separate readings on its capture bus. Selecting a live input opens
+  supplies separate readings on its capture bus. An input that plays on the main output also
+  counts toward the program reading and the program meters. Selecting a live input opens
   its capture silently, in the editor and while the background is live. It does not
   change routing or make the input audible. The editor also reacts to auditions. The output allow-list includes the
   read-only `getMotionSpectrum` method. It accepts a single validated source and returns
