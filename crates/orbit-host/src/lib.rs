@@ -7045,15 +7045,22 @@ fn apply_runtime_screen_config(app: &Host, state: &AppState, value: &Value) -> R
             }
         }
         let active_ids = active_native_audio_source_ids(state)?;
-        let mut canonical_content = current_content
-            .into_iter()
-            .collect::<serde_json::Map<_, _>>();
-        synchronize_native_audio_outputs(
-            state,
-            &mut canonical_content,
-            &active_ids,
-            std::time::Instant::now(),
-        )?;
+        let now = std::time::Instant::now();
+        // Stored positions date from the last commit; the player would seek back to them.
+        let mut canonical_content = {
+            let mut playback = state
+                .output_playback
+                .lock()
+                .map_err(|_| "Output playback state is unavailable.".to_string())?;
+            current_content
+                .into_iter()
+                .map(|(id, content)| {
+                    let content = playback.canonical_content(&id, &content, now);
+                    (id, content)
+                })
+                .collect::<serde_json::Map<_, _>>()
+        };
+        synchronize_native_audio_outputs(state, &mut canonical_content, &active_ids, now)?;
         state
             .output_content
             .lock()
