@@ -95,4 +95,5 @@ pub(crate) fn release_unused() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .retain(|shared| shared.last_used.elapsed() < UNUSED);
+    crate::native_media_effects::gpu::release_unused();
 }

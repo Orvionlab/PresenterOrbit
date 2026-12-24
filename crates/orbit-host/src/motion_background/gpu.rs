@@ -118,10 +118,11 @@ pub fn warm_up() {
         START.get_or_init(|| {
             if let Err(error) = std::thread::Builder::new()
                 .name("orbit-motion-shader-setup".into())
-                .spawn(|| {
-                    if let Err(error) = context() {
-                        eprintln!("{error}");
+                .spawn(|| match context() {
+                    Ok(gpu) => {
+                        crate::native_media_effects::gpu::prepare(&gpu.device, &gpu.queue);
                     }
+                    Err(error) => eprintln!("{error}"),
                 })
             {
                 let _ = GPU.set(Err(format!("The motion shader could not start: {error}")));

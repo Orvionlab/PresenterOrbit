@@ -1,8 +1,8 @@
 //! ProPresenter's media effect library (`GLSL/*.rvfx`) for native output.
 //!
 //! Effects are identified by their ProPresenter UUID and keep the variables of
-//! the library descriptors. Each effect is an Orbit reimplementation on the CPU;
-//! ProPresenter's shaders are not used. A media asset carries an ordered chain
+//! the library descriptors. Each effect is an Orbit reimplementation, in `effects.wgsl`
+//! for the graphics card and here for the CPU; ProPresenter's shaders are not used. A media asset carries an ordered chain
 //! of effects (`mediaEffects`) that is applied after its color adjustments.
 
 use crate::worker_pool;
@@ -11,6 +11,9 @@ use image::RgbaImage;
 use serde_json::{json, Value};
 use std::f32::consts::{PI, TAU};
 
+pub(crate) mod gpu;
+
+/// `effects.wgsl` numbers its cases in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
     AlphaAdjust,
@@ -1041,6 +1044,11 @@ fn sepia(color: [f32; 3]) -> [f32; 3] {
 /// Applies an enabled effect chain to an image at output time `seconds`.
 pub fn apply_chain(image: &RgbaImage, chain: &[ResolvedEffect], seconds: f64) -> RgbaImage {
     let seconds = seconds as f32;
+    if !chain.is_empty() {
+        if let Some(affected) = gpu::apply_chain(image, chain, seconds) {
+            return affected;
+        }
+    }
     let source = View::of(image);
     let affected: Buffer<[u8; 4]> = match chain {
         [] => return image.clone(),
@@ -1061,6 +1069,89 @@ pub fn apply_chain(image: &RgbaImage, chain: &[ResolvedEffect], seconds: f64) ->
     .expect("buffer dimensions match its pixels")
 }
 
+/// The blur radius in pixels of an effect that needs a blurred picture.
+fn blur_radius(effect: &ResolvedEffect, side: f32) -> Option<f32> {
+    matches!(effect.kind, EffectKind::Blur | EffectKind::EdgeBlur)
+        .then(|| effect.number(0) * 0.03 * side / 2.0)
+}
+
+/// Everything about an effect that depends on the time, for both the CPU and the graphics card.
+/// Phases stay within one turn, because shaders lose precision with large angles.
+fn moment(effect: &ResolvedEffect, t: f32, w: f32, h: f32) -> [[f32; 4]; 8] {
+    let n = |index| effect.number(index);
+    let side = w.max(h);
+    let turn = |phase: f32| phase.rem_euclid(TAU);
+    let mut moment = [[0.0; 4]; 8];
+    match effect.kind {
+        EffectKind::ColorBlobs => {
+            let time = t * n(1) * 2.0;
+            for index in 0..4 {
+                let number = index as f32;
+                let phase = number * 1.7;
+                moment[index][0] = 0.5 + 0.35 * (time * (0.6 + number * 0.13) + phase).sin();
+                moment[index][1] = 0.5 + 0.35 * (time * (0.5 + number * 0.17) + phase * 1.3).cos();
+                moment[index + 4][..3].copy_from_slice(&hue_rotate(
+                    [1.0, 0.25, 0.25],
+                    number * TAU / 4.0 + time * 0.3,
+                ));
+            }
+        }
+        EffectKind::Kaleidoscope1 | EffectKind::Kaleidoscope2 => moment[0][0] = turn(t * n(0)),
+        EffectKind::OldFilm => {
+            let frame = (t * 24.0) as i64;
+            moment[0][0] = (hash(frame, 1, 3) - 0.5) * n(5) * h;
+            moment[0][1] = 1.0 + (hash(frame, 2, 3) - 0.5) * n(4) * 0.4;
+            moment[0][2] = frame as f32;
+            // At most six scratches; the others stay far outside the picture.
+            for (index, position) in moment[1..3].as_flattened_mut().iter_mut().enumerate() {
+                let scratch = index as i64;
+                let visible =
+                    scratch < (n(2) * 6.0).round() as i64 && hash(frame, scratch, 5) < 0.7;
+                *position = if visible {
+                    hash(frame, scratch, 7) * w
+                } else {
+                    -1e6
+                };
+            }
+        }
+        EffectKind::Picasso => moment[0][0] = t * n(0),
+        EffectKind::Plasma => {
+            let time = t * n(1) * 3.0;
+            moment[0][0] = turn(time);
+            moment[0][1] = turn(time * 0.7);
+        }
+        EffectKind::RadialBlur => {
+            let time = t * n(1) * 2.0;
+            moment[0][0] = w / 2.0 + 0.1 * w * time.sin();
+            moment[0][1] = h / 2.0 + 0.1 * h * time.cos();
+        }
+        EffectKind::RippleCenter => moment[0][0] = turn(t * n(0) * 6.0),
+        EffectKind::RippleSide => moment[0][0] = turn(t * n(0) * 4.0),
+        EffectKind::Shake => {
+            let rate = t * (1.0 + n(0) * 20.0);
+            let amplitude = n(1) * 0.03 * side;
+            moment[0][0] = (noise(rate, 0.5, 17) - 0.5) * 2.0 * amplitude;
+            moment[0][1] = (noise(0.5, rate, 19) - 0.5) * 2.0 * amplitude;
+        }
+        EffectKind::Stars => {
+            // Stars stream outwards: depth wraps every unit of travel.
+            let travel = t * n(0) * 0.02;
+            for (layer, depth) in moment[0][..3].iter_mut().enumerate() {
+                *depth = (travel + layer as f32 / 3.0).fract();
+            }
+        }
+        EffectKind::Strobe => {
+            let rate = 0.5 + n(0) * 10.0;
+            let cycle = (t * rate).floor();
+            let jitter = (hash(cycle as i64, 3, 29) - 0.5) * n(3);
+            let phase = (t * rate).fract() + jitter;
+            moment[0][0] = f32::from(phase.rem_euclid(1.0) < n(1));
+        }
+        _ => {}
+    }
+    moment
+}
+
 fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f32) -> Buffer<T> {
     let (width, height) = (source.width, source.height);
     let (w, h) = (width as f32, height as f32);
@@ -1069,6 +1160,8 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
     let (cx, cy) = (w / 2.0, h / 2.0);
     let half_diagonal = (cx * cx + cy * cy).sqrt().max(1.0);
     let n = |index| effect.number(index);
+    let moment = moment(effect, t, w, h);
+    let now = moment[0];
     match effect.kind {
         EffectKind::AlphaAdjust => point(source, |c, _, _| [c[0], c[1], c[2], c[3] * n(0)]),
         EffectKind::AdjustColor => point(source, |c, _, _| {
@@ -1085,7 +1178,7 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             [c[0] * n(0), c[1] * n(1), c[2] * n(2), c[3]]
         }),
         EffectKind::Blur => {
-            let blurred = blur(source, n(0) * 0.03 * side / 2.0);
+            let blurred = blur(source, blur_radius(effect, side).unwrap_or(0.0));
             map(width, height, |x, y| blurred.pixel(x, y))
         }
         EffectKind::CrtMonitor => {
@@ -1106,7 +1199,6 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::ColorBlobs => {
-            let time = t * n(1) * 2.0;
             // The falloff exp(-(dx^2 + dy^2)) is the product of one factor per axis.
             let falloff = |length: usize, center: f32| {
                 table(length, |place| {
@@ -1115,15 +1207,9 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             };
             let blobs: Vec<(Vec<f32>, Vec<f32>, [f32; 3])> = (0..4)
                 .map(|index| {
-                    let phase = index as f32 * 1.7;
-                    let across = 0.5 + 0.35 * (time * (0.6 + index as f32 * 0.13) + phase).sin();
-                    let down =
-                        0.5 + 0.35 * (time * (0.5 + index as f32 * 0.17) + phase * 1.3).cos();
-                    (
-                        falloff(width, across),
-                        falloff(height, down),
-                        hue_rotate([1.0, 0.25, 0.25], index as f32 * TAU / 4.0 + time * 0.3),
-                    )
+                    let [across, down, ..] = moment[index];
+                    let color = rgb(moment[index + 4]);
+                    (falloff(width, across), falloff(height, down), color)
                 })
                 .collect();
             point(source, |c, x, y| {
@@ -1218,7 +1304,7 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::EdgeBlur => {
-            let blurred = blur(source, n(0) * 0.03 * side / 2.0);
+            let blurred = blur(source, blur_radius(effect, side).unwrap_or(0.0));
             let inner = 1.0 - n(1);
             map(width, height, |x, y| {
                 let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2))
@@ -1342,7 +1428,7 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             let sides = n(1).max(2.0);
             let segment = TAU / sides;
             let center = (cx + n(2) * cx, cy + n(3) * cy);
-            let spin = t * n(0);
+            let spin = now[0];
             let rings = effect.kind == EffectKind::Kaleidoscope2;
             // Turning a direction back by its sector gives the folded angle without a sine per pixel.
             let first = whole((spin - PI) / segment) - 1;
@@ -1423,23 +1509,19 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::OldFilm => {
-            let frame = (t * 24.0) as i64;
-            let jitter = (hash(frame, 1, 3) - 0.5) * n(5) * h;
-            let flicker = 1.0 + (hash(frame, 2, 3) - 0.5) * n(4) * 0.4;
-            let positions: Vec<f32> = (0..(n(2) * 6.0).round() as i64)
-                .filter(|index| hash(frame, *index, 5) < 0.7)
-                .map(|index| hash(frame, index, 7) * w)
-                .collect();
+            let [jitter, flicker, frame, _] = now;
+            let frame = frame as u32;
             let scratches = table(width, |x| {
-                positions
+                moment[1..3]
                     .iter()
+                    .flatten()
                     .any(|position| (x - position).abs() < 0.75 * scale.max(1.0))
             });
             let vignette = 1.0 - n(3);
             map(width, height, |x, y| {
                 let c = source.sample(x as f32 + 0.5, y as f32 + 0.5 + jitter);
                 let mut color = mix3(rgb(c), sepia(rgb(c)), n(0));
-                let grain = (hash(x as i64, y as i64, frame as u32) - 0.5) * n(1) * 0.35;
+                let grain = (hash(x as i64, y as i64, frame) - 0.5) * n(1) * 0.35;
                 let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2))
                     .sqrt()
                     / half_diagonal;
@@ -1452,7 +1534,7 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::Picasso => {
-            let time = t * n(0);
+            let time = now[0];
             let amplitude = 0.006 * side;
             let frequency = 8.0 / side;
             let places =
@@ -1478,15 +1560,15 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::Plasma => {
-            let time = t * n(1) * 3.0;
+            let [time, slow, ..] = now;
             let across = table(width, |x| (x / side * 8.0 + time).sin());
-            let down = table(height, |y| (y / side * 8.0 * 1.3 - time * 0.7).sin());
+            let down = table(height, |y| (y / side * 8.0 * 1.3 - slow).sin());
             let (third_sin, third_cos) = (TAU / 3.0).sin_cos();
             point(source, |c, x, y| {
                 let (u, v) = ((x as f32 + 0.5) / side * 8.0, (y as f32 + 0.5) / side * 8.0);
                 let value = across[x]
                     + down[y]
-                    + ((u + v + time) * 0.7).sin()
+                    + ((u + v) * 0.7 + slow).sin()
                     + ((u * u + v * v).sqrt() * 0.9 - time).sin();
                 let (sin, cos) = (value * PI / 2.0).sin_cos();
                 let plasma = [
@@ -1499,8 +1581,7 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::RadialBlur => {
-            let time = t * n(1) * 2.0;
-            let center = (cx + 0.1 * w * time.sin(), cy + 0.1 * h * time.cos());
+            let center = (now[0], now[1]);
             let iterations = n(2).round().max(1.0) as usize;
             let decay = n(3);
             let steps: Vec<(f32, f32)> = (1..iterations)
@@ -1544,7 +1625,7 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
         EffectKind::RippleCenter => {
             // One value per pixel of distance; a wave is far longer than that.
             let offsets: Vec<f32> = (0..half_diagonal as usize + 3)
-                .map(|radius| (radius as f32 / side * 80.0 - t * n(0) * 6.0).sin() * 0.004 * side)
+                .map(|radius| (radius as f32 / side * 80.0 - now[0]).sin() * 0.004 * side)
                 .collect();
             warp(source, |x, y| {
                 let (dx, dy) = (x - cx, y - cy);
@@ -1556,60 +1637,39 @@ fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f3
             })
         }
         EffectKind::RippleSide => {
-            let offsets = table(height, |y| {
-                (y / side * 40.0 + t * n(0) * 4.0).sin() * 0.006 * side
-            });
+            let offsets = table(height, |y| (y / side * 40.0 + now[0]).sin() * 0.006 * side);
             map(width, height, |x, y| {
                 source.sample(x as f32 + 0.5 + offsets[y], y as f32 + 0.5)
             })
         }
         EffectKind::Sepia => point(source, |c, _, _| with_rgb(c, sepia(rgb(c)))),
-        EffectKind::Shake => {
-            let rate = t * (1.0 + n(0) * 20.0);
-            let amplitude = n(1) * 0.03 * side;
-            let offset = (
-                (noise(rate, 0.5, 17) - 0.5) * 2.0 * amplitude,
-                (noise(0.5, rate, 19) - 0.5) * 2.0 * amplitude,
-            );
-            warp(source, |x, y| (x + offset.0, y + offset.1))
-        }
-        EffectKind::Stars => {
-            let travel = t * n(0) * 0.02;
-            // Stars stream outwards: depth wraps every unit of travel.
-            let depths = [0.0, 1.0, 2.0].map(|layer: f32| (travel + layer / 3.0).fract());
-            point(source, |c, x, y| {
-                let (dx, dy) = ((x as f32 + 0.5 - cx) / side, (y as f32 + 0.5 - cy) / side);
-                let radius = (dx * dx + dy * dy).sqrt().max(1e-4);
-                let angle = rough_angle(dy, dx);
-                let mut light = 0.0f32;
-                for (layer, depth) in depths.into_iter().enumerate() {
-                    let ring = radius / (depth * depth + 0.02) * 0.4;
-                    let cell_angle = whole(angle / TAU * 90.0);
-                    let cell_ring = whole(ring * 6.0);
-                    let star = hash(
-                        i64::from(cell_angle),
-                        i64::from(cell_ring),
-                        layer as u32 + 23,
-                    );
-                    if star > 0.94 {
-                        let fade =
-                            smoothstep(0.0, 0.3, depth) * (1.0 - smoothstep(0.85, 1.0, depth));
-                        let within = 1.0 - ((ring * 6.0).fract() - 0.5).abs() * 2.0;
-                        light = light.max(within.powi(6) * fade);
-                    }
+        EffectKind::Shake => warp(source, |x, y| (x + now[0], y + now[1])),
+        EffectKind::Stars => point(source, |c, x, y| {
+            let (dx, dy) = ((x as f32 + 0.5 - cx) / side, (y as f32 + 0.5 - cy) / side);
+            let radius = (dx * dx + dy * dy).sqrt().max(1e-4);
+            let angle = rough_angle(dy, dx);
+            let mut light = 0.0f32;
+            for (layer, depth) in now.into_iter().take(3).enumerate() {
+                let ring = radius / (depth * depth + 0.02) * 0.4;
+                let cell_angle = whole(angle / TAU * 90.0);
+                let cell_ring = whole(ring * 6.0);
+                let star = hash(
+                    i64::from(cell_angle),
+                    i64::from(cell_ring),
+                    layer as u32 + 23,
+                );
+                if star > 0.94 {
+                    let fade = smoothstep(0.0, 0.3, depth) * (1.0 - smoothstep(0.85, 1.0, depth));
+                    let within = 1.0 - ((ring * 6.0).fract() - 0.5).abs() * 2.0;
+                    light = light.max(within.powi(6) * fade);
                 }
-                with_rgb(c, rgb(c).map(|channel| (channel + light * n(1)).min(1.0)))
-            })
-        }
+            }
+            with_rgb(c, rgb(c).map(|channel| (channel + light * n(1)).min(1.0)))
+        }),
         EffectKind::Strobe => {
-            let rate = 0.5 + n(0) * 10.0;
-            let cycle = (t * rate).floor();
-            let jitter = (hash(cycle as i64, 3, 29) - 0.5) * n(3);
-            let phase = (t * rate).fract() + jitter;
-            let on = phase.rem_euclid(1.0) < n(1);
             let flash = effect.color(4);
             point(source, |c, _, _| {
-                if on {
+                if now[0] > 0.0 {
                     with_rgb(c, mix3(rgb(c), flash, n(2)))
                 } else {
                     c

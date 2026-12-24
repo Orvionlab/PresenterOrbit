@@ -78,6 +78,9 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   up to 30 frames per second with a 1920-pixel long edge and scales it to the output
   on the graphics card. Effects and color adjustments on a moving background are computed
   once per picture and shared by the display and NDI compositors (`shared_background.rs`);
+  media effect chains run on the graphics card (`native_media_effects/effects.wgsl`), and on
+  the processor for small pictures, without a usable adapter, or in a process where no live background
+  has started the shader yet, so a change to an effect goes in both;
   all per-pixel work runs on one group of threads (`worker_pool.rs`). Applying edits replaces
   the saved design on the same media ID, so the active selection stays in place.
   The gallery uses native adaptations of the Peek MBG Designer shaders and preset data.
