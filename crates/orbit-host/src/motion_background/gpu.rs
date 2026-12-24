@@ -1,6 +1,6 @@
 use std::sync::{Mutex, OnceLock};
 
-use super::{color_channels, presets, Design, Look};
+use super::{color_channels, presets, Blend, Design, Look};
 
 const SCENE: &str = include_str!("scene.glsl");
 const PATTERNS: &str = include_str!("patterns.glsl");
@@ -50,12 +50,38 @@ fn layer_multiply(@location(0) uv: vec2f) -> @location(0) vec4f {
     let color = textureSample(source, linear_sampler, uv);
     return vec4f(mix(vec3f(1.0), color.rgb, color.a), 1.0);
 }
+
+// These read the picture below the layer and draw the next one.
+@group(0) @binding(2) var below: texture_2d<f32>;
+
+@fragment
+fn layer_lighten(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let color = textureSample(source, linear_sampler, uv);
+    let base = textureSample(below, linear_sampler, uv).rgb;
+    return vec4f(mix(base, max(base, color.rgb), color.a), 1.0);
+}
+
+@fragment
+fn layer_overlay(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let color = textureSample(source, linear_sampler, uv);
+    let light = min(color.rgb, vec3f(1.0));
+    let base = min(textureSample(below, linear_sampler, uv).rgb, vec3f(1.0));
+    let mixed = select(1.0 - 2.0 * (1.0 - base) * (1.0 - light), 2.0 * base * light, base < vec3f(0.5));
+    return vec4f(mix(base, mixed, color.a), 1.0);
+}
+
+@fragment
+fn layer_difference(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let color = textureSample(source, linear_sampler, uv);
+    let base = textureSample(below, linear_sampler, uv).rgb;
+    return vec4f(mix(base, abs(base - color.rgb), color.a), 1.0);
+}
 ";
 const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Rows of the uniform block in `scene.glsl`: the design, then each layer, the sound and the filters.
 const LAYER: usize = 17;
-const LAYER_ROWS: usize = 11;
+const LAYER_ROWS: usize = 12;
 const BANDS: usize = LAYER + LAYER_ROWS * super::Studio::LAYER_CAPACITY;
 const FILTER: usize = BANDS + 2;
 const ROWS: usize = FILTER + super::Studio::MAX_FILTERS;
@@ -67,8 +93,10 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layers: [wgpu::RenderPipeline; GROUPS],
-    /// One per blend mode, in the order of `Blend`.
+    /// The blend modes that the graphics card mixes, in the order of `Blend`.
     combine: [wgpu::RenderPipeline; 4],
+    /// The blend modes after those, which read the picture below the layer.
+    mix: [wgpu::RenderPipeline; 3],
     filter: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     lens: wgpu::RenderPipeline,
@@ -305,6 +333,17 @@ impl Gpu {
                 "Motion layer blending",
             )
         });
+        let mix = ["layer_lighten", "layer_overlay", "layer_difference"].map(|entry| {
+            pipeline(
+                &device,
+                &vertex,
+                &vertex,
+                entry,
+                LIGHT.into(),
+                None,
+                "Motion layer mixing",
+            )
+        });
         let downsample = pipeline(
             &device,
             &vertex,
@@ -345,6 +384,7 @@ impl Gpu {
             queue,
             layers,
             combine,
+            mix,
             filter,
             downsample,
             lens,
@@ -396,6 +436,7 @@ struct Step {
 /// A full picture on the graphics card with the resources that read it.
 struct Picture {
     target: Target,
+    mix: [wgpu::BindGroup; 3],
     filter: wgpu::BindGroup,
     downsample: wgpu::BindGroup,
     composite: wgpu::BindGroup,
@@ -408,7 +449,7 @@ pub struct Renderer {
     combine: [wgpu::BindGroup; 4],
     layers: Vec<Step>,
     filters: Vec<u32>,
-    /// The filters read one picture and draw the other.
+    /// The filters and some blend modes read one picture and draw the other.
     pictures: Vec<Picture>,
     reduced: Target,
     optics: bool,
@@ -500,20 +541,20 @@ fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: 
 fn pattern(look: Look) -> (usize, u32) {
     match look {
         Look::Empty => (0, 99),
-        Look::Aurora => (0, 0),
+        Look::Aurora => (3, 37),
         Look::Flow => (0, 1),
         Look::Mesh => (0, 2),
-        Look::Rays => (0, 3),
+        Look::Rays => (3, 39),
         Look::Lines => (0, 4),
         Look::Bokeh => (0, 5),
-        Look::Smoke => (0, 6),
+        Look::Smoke => (3, 36),
         Look::Orb => (0, 7),
         Look::Cross => (0, 8),
         Look::Bands => (0, 9),
         Look::Vortex => (0, 10),
         Look::Sphere => (0, 11),
         Look::Pools => (0, 12),
-        Look::Beams => (0, 13),
+        Look::Beams => (3, 38),
         Look::Chrome => (0, 14),
         Look::Horizon => (0, 15),
         Look::Wave => (0, 16),
@@ -527,7 +568,7 @@ fn pattern(look: Look) -> (usize, u32) {
         Look::Mountains => (1, 24),
         Look::Ocean => (1, 25),
         Look::Window => (1, 26),
-        Look::Silk => (1, 27),
+        Look::Silk => (3, 35),
         Look::Galaxy => (1, 28),
         Look::DanceFloor => (1, 29),
         Look::Pines => (1, 30),
@@ -551,6 +592,8 @@ fn pattern(look: Look) -> (usize, u32) {
         Look::Molten => (3, 52),
         Look::Cells => (3, 53),
         Look::Contours => (3, 54),
+        Look::LavaRings => (3, 33),
+        Look::WaveLines => (3, 34),
         Look::Ridges => (3, 55),
         Look::Ring => (4, 56),
         Look::Arches => (4, 57),
@@ -715,7 +758,13 @@ impl Renderer {
         } else {
             light(1, 1)
         };
-        let pictures = (0..if filters.is_empty() { 1 } else { 2 })
+        let mixes = design.studio.layers.iter().any(|layer| {
+            matches!(
+                layer.blend,
+                Blend::Lighten | Blend::Overlay | Blend::Difference
+            )
+        });
+        let pictures = (0..if filters.is_empty() && !mixes { 1 } else { 2 })
             .map(|_| {
                 let target = light(width, height);
                 let view = wgpu::BindingResource::TextureView(&target.view);
@@ -735,8 +784,20 @@ impl Renderer {
                         sampler.clone(),
                     ],
                 );
+                let mix = std::array::from_fn(|blend| {
+                    bind(
+                        device,
+                        &gpu.mix[blend],
+                        &[
+                            wgpu::BindingResource::TextureView(&layer.view),
+                            sampler.clone(),
+                            wgpu::BindingResource::TextureView(&target.view),
+                        ],
+                    )
+                });
                 Picture {
                     target,
+                    mix,
                     filter,
                     downsample,
                     composite,
@@ -838,8 +899,14 @@ impl Renderer {
             settings[row + 10] = [
                 if studio.sensitivity > 0. { l.react } else { 0. },
                 l.react_to as u8 as f32,
+                l.blend as u8 as f32,
                 0.,
-                0.,
+            ];
+            settings[row + 11] = [
+                l.warp as u8 as f32,
+                l.warp_amount,
+                l.filter as u8 as f32,
+                l.filter_amount,
             ];
             let own = l.palette.as_ref();
             let shared = [
@@ -856,7 +923,11 @@ impl Renderer {
                 layers.push(Step {
                     index: i as u32,
                     pipeline: group,
-                    blend: l.blend as usize,
+                    blend: match l.blend {
+                        // The layer shader prepares these for the plain mix.
+                        Blend::Over | Blend::Mask | Blend::Cut => Blend::Normal as usize,
+                        blend => blend as usize,
+                    },
                 });
             }
         }
@@ -999,11 +1070,8 @@ impl Renderer {
                 label: Some("Motion shader render and readback"),
             });
         let blank = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        let mut picture = &self.pictures[0];
-        let mut base = wgpu::LoadOp::Clear(self.clear);
-        if self.layers.is_empty() {
-            clear(&mut command, &picture.target.view, self.clear);
-        }
+        let mut shown = 0;
+        clear(&mut command, &self.pictures[shown].target.view, self.clear);
         for step in &self.layers {
             draw(
                 &mut command,
@@ -1013,28 +1081,39 @@ impl Renderer {
                 step.index,
                 blank,
             );
-            draw(
-                &mut command,
-                &picture.target.view,
-                &self.gpu.combine[step.blend],
-                &self.combine[step.blend],
-                0,
-                base,
-            );
-            base = wgpu::LoadOp::Load;
+            if let Some(mix) = step.blend.checked_sub(self.combine.len()) {
+                draw(
+                    &mut command,
+                    &self.pictures[1 - shown].target.view,
+                    &self.gpu.mix[mix],
+                    &self.pictures[shown].mix[mix],
+                    0,
+                    blank,
+                );
+                shown = 1 - shown;
+            } else {
+                draw(
+                    &mut command,
+                    &self.pictures[shown].target.view,
+                    &self.gpu.combine[step.blend],
+                    &self.combine[step.blend],
+                    0,
+                    wgpu::LoadOp::Load,
+                );
+            }
         }
-        for (turn, index) in self.filters.iter().enumerate() {
-            let next = &self.pictures[(turn + 1) % 2];
+        for index in &self.filters {
             draw(
                 &mut command,
-                &next.target.view,
+                &self.pictures[1 - shown].target.view,
                 &self.gpu.filter,
-                &picture.filter,
+                &self.pictures[shown].filter,
                 *index,
                 blank,
             );
-            picture = next;
+            shown = 1 - shown;
         }
+        let picture = &self.pictures[shown];
         if self.optics {
             draw(
                 &mut command,

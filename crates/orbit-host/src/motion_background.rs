@@ -118,6 +118,8 @@ pub enum Look {
     Molten,
     Cells,
     Contours,
+    LavaRings,
+    WaveLines,
     Ridges,
     Ring,
     Arches,
@@ -411,15 +413,23 @@ impl Design {
     }
 
     /// The same background with its base look as the first layer and its finish as the first filter,
-    /// so that every part has a place in the order.
+    /// so that every part has a place in the order. The angle of the design moves to its scenes,
+    /// where the operator sees it and where it leaves together with the scene.
     pub fn chained(mut self) -> Self {
         let mut style = self.style();
         let look = std::mem::replace(&mut style.look, Look::Empty);
         if look != Look::Empty {
             let mut layer = Layer::scene(look);
+            layer.blend = Blend::Normal;
             layer.shape = style.effects.shape;
             layer.texture = style.effects.texture;
             self.studio.layers.insert(0, layer);
+        }
+        let angle = std::mem::take(&mut style.angle);
+        for layer in &mut self.studio.layers {
+            if layer.kind == Overlay::Scene {
+                layer.rotation = (layer.rotation + angle + 180.).rem_euclid(360.) - 180.;
+            }
         }
         let finish = std::mem::take(&mut style.effects.finish);
         if finish != Finish::None {

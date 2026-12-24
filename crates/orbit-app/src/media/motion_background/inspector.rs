@@ -16,11 +16,12 @@ enum Tab {
 }
 
 /// The sections that start open.
-pub(super) const OPEN: [&str; 13] = [
+pub(super) const OPEN: [&str; 14] = [
     "layer",
     "color",
     "look",
     "mix",
+    "distort",
     "place",
     "motion",
     "filter",
@@ -47,7 +48,6 @@ fn offset(value: f32) -> String {
 
 fn parameter_text(key: &str, value: f32) -> String {
     match key {
-        "rotation" => format!("{value:.0}°"),
         "loopSeconds" => format!("{value} s"),
         "cycles" => format!("{value:.0}×"),
         "detail" | "variation" => format!("{value:.1}"),
@@ -479,6 +479,27 @@ impl MediaBin {
             .iter()
             .find(|(look, ..)| Some(*look) == layer.look)
             .map_or(["", ""], |(_, _, labels)| *labels);
+        let third = match layer.look {
+            Some(Look::Tracery) => "lead",
+            Some(Look::Drape) => "edge",
+            Some(Look::FlareWall) => "shimmer",
+            Some(Look::Beams | Look::Ink | Look::Molten) => "soft",
+            Some(Look::Silk) => "gloss",
+            Some(Look::Smoke) => "density",
+            Some(Look::Water | Look::Marble | Look::Cells) => "sharpness",
+            Some(Look::Contours | Look::WaveLines) => "width",
+            Some(Look::LavaRings) => "bands",
+            Some(Look::Flame) => "heat",
+            Some(Look::Aurora) => "rayStrength",
+            Some(Look::Rays) => "origin",
+            Some(Look::Glow) => "glowContrast",
+            Some(Look::Spots) => "reach",
+            Some(Look::Haze) => "hazeLevel",
+            Some(Look::Tubes) => "pulse",
+            Some(Look::Pass) => "angle",
+            Some(Look::LensStreaks) => "glow",
+            _ => "",
+        };
         let words = layer.look.is_some_and(Look::is_words);
         let scene = layer.kind == Overlay::Scene;
         panel
@@ -516,8 +537,8 @@ impl MediaBin {
                                 e.design.studio.layers[i].texture = v
                             }))
                         })
-                        .when(layer.look == Some(Look::Tracery), |section| {
-                            section.child(self.fraction("lead", layer.lead, cx, move |e, v| {
+                        .when(!third.is_empty(), |section| {
+                            section.child(self.fraction(third, layer.lead, cx, move |e, v| {
                                 e.design.studio.layers[i].lead = v
                             }))
                         }),
@@ -529,10 +550,16 @@ impl MediaBin {
                         self.studio_select(
                             "blend",
                             [
-                                (Blend::Normal, "regular"),
+                                (Blend::Over, "blendOver"),
+                                (Blend::Normal, "blendCover"),
                                 (Blend::Add, "additive"),
                                 (Blend::Screen, "screen"),
                                 (Blend::Multiply, "multiply"),
+                                (Blend::Overlay, "blendOverlay"),
+                                (Blend::Lighten, "blendLighten"),
+                                (Blend::Difference, "blendDifference"),
+                                (Blend::Mask, "blendMask"),
+                                (Blend::Cut, "blendCut"),
                             ]
                             .map(|(v, k)| SelectOption::new(v, tr(cx, k)))
                             .to_vec(),
@@ -561,6 +588,7 @@ impl MediaBin {
                         move |e, v| e.design.studio.layers[i].contrast = v,
                     )),
             )
+            .child(self.distortion(e, layer, i, cx))
             .child(
                 self.band(e, "place", tr(cx, "place"), cx)
                     .child(self.slider(
@@ -605,16 +633,9 @@ impl MediaBin {
                 self.band(e, "motion", tr(cx, "motion"), cx)
                     .child(self.slider(
                         "layerSpeed",
-                        f32::from(layer.speed),
-                        (
-                            if layer.kind == Overlay::Media {
-                                0.
-                            } else {
-                                -4.
-                            },
-                            4.,
-                            1.,
-                        ),
+                        // Saved layers can still stand still or run backwards.
+                        f32::from(layer.speed.max(1)),
+                        (1., 4., 1.),
                         format!("{}×", layer.speed),
                         cx,
                         move |e, v| e.design.studio.layers[i].speed = v.round() as i8,
@@ -645,6 +666,74 @@ impl MediaBin {
                     ),
             )
             .into_any_element()
+    }
+
+    fn distortion(
+        &self,
+        e: &MotionEditor,
+        layer: &Layer,
+        i: usize,
+        cx: &Context<Self>,
+    ) -> Disclosure {
+        self.band(e, "distort", tr(cx, "distort"), cx)
+            .child(
+                self.studio_select(
+                    "warp",
+                    [
+                        (LayerWarp::None, "none"),
+                        (LayerWarp::Mirror, "mirror"),
+                        (LayerWarp::Kaleido, "filterKaleido"),
+                        (LayerWarp::Radial, "warpRadial"),
+                        (LayerWarp::Tile, "warpTile"),
+                        (LayerWarp::Twist, "twist"),
+                        (LayerWarp::Wave, "warpWave"),
+                        (LayerWarp::Liquify, "warpLiquify"),
+                        (LayerWarp::Bulge, "warpBulge"),
+                        (LayerWarp::Pixel, "warpPixel"),
+                        (LayerWarp::Reed, "reeded"),
+                    ]
+                    .map(|(v, k)| SelectOption::new(v, tr(cx, k)))
+                    .to_vec(),
+                    Some(layer.warp),
+                    cx,
+                    move |e, v| e.design.studio.layers[i].warp = v,
+                ),
+            )
+            .when(layer.warp != LayerWarp::None, |section| {
+                section.child(
+                    self.fraction("warpAmount", layer.warp_amount, cx, move |e, v| {
+                        e.design.studio.layers[i].warp_amount = v
+                    }),
+                )
+            })
+            .child(
+                self.studio_select(
+                    "filter",
+                    [
+                        (LayerFilter::None, "none"),
+                        (LayerFilter::Invert, "filterInvert"),
+                        (LayerFilter::Mono, "mono"),
+                        (LayerFilter::Hue, "filterHue"),
+                        (LayerFilter::Posterize, "filterPosterize"),
+                        (LayerFilter::Cutoff, "filterCutoff"),
+                        (LayerFilter::Halftone, "halftone"),
+                        (LayerFilter::FadeEdges, "filterFade"),
+                    ]
+                    .map(|(v, k)| SelectOption::new(v, tr(cx, k)))
+                    .to_vec(),
+                    Some(layer.filter),
+                    cx,
+                    move |e, v| e.design.studio.layers[i].filter = v,
+                ),
+            )
+            .when(layer.filter != LayerFilter::None, |section| {
+                section.child(self.fraction(
+                    "filterAmount",
+                    layer.filter_amount,
+                    cx,
+                    move |e, v| e.design.studio.layers[i].filter_amount = v,
+                ))
+            })
     }
 
     fn react_to(&self, band: Band, i: usize, cx: &Context<Self>) -> impl IntoElement {

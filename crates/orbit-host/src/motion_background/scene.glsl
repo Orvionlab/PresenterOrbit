@@ -39,9 +39,10 @@ layout(std140, set = 0, binding = 0) uniform Scene {
     vec4 studio;
     vec4 dial;
     vec4 timer;
-    // Eleven rows per layer: kind, opacity, size, speed / x, y, media / color / look, shape, texture, words /
-    // five of palette / level, contrast, rotation, variation / sound reaction, band.
-    vec4 layers[99];
+    // Twelve rows per layer: kind, opacity, size, speed / x, y, media / color / look, shape, texture, words /
+    // five of palette / level, contrast, rotation, variation / sound reaction, band, blend /
+    // warp, its amount, filter, its amount.
+    vec4 layers[108];
     vec4 bands[2];
     vec4 filters[3];
 } params;
@@ -55,7 +56,7 @@ layout(std140, set = 0, binding = 0) uniform Scene {
 #else
 // Each layer brings its own colors, pace and shape; its main() fills these in.
 vec3 uBg,uC0,uC1,uC2,uC3;
-float uPhase,uScale,uP1,uP2,uSeed;
+float uPhase,uScale,uP1,uP2,uP3,uSeed;
 int uLook;
 #endif
 #define uRes params.resolution
@@ -338,20 +339,6 @@ vec3 lookLines(vec2 p){
     float line = w / (dd + w) * exp(-dd * 30.0);
     col += ramp(t) * line * uIntensity * 0.9;
   }
-  return col;
-}
-
-// 6 Smoke: layered drifting haze lit from above.
-vec3 lookSmoke(vec2 p){
-  float turns = uPhase * uCycles;
-  vec2 travel = vec2(1.1, 0.25) * uMotion;
-  int count = int(ceil(uDetail));
-  float f1 = drift(p * 0.9, travel * 0.5, turns, uSeed, count);
-  float f2 = drift(p * 1.8 + uWarp * 1.5 * vec2(f1, -f1), travel, turns, uSeed + 11.3, count);
-  float dens = smoothstep(-0.4 + uSoftness * 0.3, 0.6, f2 + 0.3 * f1);
-  float light = mix(1.0, smoothstep(-0.9, 0.7, p.y), uP2);
-  vec3 col = mix(uBg, ramp(0.5 + 0.5 * f2), dens * uIntensity * light);
-  col += ramp(1.0) * pow(max(f2, 0.0), 3.0) * uP1 * light;
   return col;
 }
 
@@ -953,28 +940,6 @@ vec3 windowLight(vec2 p,float a,vec2 light){
   float shaft=.5+.5*snoise(vec3((p.x*.9-p.y*.55)*5.,uSeed,.4*sin(a)));
   return col+uC2*uP2*.13*shaft*spot(q-vec2(-.3,.3),.8);
 }
-float silkHeight(vec2 p,float a){
-  vec2 w=.22*uMotion*vec2(cos(a),sin(a));
-  float bend=snoise(vec3(p*.75+w,uSeed));
-  float bend2=snoise(vec3(p*1.5-w.yx+4.,uSeed+2.));
-  float u=(p.y*.95-p.x*.42)*(4.5+13.*uP1)+3.*bend+.9*bend2;
-  return (sin(u)+.3*sin(u*1.7+2.*bend+.8)+.07*sin(u*3.3-bend2*2.))/(4.5+13.*uP1);
-}
-vec3 silk(vec2 p,float a){
-  float e=.0025;
-  float h=silkHeight(p,a);
-  vec2 g=vec2(silkHeight(p+vec2(e,0.),a)-h,silkHeight(p+vec2(0.,e),a)-h)/e;
-  vec3 n=normalize(vec3(-g*.62,1.));
-  vec3 l=normalize(vec3(-.4,.75,.5));
-  float diffuse=max(dot(n,l),0.);
-  float gloss=pow(max(dot(n,normalize(l+vec3(0.,0.,1.))),0.),26.);
-  float fill=pow(max(dot(n,normalize(vec3(.6,-.6,.5))),0.),3.);
-  float crest=.5+.5*clamp(h*(4.5+13.*uP1)/1.2,-1.,1.);
-  float level=.03+.42*pow(diffuse,2.2)+.26*crest*crest+.1*fill;
-  vec3 col=ramp(level)*(.3+.85*diffuse);
-  col+=mix(uC2,uC3,.6)*gloss*(.12+.55*uP2);
-  return col+uC1*fill*.12;
-}
 vec3 galaxy(vec2 p,float a){
   vec2 q=turn(-.42)*p*vec2(1.,1.75);
   float r=length(q),arms=floor(2.+3.*uP1),twist=2.+3.*uP2;
@@ -1093,7 +1058,6 @@ vec3 studioLook(vec2 p){
   if(uLook==24) return mountains(p);
   if(uLook==25) return ocean(p,a);
   if(uLook==26) return windowLight(p,a,light);
-  if(uLook==27) return silk(p,a);
   if(uLook==28) return galaxy(p,a);
   if(uLook==29) return danceFloor(p,a);
   if(uLook==30) return pines(p,a);
@@ -1263,34 +1227,6 @@ float audioShape(int kind,vec2 p,float size,float turns){
   return min(sum,1.);
 }
 
-vec3 lookAurora(vec2 p){
-  float a=loopAngle();
-  vec3 col=mix(uBg,uC0,.35*smoothstep(.6,-.5,p.y));
-  col+=uC3*stars(p,4.)*.45*smoothstep(-.3,.3,p.y);
-  for(int k=0;k<4;k++){
-    float fk=float(k),near=fk/3.;
-    // Each curtain hangs from a line that folds along x; rays run up from its bright lower hem.
-    float x=p.x*(1.05-.3*near)+fk*2.7+uSeed;
-    vec2 sway=.35*uMotion*vec2(cos(a+fk*1.9),sin(a+fk*1.9));
-    float fold=snoise(vec3(x*.85+sway.x,fk*3.1,sway.y));
-    float fine=snoise(vec3(x*2.1-sway.y,fk*5.3+7.,sway.x));
-    float hem=.2-.17*fk+uWarp*(.2*fold+.05*fine);
-    float d=p.y-hem;
-    float bunch=x*5.+fold*4.5+fine*1.6;
-    float rays=.5+.5*snoise(vec3(bunch*(.6+uP2),fk*9.,sway.x*1.3));
-    float hair=.5+.5*snoise(vec3(bunch*(3.+6.*uP2)+d*.6,fk*4.,sway.y*1.6));
-    float tall=mix(.12,.5,uP1)*(.55+.9*rays);
-    float light=exp(-max(d,0.)/tall)*smoothstep(-.03-.07*uSoftness,.02,d);
-    light*=(.35+.65*rays)*mix(.72+.28*hair,1.,clamp(d*2.,0.,1.));
-    light*=.45+.55*smoothstep(-.7,.6,snoise(vec3(x*.6+4.,fk,sway.x*.8)));
-    float h=clamp(d/(tall*2.2),0.,1.);
-    vec3 tint=mix(mix(uC3,uC2,.75),uC1,smoothstep(0.,1.,h));
-    col+=tint*light*uIntensity*(.78-.1*fk);
-    col+=uC3*light*exp(-abs(d)*26.)*.16*uIntensity;
-  }
-  return col;
-}
-
 // Smooth folded liquid: a few rounds of sine warping never break up into marbling.
 vec2 liquid(vec2 p){
   float a=loopAngle();
@@ -1342,27 +1278,6 @@ vec3 lookMesh(vec2 p){
   }
   col=mix(col,uBg,uP2*smoothstep(.25,1.15,length(p)));
   return col*uIntensity;
-}
-
-vec3 lookRays(vec2 p){
-  float a=loopAngle();
-  vec2 c=vec2(0.,mix(-.2,.75,uP2));
-  vec2 d=p-c;
-  float dist=length(d);
-  vec2 dir=d/max(dist,1e-4);
-  vec2 way=.45*uMotion*vec2(cos(a),sin(a));
-  float broad=snoise(vec3(dir*(1.8+2.*uWarp),uSeed+way.x));
-  float mid=snoise(vec3(dir*(5.+4.*uWarp),uSeed+3.+way.y));
-  float fine=snoise(vec3(dir*(15.+9.*uWarp),uSeed+7.+way.x*1.4));
-  float rays=clamp(.42+.42*broad+.26*mid+.13*fine,0.,1.);
-  rays=pow(rays,mix(2.6,1.1,uSoftness));
-  float fall=exp(-dist*mix(2.6,1.,clamp(uIntensity*.6,0.,1.)));
-  float dust=.86+.14*drift(p*2.2,vec2(.3,.2)*uMotion,uPhase*uCycles,2.,3);
-  vec3 col=uBg+uC0*.6*exp(-dist*1.2);
-  col+=ramp(.92-.55*clamp(dist*.8,0.,1.))*rays*fall*dust*uIntensity*1.5;
-  col+=uC3*exp(-dist*7.)*.7*uIntensity;
-  float ring=exp(-pow((dist-uP1*.6)*mix(26.,7.,uSoftness),2.))*step(.02,uP1);
-  return col+ramp(.8)*ring*.3*uIntensity;
 }
 
 vec3 lookBokeh(vec2 p){
@@ -1491,31 +1406,6 @@ vec3 lookPools(vec2 p){
   vec3 col=mix(uBg,uC0,.55+.45*depth)+uC1*(.22+.3*uP2)*smoothstep(-.7,.7,p.y+depth*.3);
   col+=ramp(.5+.42*clamp(web,0.,1.))*web*(.35+.75*depth)*uIntensity;
   return col;
-}
-
-// 13 Beams: shafts of light falling diagonally through haze.
-vec3 lookBeams(vec2 p){
-  float a=loopAngle();
-  vec2 q=turn(-.62)*(p-vec2(-.25,.5));
-  float ang=q.x/(1.6-q.y);
-  float count=5.+floor(uP1*6.99);
-  vec3 col=mix(uBg,uC0,.5*smoothstep(-.8,.6,p.y));
-  float haze=.7+.3*drift(p*1.6,vec2(.35,.1)*uMotion,uPhase*uCycles,uSeed,4);
-  for(int i=0;i<12;i++){
-    float fi=float(i);
-    if(fi>=count) break;
-    vec2 h=hash22(vec2(fi+4.,uSeed+2.));
-    float at=mix(-.95,.95,(fi+.25+.5*h.x)/count)+.035*uMotion*sin(a+h.y*TAU);
-    float width=mix(.05,.17,h.y)*(4.5/(2.5+count*.5));
-    float x=(ang-at)/width;
-    float soft=.04+.5*uSoftness;
-    // Crisp on one side, fading on the other, as light past an edge.
-    float beam=smoothstep(-soft*.4,soft*.25,x)*exp(-max(x,0.)*1.7);
-    float power=.6+.4*sin(a*(1.+floor(2.*h.x))+h.y*TAU);
-    float reach=exp(-max(-q.y+.1,0.)/mix(.3,1.5,uP2));
-    col+=ramp(.5+.4*h.x)*beam*power*reach*haze*1.7*uIntensity;
-  }
-  return col+uC2*.22*spot(p-vec2(-.6,.6),.8)*uIntensity;
 }
 
 // 14 Chrome: liquid metal under a few studio softboxes.

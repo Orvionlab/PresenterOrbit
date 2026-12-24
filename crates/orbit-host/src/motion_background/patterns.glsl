@@ -3,7 +3,7 @@ layout(location=1) flat in uint layerIndex;
 layout(set=0,binding=1) uniform texture2DArray mediaTexture;
 layout(set=0,binding=2) uniform sampler mediaSampler;
 
-vec4 layerRow(int row){ return params.layers[int(layerIndex)*11+row]; }
+vec4 layerRow(int row){ return params.layers[int(layerIndex)*12+row]; }
 float turns(){ return uPhase*uCycles; }
 float halfWidth(){ return .5*uRes.x/uRes.y/max(uScale,.05); }
 float aaStep(float edge,float v,float w){ return smoothstep(edge-w,edge+w,v); }
@@ -24,138 +24,229 @@ vec3 voronoi(vec2 g,float wobble,out vec2 owner){
 
 #if GROUP == 3
 // ------------------------------------------------------ light and fluid ---
+// The whole palette from the background color to the lightest one.
+vec3 tone(float v){
+  v=clamp(v*uIntensity/.85,0.,1.)*4.;
+  return v<1.?mix(uBg,uC0,smoothstep(0.,1.,v)):ramp((v-1.)/3.);
+}
 vec3 drape(vec2 p){
-  float a=loopAngle();
-  float x=p.x*(9.+14.*uP1)+1.1*snoise(vec3(p.x*1.6,p.y*.8,uSeed+.3*uMotion*sin(a)));
-  x+=(.5+uWarp)*.6*sin(p.y*3.+p.x*4.+a*1.)*uMotion;
-  float fold=.5+.5*sin(x*2.);
-  float edge=pow(fold,mix(5.,1.8,uSoftness));
-  float tone=.55+.45*snoise(vec3(p.x*2.1,p.y*.5+uMotion*.3*cos(a),uSeed+4.));
-  return lit(edge*(.35+.75*tone)*mix(1.,.55+.6*p.y,uP2));
+  float a=loopAngle(),count=mix(2.2,13.,uP1);
+  float bend=.13*snoise(vec3(p.x*.9,p.y*.9,uSeed+.35*uMotion*sin(a)))+.025*sin(p.y*4.+p.x*3.+a);
+  float x=p.x+uP2*bend;
+  float fold=.5+.5*sin(TAU*x*count+.9*snoise(vec3(x*count*.45,uSeed+2.,.3*uMotion*cos(a))));
+  float soft=mix(.6,.03,uP3),band=smoothstep(.6-soft,.6+soft,fold);
+  // Every fold catches the light from above over a length of its own.
+  float reach=snoise(vec3(x*count*.4,uSeed+4.,.4*uMotion*sin(a)));
+  float light=1.-smoothstep(0.,.95+.35*reach,.5-p.y*uScale);
+  return tone(band*(.25+(.5+.1*reach)*light)+.1*light*band*band);
 }
 vec3 flareWall(vec2 p){
   float a=loopAngle(),wide=.35*uMotion;
-  float base=snoise(vec3(p.x*2.4,uSeed+wide*sin(a),wide*cos(a)));
+  float base=snoise(vec3(p.x*1.5,uSeed+wide*sin(a),wide*cos(a)));
+  float mid=snoise(vec3(p.x*5.,uSeed+3.+wide*cos(a),wide*sin(a)));
   float fine=snoise(vec3(p.x*13.,uSeed+5.+wide*cos(a),1.4*wide*sin(a)));
   float hair=snoise(vec3(p.x*46.,uSeed+9.,2.*wide*sin(a)));
-  float tall=mix(.1,.42,uP1)*(1.+.55*base+.4*fine+.18*hair);
-  float up=p.y+.5/max(uScale,.05);
-  return lit(1.25*exp(-max(up,0.)/max(tall,.02)*1.5)*(.8+.2*hair)+.5*exp(-up*7.));
+  float tall=mix(.2,1.3,uP1)*max(1.+uP2*(.5*base+.6*mid)+uP3*(.2*fine+.03*hair),.1);
+  float up=p.y*uScale+.5;
+  return tone(1.12-max(up,0.)/tall+uP3*.05*hair*smoothstep(0.,.3,up));
+}
+vec3 beams(vec2 p){
+  float a=loopAngle(),x=(turn(-2.62*(uP1-.5))*p).x*mix(4.4,.9,uP2);
+  // The light changes along a circle in the noise, so the beams stay where they are.
+  vec2 way=.3*uMotion*vec2(sin(a),cos(a));
+  float broad=snoise(vec3(x,uSeed+way.x,way.y));
+  float mid=snoise(vec3(x*2.7,uSeed+3.+way.y,way.x));
+  float fine=snoise(vec3(x*9.,uSeed+7.+way.x,way.y)),hair=snoise(vec3(x*24.,uSeed+11.+way.y,way.x));
+  float soft=mix(.12,.85,uP3),v=smoothstep(.02-soft,.02+soft,broad+.35*mid);
+  return tone(v*(.82+.24*broad+mix(.22,.06,uP3)*fine+.05*hair));
+}
+vec3 rays(vec2 p){
+  float a=loopAngle();
+  vec2 d=p-vec2((uP3-.5)*uRes.x/uRes.y,.62)/max(uScale,.05);
+  float len=length(d)*uScale,around=atan(d.x,-d.y)*mix(2.,10.,uP1);
+  vec2 way=.3*uMotion*vec2(sin(a),cos(a));
+  float broad=snoise(vec3(around*.5,uSeed+way.x,way.y));
+  float mid=snoise(vec3(around*1.7,uSeed+3.+way.y,way.x));
+  float fine=snoise(vec3(around*5.,uSeed+7.+way.x,way.y)),hair=snoise(vec3(around*13.,uSeed+11.+way.y,way.x));
+  // A few rays stand out; the rest stays a faint veil between them.
+  float power=smoothstep(-.35,1.,.6*broad+.6*mid+.3*fine+.1*hair);
+  return tone(power*1.75*exp(-len*mix(2.6,.3,uP2))+.16*smoothstep(-.2,.6,mid+.4*fine));
 }
 vec3 glowBlobs(vec2 p){
-  float a=loopAngle(),v=0.,wide=halfWidth();
+  float a=loopAngle(),v=0.;
+  vec2 wide=vec2(halfWidth(),.5/max(uScale,.05))*uP2*1.1;
+  vec2 homes[4]=vec2[4](vec2(.75,.25),vec2(-.85,-.6),vec2(-.1,-.15),vec2(-.6,.7));
   for(int i=0;i<4;i++){
     float fi=float(i); vec2 k=hash22(vec2(fi+3.,uSeed*1.7+1.));
     float turnBy=(i%2==0?a:-a)+k.x*TAU;
-    vec2 c=vec2(wide*(2.*fract(fi*.618+.2)-1.)*.9,(k.y-.5)*.8)+uMotion*vec2(.22*cos(turnBy),.14*sin(turnBy));
-    v+=(i==0?1.:.35+.4*k.y)*spot(p-c,mix(.12,.42,k.x)*(.5+uP1));
+    vec2 c=wide*homes[i]*mix(vec2(1.),k*2.-1.,min(uSeed*.05,.6))+uMotion*vec2(.16*cos(turnBy),.1*sin(turnBy));
+    float power=i==0?1.25:i==1?.65:i==2?.4:.15;
+    v+=power*spot(p-c,mix(.12,.95,uP1)*(i==0?1.:.75+.2*k.y));
   }
-  return lit(.85*(1.-exp(-1.3*v)));
+  return tone((v-.5)*mix(.5,1.7,uP3)+.5);
 }
 vec3 spots(vec2 p){
-  float a=loopAngle(),v=0.,wide=halfWidth();
-  int count=2+int(uP1*5.99);
-  for(int i=0;i<8;i++){
-    if(i>=count) break;
+  float a=loopAngle(),v=0.,top=.56/max(uScale,.05);
+  for(int i=0;i<6;i++){
     float fi=float(i),k=hash12(vec2(fi+2.,uSeed+1.));
-    float t=(fi+.5)/float(count);
-    vec2 from=vec2(wide*(2.*t-1.)*.8,.56/max(uScale,.05));
-    float ang=.75*uMotion*sin(a*(1.+floor(2.*k))+fi*2.1)-(t-.5)*1.3;
+    vec2 from=vec2(halfWidth()*((fi+.5)/3.-1.)*1.08,top);
+    // Neighbours follow each other, so the row swings like one rig.
+    float ang=-uP2*uMotion*(.75*sin(a+fi*.7+k)+.2*sin(2.*a+k*TAU));
     vec2 q=turn(-ang)*(p-from); float len=max(-q.y,0.);
-    float width=.012+len*mix(.05,.2,uP2);
-    float beam=exp(-pow(q.x/width,2.)*(2.6-1.6*uSoftness))*step(q.y,0.);
-    v+=beam*exp(-len*1.15)*(.75+.25*k);
+    float width=.012+len*mix(.02,.2,uP1);
+    float beam=exp(-pow(abs(q.x)/width,2.6))*step(q.y,0.);
+    v+=beam*(.85+.2*k)*exp(-len*uScale*mix(2.8,.25,uP3));
   }
-  float haze=.8+.2*drift(p*2.,vec2(.4,.1)*uMotion,turns(),uSeed,3);
-  return lit(v*haze);
+  return tone(v);
 }
 vec3 haze(vec2 p){
-  float n=drift(p*1.5,vec2(.7,.15)*uMotion,turns(),uSeed,5);
-  float m=drift(p*3.1+.6*n,vec2(-.6,.3)*uMotion,turns(),uSeed+8.,4);
-  return lit(smoothstep(-.55+.4*(.5-uP1),.95,n*.75+.5*m)*.85);
+  vec2 q=p*mix(2.8,.6,uP1);
+  float n=drift(q,vec2(.7,.15)*uMotion,turns(),uSeed,3);
+  float m=drift(q*1.9+.5*n,vec2(-.6,.3)*uMotion,turns(),uSeed+8.,2);
+  float v=.6+.6*n+.22*m+(uP2-.45)*1.2;
+  return tone(max(v,0.)*(.4+uP3));
 }
 vec3 tubes(vec2 p){
-  float a=loopAngle(),count=mix(5.,17.,uP1),x=p.x*count,id=floor(x),k=hash12(vec2(id,uSeed+3.));
+  float a=loopAngle(),count=mix(4.,21.,uP1),x=p.x*count,id=floor(x),k=hash12(vec2(id,uSeed+3.));
   float d=abs(fract(x)-.5)/count;
-  float power=.25+.75*pow(.5+.5*sin(a*(1.+floor(2.*k))+k*TAU),2.);
-  float reach=mix(1.,smoothstep(.0,.12,.5-abs(p.y)+.1*(k-.5)),uP2);
-  return lit((lineMask(d,.0016)*1.1+.4*exp(-d*60.))*mix(1.,power,min(uMotion,1.))*reach);
+  float beat=.5+.5*sin(a*(1.+floor(2.*k))+k*TAU);
+  float power=(1.-uP3*min(uMotion,1.)*.6*beat)*(.8+.45*uP2);
+  // Bright tubes throw far more light around them than dim ones.
+  float halo=uP2*uP2*pow(power,3.)*(.62*exp(-d*95.)+.24*exp(-d*24.));
+  return tone(max(power*lineMask(d,.006),halo));
 }
 vec3 lightPass(vec2 p){
-  vec2 q=turn(.28)*p;
-  float reach=halfWidth()+.55,width=mix(.05,.2,uP1),soft=mix(.004,.09,uSoftness);
-  float x=q.x-mix(-reach,reach,fract(turns()+.32));
-  float core=(1.-smoothstep(width*.5-soft,width*.5+soft,abs(x)));
-  return lit(core*(1.-.3*abs(x)/width)+.4*exp(-max(abs(x)-width*.5,0.)*mix(24.,8.,uP2)));
+  float lean=2.62*(uP3-.5);
+  vec2 q=turn(-lean)*p;
+  float width=mix(.02,.4,uP1),soft=mix(.01,.4,uP2);
+  // It starts and ends out of sight, whatever its direction.
+  float reach=halfWidth()*cos(lean)+.5/max(uScale,.05)*abs(sin(lean))+width*.5+soft;
+  float x=abs(q.x-mix(-reach,reach,fract(turns()+.32)));
+  float core=1.-smoothstep(width*.5-soft*.3,width*.5+soft,x);
+  return tone(core*(.8+.2*exp(-x*x/(width*width))));
 }
 vec3 lensStreaks(vec2 p){
   float v=0.,reach=halfWidth()+.5;
-  int count=2+int(uP1*5.99);
-  for(int i=0;i<8;i++){
+  int count=1+int(uP1*5.99);
+  for(int i=0;i<6;i++){
     if(i>=count) break;
     float fi=float(i); vec2 k=hash22(vec2(fi+9.,uSeed+2.));
     float y=(fi+.5+.5*(k.x-.5))/float(count)-.5;
     float t=fract(k.y+turns()*(k.x<.5?1.:-1.));
     vec2 d=p-vec2(mix(-reach,reach,t),y*.85);
-    v+=spot(d*vec2(1.,1.),.012)*1.2+.8*exp(-abs(d.y)*260.)*exp(-abs(d.x)*4.5)+.3*spot(d*vec2(.5,1.),.05);
+    float power=.6+.6*fract(fi*.618+k.x),r=length(d);
+    float ball=exp(-pow(r/mix(.015,.055,uP3),2.));
+    float line=exp(-abs(d.x)*mix(5.5,.5,uP2))*exp(-abs(d.y)*mix(210.,110.,exp(-abs(d.x)*5.)));
+    v+=power*(1.1*ball+1.05*line+.32*uP3*exp(-r*mix(30.,9.,uP3)));
   }
-  return lit(v);
+  return tone(v);
+}
+// Noise that is bent by other noise, which gives the folds and curls of a liquid.
+float folded(vec2 q,float bend,vec2 travel,int count){
+  vec2 w=vec2(drift(q*.8,travel*.6,turns(),uSeed,2),drift(q*.8+5.2,-travel*.5,turns(),uSeed+4.,2));
+  return drift(q+bend*w,travel,turns(),uSeed+9.,count);
+}
+vec3 fabric(vec2 p){
+  vec2 q=p*mix(.45,2.4,uP1);
+  float n=folded(q,2.*uP2,vec2(.4,.2)*uMotion,3);
+  float m=drift(q*1.3+1.2*n,vec2(-.3,.3)*uMotion,turns(),uSeed+15.,2);
+  // Light catches on the creases; the deepest folds stay dark.
+  float crease=exp(-abs(n+.14)*16.)+.55*exp(-abs(m-.12)*11.);
+  float body=mix(.2,.52,smoothstep(-.3,-.14,n))+.12*m;
+  return tone(body+min(crease,1.)*.85*uP3*smoothstep(-.42,-.12,n));
+}
+vec3 smoke(vec2 p){
+  vec2 q=vec2(p.x*1.25,p.y*.8)*mix(1.9,.45,uP1);
+  float n=folded(q,2.*uP2,vec2(.12,.8)*uMotion,4);
+  float v=.32+1.35*n+(uP3-.5)*1.5;
+  return tone(smoothstep(-.15,1.35,v)*1.15);
+}
+vec3 aurora(vec2 p){
+  float a=loopAngle(),v=0.;
+  for(int i=0;i<3;i++){
+    float fi=float(i),x=p.x*(1.-.12*fi)+fi*2.7+uSeed;
+    vec2 way=.3*uMotion*vec2(cos(a+fi*1.9),sin(a+fi*1.9));
+    float fold=snoise(vec3(x*.85+way.x,fi*3.1,way.y)),fine=snoise(vec3(x*2.3-way.y,fi*5.3+7.,way.x));
+    // Each curtain has a bright lower hem with rays running up from it.
+    float d=p.y-(.27-.24*fi)-uP1*(.26*fold+.08*fine);
+    float along=x*9.+fold*1.2;
+    float ray=smoothstep(-.7,.8,snoise(vec3(along,fi*9.,way.x*1.6))),hair=snoise(vec3(along*3.4,fi*4.,way.y*2.));
+    float tall=mix(.06,.6,uP2)*mix(1.,.15+1.2*ray,uP3);
+    float light=exp(-max(d,0.)/tall)*smoothstep(-.05,.035,d);
+    v+=light*mix(.75,(.05+1.35*ray)*(.9+.55*hair),uP3)*(1.-.17*fi);
+  }
+  return tone(v);
 }
 vec3 water(vec2 p){
-  vec2 owner,q=p+.05*(1.+uWarp)*vec2(snoise(vec3(p*3.,uSeed+.4*uMotion*sin(loopAngle()))),snoise(vec3(p*3.+7.,uSeed+.4*uMotion*cos(loopAngle()))));
-  vec3 v=voronoi(q*mix(4.,9.,uP1),uMotion,owner);
-  float web=exp(-v.y*mix(26.,9.,uSoftness));
-  return uC0*.5+lit(web*(.55+.45*uP2+.3*snoise(vec3(p*2.,uSeed)))+.08*v.x);
+  float a=loopAngle(); vec2 owner,way=.4*uMotion*vec2(sin(a),cos(a));
+  vec2 q=p+.11*uP2*vec2(snoise(vec3(p*3.,uSeed+way.x)),snoise(vec3(p*3.+7.,uSeed+way.y)));
+  q+=.03*uP2*vec2(snoise(vec3(p*9.,uSeed+3.+way.y)),snoise(vec3(p*9.+7.,uSeed+3.+way.x)));
+  vec3 v=voronoi(q*mix(6.2,1.2,uP1),uMotion,owner);
+  return tone(.24*smoothstep(.75,.05,v.x)+1.15*exp(-v.y*mix(4.,20.,uP3)));
 }
 vec3 ink(vec2 p){
-  float n=drift(p*2.+uSeed,vec2(.5,.2)*uMotion,turns(),uSeed,3);
-  n+=.45*drift(p*4.5+1.4*n*(.5+uWarp),vec2(-.6,.4)*uMotion,turns(),uSeed+6.,4);
-  float edge=n-mix(.35,-.35,uP1),w=.012+.08*uSoftness;
-  float body=smoothstep(-w,w,edge);
-  return solid(body,.72+.28*smoothstep(0.,.5,edge))+uC1*.5*exp(-abs(edge)*22.)*(1.-body);
+  float n=folded(p*mix(1.9,.45,uP1),2.4*uP2,vec2(.35,.2)*uMotion,4);
+  float w=mix(.012,.65,uP3);
+  return tone(smoothstep(-w,w,n+.03));
 }
 vec3 marble(vec2 p){
-  float n=drift(p*1.6,vec2(.4,.15)*uMotion,turns(),uSeed,4);
-  float m=drift(p*2.6+(.8+uWarp)*vec2(n,-n),vec2(-.35,.3)*uMotion,turns(),uSeed+3.,3);
-  float vein=exp(-abs(m)*mix(30.,11.,uSoftness))+.45*exp(-abs(m-.28)*44.)*uP2*1.6;
-  return uC0*(.3+.3*n)+lit(vein*(.55+.7*smoothstep(-.6,.6,n)));
+  float m=folded(p*mix(2.2,.55,uP1),.55,vec2(.35,.15)*uMotion,3);
+  float width=mix(.003,.15,uP2),soft=mix(.22,.02,uP3);
+  return tone(1.05*(1.-smoothstep(width-soft*.5,width+soft,abs(m))));
 }
 vec3 flameWall(vec2 p){
-  float up=(p.y+.5)*max(uScale,.05);
-  float n=drift(vec2(p.x*3.4,p.y*1.7),vec2(0.,1.5),turns(),uSeed,4);
-  float m=drift(vec2(p.x*7.+n,p.y*3.),vec2(0.,3.),turns(),uSeed+5.,4);
-  float tall=mix(.35,.95,uP1);
-  float heat=1.-up/tall+.55*n+.28*m;
-  float v=smoothstep(0.,mix(.35,1.,uSoftness),heat);
-  return mix(uBg,ramp(clamp(.15+.85*heat*(1.1-.5*up),0.,1.)),v);
+  float up=p.y*uScale+.5,fine=mix(.3,1.4,uP1);
+  // The flames cross the frame about three times in one loop, at every level of detail.
+  float n=drift(vec2(p.x*3.,p.y*1.3)*fine,vec2(0.,4.5)*fine,turns(),uSeed,3);
+  float m=drift(vec2(p.x*7.+n,p.y*2.8)*fine,vec2(0.,9.)*fine,turns(),uSeed+5.,3);
+  // The edge sits at a fixed height and the noise pushes single tongues above it.
+  float edge=mix(.03,.68,uP2)-up+mix(.1,.68,uP2)*(n+.25*m);
+  float v=.66*smoothstep(-.17,.12,edge)+.34*smoothstep(.12,.75,edge+.1*m);
+  return tone(v*mix(.6,1.4,uP3));
 }
 vec3 molten(vec2 p){
   float field=0.,a=loopAngle(),wide=halfWidth();
-  int count=6+int(uP1*9.99);
-  for(int i=0;i<16;i++){
+  int count=2+int(uP2*12.);
+  for(int i=0;i<14;i++){
     if(i>=count) break;
     float fi=float(i); vec2 k=hash22(vec2(fi+5.,uSeed+7.)),j=hash22(vec2(fi+31.,uSeed));
     float way=(i%2==0?a:-a);
-    vec2 c=vec2(wide*(2.*fract(fi*.618+.3*k.x)-1.),.9*(k.y-.5))+uMotion*vec2(.3*sin(way+j.x*TAU),.24*cos(way*(1.+floor(1.6*j.y))+j.y*TAU));
-    field+=pow(mix(.05,.13,j.x),2.)/(dot(p-c,p-c)+1e-4);
+    vec2 c=vec2(.85*wide*(2.*fract(fi*.618+.3*k.x)-1.),.7*(k.y-.5))+uMotion*vec2(.36*sin(way+j.x*TAU),.26*cos(way*2.+j.y*TAU));
+    field+=pow(mix(.03,.29,uP1)*mix(.6,1.25,j.x),2.)/(dot(p-c,p-c)+1e-4);
   }
-  float w=.03+.4*uSoftness,body=smoothstep(1.-w,1.+w,field);
-  return lit(body*(.75+.25*min(field*.3,1.))+.32*field*(1.-body)*uP2);
+  float w=mix(.03,1.3,uP3);
+  return tone(smoothstep(1.-.7*min(w,1.),1.+3.4*w,field));
+}
+vec3 lavaRings(vec2 p){
+  float a=loopAngle(),z=.4*uMotion; vec2 q=p*mix(1.75,.45,uP1);
+  float n=snoise(vec3(q+z*vec2(cos(a),sin(a)),uSeed+z*sin(a)))+.25*snoise(vec3(q*2.1+4.,uSeed+z*cos(a)));
+  float ring=.5+.5*cos(TAU*n*mix(.5,2.6,uP2)),cut=mix(.95,.1,uP3);
+  return tone(smoothstep(cut-.5,cut+.38,ring));
+}
+vec3 waveLines(vec2 p){
+  float a=loopAngle(),count=4.+floor(40.*uP1);
+  float y=p.y+.07*uP2*uP2*(sin(p.x*3.2+p.y*4.+a+uSeed)+.5*sin(p.x*5.3-p.y*3.-a+uSeed*2.));
+  float d=abs(fract(y*count)-.5)/count;
+  return tone(lineMask(d,mix(.0006,.0155,uP3))*(.98+.12*snoise(vec3(p.x*2.2-.4*cos(a),floor(y*count)*.7,uSeed+.4*sin(a)))));
 }
 vec3 cellSpots(vec2 p){
-  vec2 owner; vec3 v=voronoi(p*mix(5.,13.,uP1),uMotion,owner);
-  float k=hash12(owner+3.),pulse=.7+.3*sin(loopAngle()*(1.+floor(2.*k))+k*TAU);
-  return lit(exp(-v.x*v.x*mix(16.,6.,uSoftness))*(.45+.6*k)*pulse+.1*uP2*smoothstep(.0,.4,v.y));
+  float a=loopAngle(),near=9.; vec2 g=p*mix(8.,2.,uP1),cell=floor(g),f=fract(g);
+  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+    vec2 o=vec2(float(x),float(y)),k=hash22(cell+o+uSeed*7.);
+    near=min(near,length(o+.5+(k-.5)*uP2+.14*uMotion*vec2(sin(a+k.x*TAU),cos(a+k.y*TAU))-f));
+  }
+  return tone(1.03-1.03*pow(min(near/.7,1.),mix(.6,3.,uP3)));
 }
 float terrain(vec2 p){
-  float a=loopAngle(),z=.35*uMotion;
-  return snoise(vec3(p*1.7+z*vec2(cos(a),sin(a)),uSeed+z*sin(a)))+.35*snoise(vec3(p*3.7,uSeed+z*cos(a)));
+  float a=loopAngle(),z=.35*uMotion; p*=mix(.7,3.,uP2);
+  return snoise(vec3(p+z*vec2(cos(a),sin(a)),uSeed+z*sin(a)))+mix(.1,.5,uP2)*snoise(vec3(p*2.3,uSeed+z*cos(a)));
 }
 vec3 contours(vec2 p){
-  float n=terrain(p),rings=mix(2.,7.,uP1),e=.004;
+  float n=terrain(p),rings=mix(1.,7.,uP1),e=.004;
   float slope=length(vec2(terrain(p+vec2(e,0.))-n,terrain(p+vec2(0.,e))-n))/e*rings;
-  float d=abs(fract(n*rings)-.5)/max(slope,.6);
-  return lit(lineMask(d,.0015+.004*uP2)*(.6+.4*n));
+  // The width follows the height, so a line swells where the ground is flat.
+  float d=abs(fract(n*rings)-.5),w=mix(.01,.4,uP3),aa=slope*pixel()+.004;
+  return tone(1.-smoothstep(w-aa,w+aa,d));
 }
 vec3 ridges(vec2 p){
   float a=loopAngle(); vec3 col=mix(uBg,uC0,.5);
@@ -170,6 +261,13 @@ vec3 ridges(vec2 p){
   return col;
 }
 vec3 patternLook(vec2 p){
+  if(uLook==33) return lavaRings(p);
+  if(uLook==34) return waveLines(p);
+  if(uLook==35) return fabric(p);
+  if(uLook==36) return smoke(p);
+  if(uLook==37) return aurora(p);
+  if(uLook==38) return beams(p);
+  if(uLook==39) return rays(p);
   if(uLook==40) return drape(p);
   if(uLook==41) return flareWall(p);
   if(uLook==42) return glowBlobs(p);
@@ -870,27 +968,26 @@ vec3 patternLook(vec2 p){
 
 #if GROUP == 0
 vec3 lookOf(vec2 p){
-  if (uLook == 0) return lookAurora(p);
   if (uLook == 1) return lookFlow(p);
   if (uLook == 2) return lookMesh(p);
-  if (uLook == 3) return lookRays(p);
   if (uLook == 4) return lookLines(p);
   if (uLook == 5) return lookBokeh(p);
-  if (uLook == 6) return lookSmoke(p);
   if (uLook == 7) return lookOrb(p);
   if (uLook == 8) return lookCross(p);
   if (uLook == 9) return lookBands(p);
   if (uLook == 10) return lookVortex(p);
   if (uLook == 11) return lookSphere(p);
   if (uLook == 12) return lookPools(p);
-  if (uLook == 13) return lookBeams(p);
   if (uLook == 14) return lookChrome(p);
   if (uLook == 15) return lookHorizon(p);
   return lookOrbit(p);
 }
 #elif GROUP == 1
 vec3 lookOf(vec2 p){ return studioLook(p)*uIntensity; }
-#elif GROUP >= 3
+#elif GROUP == 3
+// The looks that use tone() bring the intensity into their palette themselves.
+vec3 lookOf(vec2 p){ return patternLook(p)*(uLook<=54?1.:uIntensity); }
+#elif GROUP > 3
 vec3 lookOf(vec2 p){ return patternLook(p)*uIntensity; }
 #endif
 
@@ -942,6 +1039,29 @@ vec4 layerColor(vec2 p,vec4 fx,vec4 pos){
 }
 #endif
 
+float ratio(){ return uRes.x/uRes.y; }
+// The point of the undistorted layer that shows at q, measured from the middle of the layer.
+vec2 warped(int kind,vec2 q,float amt){
+  float a=loopAngle(),r=length(q);
+  if(kind==1) return vec2(abs(q.x)+(amt-.5)*ratio(),q.y); // mirror
+  if(kind==2){ // kaleidoscope
+    float sector=TAU/(3.+floor(amt*9.99)),ang=abs(mod(atan(q.y,q.x)+sector*.5,sector)-sector*.5);
+    return r*vec2(cos(ang),sin(ang));
+  }
+  // The angle runs back and forth, so the circle closes without a seam.
+  if(kind==3) return vec2((abs(atan(q.x,q.y))*4./TAU-.5)*ratio(),r*mix(.5,1.5,amt)-.5); // radial
+  if(kind==4){ // tiles that each show the whole frame
+    vec2 size=vec2(ratio(),1.); return (fract(q/size*(2.+floor(amt*3.99))+.5)-.5)*size;
+  }
+  if(kind==5) return turn(amt*TAU*pow(max(1.-r,0.),2.))*q; // twist
+  if(kind==6) return q+amt*.12*vec2(sin(q.y*9.+a),sin(q.x*7.+a)); // wave
+  if(kind==7) return q+amt*.4*vec2(snoise(vec3(q*1.6,uSeed+.4*uMotion*sin(a))),snoise(vec3(q*1.6+7.,uSeed+.4*uMotion*cos(a)))); // liquify
+  if(kind==8) return q*(1.-.85*amt*exp(-r*r*5.)); // bulge
+  if(kind==9){ float cell=mix(.01,.12,amt); return (floor(q/cell)+.5)*cell; } // pixels
+  if(kind==10){ float u=fract(q.x/.045)-.5; return q+vec2(u*.045*amt*6.,0.); } // reeded glass
+  return q;
+}
+float light(vec3 c){ return dot(min(c,1.),vec3(.299,.587,.114)); }
 void main(){
   vec4 fx=layerRow(0),pos=layerRow(1),look=layerRow(3),mood=layerRow(9),sound=layerRow(10);
   float index=float(layerIndex);
@@ -955,9 +1075,39 @@ void main(){
   uSeed=params.seed+index*5.3+mood.w;
 #endif
   vec2 frag=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y);
-  vec4 color=layerColor((frag-.5*uRes)/uRes.y,fx,pos);
+  uP3=look.w;
+  vec4 bend=layerRow(11);
+  int tint=int(bend.z); float amt=bend.w;
+  vec2 at=(frag-.5*uRes)/uRes.y,dots=at,middle=stagePoint(pos.xy);
+  float cell=mix(.01,.05,amt);
+  if(tint==6){ mat2 grid=turn(.785398); dots=(floor(grid*at/cell)+.5)*cell*grid; }
+  vec4 color=layerColor(middle+warped(int(bend.x),dots-middle,bend.y),fx,pos);
+  float level=light(color.rgb);
+  if(tint==1) color.rgb=mix(color.rgb,1.-min(color.rgb,1.),min(amt*2.,1.));
+  if(tint==2) color.rgb=mix(color.rgb,vec3(level),min(amt*2.,1.));
+  if(tint==3){ // turns the color around the grey axis
+    float c=cos(amt*TAU),s=sin(amt*TAU); vec3 k=vec3(.57735);
+    color.rgb=max(color.rgb*c+cross(k,color.rgb)*s+k*dot(k,color.rgb)*(1.-c),0.);
+  }
+  if(tint==4){ float n=floor(mix(9.99,2.,amt)); color.rgb*=floor(level*n+.5)/n/max(level,.001); }
+  if(tint==5) color.a*=aaStep(amt*.8,level,.02);
+  if(tint==6) color.a*=1.-aaStep(sqrt(min(level*color.a,1.))*.75*cell,length(at-dots),pixel()*uScale);
+  if(tint==7){ vec2 e=vec2(.5*ratio(),.5)-abs(at); float w=mix(.02,.5,amt); color.a*=smoothstep(0.,w,e.x)*smoothstep(0.,w,e.y); }
   color.rgb=mix(vec3(.5),color.rgb,mood.y)*mood.x;
   // Silence dims a reacting layer, sound lifts it. Only the light moves: scaling with sound reads as a glitch.
   color.rgb*=mix(1.,.3+1.3*heard(int(sound.y)),sound.x);
+  // How much of the layer is here: a scene is absent where it shows its background color.
+  float cover=clamp(color.a,0.,1.);
+  int blend=int(sound.z);
+#if GROUP == 2
+  if(fx.x==23. && blend!=7) cover*=light(color.rgb);
+#else
+  vec3 apart=abs(color.rgb-uBg);
+  float seen=clamp(2.*max(apart.r,max(apart.g,apart.b)),0.,1.);
+  cover*=seen;
+  // Over its own background color this gives the same picture as an opaque layer.
+  if(blend==7) color=vec4(uBg+(color.rgb-uBg)/max(seen,.001),cover);
+#endif
+  if(blend>=8) color=vec4(params.background.rgb,blend==8?1.-cover:cover); // mask and cut
   outColor=vec4(max(color.rgb,0.),clamp(fx.y*color.a,0.,1.));
 }

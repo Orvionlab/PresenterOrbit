@@ -14,7 +14,9 @@ use orbit_host::motion_background::{
     presets::{self, preset_design, FINISHES, LOOKS, PALETTES},
     Design, Look, Quality, Renderer, Resolution, Style, VideoFormat, LIBRARY_ID,
 };
-use orbit_host::motion_background::{AudioSource, Blend, Dial, Layer, Overlay, Studio, Timer};
+use orbit_host::motion_background::{
+    AudioSource, Blend, Dial, Layer, LayerFilter, LayerWarp, Overlay, Studio, Timer,
+};
 use orbit_ui::controls::{
     hex_to_rgb, input_state, range_state, rgb_to_hex, textarea_state, ActionButton, ButtonVariant,
     ColorPicker, ContextMenu, Disclosure, Field, IconButton, InputEvent, InputState, MenuItem,
@@ -79,7 +81,6 @@ const PARAMETERS: &[(&str, &[Parameter])] = &[
             style_parameter!(detail, "detail", 1.0, 6.0, 0.05),
             style_parameter!(warp, "warp", 0.0, 1.5, 0.01),
             style_parameter!(softness, "softness", 0.0, 1.0, 0.01),
-            style_parameter!(angle, "rotation", -180.0, 180.0, 1.0),
             style_parameter!(variation, "variation", 0.0, 50.0, 0.01),
             effect_parameter!(space, "space"),
             effect_parameter!(space_size, "spaceSize"),

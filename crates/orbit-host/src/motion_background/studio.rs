@@ -162,6 +162,8 @@ impl Studio {
                     || !(-180.0..=180.0).contains(&l.rotation)
                     || !(0.0..=50.0).contains(&l.variation)
                     || !unit(l.react)
+                    || !unit(l.warp_amount)
+                    || !unit(l.filter_amount)
                     || super::color_channels(&l.color).is_err()
             })
         {
@@ -232,10 +234,55 @@ impl Filter {
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
 pub enum Blend {
+    /// Covers what is below, with the background color where the scene is dark.
     Normal,
     Add,
     Screen,
     Multiply,
+    Lighten,
+    Overlay,
+    Difference,
+    /// Leaves what is below visible where the scene shows its background color.
+    Over,
+    /// Keeps what is below only where the layer has light.
+    Mask,
+    /// Removes what is below where the layer has light.
+    Cut,
+}
+
+/// How a layer bends the space it is drawn in. The order matches `warped` in `patterns.glsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum LayerWarp {
+    #[default]
+    None,
+    Mirror,
+    Kaleido,
+    Radial,
+    Tile,
+    Twist,
+    Wave,
+    Liquify,
+    Bulge,
+    Pixel,
+    Reed,
+}
+
+/// What a layer does with its own colors. The order matches `main` in `patterns.glsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum LayerFilter {
+    #[default]
+    None,
+    Invert,
+    Mono,
+    Hue,
+    Posterize,
+    Cutoff,
+    Halftone,
+    FadeEdges,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -258,6 +305,7 @@ pub struct Layer {
     pub shape: f32,
     #[serde(default = "half")]
     pub texture: f32,
+    /// The third setting of a scene, such as the lead lines of a rose window.
     #[serde(default = "default_lead")]
     pub lead: f32,
     /// Colors of its own instead of those of the background.
@@ -279,6 +327,14 @@ pub struct Layer {
     pub react: f32,
     #[serde(default)]
     pub react_to: Band,
+    #[serde(default)]
+    pub warp: LayerWarp,
+    #[serde(default = "half")]
+    pub warp_amount: f32,
+    #[serde(default)]
+    pub filter: LayerFilter,
+    #[serde(default = "half")]
+    pub filter_amount: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -308,7 +364,34 @@ impl Layer {
     pub const MAX_TEXT: usize = 250;
 
     pub fn scene(look: Look) -> Self {
+        let [shape, texture, lead] = match look {
+            Look::Drape => [0.3, 0.55, 0.3],
+            Look::FlareWall => [0.6, 0.4, 0.5],
+            Look::Beams => [0.68, 0.35, 0.5],
+            Look::Rays => [0.4, 0.6, 0.5],
+            Look::Glow => [0.55, 0.7, 0.4],
+            Look::Spots => [0.4, 0.5, 0.6],
+            Look::Haze => [0.4, 0.45, 0.6],
+            Look::Tubes => [0.35, 0.6, 0.6],
+            Look::Pass => [0.4, 0.6, 0.5],
+            Look::Silk => [0.35, 0.55, 0.5],
+            Look::Smoke | Look::Water | Look::Marble => [0.4, 0.5, 0.5],
+            Look::Ink => [0.4, 0.5, 0.25],
+            Look::Flame => [0.4, 0.6, 0.5],
+            Look::Aurora => [0.5, 0.45, 0.5],
+            Look::LensStreaks => [0.5, 0.5, 0.5],
+            Look::Molten => [0.5, 0.5, 0.3],
+            Look::LavaRings => [0.35, 0.4, 0.4],
+            Look::Cells => [0.4, 0.8, 0.4],
+            Look::Contours => [0.4, 0.35, 0.3],
+            Look::WaveLines => [0.4, 0.6, 0.25],
+            _ => [0.5, 0.5, default_lead()],
+        };
         Self {
+            blend: Blend::Over,
+            shape,
+            texture,
+            lead,
             look: Some(look),
             speed: if look == Look::Tracery { 4 } else { 1 },
             variation: if look == Look::Tracery { 40. } else { 0. },
@@ -351,6 +434,10 @@ impl Layer {
             variation: 0.,
             react: 0.,
             react_to: Band::All,
+            warp: LayerWarp::None,
+            warp_amount: 0.5,
+            filter: LayerFilter::None,
+            filter_amount: 0.5,
         }
     }
 }

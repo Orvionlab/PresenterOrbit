@@ -89,10 +89,13 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   and commits it to the workspace. PNG stills use the current preview position.
   A background is a chain: up to six ordered layers, up to three ordered filters, then the
   palette and output size. A layer is a scene, an effect, or a media file or live video input,
-  with its own blend mode, position, speed and, for scenes, an optional palette. `CATALOG` and
+  with its own blend mode, warp, filter, position, speed and, for scenes, an optional palette.
+  Lighten, Overlay and Difference read the picture below the layer, so they draw into a second
+  picture. The layer shader prepares Over, Mask and Cut for a plain mix. `CATALOG` and
   `FINISHES` in `presets.rs` list what the pickers offer. Designs from before the chain keep
   their stored form; `Design::chained` turns their base look into the first layer and their
-  finish into the first filter when they are opened or rendered. Such a design can hold more than
+  finish into the first filter when they are opened or rendered. It also moves the angle of the
+  design to the rotation of its scenes. Such a design can hold more than
   six layers, and all of them still render.
   The design also stores its folder, favorite flag, light and subject positions, caption,
   audio response, and timer settings. Gallery filters,
