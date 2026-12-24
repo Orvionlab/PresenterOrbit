@@ -437,73 +437,187 @@ pub fn resolve_chain(value: &Value) -> Result<Vec<ResolvedEffect>, String> {
         .collect())
 }
 
-/// A straight-alpha RGBA image in `0..=1`.
-#[derive(Clone)]
-struct Buffer {
-    width: usize,
-    height: usize,
-    pixels: Vec<[f32; 4]>,
+/// How a buffer stores its pixels; effects compute with straight-alpha RGBA in `0..=1`.
+/// Effects read and write the picture's bytes directly, so only a chain needs float buffers.
+pub(crate) trait Pixel: Copy + Send + Sync {
+    const ZERO: Self;
+    fn load(self) -> [f32; 4];
+    fn store(color: [f32; 4]) -> Self;
 }
 
-impl Buffer {
-    fn from_image(image: &RgbaImage) -> Self {
-        let (width, height) = (image.width() as usize, image.height() as usize);
-        let bytes = image.as_raw();
-        map(width, height, |x, y| {
-            let offset = (y * width + x) * 4;
-            [0, 1, 2, 3].map(|channel| bytes[offset + channel] as f32 * (1.0 / 255.0))
-        })
+impl Pixel for [f32; 4] {
+    const ZERO: Self = [0.0; 4];
+
+    #[inline(always)]
+    fn load(self) -> [f32; 4] {
+        self
     }
 
-    fn into_image(self) -> RgbaImage {
-        let mut bytes = vec![0u8; self.pixels.len() * 4];
-        let rows = rows_per_thread(self.height);
-        std::thread::scope(|scope| {
-            for (chunk, pixels) in bytes
-                .chunks_mut(rows * self.width * 4)
-                .zip(self.pixels.chunks(rows * self.width))
-            {
-                scope.spawn(move || {
-                    for (output, pixel) in chunk.chunks_mut(4).zip(pixels) {
-                        for channel in 0..4 {
-                            output[channel] = (pixel[channel].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        }
-                    }
-                });
-            }
-        });
-        RgbaImage::from_raw(self.width as u32, self.height as u32, bytes)
-            .expect("buffer dimensions match its pixels")
+    #[inline(always)]
+    fn store(color: [f32; 4]) -> Self {
+        color
+    }
+}
+
+impl Pixel for [u8; 4] {
+    const ZERO: Self = [0; 4];
+
+    #[inline(always)]
+    fn load(self) -> [f32; 4] {
+        lanes::from_bytes(self)
     }
 
-    fn at(&self, x: isize, y: isize) -> [f32; 4] {
-        let x = x.clamp(0, self.width as isize - 1) as usize;
-        let y = y.clamp(0, self.height as isize - 1) as usize;
-        self.pixels[y * self.width + x]
+    #[inline(always)]
+    fn store(color: [f32; 4]) -> Self {
+        lanes::to_bytes(color)
+    }
+}
+
+/// The steps every pixel goes through. SSE2 is part of every x86-64 processor.
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod lanes {
+    use std::arch::x86_64::*;
+
+    #[inline(always)]
+    fn array(lanes: __m128) -> [f32; 4] {
+        // SAFETY: both types are 16 bytes and every bit pattern is a valid f32.
+        unsafe { std::mem::transmute(lanes) }
+    }
+
+    #[inline(always)]
+    fn vector(lanes: [f32; 4]) -> __m128 {
+        // SAFETY: both types are 16 bytes and every bit pattern is a valid f32.
+        unsafe { std::mem::transmute(lanes) }
+    }
+
+    #[inline(always)]
+    pub fn from_bytes(pixel: [u8; 4]) -> [f32; 4] {
+        // SAFETY: SSE2 is part of x86-64.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let bytes = _mm_cvtsi32_si128(i32::from_le_bytes(pixel));
+            let integers = _mm_unpacklo_epi16(_mm_unpacklo_epi8(bytes, zero), zero);
+            array(_mm_mul_ps(
+                _mm_cvtepi32_ps(integers),
+                _mm_set1_ps(1.0 / 255.0),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    pub fn to_bytes(color: [f32; 4]) -> [u8; 4] {
+        // SAFETY: SSE2 is part of x86-64.
+        unsafe {
+            // The order of the operands turns NaN into zero.
+            let color = _mm_min_ps(
+                _mm_max_ps(vector(color), _mm_setzero_ps()),
+                _mm_set1_ps(1.0),
+            );
+            let integers = _mm_cvttps_epi32(_mm_add_ps(
+                _mm_mul_ps(color, _mm_set1_ps(255.0)),
+                _mm_set1_ps(0.5),
+            ));
+            let words = _mm_packs_epi32(integers, integers);
+            _mm_cvtsi128_si32(_mm_packus_epi16(words, words)).to_le_bytes()
+        }
+    }
+
+    #[inline(always)]
+    pub fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+        let (a, b) = (vector(a), vector(b));
+        // SAFETY: SSE2 is part of x86-64.
+        unsafe { array(_mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), _mm_set1_ps(t)))) }
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) mod lanes {
+    #[inline(always)]
+    pub fn from_bytes(pixel: [u8; 4]) -> [f32; 4] {
+        pixel.map(|channel| channel as f32 * (1.0 / 255.0))
+    }
+
+    #[inline(always)]
+    pub fn to_bytes(color: [f32; 4]) -> [u8; 4] {
+        color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+    }
+
+    #[inline(always)]
+    pub fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+        [0, 1, 2, 3].map(|channel| a[channel] + (b[channel] - a[channel]) * t)
+    }
+}
+
+struct Buffer<P> {
+    width: usize,
+    height: usize,
+    pixels: Vec<P>,
+}
+
+impl<P> Buffer<P> {
+    fn view(&self) -> View<'_, P> {
+        View {
+            width: self.width,
+            height: self.height,
+            pixels: &self.pixels,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a, P> {
+    width: usize,
+    height: usize,
+    pixels: &'a [P],
+}
+
+impl<'a> View<'a, [u8; 4]> {
+    pub(crate) fn of(image: &'a RgbaImage) -> Self {
+        Self {
+            width: image.width() as usize,
+            height: image.height() as usize,
+            pixels: image.as_raw().as_chunks::<4>().0,
+        }
+    }
+}
+
+impl<P: Pixel> View<'_, P> {
+    #[inline(always)]
+    fn pixel(&self, x: usize, y: usize) -> [f32; 4] {
+        self.pixels[y * self.width + x].load()
     }
 
     /// Bilinear sample at pixel-centre coordinates, clamped to the edges.
-    fn sample(&self, x: f32, y: f32) -> [f32; 4] {
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (tx, ty) = (x - x0, y - y0);
-        let (xi, yi) = (x0 as isize, y0 as isize);
-        let mix = |a: [f32; 4], b: [f32; 4], t: f32| {
-            [0, 1, 2, 3].map(|channel| a[channel] + (b[channel] - a[channel]) * t)
+    #[inline(always)]
+    pub(crate) fn sample(&self, x: f32, y: f32) -> [f32; 4] {
+        // One pixel outside is as far as the clamped edge matters, and keeps the integers small.
+        let (right, bottom) = (self.width as i32 - 1, self.height as i32 - 1);
+        let x = (x - 0.5).max(-1.0).min(right as f32 + 1.0);
+        let y = (y - 0.5).max(-1.0).min(bottom as f32 + 1.0);
+        let (xi, yi) = (whole(x), whole(y));
+        let (tx, ty) = (x - xi as f32, y - yi as f32);
+        let left = xi.max(0) as usize;
+        let next = (xi + 1).min(right) as usize;
+        let above = yi.max(0) as usize * self.width;
+        let below = (yi + 1).min(bottom) as usize * self.width;
+        let row = |start: usize| {
+            lanes::mix(
+                self.pixels[start + left.min(self.width - 1)].load(),
+                self.pixels[start + next].load(),
+                tx,
+            )
         };
-        mix(
-            mix(self.at(xi, yi), self.at(xi + 1, yi), tx),
-            mix(self.at(xi, yi + 1), self.at(xi + 1, yi + 1), tx),
+        lanes::mix(
+            row(above.min(self.pixels.len() - self.width)),
+            row(below),
             ty,
         )
     }
 
-    /// Sample that is transparent outside the image.
-    fn sample_inside(&self, x: f32, y: f32) -> [f32; 4] {
-        if x < 0.0 || y < 0.0 || x > self.width as f32 || y > self.height as f32 {
-            return [0.0; 4];
-        }
-        self.sample(x, y)
+    /// Whether a place lies within the picture.
+    #[inline(always)]
+    fn contains(&self, x: f32, y: f32) -> bool {
+        x >= 0.0 && y >= 0.0 && x <= self.width as f32 && y <= self.height as f32
     }
 
     fn largest_side(&self) -> f32 {
@@ -511,35 +625,82 @@ impl Buffer {
     }
 }
 
-fn rows_per_thread(height: usize) -> usize {
+/// Hands the rows of a picture to all CPU threads, in small parts because the cores differ in speed.
+pub(crate) fn for_each_row<T: Send>(
+    pixels: &mut [T],
+    row_length: usize,
+    row: impl Fn(usize, &mut [T]) + Sync,
+) {
+    if row_length == 0 || pixels.is_empty() {
+        return;
+    }
+    // A small picture is done before more threads have started.
+    const THREAD_BYTES: usize = 256 * 1024;
     let threads = std::thread::available_parallelism()
         .map_or(1, |count| count.get())
-        .min(height.max(1));
-    height.div_ceil(threads).max(1)
+        .min(std::mem::size_of_val(pixels).div_ceil(THREAD_BYTES));
+    let rows = (pixels.len() / row_length).div_ceil(threads * 4).max(1);
+    let parts = std::sync::Mutex::new(pixels.chunks_mut(rows * row_length).enumerate());
+    let work = || loop {
+        let part = parts.lock().ok().and_then(|mut parts| parts.next());
+        let Some((index, part)) = part else {
+            break;
+        };
+        for (offset, pixels) in part.chunks_mut(row_length).enumerate() {
+            row(index * rows + offset, pixels);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(work);
+        }
+        work();
+    });
 }
 
 /// Computes every output pixel from its coordinates, across all CPU threads.
-fn map(width: usize, height: usize, pixel: impl Fn(usize, usize) -> [f32; 4] + Sync) -> Buffer {
-    let mut pixels = vec![[0.0; 4]; width * height];
-    if width > 0 && height > 0 {
-        let rows = rows_per_thread(height);
-        std::thread::scope(|scope| {
-            for (chunk_index, chunk) in pixels.chunks_mut(rows * width).enumerate() {
-                let pixel = &pixel;
-                scope.spawn(move || {
-                    for (offset, value) in chunk.iter_mut().enumerate() {
-                        let index = chunk_index * rows * width + offset;
-                        *value = pixel(index % width, index / width);
-                    }
-                });
-            }
-        });
-    }
+fn map<T: Pixel>(
+    width: usize,
+    height: usize,
+    pixel: impl Fn(usize, usize) -> [f32; 4] + Sync,
+) -> Buffer<T> {
+    let mut pixels = vec![T::ZERO; width * height];
+    for_each_row(&mut pixels, width, |y, row| {
+        for (x, value) in row.iter_mut().enumerate() {
+            *value = T::store(pixel(x, y));
+        }
+    });
     Buffer {
         width,
         height,
         pixels,
     }
+}
+
+/// Values that depend on one coordinate only, computed once.
+fn table<T>(length: usize, value: impl Fn(f32) -> T) -> Vec<T> {
+    (0..length).map(|index| value(index as f32 + 0.5)).collect()
+}
+
+/// Computes every output pixel from the source pixel at the same place.
+fn point<S: Pixel, T: Pixel>(
+    source: View<'_, S>,
+    pixel: impl Fn([f32; 4], usize, usize) -> [f32; 4] + Sync,
+) -> Buffer<T> {
+    map(source.width, source.height, |x, y| {
+        pixel(source.pixel(x, y), x, y)
+    })
+}
+
+/// Computes every output pixel from another place in the source.
+fn warp<S: Pixel, T: Pixel>(
+    source: View<'_, S>,
+    place: impl Fn(f32, f32) -> (f32, f32) + Sync,
+) -> Buffer<T> {
+    map(source.width, source.height, |x, y| {
+        let (x, y) = place(x as f32 + 0.5, y as f32 + 0.5);
+        source.sample(x, y)
+    })
 }
 
 fn luminance(color: [f32; 4]) -> f32 {
@@ -553,6 +714,36 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 
 fn with_rgb(color: [f32; 4], rgb: [f32; 3]) -> [f32; 4] {
     [rgb[0], rgb[1], rgb[2], color[3]]
+}
+
+/// `floor` as an integer. Without SSE4.1 `f32::floor` is a function call.
+#[inline(always)]
+pub(crate) fn whole(value: f32) -> i32 {
+    let truncated = value as i32;
+    truncated - i32::from(value < truncated as f32)
+}
+
+/// `rem_euclid` for a positive period, without its function call.
+#[inline(always)]
+fn wrap(value: f32, period: f32) -> f32 {
+    value - whole(value / period) as f32 * period
+}
+
+/// The angle of a direction within 0.0003 radians, for telling sectors apart.
+#[inline(always)]
+fn rough_angle(dy: f32, dx: f32) -> f32 {
+    let (long, short) = (dx.abs().max(dy.abs()), dx.abs().min(dy.abs()));
+    let ratio = short / long.max(f32::MIN_POSITIVE);
+    let square = ratio * ratio;
+    let mut angle =
+        ((-0.046_496_475 * square + 0.159_314_22) * square - 0.327_622_76) * square * ratio + ratio;
+    if dy.abs() > dx.abs() {
+        angle = PI / 2.0 - angle;
+    }
+    if dx < 0.0 {
+        angle = PI - angle;
+    }
+    angle.copysign(dy)
 }
 
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -581,32 +772,96 @@ fn hash(x: i64, y: i64, seed: u32) -> f32 {
 }
 
 fn noise(x: f32, y: f32, seed: u32) -> f32 {
-    let (x0, y0) = (x.floor(), y.floor());
-    let (tx, ty) = (smoothstep(0.0, 1.0, x - x0), smoothstep(0.0, 1.0, y - y0));
-    let (xi, yi) = (x0 as i64, y0 as i64);
-    let top = hash(xi, yi, seed) + (hash(xi + 1, yi, seed) - hash(xi, yi, seed)) * tx;
-    let bottom =
-        hash(xi, yi + 1, seed) + (hash(xi + 1, yi + 1, seed) - hash(xi, yi + 1, seed)) * tx;
-    top + (bottom - top) * ty
+    NoiseField::new(&[x], &[y], seed).at(0, 0)
 }
 
-/// Blur with radius in pixels. Large radii blur a box-averaged reduced copy and
-/// sample it back bilinearly, which is indistinguishable for a soft blur.
-fn blur(source: &Buffer, radius: f32) -> Buffer {
-    let factor = (radius / 6.0).floor() as usize;
+/// Smooth noise for a grid of places, with the random corners computed once.
+struct NoiseField {
+    across: Vec<(usize, f32)>,
+    down: Vec<(usize, f32)>,
+    corners: Vec<f32>,
+    columns: usize,
+}
+
+impl NoiseField {
+    /// The places must be in ascending order.
+    fn new(xs: &[f32], ys: &[f32], seed: u32) -> Self {
+        let axis = |places: &[f32]| {
+            let first = places.first().map_or(0, |place| whole(*place));
+            let cells: Vec<(usize, f32)> = places
+                .iter()
+                .map(|place| {
+                    let cell = whole(*place);
+                    let within = smoothstep(0.0, 1.0, place - cell as f32);
+                    ((cell - first) as usize, within)
+                })
+                .collect();
+            let count = cells.last().map_or(0, |(cell, _)| cell + 2);
+            (i64::from(first), cells, count)
+        };
+        let (first_x, across, columns) = axis(xs);
+        let (first_y, down, rows) = axis(ys);
+        let corners = (0..rows * columns)
+            .map(|index| {
+                let (column, row) = ((index % columns) as i64, (index / columns) as i64);
+                hash(first_x + column, first_y + row, seed)
+            })
+            .collect();
+        Self {
+            across,
+            down,
+            corners,
+            columns,
+        }
+    }
+
+    #[inline(always)]
+    fn at(&self, x: usize, y: usize) -> f32 {
+        let ((column, tx), (row, ty)) = (self.across[x], self.down[y]);
+        let edge = |start: usize| {
+            let left = self.corners[start];
+            left + (self.corners[start + 1] - left) * tx
+        };
+        let top = edge(row * self.columns + column);
+        top + (edge((row + 1) * self.columns + column) - top) * ty
+    }
+}
+
+/// A blurred picture, kept at a fraction of the source size when the blur hides the difference.
+struct Blurred {
+    buffer: Buffer<[f32; 4]>,
+    factor: f32,
+}
+
+impl Blurred {
+    #[inline(always)]
+    fn pixel(&self, x: usize, y: usize) -> [f32; 4] {
+        self.buffer.view().sample(
+            (x as f32 + 0.5) / self.factor,
+            (y as f32 + 0.5) / self.factor,
+        )
+    }
+}
+
+/// Blur with radius in pixels. Large radii blur a box-averaged reduced copy.
+fn blur<S: Pixel>(source: View<'_, S>, radius: f32) -> Blurred {
+    let factor = (radius / 3.0).floor() as usize;
     if factor < 2 {
-        return blur_full(source, radius);
+        return Blurred {
+            buffer: blur_full(source, radius),
+            factor: 1.0,
+        };
     }
     let (width, height) = (
         source.width.div_ceil(factor),
         source.height.div_ceil(factor),
     );
-    let reduced = map(width, height, |x, y| {
+    let reduced: Buffer<[f32; 4]> = map(width, height, |x, y| {
         let mut sum = [0.0; 4];
         let mut count = 0.0;
         for sy in y * factor..((y + 1) * factor).min(source.height) {
             for sx in x * factor..((x + 1) * factor).min(source.width) {
-                let pixel = source.pixels[sy * source.width + sx];
+                let pixel = source.pixel(sx, sy);
                 for channel in 0..3 {
                     sum[channel] += pixel[channel] * pixel[3];
                 }
@@ -621,83 +876,51 @@ fn blur(source: &Buffer, radius: f32) -> Buffer {
             [0.0; 4]
         }
     });
-    let blurred = blur_full(&reduced, radius / factor as f32);
-    let factor = factor as f32;
-    map(source.width, source.height, |x, y| {
-        blurred.sample((x as f32 + 0.5) / factor, (y as f32 + 0.5) / factor)
+    Blurred {
+        buffer: blur_full(reduced.view(), radius / factor as f32),
+        factor: factor as f32,
+    }
+}
+
+/// Separable box blur on premultiplied colors; three passes each way approximate a Gaussian.
+fn blur_full<S: Pixel>(source: View<'_, S>, radius: f32) -> Buffer<[f32; 4]> {
+    if radius <= 0.0 {
+        return point(source, |color, _, _| color);
+    }
+    let mut buffer: Buffer<[f32; 4]> = point(source, |color, _, _| {
+        [
+            color[0] * color[3],
+            color[1] * color[3],
+            color[2] * color[3],
+            color[3],
+        ]
+    });
+    for _ in 0..2 {
+        buffer = transpose(&box_rows(&buffer, radius));
+    }
+    point(buffer.view(), |color, _, _| {
+        if color[3] > 0.0 {
+            [
+                color[0] / color[3],
+                color[1] / color[3],
+                color[2] / color[3],
+                color[3],
+            ]
+        } else {
+            color
+        }
     })
 }
 
-/// Separable box blur on premultiplied colors; three passes approximate a Gaussian.
-fn blur_full(source: &Buffer, radius: f32) -> Buffer {
-    let radius = radius.round() as usize;
-    if radius == 0 {
-        return source.clone();
-    }
-    let premultiplied = Buffer {
-        pixels: source
-            .pixels
-            .iter()
-            .map(|pixel| {
-                [
-                    pixel[0] * pixel[3],
-                    pixel[1] * pixel[3],
-                    pixel[2] * pixel[3],
-                    pixel[3],
-                ]
-            })
-            .collect(),
-        ..*source
-    };
-    let mut buffer = premultiplied;
-    for _ in 0..3 {
-        buffer = transpose(&box_rows(&transpose(&box_rows(&buffer, radius)), radius));
-    }
-    for pixel in &mut buffer.pixels {
-        if pixel[3] > 0.0 {
-            for channel in 0..3 {
-                pixel[channel] /= pixel[3];
-            }
-        }
-    }
-    buffer
-}
-
-/// Box filter along each row with a sliding window sum.
-fn box_rows(source: &Buffer, radius: usize) -> Buffer {
+/// Filters each row three times with a box.
+fn box_rows(source: &Buffer<[f32; 4]>, radius: f32) -> Buffer<[f32; 4]> {
     let width = source.width;
     let mut pixels = vec![[0.0; 4]; source.pixels.len()];
-    let rows = rows_per_thread(source.height);
-    std::thread::scope(|scope| {
-        for (output, input) in pixels
-            .chunks_mut(rows * width)
-            .zip(source.pixels.chunks(rows * width))
-        {
-            scope.spawn(move || {
-                for (out_row, row) in output.chunks_mut(width).zip(input.chunks(width)) {
-                    let mut sum = [0.0f32; 4];
-                    for pixel in &row[..radius.min(width)] {
-                        for channel in 0..4 {
-                            sum[channel] += pixel[channel];
-                        }
-                    }
-                    for x in 0..width {
-                        if x + radius < width {
-                            for channel in 0..4 {
-                                sum[channel] += row[x + radius][channel];
-                            }
-                        }
-                        if x > radius {
-                            for channel in 0..4 {
-                                sum[channel] -= row[x - radius - 1][channel];
-                            }
-                        }
-                        let count = ((x + radius + 1).min(width) - x.saturating_sub(radius)) as f32;
-                        out_row[x] = sum.map(|value| value / count);
-                    }
-                }
-            });
-        }
+    for_each_row(&mut pixels, width, |y, output| {
+        let mut once = vec![[0.0; 4]; width];
+        box_row(&source.pixels[y * width..(y + 1) * width], output, radius);
+        box_row(output, &mut once, radius);
+        box_row(&once, output, radius);
     });
     Buffer {
         width,
@@ -706,19 +929,83 @@ fn box_rows(source: &Buffer, radius: usize) -> Buffer {
     }
 }
 
-fn transpose(source: &Buffer) -> Buffer {
+/// Box filter with a sliding window sum. The pixels at both ends of the window
+/// count for the fraction of the radius that covers them.
+fn box_row(row: &[[f32; 4]], output: &mut [[f32; 4]], radius: f32) {
+    let width = row.len();
+    let (radius, edge) = (radius.floor() as usize, radius.fract());
+    let add = |sum: &mut [f32; 4], pixel: [f32; 4], weight: f32| {
+        for channel in 0..4 {
+            sum[channel] += pixel[channel] * weight;
+        }
+    };
+    let mut sum = [0.0f32; 4];
+    for pixel in &row[..radius.min(width)] {
+        add(&mut sum, *pixel, 1.0);
+    }
+    for (x, output) in output.iter_mut().enumerate() {
+        if x + radius < width {
+            add(&mut sum, row[x + radius], 1.0);
+        }
+        let mut count = ((x + radius + 1).min(width) - x.saturating_sub(radius)) as f32;
+        let mut window = sum;
+        if x > radius {
+            add(&mut sum, row[x - radius - 1], -1.0);
+            add(&mut window, row[x - radius - 1], edge - 1.0);
+            count += edge;
+        }
+        if x + radius + 1 < width {
+            add(&mut window, row[x + radius + 1], edge);
+            count += edge;
+        }
+        *output = window.map(|value| value / count);
+    }
+}
+
+fn transpose(source: &Buffer<[f32; 4]>) -> Buffer<[f32; 4]> {
     map(source.height, source.width, |x, y| {
         source.pixels[x * source.width + y]
     })
 }
 
 /// Sobel gradient of luminance.
-fn gradient(source: &Buffer, x: usize, y: usize) -> (f32, f32) {
-    let (x, y) = (x as isize, y as isize);
-    let l = |dx: isize, dy: isize| luminance(source.at(x + dx, y + dy));
-    let gx = l(1, -1) + 2.0 * l(1, 0) + l(1, 1) - l(-1, -1) - 2.0 * l(-1, 0) - l(-1, 1);
-    let gy = l(-1, 1) + 2.0 * l(0, 1) + l(1, 1) - l(-1, -1) - 2.0 * l(0, -1) - l(1, -1);
-    (gx, gy)
+struct Gradient {
+    width: usize,
+    luminance: Vec<f32>,
+}
+
+impl Gradient {
+    fn new<S: Pixel>(source: View<'_, S>) -> Self {
+        let width = source.width;
+        let mut values = vec![0.0; source.pixels.len()];
+        for_each_row(&mut values, width, |y, row| {
+            for (value, pixel) in row.iter_mut().zip(&source.pixels[y * width..]) {
+                *value = luminance(pixel.load());
+            }
+        });
+        Self {
+            width,
+            luminance: values,
+        }
+    }
+
+    #[inline(always)]
+    fn at(&self, x: usize, y: usize) -> (f32, f32) {
+        let start = y * self.width;
+        let last = self.luminance.len() - self.width;
+        let columns = (x.saturating_sub(1), x, (x + 1).min(self.width - 1));
+        let row = |start: usize| {
+            let row = &self.luminance[start..start + self.width];
+            (row[columns.0], row[columns.1], row[columns.2])
+        };
+        let above = row(start.saturating_sub(self.width));
+        let middle = row(start);
+        let below = row((start + self.width).min(last));
+        (
+            above.2 + 2.0 * middle.2 + below.2 - above.0 - 2.0 * middle.0 - below.0,
+            below.0 + 2.0 * below.1 + below.2 - above.0 - 2.0 * above.1 - above.2,
+        )
+    }
 }
 
 fn hue_rotate(color: [f32; 3], radians: f32) -> [f32; 3] {
@@ -759,14 +1046,28 @@ fn sepia(color: [f32; 3]) -> [f32; 3] {
 
 /// Applies an enabled effect chain to an image at output time `seconds`.
 pub fn apply_chain(image: &RgbaImage, chain: &[ResolvedEffect], seconds: f64) -> RgbaImage {
-    let mut buffer = Buffer::from_image(image);
-    for effect in chain {
-        buffer = apply(&buffer, effect, seconds as f32);
-    }
-    buffer.into_image()
+    let seconds = seconds as f32;
+    let source = View::of(image);
+    let affected: Buffer<[u8; 4]> = match chain {
+        [] => return image.clone(),
+        [effect] => apply(source, effect, seconds),
+        [first, middle @ .., last] => {
+            let mut buffer: Buffer<[f32; 4]> = apply(source, first, seconds);
+            for effect in middle {
+                buffer = apply(buffer.view(), effect, seconds);
+            }
+            apply(buffer.view(), last, seconds)
+        }
+    };
+    RgbaImage::from_raw(
+        image.width(),
+        image.height(),
+        affected.pixels.into_flattened(),
+    )
+    .expect("buffer dimensions match its pixels")
 }
 
-fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
+fn apply<S: Pixel, T: Pixel>(source: View<'_, S>, effect: &ResolvedEffect, t: f32) -> Buffer<T> {
     let (width, height) = (source.width, source.height);
     let (w, h) = (width as f32, height as f32);
     let side = source.largest_side();
@@ -774,18 +1075,9 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
     let (cx, cy) = (w / 2.0, h / 2.0);
     let half_diagonal = (cx * cx + cy * cy).sqrt().max(1.0);
     let n = |index| effect.number(index);
-    let point = |f: &(dyn Fn([f32; 4], usize, usize) -> [f32; 4] + Sync)| {
-        map(width, height, |x, y| f(source.pixels[y * width + x], x, y))
-    };
-    let warp = |f: &(dyn Fn(f32, f32) -> (f32, f32) + Sync)| {
-        map(width, height, |x, y| {
-            let (sx, sy) = f(x as f32 + 0.5, y as f32 + 0.5);
-            source.sample(sx, sy)
-        })
-    };
     match effect.kind {
-        EffectKind::AlphaAdjust => point(&|c, _, _| [c[0], c[1], c[2], c[3] * n(0)]),
-        EffectKind::AdjustColor => point(&|c, _, _| {
+        EffectKind::AlphaAdjust => point(source, |c, _, _| [c[0], c[1], c[2], c[3] * n(0)]),
+        EffectKind::AdjustColor => point(source, |c, _, _| {
             let rotated = hue_rotate(rgb(c), n(0));
             let saturated = saturate(rotated, n(1));
             with_rgb(
@@ -795,41 +1087,55 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
                 }),
             )
         }),
-        EffectKind::RgbAdjust => point(&|c, _, _| [c[0] * n(0), c[1] * n(1), c[2] * n(2), c[3]]),
-        EffectKind::Blur => blur(source, n(0) * 0.03 * side / 2.0),
+        EffectKind::RgbAdjust => point(source, |c, _, _| {
+            [c[0] * n(0), c[1] * n(1), c[2] * n(2), c[3]]
+        }),
+        EffectKind::Blur => {
+            let blurred = blur(source, n(0) * 0.03 * side / 2.0);
+            map(width, height, |x, y| blurred.pixel(x, y))
+        }
         EffectKind::CrtMonitor => {
             let cell = (n(1) * scale * 2.0).max(1.0);
-            point(&|c, x, y| {
-                let scan = 0.65 + 0.35 * (PI * (y as f32 % cell) / cell).sin();
-                let channel = ((x as f32 / (cell / 3.0)) as usize) % 3;
+            let scan = table(height, |y| {
+                0.65 + 0.35 * (PI * ((y - 0.5) % cell) / cell).sin()
+            });
+            let mask = table(width, |x| {
                 let mut mask = [0.75; 3];
-                mask[channel] = 1.0;
+                mask[(((x - 0.5) / (cell / 3.0)) as usize) % 3] = 1.0;
+                mask
+            });
+            point(source, |c, x, y| {
                 with_rgb(
                     c,
-                    [0, 1, 2].map(|index| (c[index] * mask[index] * scan * n(0)).min(1.0)),
+                    [0, 1, 2].map(|index| (c[index] * mask[x][index] * scan[y] * n(0)).min(1.0)),
                 )
             })
         }
         EffectKind::ColorBlobs => {
             let time = t * n(1) * 2.0;
-            let blobs: Vec<([f32; 2], [f32; 3])> = (0..4)
+            // The falloff exp(-(dx^2 + dy^2)) is the product of one factor per axis.
+            let falloff = |length: usize, center: f32| {
+                table(length, |place| {
+                    (-(place / length as f32 - center).powi(2) / 0.06).exp()
+                })
+            };
+            let blobs: Vec<(Vec<f32>, Vec<f32>, [f32; 3])> = (0..4)
                 .map(|index| {
                     let phase = index as f32 * 1.7;
+                    let across = 0.5 + 0.35 * (time * (0.6 + index as f32 * 0.13) + phase).sin();
+                    let down =
+                        0.5 + 0.35 * (time * (0.5 + index as f32 * 0.17) + phase * 1.3).cos();
                     (
-                        [
-                            0.5 + 0.35 * (time * (0.6 + index as f32 * 0.13) + phase).sin(),
-                            0.5 + 0.35 * (time * (0.5 + index as f32 * 0.17) + phase * 1.3).cos(),
-                        ],
+                        falloff(width, across),
+                        falloff(height, down),
                         hue_rotate([1.0, 0.25, 0.25], index as f32 * TAU / 4.0 + time * 0.3),
                     )
                 })
                 .collect();
-            point(&|c, x, y| {
-                let (u, v) = ((x as f32 + 0.5) / w, (y as f32 + 0.5) / h);
+            point(source, |c, x, y| {
                 let mut light = [0.0; 3];
-                for (center, color) in &blobs {
-                    let d = ((u - center[0]).powi(2) + (v - center[1]).powi(2)) / 0.06;
-                    let weight = (-d).exp();
+                for (across, down, color) in &blobs {
+                    let weight = across[x] * down[y];
                     light = screen(light, color.map(|channel| channel * weight));
                 }
                 with_rgb(c, mix3(rgb(c), screen(rgb(c), light), n(0)))
@@ -837,13 +1143,17 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
         }
         EffectKind::ColorFilter => {
             let filter = effect.color(0);
-            point(&|c, _, _| [c[0] * filter[0], c[1] * filter[1], c[2] * filter[2], c[3]])
+            point(source, |c, _, _| {
+                [c[0] * filter[0], c[1] * filter[1], c[2] * filter[2], c[3]]
+            })
         }
-        EffectKind::ColorInvert => point(&|c, _, _| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2], c[3]]),
+        EffectKind::ColorInvert => {
+            point(source, |c, _, _| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2], c[3]])
+        }
         EffectKind::ColorKey => {
             let key = effect.color(0);
             let tolerance = n(1);
-            point(&|c, _, _| {
+            point(source, |c, _, _| {
                 let distance =
                     ((c[0] - key[0]).powi(2) + (c[1] - key[1]).powi(2) + (c[2] - key[2]).powi(2))
                         .sqrt()
@@ -858,20 +1168,27 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
         }
         EffectKind::ColorPosterize => {
             let (levels, gamma) = (n(0).max(1.0), n(1));
-            point(&|c, _, _| {
+            // Each level starts at one brightness and has one result.
+            let steps = 1..levels.ceil() as usize;
+            let starts: Vec<f32> = steps
+                .map(|level| (level as f32 / levels).powf(1.0 / gamma))
+                .collect();
+            let results: Vec<f32> = (0..=starts.len())
+                .map(|level| {
+                    ((level as f32).min(levels - 1.0) / (levels - 1.0).max(1.0)).powf(1.0 / gamma)
+                })
+                .collect();
+            point(source, |c, _, _| {
                 with_rgb(
                     c,
-                    rgb(c).map(|channel| {
-                        let curved = channel.max(0.0).powf(gamma);
-                        ((curved * levels).floor().min(levels - 1.0) / (levels - 1.0).max(1.0))
-                            .powf(1.0 / gamma)
-                    }),
+                    rgb(c)
+                        .map(|channel| results[starts.partition_point(|start| *start <= channel)]),
                 )
             })
         }
         EffectKind::ColorSwap => {
             let (tolerance, from, to) = (n(0), effect.color(1), effect.color(2));
-            point(&|c, _, _| {
+            point(source, |c, _, _| {
                 let distance = ((c[0] - from[0]).powi(2)
                     + (c[1] - from[1]).powi(2)
                     + (c[2] - from[2]).powi(2))
@@ -914,31 +1231,37 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
                     .sqrt()
                     / half_diagonal;
                 let weight = smoothstep(inner - 0.25, inner + 0.25, distance);
-                let (sharp, soft) = (source.pixels[y * width + x], blurred.pixels[y * width + x]);
-                [0, 1, 2, 3]
-                    .map(|channel| sharp[channel] + (soft[channel] - sharp[channel]) * weight)
+                let sharp = source.pixel(x, y);
+                if weight == 0.0 {
+                    return sharp;
+                }
+                lanes::mix(sharp, blurred.pixel(x, y), weight)
             })
         }
-        EffectKind::EdgeOutline => map(width, height, |x, y| {
-            let c = source.pixels[y * width + x];
-            let (gx, gy) = gradient(source, x, y);
-            let edge = ((gx * gx + gy * gy).sqrt() * 2.0).min(1.0);
-            let base = mix3([luminance(c); 3], rgb(c), n(1));
-            with_rgb(
-                c,
-                base.map(|channel| channel * (1.0 - edge * (0.5 + n(0))))
-                    .map(|value| value.max(0.0)),
-            )
-        }),
+        EffectKind::EdgeOutline => {
+            let gradient = Gradient::new(source);
+            map(width, height, |x, y| {
+                let c = source.pixel(x, y);
+                let (gx, gy) = gradient.at(x, y);
+                let edge = ((gx * gx + gy * gy).sqrt() * 2.0).min(1.0);
+                let base = mix3([luminance(c); 3], rgb(c), n(1));
+                with_rgb(
+                    c,
+                    base.map(|channel| channel * (1.0 - edge * (0.5 + n(0))))
+                        .map(|value| value.max(0.0)),
+                )
+            })
+        }
         EffectKind::Emboss => {
             let light = (n(0) * 2.0 - 1.0, n(1) * 2.0 - 1.0);
+            let gradient = Gradient::new(source);
             map(width, height, |x, y| {
-                let (gx, gy) = gradient(source, x, y);
+                let (gx, gy) = gradient.at(x, y);
                 let value = (0.5 + (gx * light.0 + gy * light.1) * 0.5).clamp(0.0, 1.0);
-                with_rgb(source.pixels[y * width + x], [value; 3])
+                with_rgb(source.pixel(x, y), [value; 3])
             })
         }
-        EffectKind::GrayInvert => point(&|c, _, _| with_rgb(c, [1.0 - luminance(c); 3])),
+        EffectKind::GrayInvert => point(source, |c, _, _| with_rgb(c, [1.0 - luminance(c); 3])),
         EffectKind::Halftone => {
             let cell = (8.0 * scale).max(3.0);
             let softness = (1.0 - n(0)) * cell * 0.3 + 0.5;
@@ -946,7 +1269,7 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
             let angles = [15f32, 75.0, 0.0, 45.0].map(|degrees| degrees.to_radians().sin_cos());
             map(width, height, |x, y| {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                let c = source.pixels[y * width + x];
+                let c = source.pixel(x, y);
                 let (mut cyan, mut magenta, mut yellow) = (1.0 - c[0], 1.0 - c[1], 1.0 - c[2]);
                 let black = (cyan.min(magenta).min(yellow) * gcr).min(1.0);
                 cyan = (cyan - black * ucr).max(0.0);
@@ -980,7 +1303,7 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
                 [1.0, 0.9, 0.0],
                 [1.0, 1.0, 1.0],
             ];
-            point(&|c, _, _| {
+            point(source, |c, _, _| {
                 let position = luminance(c).clamp(0.0, 1.0) * 5.0;
                 let index = (position.floor() as usize).min(4);
                 with_rgb(
@@ -1011,7 +1334,7 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
         EffectKind::ImageDistortion => {
             let power = n(0);
             let radius = cx.min(cy);
-            warp(&|x, y| {
+            warp(source, |x, y| {
                 let (dx, dy) = ((x - cx) / radius, (y - cy) / radius);
                 let distance = (dx * dx + dy * dy).sqrt();
                 if distance >= 1.0 || distance == 0.0 {
@@ -1027,25 +1350,43 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
             let center = (cx + n(2) * cx, cy + n(3) * cy);
             let spin = t * n(0);
             let rings = effect.kind == EffectKind::Kaleidoscope2;
+            // Turning a direction back by its sector gives the folded angle without a sine per pixel.
+            let first = whole((spin - PI) / segment) - 1;
+            let turns: Vec<(f32, f32)> = (0..sides.ceil() as i32 + 3)
+                .map(|index| (spin - (first + index) as f32 * segment).sin_cos())
+                .collect();
+            let turn = |sector: i32| turns[((sector - first) as usize).min(turns.len() - 1)];
+            let (mirror_sin, mirror_cos) = segment.sin_cos();
+            let (ring_sin, ring_cos) = (-spin * 2.0).sin_cos();
             map(width, height, |x, y| {
                 let (dx, dy) = (x as f32 + 0.5 - center.0, y as f32 + 0.5 - center.1);
-                let mut radius = (dx * dx + dy * dy).sqrt();
-                let mut angle = (dy.atan2(dx) + spin).rem_euclid(segment);
-                if angle > segment / 2.0 {
-                    angle = segment - angle;
+                let angle = rough_angle(dy, dx) + spin;
+                let sector = whole(angle / segment);
+                let (turn_sin, turn_cos) = turn(sector);
+                let mut across = dx * turn_cos - dy * turn_sin;
+                let mut down = dx * turn_sin + dy * turn_cos;
+                if angle - sector as f32 * segment > segment / 2.0 {
+                    // Mirror in the middle of the sector.
+                    (across, down) = (
+                        across * mirror_cos + down * mirror_sin,
+                        across * mirror_sin - down * mirror_cos,
+                    );
                 }
                 if rings {
                     // Mirror the distance too, so the pattern repeats in rings.
+                    let radius = (dx * dx + dy * dy).sqrt().max(1e-6);
                     let period = side * 0.25;
-                    let phase = (radius / period).rem_euclid(2.0);
-                    radius = if phase > 1.0 { 2.0 - phase } else { phase } * period;
-                    angle -= spin * 2.0;
+                    let phase = wrap(radius / period, 2.0);
+                    let shrink = if phase > 1.0 { 2.0 - phase } else { phase } * period / radius;
+                    (across, down) = (
+                        (across * ring_cos - down * ring_sin) * shrink,
+                        (across * ring_sin + down * ring_cos) * shrink,
+                    );
                 }
-                let (sin, cos) = angle.sin_cos();
-                let (sx, sy) = (center.0 + cos * radius, center.1 + sin * radius);
+                let (sx, sy) = (center.0 + across, center.1 + down);
                 // Mirror-repeat outside the image.
                 let fold = |value: f32, limit: f32| {
-                    let phase = value.rem_euclid(limit * 2.0);
+                    let phase = wrap(value, limit * 2.0);
                     if phase > limit {
                         limit * 2.0 - phase
                     } else {
@@ -1058,46 +1399,59 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
         EffectKind::LensDistortion => {
             let strength = 0.25 * n(0);
             let spread = 0.06 * n(1);
+            let strengths =
+                [-1.0, 0.0, 1.0].map(|offset: f32| strength * (1.0 + offset * spread * 4.0));
             map(width, height, |x, y| {
                 let (dx, dy) = (
                     (x as f32 + 0.5 - cx) / half_diagonal,
                     (y as f32 + 0.5 - cy) / half_diagonal,
                 );
                 let r2 = dx * dx + dy * dy;
-                let channel = |index: usize| {
-                    let k = strength * (1.0 + (index as f32 - 1.0) * spread * 4.0);
-                    let factor = 1.0 / (1.0 + k * r2) * (1.0 + k * 0.5);
-                    source.sample_inside(
-                        cx + dx * factor * half_diagonal,
-                        cy + dy * factor * half_diagonal,
-                    )
+                let bend = |k: f32| {
+                    let factor = (1.0 + k * 0.5) / (1.0 + k * r2) * half_diagonal;
+                    let (x, y) = (cx + dx * factor, cy + dy * factor);
+                    if source.contains(x, y) {
+                        source.sample(x, y)
+                    } else {
+                        [0.0; 4]
+                    }
                 };
-                let (red, green, blue) = (channel(0), channel(1), channel(2));
-                [red[0], green[1], blue[2], green[3]]
+                let green = bend(strengths[1]);
+                if spread == 0.0 {
+                    return green;
+                }
+                [
+                    bend(strengths[0])[0],
+                    green[1],
+                    bend(strengths[2])[2],
+                    green[3],
+                ]
             })
         }
         EffectKind::OldFilm => {
             let frame = (t * 24.0) as i64;
             let jitter = (hash(frame, 1, 3) - 0.5) * n(5) * h;
             let flicker = 1.0 + (hash(frame, 2, 3) - 0.5) * n(4) * 0.4;
-            let scratches: Vec<f32> = (0..(n(2) * 6.0).round() as i64)
+            let positions: Vec<f32> = (0..(n(2) * 6.0).round() as i64)
                 .filter(|index| hash(frame, *index, 5) < 0.7)
                 .map(|index| hash(frame, index, 7) * w)
                 .collect();
+            let scratches = table(width, |x| {
+                positions
+                    .iter()
+                    .any(|position| (x - position).abs() < 0.75 * scale.max(1.0))
+            });
             let vignette = 1.0 - n(3);
             map(width, height, |x, y| {
                 let c = source.sample(x as f32 + 0.5, y as f32 + 0.5 + jitter);
                 let mut color = mix3(rgb(c), sepia(rgb(c)), n(0));
                 let grain = (hash(x as i64, y as i64, frame as u32) - 0.5) * n(1) * 0.35;
-                let scratch = scratches
-                    .iter()
-                    .any(|position| (x as f32 + 0.5 - position).abs() < 0.75 * scale.max(1.0));
                 let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2))
                     .sqrt()
                     / half_diagonal;
                 let shade = 1.0 - smoothstep(vignette * 0.8, vignette * 0.8 + 0.6, distance) * 0.8;
                 color = color.map(|channel| ((channel + grain) * flicker * shade).clamp(0.0, 1.0));
-                if scratch {
+                if scratches[x] {
                     color = mix3(color, [0.9; 3], 0.6);
                 }
                 with_rgb(c, color)
@@ -1107,12 +1461,17 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
             let time = t * n(0);
             let amplitude = 0.006 * side;
             let frequency = 8.0 / side;
+            let places =
+                |length: usize, offset: f32| table(length, |place| place * frequency + offset);
+            let across = NoiseField::new(&places(width, time), &places(height, 0.0), 11);
+            let down = NoiseField::new(&places(width, 0.0), &places(height, time), 13);
             map(width, height, |x, y| {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                let ox = (noise(px * frequency + time, py * frequency, 11) - 0.5) * 2.0 * amplitude;
-                let oy = (noise(px * frequency, py * frequency + time, 13) - 0.5) * 2.0 * amplitude;
+                let ox = (across.at(x, y) - 0.5) * 2.0 * amplitude;
+                let oy = (down.at(x, y) - 0.5) * 2.0 * amplitude;
                 let c = source.sample(px + ox, py + oy);
-                let painted = saturate(rgb(c), 1.3).map(|channel| (channel * 6.0).round() / 6.0);
+                let painted =
+                    saturate(rgb(c), 1.3).map(|channel| whole(channel * 6.0 + 0.5) as f32 / 6.0);
                 with_rgb(c, painted)
             })
         }
@@ -1126,17 +1485,20 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
         }
         EffectKind::Plasma => {
             let time = t * n(1) * 3.0;
-            point(&|c, x, y| {
+            let across = table(width, |x| (x / side * 8.0 + time).sin());
+            let down = table(height, |y| (y / side * 8.0 * 1.3 - time * 0.7).sin());
+            let (third_sin, third_cos) = (TAU / 3.0).sin_cos();
+            point(source, |c, x, y| {
                 let (u, v) = ((x as f32 + 0.5) / side * 8.0, (y as f32 + 0.5) / side * 8.0);
-                let value = (u + time).sin()
-                    + (v * 1.3 - time * 0.7).sin()
+                let value = across[x]
+                    + down[y]
                     + ((u + v + time) * 0.7).sin()
                     + ((u * u + v * v).sqrt() * 0.9 - time).sin();
-                let phase = value * PI / 2.0;
+                let (sin, cos) = (value * PI / 2.0).sin_cos();
                 let plasma = [
-                    phase.sin(),
-                    (phase + TAU / 3.0).sin(),
-                    (phase + 2.0 * TAU / 3.0).sin(),
+                    sin,
+                    sin * third_cos + cos * third_sin,
+                    sin * third_cos - cos * third_sin,
                 ]
                 .map(|channel| channel * 0.5 + 0.5);
                 with_rgb(c, mix3(rgb(c), screen(rgb(c), plasma), n(0)))
@@ -1147,38 +1509,67 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
             let center = (cx + 0.1 * w * time.sin(), cy + 0.1 * h * time.cos());
             let iterations = n(2).round().max(1.0) as usize;
             let decay = n(3);
-            map(width, height, |x, y| {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let steps: Vec<(f32, f32)> = (1..iterations)
+                .map(|step| {
+                    let distance = step as f32 / iterations as f32 * 0.15;
+                    (distance, decay.powi(step as i32))
+                })
+                .collect();
+            let total = 1.0 + steps.iter().map(|(_, weight)| weight).sum::<f32>();
+            let streaks = |px: f32, py: f32| {
                 let mut sum = [0.0; 4];
-                let mut total = 0.0;
-                let mut weight = 1.0;
-                for step in 0..iterations {
-                    let k = step as f32 / iterations as f32 * 0.15;
+                for &(k, weight) in &steps {
                     let sample = source.sample(px + (center.0 - px) * k, py + (center.1 - py) * k);
                     for channel in 0..4 {
                         sum[channel] += sample[channel] * weight;
                     }
-                    total += weight;
-                    weight *= decay;
                 }
-                let blurred = sum.map(|value| value / total);
-                let c = source.pixels[y * width + x];
-                [0, 1, 2, 3].map(|channel| c[channel] + (blurred[channel] - c[channel]) * n(0))
+                sum
+            };
+            // The streaks hide the detail of a reduced copy, except close to the center.
+            let reduced = Blurred {
+                buffer: map(width.div_ceil(3), height.div_ceil(3), |x, y| {
+                    streaks(x as f32 * 3.0 + 1.5, y as f32 * 3.0 + 1.5)
+                }),
+                factor: 3.0,
+            };
+            let sharp_radius = 8.0 / 0.15;
+            map(width, height, |x, y| {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (dx, dy) = (px - center.0, py - center.1);
+                let sum = if dx * dx + dy * dy < sharp_radius * sharp_radius {
+                    streaks(px, py)
+                } else {
+                    reduced.pixel(x, y)
+                };
+                let c = source.pixel(x, y);
+                let blurred = [0, 1, 2, 3].map(|channel| (sum[channel] + c[channel]) / total);
+                lanes::mix(c, blurred, n(0))
             })
         }
-        EffectKind::RippleCenter => warp(&|x, y| {
-            let (dx, dy) = (x - cx, y - cy);
-            let radius = (dx * dx + dy * dy).sqrt().max(1e-3);
-            let offset = (radius / side * 80.0 - t * n(0) * 6.0).sin() * 0.004 * side;
-            (x + dx / radius * offset, y + dy / radius * offset)
-        }),
-        EffectKind::RippleSide => warp(&|x, y| {
-            (
-                x + (y / side * 40.0 + t * n(0) * 4.0).sin() * 0.006 * side,
-                y,
-            )
-        }),
-        EffectKind::Sepia => point(&|c, _, _| with_rgb(c, sepia(rgb(c)))),
+        EffectKind::RippleCenter => {
+            // One value per pixel of distance; a wave is far longer than that.
+            let offsets: Vec<f32> = (0..half_diagonal as usize + 3)
+                .map(|radius| (radius as f32 / side * 80.0 - t * n(0) * 6.0).sin() * 0.004 * side)
+                .collect();
+            warp(source, |x, y| {
+                let (dx, dy) = (x - cx, y - cy);
+                let radius = (dx * dx + dy * dy).sqrt().max(1e-3);
+                let index = whole(radius) as usize;
+                let (near, far) = (offsets[index], offsets[index + 1]);
+                let offset = near + (far - near) * (radius - index as f32);
+                (x + dx / radius * offset, y + dy / radius * offset)
+            })
+        }
+        EffectKind::RippleSide => {
+            let offsets = table(height, |y| {
+                (y / side * 40.0 + t * n(0) * 4.0).sin() * 0.006 * side
+            });
+            map(width, height, |x, y| {
+                source.sample(x as f32 + 0.5 + offsets[y], y as f32 + 0.5)
+            })
+        }
+        EffectKind::Sepia => point(source, |c, _, _| with_rgb(c, sepia(rgb(c)))),
         EffectKind::Shake => {
             let rate = t * (1.0 + n(0) * 20.0);
             let amplitude = n(1) * 0.03 * side;
@@ -1186,22 +1577,26 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
                 (noise(rate, 0.5, 17) - 0.5) * 2.0 * amplitude,
                 (noise(0.5, rate, 19) - 0.5) * 2.0 * amplitude,
             );
-            warp(&|x, y| (x + offset.0, y + offset.1))
+            warp(source, |x, y| (x + offset.0, y + offset.1))
         }
         EffectKind::Stars => {
             let travel = t * n(0) * 0.02;
-            point(&|c, x, y| {
+            // Stars stream outwards: depth wraps every unit of travel.
+            let depths = [0.0, 1.0, 2.0].map(|layer: f32| (travel + layer / 3.0).fract());
+            point(source, |c, x, y| {
                 let (dx, dy) = ((x as f32 + 0.5 - cx) / side, (y as f32 + 0.5 - cy) / side);
                 let radius = (dx * dx + dy * dy).sqrt().max(1e-4);
-                let angle = dy.atan2(dx);
+                let angle = rough_angle(dy, dx);
                 let mut light = 0.0f32;
-                for layer in 0..3 {
-                    // Stars stream outwards: depth wraps every unit of travel.
-                    let depth = (travel + layer as f32 / 3.0).fract();
+                for (layer, depth) in depths.into_iter().enumerate() {
                     let ring = radius / (depth * depth + 0.02) * 0.4;
-                    let cell_angle = (angle / TAU * 90.0).floor();
-                    let cell_ring = (ring * 6.0).floor();
-                    let star = hash(cell_angle as i64, cell_ring as i64, layer + 23);
+                    let cell_angle = whole(angle / TAU * 90.0);
+                    let cell_ring = whole(ring * 6.0);
+                    let star = hash(
+                        i64::from(cell_angle),
+                        i64::from(cell_ring),
+                        layer as u32 + 23,
+                    );
                     if star > 0.94 {
                         let fade =
                             smoothstep(0.0, 0.3, depth) * (1.0 - smoothstep(0.85, 1.0, depth));
@@ -1219,7 +1614,7 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
             let phase = (t * rate).fract() + jitter;
             let on = phase.rem_euclid(1.0) < n(1);
             let flash = effect.color(4);
-            point(&|c, _, _| {
+            point(source, |c, _, _| {
                 if on {
                     with_rgb(c, mix3(rgb(c), flash, n(2)))
                 } else {
@@ -1246,22 +1641,26 @@ fn apply(source: &Buffer, effect: &ResolvedEffect, t: f32) -> Buffer {
         }
         EffectKind::Toon => {
             let levels = n(0).max(1.0);
+            let gradient = Gradient::new(source);
             map(width, height, |x, y| {
-                let c = source.pixels[y * width + x];
-                let (gx, gy) = gradient(source, x, y);
+                let c = source.pixel(x, y);
+                let (gx, gy) = gradient.at(x, y);
                 let edge = smoothstep(0.35, 0.6, (gx * gx + gy * gy).sqrt());
-                let toned = saturate(rgb(c), 1.0 + n(1))
-                    .map(|channel| ((channel * levels).round() / levels).min(1.0) * (1.0 - edge));
+                let toned = saturate(rgb(c), 1.0 + n(1)).map(|channel| {
+                    (whole(channel * levels + 0.5) as f32 / levels).min(1.0) * (1.0 - edge)
+                });
                 with_rgb(c, toned)
             })
         }
         EffectKind::TwoColor => {
             let (dark, bright) = (effect.color(0), effect.color(1));
-            point(&|c, _, _| with_rgb(c, mix3(dark, bright, luminance(c).clamp(0.0, 1.0))))
+            point(source, |c, _, _| {
+                with_rgb(c, mix3(dark, bright, luminance(c).clamp(0.0, 1.0)))
+            })
         }
         EffectKind::Vignette => {
             let inner = n(0) / 100.0;
-            point(&|c, x, y| {
+            point(source, |c, x, y| {
                 let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2))
                     .sqrt()
                     / half_diagonal;

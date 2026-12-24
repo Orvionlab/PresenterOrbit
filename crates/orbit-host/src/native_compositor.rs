@@ -9,6 +9,7 @@ use std::{
 use image::{codecs::png::PngEncoder, DynamicImage, ExtendedColorType, ImageEncoder};
 use serde_json::{json, Map, Value};
 
+use crate::native_media_effects::{for_each_row, lanes, whole, View};
 use crate::native_render::{
     scrolling_is_active, CutOutBackdrop, NativeImageFrame, NativeRenderRuntime,
 };
@@ -4952,28 +4953,24 @@ fn paint_background_media(
             };
             if live.placed {
                 let colors = ColorAdjustment::of_background(content);
+                let picture = live.picture.as_bytes();
                 let adjusted = (!colors.is_neutral()).then(|| {
-                    let mut pixels = live.pixels.to_vec();
+                    let mut pixels = picture.to_vec();
                     colors.apply(&mut pixels, 2);
                     pixels
                 });
                 copy_centered(
                     output.pixels,
                     (output.width, output.height),
-                    adjusted.as_deref().unwrap_or(live.pixels),
-                    (live.size.0 as usize, live.size.1 as usize),
+                    adjusted.as_deref().unwrap_or(picture),
+                    (
+                        live.picture.width() as usize,
+                        live.picture.height() as usize,
+                    ),
                 );
                 return;
             }
-            let mut rgba = live.pixels.to_vec();
-            for pixel in rgba.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            (
-                image::RgbaImage::from_raw(live.size.0, live.size.1, rgba)
-                    .map(|image| Arc::new(DynamicImage::ImageRgba8(image))),
-                false,
-            )
+            (Some(Arc::clone(live.picture)), false)
         }
         None if video_picture.is_some() => (video_picture, false),
         None => background_media_image(
@@ -5347,24 +5344,96 @@ fn paint_image_background(
         return;
     }
 
-    let layers = render_background_layers(
-        (width, height),
-        image.as_ref(),
-        ImagePlacement {
+    let placement = ImagePlacement {
+        scale,
+        transform,
+        filter,
+    };
+    let effects = ImageEffects {
+        effects,
+        desaturate,
+        brightness,
+        contrast,
+        hue,
+        saturation,
+    };
+    if transform.is_none() && scale.eq_ignore_ascii_case("blur") {
+        let layers = render_background_layers((width, height), image, placement, effects);
+        paint_background_layers(pixels, width, height, &layers);
+        return;
+    }
+    // A moving picture changes every frame, so it goes straight into the output.
+    let changed = changed_background_image(image, effects);
+    let surface = PixelSurface {
+        pixels,
+        width,
+        height,
+    };
+    paint_placed_background(surface, changed.as_ref().unwrap_or(image), placement);
+}
+
+/// The background with its color adjustments and effects, or `None` without any.
+fn changed_background_image(
+    image: &DynamicImage,
+    ImageEffects {
+        effects,
+        desaturate,
+        brightness,
+        contrast,
+        hue,
+        saturation,
+    }: ImageEffects<'_>,
+) -> Option<DynamicImage> {
+    let adjusted = adjusted_media_image(image, desaturate, brightness, contrast, hue, saturation);
+    if effects.is_empty() {
+        return adjusted;
+    }
+    // Effects run on the source resolution, after the color adjustments.
+    Some(DynamicImage::ImageRgba8(
+        crate::native_media_effects::apply_chain(
+            &borrowed_rgba(adjusted.as_ref().unwrap_or(image)),
+            effects,
+            native_output_elapsed_seconds(),
+        ),
+    ))
+}
+
+fn paint_placed_background(
+    surface: PixelSurface<'_>,
+    image: &DynamicImage,
+    ImagePlacement {
+        scale,
+        transform,
+        filter,
+    }: ImagePlacement<'_>,
+) {
+    let unmoved = serde_json::Map::new();
+    let transform = transform.unwrap_or(&unmoved);
+    let (target_width, target_height) = (surface.width, surface.height);
+    paint_image_in_rect(
+        surface,
+        image,
+        ImageRect {
+            left: 0,
+            top: 0,
+            target_width,
+            target_height,
+        },
+        ImageStyle {
             scale,
-            transform,
+            alignment: transform
+                .get("mediaAlignment")
+                .and_then(Value::as_str)
+                .unwrap_or("Middle Center"),
+            opacity: 1.,
+            layer: transform,
+            shape: None,
+            crop_scale_x: 1.,
+            crop_scale_y: 1.,
+            feather_amount: ShapeFeather::NONE,
             filter,
         },
-        ImageEffects {
-            effects,
-            desaturate,
-            brightness,
-            contrast,
-            hue,
-            saturation,
-        },
     );
-    paint_background_layers(pixels, width, height, &layers);
 }
 
 fn media_hue_matrix(degrees: f64) -> [[f64; 3]; 3] {
@@ -5453,13 +5522,8 @@ impl ColorAdjustment {
                 *channel = levels[usize::from(*channel)];
             }
         };
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let pixels = pixels.as_chunks_mut::<4>().0;
-        let part = pixels.len().div_ceil(threads).max(16_384);
-        std::thread::scope(|scope| {
-            for chunk in pixels.chunks_mut(part) {
-                scope.spawn(|| chunk.iter_mut().for_each(recolor));
-            }
+        for_each_row(pixels.as_chunks_mut::<4>().0, 1024, |_, part| {
+            part.iter_mut().for_each(recolor);
         });
     }
 }
@@ -5516,7 +5580,7 @@ fn adjusted_object_media_image(
     }
     let animated = effects.iter().any(|effect| effect.animates());
     let affected = crate::native_media_effects::apply_chain(
-        &adjusted.to_rgba8(),
+        &borrowed_rgba(&adjusted),
         &effects,
         native_output_elapsed_seconds(),
     );
@@ -5526,61 +5590,24 @@ fn adjusted_object_media_image(
 fn render_background_layers(
     (width, height): (usize, usize),
     image: &DynamicImage,
-    ImagePlacement {
+    placement: ImagePlacement<'_>,
+    effects: ImageEffects<'_>,
+) -> Vec<RenderedBackgroundLayer> {
+    let changed = changed_background_image(image, effects);
+    let image = changed.as_ref().unwrap_or(image);
+    let ImagePlacement {
         scale,
         transform,
         filter,
-    }: ImagePlacement<'_>,
-    ImageEffects {
-        effects,
-        desaturate,
-        brightness,
-        contrast,
-        hue,
-        saturation,
-    }: ImageEffects<'_>,
-) -> Vec<RenderedBackgroundLayer> {
-    let adjusted = adjusted_media_image(image, desaturate, brightness, contrast, hue, saturation);
-    let image = adjusted.as_ref().unwrap_or(image);
-    // Effects run on the source resolution, after the color adjustments.
-    let affected = (!effects.is_empty()).then(|| {
-        DynamicImage::ImageRgba8(crate::native_media_effects::apply_chain(
-            &image.to_rgba8(),
-            effects,
-            native_output_elapsed_seconds(),
-        ))
-    });
-    let image = affected.as_ref().unwrap_or(image);
-    if let Some(transform) = transform {
+    } = placement;
+    if transform.is_some() {
         let mut pixels = vec![0; width * height * 4];
-        paint_image_in_rect(
-            PixelSurface {
-                pixels: &mut pixels,
-                width,
-                height,
-            },
-            image,
-            ImageRect {
-                left: 0,
-                top: 0,
-                target_width: width,
-                target_height: height,
-            },
-            ImageStyle {
-                scale,
-                alignment: transform
-                    .get("mediaAlignment")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Middle Center"),
-                opacity: 1.,
-                layer: transform,
-                shape: None,
-                crop_scale_x: 1.,
-                crop_scale_y: 1.,
-                feather_amount: ShapeFeather::NONE,
-                filter,
-            },
-        );
+        let surface = PixelSurface {
+            pixels: &mut pixels,
+            width,
+            height,
+        };
+        paint_placed_background(surface, image, placement);
         return vec![RenderedBackgroundLayer {
             pixels,
             width,
@@ -5605,7 +5632,10 @@ fn render_background_layers(
     }
 
     let rendered = if image.width() == width_u32 && image.height() == height_u32 {
-        image.to_rgba8()
+        match changed {
+            Some(image) => image.into_rgba8(),
+            None => image.to_rgba8(),
+        }
     } else if scale.eq_ignore_ascii_case("stretch") {
         image.resize_exact(width_u32, height_u32, filter).to_rgba8()
     } else if scale.eq_ignore_ascii_case("fill") {
@@ -5624,6 +5654,13 @@ fn render_background_layers(
         left as isize,
         top as isize,
     )]
+}
+
+fn borrowed_rgba(image: &DynamicImage) -> std::borrow::Cow<'_, image::RgbaImage> {
+    match image.as_rgba8() {
+        Some(image) => std::borrow::Cow::Borrowed(image),
+        None => std::borrow::Cow::Owned(image.to_rgba8()),
+    }
 }
 
 /// The largest centered part of the image with the shape of `width` by `height`.
@@ -5679,7 +5716,7 @@ fn scale_bilinear(image: &image::RgbaImage, width: u32, height: u32) -> image::R
                 ScalingOptions {
                     resampling_function: ResamplingFunction::Bilinear,
                     premultiply_alpha: false,
-                    threading_policy: ThreadingPolicy::Single,
+                    threading_policy: ThreadingPolicy::Adaptive,
                 },
             )
         })
@@ -5694,16 +5731,23 @@ fn rendered_background_layer(
 ) -> RenderedBackgroundLayer {
     let width = image.width() as usize;
     let height = image.height() as usize;
-    let opaque = image.pixels().all(|pixel| pixel[3] == 255);
+    let transparent = std::sync::atomic::AtomicBool::new(false);
     let mut pixels = image.into_raw();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
+    for_each_row(&mut pixels, width * 4, |_, row| {
+        let mut alpha = 255;
+        for pixel in row.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            alpha &= pixel[3];
+        }
+        if alpha != 255 {
+            transparent.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
     RenderedBackgroundLayer {
         pixels,
         width,
         height,
-        opaque,
+        opaque: !transparent.into_inner(),
         left,
         top,
     }
@@ -5733,37 +5777,40 @@ fn draw_background_layer(
     if source_left >= source_right {
         return;
     }
-    for source_y in 0..layer.height {
-        let target_y = layer.top + source_y as isize;
-        if !(0..height as isize).contains(&target_y) {
-            continue;
-        }
-        let source_start = (source_y * layer.width + source_left) * 4;
-        let source_end = (source_y * layer.width + source_right) * 4;
-        let target_x = layer.left + source_left as isize;
-        let target_start = (target_y as usize * width + target_x as usize) * 4;
-        let target_end = target_start + source_end - source_start;
-        if layer.opaque {
-            pixels[target_start..target_end]
-                .copy_from_slice(&layer.pixels[source_start..source_end]);
-            continue;
-        }
-        for (offset, source) in layer.pixels[source_start..source_end]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            blend_pixel(
-                pixels,
-                width,
-                target_x as usize + offset,
-                target_y as usize,
-                [source[0], source[1], source[2], source[3]],
-                1.0,
-            );
-        }
-    }
+    let first = layer.top.clamp(0, height as isize) as usize;
+    let last = (layer.top + layer.height as isize).clamp(first as isize, height as isize) as usize;
+    for_each_row(
+        &mut pixels[first * width * 4..last * width * 4],
+        width * 4,
+        |row, pixels| {
+            let source_y = ((first + row) as isize - layer.top) as usize;
+            let source_start = (source_y * layer.width + source_left) * 4;
+            let source_end = (source_y * layer.width + source_right) * 4;
+            let target_x = layer.left + source_left as isize;
+            let target_start = target_x as usize * 4;
+            let target_end = target_start + source_end - source_start;
+            if layer.opaque {
+                pixels[target_start..target_end]
+                    .copy_from_slice(&layer.pixels[source_start..source_end]);
+                return;
+            }
+            for (offset, source) in layer.pixels[source_start..source_end]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                blend_pixel(
+                    pixels,
+                    width,
+                    target_x as usize + offset,
+                    0,
+                    [source[0], source[1], source[2], source[3]],
+                    1.0,
+                );
+            }
+        },
+    );
 }
 
 fn background_css(value: &Value) -> Option<String> {
@@ -6736,12 +6783,8 @@ fn paint_image_in_rect(
             return;
         }
     }
-    let source = match image.as_rgba8() {
-        Some(source) => std::borrow::Cow::Borrowed(source),
-        None => std::borrow::Cow::Owned(image.to_rgba8()),
-    };
+    let source = borrowed_rgba(image);
     let (resized_width, resized_height) = upright(rendered_width as u32, rendered_height as u32);
-    let rendered = scale_picture(&source, resized_width, resized_height, filter);
     let flip_x = layer
         .get("mediaFlipX")
         .and_then(Value::as_bool)
@@ -6751,7 +6794,41 @@ fn paint_image_in_rect(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let orient = |picture| flip_and_quarter_turn(picture, flip_x, flip_y, rotation);
-    let rendered = orient(rendered);
+    // Enlarging with the triangle filter reads at most four source pixels, so the visible pixels are
+    // read directly instead of scaling the whole picture first.
+    let enlarged = filter == image::imageops::FilterType::Triangle
+        && resized_width >= source.width()
+        && resized_height >= source.height();
+    let resized = (!enlarged).then(|| {
+        orient(scale_picture(
+            &source,
+            resized_width,
+            resized_height,
+            filter,
+        ))
+    });
+    let sampler = View::of(&source);
+    let (step_x, step_y) = (
+        source.width() as f32 / resized_width as f32,
+        source.height() as f32 / resized_height as f32,
+    );
+    let rendered_pixel = |x: isize, y: isize| {
+        if let Some(resized) = &resized {
+            return resized.get_pixel(x as u32, y as u32).0;
+        }
+        // The place in the picture before `flip_and_quarter_turn`.
+        let (last_x, last_y) = (resized_width as isize - 1, resized_height as isize - 1);
+        let (x, y) = if rotation == 90.0 {
+            (y, last_y - x)
+        } else if rotation == 270.0 {
+            (last_x - y, x)
+        } else {
+            (x, y)
+        };
+        let x = if flip_x { last_x - x } else { x };
+        let y = if flip_y { last_y - y } else { y };
+        lanes::to_bytes(sampler.sample((x as f32 + 0.5) * step_x, (y as f32 + 0.5) * step_y))
+    };
     let backdrop = (normalized_scale.contains("blur")
         && (rendered_width < target_width || rendered_height < target_height))
         .then(|| {
@@ -6761,10 +6838,9 @@ fn paint_image_in_rect(
     let alignment_x = alignment_factor(alignment, false);
     let alignment_y = alignment_factor(alignment, true);
     let rendered_left = left
-        + ((target_width as isize - rendered.width() as isize) as f64 * alignment_x).round()
-            as isize;
+        + ((target_width as isize - rendered_width as isize) as f64 * alignment_x).round() as isize;
     let rendered_top = top
-        + ((target_height as isize - rendered.height() as isize) as f64 * alignment_y).round()
+        + ((target_height as isize - rendered_height as isize) as f64 * alignment_y).round()
             as isize;
     let crop = if layer
         .get("mediaCrop")
@@ -6810,71 +6886,100 @@ fn paint_image_in_rect(
     let sin = radians.sin() as f32;
     let center_x = target_width as f32 * 0.5;
     let center_y = target_height as f32 * 0.5;
-    for target_y in
-        (top - outset).max(0)..(top + target_height as isize + outset).min(height as isize)
-    {
-        for target_x in
-            (left - outset).max(0)..(left + target_width as isize + outset).min(width as isize)
-        {
-            let local_x = target_x - left;
-            let local_y = target_y - top;
-            let edge_x = local_x.clamp(0, target_width as isize - 1);
-            let edge_y = local_y.clamp(0, target_height as isize - 1);
-            if edge_x < crop.3 as isize
-                || edge_x + crop.1 as isize >= target_width as isize
-                || edge_y < crop.0 as isize
-                || edge_y + crop.2 as isize >= target_height as isize
-            {
-                continue;
-            }
-            let feather = shape.map_or(1.0, |geometry| {
-                shape_feather_alpha(
-                    geometry,
-                    (local_x as f32 + 0.5) / target_width as f32,
-                    (local_y as f32 + 0.5) / target_height as f32,
-                    target_width as f32,
-                    target_height as f32,
-                    feather_amount,
-                )
-            });
-            if feather <= 0.0 {
-                continue;
-            }
-            let dx = edge_x as f32 + 0.5 - center_x;
-            let dy = edge_y as f32 + 0.5 - center_y;
-            let rotated_x = (dx * cos + dy * sin + center_x).floor() as isize;
-            let rotated_y = (-dx * sin + dy * cos + center_y).floor() as isize;
-            let background = backdrop
-                .as_ref()
-                .filter(|_| {
-                    (0..target_width as isize).contains(&rotated_x)
-                        && (0..target_height as isize).contains(&rotated_y)
-                })
-                .map(|backdrop| *backdrop.get_pixel(rotated_x as u32, rotated_y as u32));
-            let source_x = rotated_x - (rendered_left - left);
-            let source_y = rotated_y - (rendered_top - top);
-            let foreground = ((0..rendered.width() as isize).contains(&source_x)
-                && (0..rendered.height() as isize).contains(&source_y))
-            .then(|| *rendered.get_pixel(source_x as u32, source_y as u32));
-            let color = match (background, foreground) {
-                (Some(mut background), Some(foreground)) => {
-                    image::Pixel::blend(&mut background, &foreground);
-                    background
+    let plain = radians == 0.0 && shape.is_none() && backdrop.is_none() && crop == (0, 0, 0, 0);
+    let first = (top - outset).clamp(0, height as isize) as usize;
+    let last =
+        (top + target_height as isize + outset).clamp(first as isize, height as isize) as usize;
+    for_each_row(
+        &mut pixels[first * width * 4..last * width * 4],
+        width * 4,
+        |row, pixels| {
+            let target_y = (first + row) as isize;
+            if plain {
+                let y = target_y - rendered_top;
+                if !(0..rendered_height as isize).contains(&y) {
+                    return;
                 }
-                (Some(pixel), None) | (None, Some(pixel)) => pixel,
-                (None, None) => continue,
-            };
-            let [red, green, blue, alpha] = color.0;
-            blend_pixel(
-                pixels,
-                width,
-                target_x as usize,
-                target_y as usize,
-                [blue, green, red, (alpha as f32 * feather).round() as u8],
-                opacity,
-            );
-        }
-    }
+                let start = rendered_left.max(left).max(0);
+                let end = (rendered_left + rendered_width as isize)
+                    .min(left + target_width as isize)
+                    .min(width as isize);
+                for target_x in start..end {
+                    let [red, green, blue, alpha] = rendered_pixel(target_x - rendered_left, y);
+                    blend_pixel(
+                        pixels,
+                        width,
+                        target_x as usize,
+                        0,
+                        [blue, green, red, alpha],
+                        opacity,
+                    );
+                }
+                return;
+            }
+            for target_x in
+                (left - outset).max(0)..(left + target_width as isize + outset).min(width as isize)
+            {
+                let local_x = target_x - left;
+                let local_y = target_y - top;
+                let edge_x = local_x.clamp(0, target_width as isize - 1);
+                let edge_y = local_y.clamp(0, target_height as isize - 1);
+                if edge_x < crop.3 as isize
+                    || edge_x + crop.1 as isize >= target_width as isize
+                    || edge_y < crop.0 as isize
+                    || edge_y + crop.2 as isize >= target_height as isize
+                {
+                    continue;
+                }
+                let feather = shape.map_or(1.0, |geometry| {
+                    shape_feather_alpha(
+                        geometry,
+                        (local_x as f32 + 0.5) / target_width as f32,
+                        (local_y as f32 + 0.5) / target_height as f32,
+                        target_width as f32,
+                        target_height as f32,
+                        feather_amount,
+                    )
+                });
+                if feather <= 0.0 {
+                    continue;
+                }
+                let dx = edge_x as f32 + 0.5 - center_x;
+                let dy = edge_y as f32 + 0.5 - center_y;
+                let rotated_x = whole(dx * cos + dy * sin + center_x) as isize;
+                let rotated_y = whole(-dx * sin + dy * cos + center_y) as isize;
+                let background = backdrop
+                    .as_ref()
+                    .filter(|_| {
+                        (0..target_width as isize).contains(&rotated_x)
+                            && (0..target_height as isize).contains(&rotated_y)
+                    })
+                    .map(|backdrop| *backdrop.get_pixel(rotated_x as u32, rotated_y as u32));
+                let source_x = rotated_x - (rendered_left - left);
+                let source_y = rotated_y - (rendered_top - top);
+                let foreground = ((0..rendered_width as isize).contains(&source_x)
+                    && (0..rendered_height as isize).contains(&source_y))
+                .then(|| image::Rgba(rendered_pixel(source_x, source_y)));
+                let color = match (background, foreground) {
+                    (Some(mut background), Some(foreground)) => {
+                        image::Pixel::blend(&mut background, &foreground);
+                        background
+                    }
+                    (Some(pixel), None) | (None, Some(pixel)) => pixel,
+                    (None, None) => continue,
+                };
+                let [red, green, blue, alpha] = color.0;
+                blend_pixel(
+                    pixels,
+                    width,
+                    target_x as usize,
+                    0,
+                    [blue, green, red, (alpha as f32 * feather).round() as u8],
+                    opacity,
+                );
+            }
+        },
+    );
 }
 
 fn alignment_factor(alignment: &str, vertical: bool) -> f64 {

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 mod gpu;
@@ -592,7 +592,7 @@ pub(crate) struct LiveFrame {
     start: f64,
     last_used: f64,
     selection: Value,
-    pixels: Vec<u8>,
+    picture: Arc<image::DynamicImage>,
     /// New pictures per second. The output timer runs at 30 and drifts past equal ticks, which repeats
     /// pictures, so a design that follows sound changes twice as often.
     rate: f64,
@@ -600,9 +600,8 @@ pub(crate) struct LiveFrame {
 }
 
 pub(crate) struct LiveImage<'a> {
-    /// Opaque BGRA.
-    pub pixels: &'a [u8],
-    pub size: (u32, u32),
+    /// Opaque RGBA for the compositor to process, or BGRA in output order when it is placed.
+    pub picture: &'a Arc<image::DynamicImage>,
     /// Already scaled for the output: it only needs centering.
     pub placed: bool,
 }
@@ -724,7 +723,7 @@ pub(crate) fn live_frame<'a>(
                 .map_or(elapsed, |frame| frame.start),
             last_used: elapsed,
             selection: selection.clone(),
-            pixels: vec![0; size.0 as usize * size.1 as usize * 4],
+            picture: Arc::new(image::DynamicImage::new_rgba8(size.0, size.1)),
             rate: if settings.studio.sensitivity > 0. {
                 60.0
             } else {
@@ -743,7 +742,22 @@ pub(crate) fn live_frame<'a>(
             ),
             None => ((tick as f64 / frame.rate) / frame.loop_seconds).fract() as f32,
         };
-        frame.renderer.paint(phase, &mut frame.pixels)?;
+        if Arc::get_mut(&mut frame.picture).is_none() {
+            // A transition still shows the previous picture.
+            frame.picture = Arc::new(image::DynamicImage::new_rgba8(frame.size.0, frame.size.1));
+        }
+        let pixels = Arc::get_mut(&mut frame.picture)
+            .and_then(image::DynamicImage::as_mut_rgba8)
+            .ok_or("The moving background picture is in use.")?;
+        frame.renderer.paint(phase, pixels)?;
+        if !frame.placed {
+            let row_bytes = frame.size.0 as usize * 4;
+            crate::native_media_effects::for_each_row(pixels, row_bytes, |_, row| {
+                for pixel in row.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+            });
+        }
         frame.tick = Some(tick);
     }
     cache.push_front(frame);
@@ -751,8 +765,7 @@ pub(crate) fn live_frame<'a>(
     cache.truncate(8);
     let frame = &cache[0];
     Ok(LiveImage {
-        pixels: &frame.pixels,
-        size: frame.size,
+        picture: &frame.picture,
         placed: frame.placed,
     })
 }
