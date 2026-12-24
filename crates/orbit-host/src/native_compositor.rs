@@ -4946,15 +4946,21 @@ fn paint_background_media(
                 design,
                 seconds,
                 &content["backgroundSelectionId"],
-                background_unadjusted(content).then_some((scale, size)),
+                background_unmoved(content).then_some((scale, size)),
             ) else {
                 return;
             };
             if live.placed {
+                let colors = ColorAdjustment::of_background(content);
+                let adjusted = (!colors.is_neutral()).then(|| {
+                    let mut pixels = live.pixels.to_vec();
+                    colors.apply(&mut pixels, 2);
+                    pixels
+                });
                 copy_centered(
                     output.pixels,
                     (output.width, output.height),
-                    live.pixels,
+                    adjusted.as_deref().unwrap_or(live.pixels),
                     (live.size.0 as usize, live.size.1 as usize),
                 );
                 return;
@@ -5061,16 +5067,15 @@ fn background_timer_seconds(content: &Value, design: &Value) -> Result<Option<f3
     }))
 }
 
-fn background_unadjusted(content: &Value) -> bool {
+fn background_unmoved(content: &Value) -> bool {
     content["backgroundMediaTransform"].is_null()
         && content
             .get("backgroundEffects")
             .is_none_or(|effects| effects.as_array().is_some_and(Vec::is_empty))
-        && content["backgroundDesaturate"] != true
-        && content["backgroundBrightness"].as_f64().unwrap_or(0.) == 0.
-        && content["backgroundContrast"].as_f64().unwrap_or(1.) == 1.
-        && content["backgroundHue"].as_f64().unwrap_or(0.) == 0.
-        && content["backgroundSaturation"].as_f64().unwrap_or(1.) == 1.
+}
+
+fn background_unadjusted(content: &Value) -> bool {
+    background_unmoved(content) && ColorAdjustment::of_background(content).is_neutral()
 }
 
 /// Copies an opaque BGRA picture to the middle of the output and crops what falls outside.
@@ -5383,6 +5388,82 @@ fn media_hue_matrix(degrees: f64) -> [[f64; 3]; 3] {
     ]
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ColorAdjustment {
+    desaturate: bool,
+    brightness: f64,
+    contrast: f64,
+    hue: f64,
+    saturation: f64,
+}
+
+impl ColorAdjustment {
+    const NEUTRAL: Self = Self {
+        desaturate: false,
+        brightness: 0.,
+        contrast: 1.,
+        hue: 0.,
+        saturation: 1.,
+    };
+
+    fn of_background(content: &Value) -> Self {
+        let number = |key: &str, neutral| content[key].as_f64().unwrap_or(neutral);
+        Self {
+            desaturate: content["backgroundDesaturate"] == true,
+            brightness: number("backgroundBrightness", 0.),
+            contrast: number("backgroundContrast", 1.),
+            hue: number("backgroundHue", 0.),
+            saturation: number("backgroundSaturation", 1.),
+        }
+    }
+
+    fn is_neutral(&self) -> bool {
+        *self == Self::NEUTRAL
+    }
+
+    /// `red` is the index of the red channel: 0 for RGBA and 2 for BGRA.
+    fn apply(&self, pixels: &mut [u8], red: usize) {
+        let blue = 2 - red;
+        let hue_matrix = media_hue_matrix(self.hue);
+        let levels: [u8; 256] = std::array::from_fn(|level| {
+            let bright = (level as f64 + self.brightness * 255.0).clamp(0.0, 255.0);
+            ((bright - 127.5) * self.contrast + 127.5)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        });
+        let recolor = |pixel: &mut [u8; 4]| {
+            if self.desaturate {
+                let [r, g, b] = [red, 1, blue].map(|channel| u32::from(pixel[channel]));
+                let gray = ((2126 * r + 7152 * g + 722 * b) / 10_000) as u8;
+                pixel[..3].fill(gray);
+            }
+            if self.hue != 0.0 || self.saturation != 1.0 {
+                let source = [red, 1, blue].map(|channel| f64::from(pixel[channel]));
+                let rotated = hue_matrix.map(|row| {
+                    (row[0] * source[0] + row[1] * source[1] + row[2] * source[2]).clamp(0.0, 255.0)
+                });
+                let luminance = rotated[0] * 0.213 + rotated[1] * 0.715 + rotated[2] * 0.072;
+                for (channel, value) in [red, 1, blue].into_iter().zip(rotated) {
+                    pixel[channel] = (luminance + self.saturation * (value - luminance))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+            for channel in &mut pixel[..3] {
+                *channel = levels[usize::from(*channel)];
+            }
+        };
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let pixels = pixels.as_chunks_mut::<4>().0;
+        let part = pixels.len().div_ceil(threads).max(16_384);
+        std::thread::scope(|scope| {
+            for chunk in pixels.chunks_mut(part) {
+                scope.spawn(|| chunk.iter_mut().for_each(recolor));
+            }
+        });
+    }
+}
+
 fn adjusted_media_image(
     image: &DynamicImage,
     desaturate: bool,
@@ -5391,41 +5472,18 @@ fn adjusted_media_image(
     hue: f64,
     saturation: f64,
 ) -> Option<DynamicImage> {
-    (desaturate || hue != 0.0 || saturation != 1.0 || brightness != 0.0 || contrast != 1.0).then(
-        || {
-            let mut pixels = if desaturate {
-                image.grayscale().to_rgba8()
-            } else {
-                image.to_rgba8()
-            };
-            let hue_matrix = media_hue_matrix(hue);
-            for pixel in pixels.pixels_mut() {
-                if hue != 0.0 || saturation != 1.0 {
-                    let source = [pixel[0] as f64, pixel[1] as f64, pixel[2] as f64];
-                    let rotated = hue_matrix.map(|row| {
-                        row.iter()
-                            .zip(source)
-                            .map(|(factor, channel)| factor * channel)
-                            .sum::<f64>()
-                            .clamp(0.0, 255.0)
-                    });
-                    let luminance = rotated[0] * 0.213 + rotated[1] * 0.715 + rotated[2] * 0.072;
-                    for index in 0..3 {
-                        pixel[index] = (luminance + saturation * (rotated[index] - luminance))
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
-                    }
-                }
-                for channel in &mut pixel.0[..3] {
-                    let bright = (*channel as f64 + brightness * 255.0).clamp(0.0, 255.0);
-                    *channel = ((bright - 127.5) * contrast + 127.5)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                }
-            }
-            DynamicImage::ImageRgba8(pixels)
-        },
-    )
+    let colors = ColorAdjustment {
+        desaturate,
+        brightness,
+        contrast,
+        hue,
+        saturation,
+    };
+    (!colors.is_neutral()).then(|| {
+        let mut pixels = image.to_rgba8();
+        colors.apply(&mut pixels, 0);
+        DynamicImage::ImageRgba8(pixels)
+    })
 }
 
 /// Applies an object's color adjustments and effect chain (`{prefix}Effects`).
@@ -5551,9 +5609,9 @@ fn render_background_layers(
     } else if scale.eq_ignore_ascii_case("stretch") {
         image.resize_exact(width_u32, height_u32, filter).to_rgba8()
     } else if scale.eq_ignore_ascii_case("fill") {
-        image
-            .resize_to_fill(width_u32, height_u32, filter)
-            .to_rgba8()
+        // Scaling first would also scale everything that falls outside the output.
+        let cropped = crop_to_shape(image, width_u32, height_u32).into_rgba8();
+        scale_picture(&cropped, width_u32, height_u32, filter)
     } else if image.width() >= width_u32 && image.height() >= height_u32 {
         image.thumbnail(width_u32, height_u32).to_rgba8()
     } else {
@@ -5568,25 +5626,42 @@ fn render_background_layers(
     )]
 }
 
-/// The image filling `width` by `height`, blurred at an eighth of that size because the blur hides the detail.
-fn scale_blur_backdrop(image: &DynamicImage, width: u32, height: u32) -> image::RgbaImage {
-    // A layer collapsed to zero on one side still reaches this point.
-    let (width, height) = (width.max(1), height.max(1));
+/// The largest centered part of the image with the shape of `width` by `height`.
+fn crop_to_shape(image: &DynamicImage, width: u32, height: u32) -> DynamicImage {
     let (source_width, source_height) = (f64::from(image.width()), f64::from(image.height()));
     let factor = (source_width / f64::from(width)).min(source_height / f64::from(height));
     let crop_width = ((f64::from(width) * factor).round() as u32).clamp(1, image.width());
     let crop_height = ((f64::from(height) * factor).round() as u32).clamp(1, image.height());
-    let cropped = image
-        .crop_imm(
-            (image.width() - crop_width) / 2,
-            (image.height() - crop_height) / 2,
-            crop_width,
-            crop_height,
-        )
-        .into_rgba8();
+    image.crop_imm(
+        (image.width() - crop_width) / 2,
+        (image.height() - crop_height) / 2,
+        crop_width,
+        crop_height,
+    )
+}
+
+/// The image filling `width` by `height`, blurred at an eighth of that size because the blur hides the detail.
+fn scale_blur_backdrop(image: &DynamicImage, width: u32, height: u32) -> image::RgbaImage {
+    // A layer collapsed to zero on one side still reaches this point.
+    let (width, height) = (width.max(1), height.max(1));
+    let cropped = crop_to_shape(image, width, height).into_rgba8();
     let small = scale_bilinear(&cropped, width.div_ceil(8), height.div_ceil(8));
     let blurred = DynamicImage::ImageRgba8(small).blur(2.75).into_rgba8();
     scale_bilinear(&blurred, width, height)
+}
+
+/// The triangle filter runs on the output render path, so it uses the vectorized scaler.
+fn scale_picture(
+    image: &image::RgbaImage,
+    width: u32,
+    height: u32,
+    filter: image::imageops::FilterType,
+) -> image::RgbaImage {
+    if filter == image::imageops::FilterType::Triangle {
+        scale_bilinear(image, width, height)
+    } else {
+        image::imageops::resize(image, width, height, filter)
+    }
 }
 
 fn scale_bilinear(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
@@ -6666,7 +6741,7 @@ fn paint_image_in_rect(
         None => std::borrow::Cow::Owned(image.to_rgba8()),
     };
     let (resized_width, resized_height) = upright(rendered_width as u32, rendered_height as u32);
-    let rendered = image::imageops::resize(&*source, resized_width, resized_height, filter);
+    let rendered = scale_picture(&source, resized_width, resized_height, filter);
     let flip_x = layer
         .get("mediaFlipX")
         .and_then(Value::as_bool)
