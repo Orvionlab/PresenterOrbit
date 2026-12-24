@@ -2764,7 +2764,6 @@ impl AppView {
     }
 
     fn audio_bin_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = *cx.global::<Translator>();
         let height = self.layout.get(LayoutKey::AudioPlaylistsHeight);
         let changed = self.audio_bin.update(cx, |audio, cx| {
             let changed = audio.playlists_height != height;
@@ -2782,7 +2781,7 @@ impl AppView {
             .child(cached(&self.audio_bin, changed))
             .when(!collapsed, |panel| {
                 panel.child(
-                    self.divider(Resize::AudioPlaylists, t.t("collections.resizeLists"), cx)
+                    self.divider(Resize::AudioPlaylists, cx)
                         .left_0()
                         .right_0()
                         .top(px(height - 2.)),
@@ -2795,12 +2794,11 @@ impl AppView {
         EmptyState::new(t.t("shell.region.unavailable"))
     }
 
-    fn divider(&self, resize: Resize, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn divider(&self, resize: Resize, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.drag.is_some_and(|drag| drag.resize == resize);
         let vertical = !resize.is_horizontal_divider();
         orbit_ui::controls::resize_handle(format!("divider-{resize:?}"), vertical, active, cx)
             .absolute()
-            .tooltip(orbit_ui::controls::tooltip_text(label))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
@@ -2810,7 +2808,7 @@ impl AppView {
             )
     }
 
-    fn left_browser(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn left_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let top = self.layout.get(LayoutKey::LeftBrowserTopHeight);
         div()
@@ -2845,7 +2843,7 @@ impl AppView {
                     .child(cached(&self.documents, false)),
             )
             .child(
-                self.divider(Resize::LeftBrowserTop, t.t("collections.resizeLists"), cx)
+                self.divider(Resize::LeftBrowserTop, cx)
                     .left_0()
                     .right_0()
                     .top(px(top - 2.)),
@@ -2905,7 +2903,7 @@ impl AppView {
             )
             .child(
                 strip(orbit_ui::controls::RESIZE_HANDLE).child(
-                    self.divider(Resize::RightOutput, t.t("output.resizePreview"), cx)
+                    self.divider(Resize::RightOutput, cx)
                         .left_0()
                         .right_0()
                         .top_0(),
@@ -2943,7 +2941,7 @@ impl AppView {
             .child(
                 // Shorter than the handle, so its line touches the tabs below.
                 strip(orbit_ui::controls::RESIZE_HANDLE - 2.).child(
-                    self.divider(Resize::RightTransport, t.t("output.resizePreview"), cx)
+                    self.divider(Resize::RightTransport, cx)
                         .left_0()
                         .right_0()
                         .top_0(),
@@ -2971,7 +2969,7 @@ impl AppView {
             )
     }
 
-    fn media_bin(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn media_bin(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.layout.get(LayoutKey::MediaSidebarWidth);
         let sidebar_visible = !self.media.read(cx).sidebar_collapsed;
         let changed = self.media.update(cx, |media, cx| {
@@ -2991,7 +2989,7 @@ impl AppView {
             .child(cached(&self.media, changed))
             .when(sidebar_visible, |el| {
                 el.child(
-                    self.divider(Resize::MediaSidebarWidth, t.t("media.resizeLists"), cx)
+                    self.divider(Resize::MediaSidebarWidth, cx)
                         .left(px(width - 3.))
                         .top_0()
                         .bottom_0(),
@@ -3046,24 +3044,16 @@ impl AppView {
                     .min_h_0()
                     .child(self.canvas.clone())
                     .child(
-                        self.divider(
-                            Resize::ThemeSlideListWidth,
-                            t.t("shell.resizeEditorSidebar"),
-                            cx,
-                        )
-                        .top_0()
-                        .bottom_0()
-                        .left(px(sidebar - 3.)),
+                        self.divider(Resize::ThemeSlideListWidth, cx)
+                            .top_0()
+                            .bottom_0()
+                            .left(px(sidebar - 3.)),
                     )
                     .child(
-                        self.divider(
-                            Resize::ThemeInspectorWidth,
-                            t.t("shell.resizeInspector"),
-                            cx,
-                        )
-                        .top_0()
-                        .bottom_0()
-                        .right(px(inspector - 4.)),
+                        self.divider(Resize::ThemeInspectorWidth, cx)
+                            .top_0()
+                            .bottom_0()
+                            .right(px(inspector - 4.)),
                     )
                     .into_any_element()
             } else {
@@ -3091,30 +3081,30 @@ impl AppView {
                                             .child(cached(&bibles, false)),
                                     ),
                                     None => row
-                                        .child(self.left_browser(t, cx))
+                                        .child(self.left_browser(cx))
                                         .child(self.cue_workspace(width, t, cx)),
                                 }
                             }))
-                            .when(self.media_visible, |this| this.child(self.media_bin(t, cx))),
+                            .when(self.media_visible, |this| this.child(self.media_bin(cx))),
                     )
                     .child(self.right_inspector(t, cx))
                     .when(!scripture, |this| {
                         this.child(
-                            self.divider(Resize::LeftWidth, t.t("shell.resizeLibrary"), cx)
+                            self.divider(Resize::LeftWidth, cx)
                                 .top_0()
                                 .bottom(px(media))
                                 .left(px(left - 3.)),
                         )
                     })
                     .child(
-                        self.divider(Resize::RightWidth, t.t("shell.resizeInspector"), cx)
+                        self.divider(Resize::RightWidth, cx)
                             .top_0()
                             .bottom_0()
                             .right(px(right - 3.)),
                     )
                     .when(self.media_visible, |this| {
                         this.child(
-                            self.divider(Resize::MediaHeight, t.t("shell.resizeMedia"), cx)
+                            self.divider(Resize::MediaHeight, cx)
                                 .left_0()
                                 .right(px(right))
                                 .bottom(px(media - 4.)),

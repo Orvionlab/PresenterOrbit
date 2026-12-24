@@ -2448,26 +2448,6 @@
   "@shell.mediaBin": {
     "description": "User-facing media bin text in the shell interface."
   },
-  "shell.resizeLibrary": "Resize library panel",
-  "@shell.resizeLibrary": {
-    "description": "User-facing resize library text in the shell interface."
-  },
-  "shell.resizeInspector": "Resize inspector panel",
-  "@shell.resizeInspector": {
-    "description": "User-facing resize inspector text in the shell interface."
-  },
-  "shell.resizeEditorSidebar": "Resize slide list",
-  "@shell.resizeEditorSidebar": {
-    "description": "Tooltip of the drag handle between the slide editor sidebar and the canvas."
-  },
-  "shell.resizeMedia": "Resize media panel",
-  "@shell.resizeMedia": {
-    "description": "User-facing resize media text in the shell interface."
-  },
-  "collections.resizeLists": "Resize library and items",
-  "@collections.resizeLists": {
-    "description": "User-facing resize lists text in the collections interface."
-  },
   "common.audience": "Audience",
   "@common.audience": {
     "description": "User-facing audience text in the common interface."
@@ -3042,10 +3022,6 @@
   "@media.audioFiles": {
     "description": "User-facing audio files text in the media interface."
   },
-  "media.resizeLists": "Resize media lists",
-  "@media.resizeLists": {
-    "description": "User-facing resize lists text in the media interface."
-  },
   "media.size": "Media size",
   "@media.size": {
     "description": "User-facing size text in the media interface."
@@ -3490,10 +3466,6 @@
   "@output.clearLive": {
     "description": "User-facing clear live text in the output interface."
   },
-  "output.resizePreview": "Resize output preview",
-  "@output.resizePreview": {
-    "description": "User-facing resize preview text in the output interface."
-  },
   "transport.computer": "Computer audio",
   "@transport.computer": {"description": "Computer audio tab. Computer audio"},
   "transport.previousTrack": "Previous track",
@@ -3779,14 +3751,6 @@
   "theme.objects": "Objects",
   "@theme.objects": {
     "description": "Editable text, shape, and media layers on a theme slide."
-  },
-  "theme.resizeSlidesObjects": "Resize theme slides and objects",
-  "@theme.resizeSlidesObjects": {
-    "description": "User-facing resize slides objects text in the theme interface."
-  },
-  "theme.resizeSlideList": "Resize theme slide list",
-  "@theme.resizeSlideList": {
-    "description": "User-facing resize slide list text in the theme interface."
   },
   "theme.empty.noThemes": "No themes loaded",
   "@theme.empty.noThemes": {
