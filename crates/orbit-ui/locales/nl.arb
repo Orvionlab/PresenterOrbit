@@ -2645,7 +2645,7 @@
   },
   "media.delete.title": "Geselecteerde media verwijderen ({count})?",
   "media.delete.shared": "Andere items in de mediabak gebruiken deze bestanden nog. Alleen de geselecteerde vermeldingen worden verwijderd.",
-  "media.delete.message": "Met ‘Uit mediabak verwijderen’ blijven alle bestanden staan. ‘Naar prullenbak’ verplaatst alleen bestanden die geen ander item in de mediabak meer gebruikt. Gebruik in dia’s wordt niet gecontroleerd.",
+  "media.delete.message": "Met ‘Uit mediabak verwijderen’ blijven alle bestanden staan. ‘Naar prullenbak’ verplaatst alleen bestanden die geen ander item in de mediabak en geen dia meer gebruikt.",
   "media.delete.trash": "Naar prullenbak",
   "media.delete.remove": "Uit mediabak verwijderen",
   "media.delete.trashFailed": "De media is verwijderd, maar niet elk bestand kon naar de prullenbak: {error}",

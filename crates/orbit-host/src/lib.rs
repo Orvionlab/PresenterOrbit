@@ -3882,7 +3882,7 @@ fn apply_workspace_ops(state: &AppState, args: &[Value]) -> Result<Value, String
     Ok(json!({ "revision": revision, "ops": confirmed }))
 }
 
-/// Remove the requested IDs and trash only files whose last bin entry is removed.
+/// Remove the requested IDs and trash only files that no bin entry, slide or other content still uses.
 fn trash_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let ids = argument(args, 1)?;
@@ -3925,7 +3925,7 @@ fn trash_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let revision = workspace_io.advance_revision(&path);
     let failed: Vec<String> = files
         .iter()
-        .filter(|file| file.is_file())
+        .filter(|file| file.is_file() && !media_cleanup::references_file(&saved, file))
         .filter_map(|file| os_trash::move_to_trash(file).err())
         .collect();
     let mut response = saved_patch_response(&path, saved, &patch, revision)?;

@@ -160,6 +160,31 @@ pub fn media_trash_candidates<'a>(media: &'a [Value], selected: &HashSet<&str>) 
         .collect()
 }
 
+/// Whether any path or file URL in `value` leads to the existing file `target`.
+pub(crate) fn references_file(value: &Value, target: &Path) -> bool {
+    match value {
+        Value::String(text) => {
+            let path = if text.starts_with("file:") {
+                url::Url::parse(text)
+                    .ok()
+                    .and_then(|url| url.to_file_path().ok())
+            } else {
+                Some(PathBuf::from(text))
+            };
+            // Only a matching name is worth the disk access of resolving the path.
+            path.filter(|path| {
+                path.file_name().map(|name| path_key(Path::new(name)))
+                    == target.file_name().map(|name| path_key(Path::new(name)))
+            })
+            .and_then(|path| path.canonicalize().ok())
+            .is_some_and(|path| target.canonicalize().is_ok_and(|target| path == target))
+        }
+        Value::Array(values) => values.iter().any(|value| references_file(value, target)),
+        Value::Object(values) => values.values().any(|value| references_file(value, target)),
+        _ => false,
+    }
+}
+
 fn file_fingerprint(path: &Path) -> Result<(u64, String), String> {
     let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
     let metadata = file.metadata().map_err(|error| error.to_string())?;

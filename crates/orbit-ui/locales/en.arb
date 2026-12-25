@@ -7357,7 +7357,7 @@
   "@media.delete.shared": {
     "description": "Explains why files shared with other media bin entries cannot be moved to the trash."
   },
-  "media.delete.message": "“Remove from Bin” keeps all files. “Move to Trash” only moves files that no other item in the media bin still uses. Slide usage is not checked.",
+  "media.delete.message": "“Remove from Bin” keeps all files. “Move to Trash” only moves files that no other item in the media bin and no slide still uses.",
   "@media.delete.message": {
     "description": "Explains the two ways to delete media from the media bin."
   },
