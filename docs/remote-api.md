@@ -110,6 +110,17 @@ If another edit intervenes, read the item again before retrying.
 - Use `media_library.edit` for graphics and audio playlists and folders.
   Import an existing local file with `media.import` and an absolute path,
   or edit a stored asset with `media.rename` or `media.delete`.
+- Use `motion_background.catalog` for preset keys and example layers, filters
+  and timers. Inspect a preset with `motion_background.preset` or find an
+  existing design with `motion_background.list` and `motion_background.get`.
+  To create a real-time background, pass `motion_background.save` the returned
+  `workspaceId` and `revision` together with
+  `{"preset":"aurora","title":"Northern lights","mode":"live","design":{"style":{"loopSeconds":20},"studio":{"readability":0.4}}}`.
+  Replace `preset` with `id` to update or `sourceId` to copy. Nested changes
+  preserve other fields. Arrays and audio sources are replaced in full.
+  Use mode `video` to render a loop or `still` with `stillPhase` from 0 to 1
+  for one frame. Saving creates or updates media without starting playback.
+  Use the returned media ID with `media.trigger`, `media.rename` or `media.delete`.
 - With **Control live playback**, run a macro, show or clear a message or prop,
   or trigger media and music. Use `get_live_status` for the asset and selection
   IDs used by `media.transport`. The transport supports stop and ordered audio

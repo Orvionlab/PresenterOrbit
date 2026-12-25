@@ -135,6 +135,7 @@ pub(super) fn run(app: &Host, name: &str, input: &Value) -> Result<Value, String
             }
             let workspace = &snapshot["workspace"];
             match name {
+                "motion_background.save" => super::motion::save(app, &path, workspace, input)?,
                 "theme.save" | "theme.layout.save" => {
                     save_theme(app, &path, workspace, name, input)?
                 }

@@ -867,6 +867,13 @@ pub fn theme(key: &str) -> Option<&'static Theme> {
     THEMES.iter().find(|theme| theme.keys().any(|k| k == key))
 }
 
+pub(crate) fn preset_keys() -> impl Iterator<Item = &'static str> {
+    ["wave", "aurora", "ripple", "grid"]
+        .into_iter()
+        .chain(GALLERY.iter().map(|preset| preset.key))
+        .chain(THEMES.iter().flat_map(Theme::keys))
+}
+
 pub fn preset_design(key: &str) -> Option<Design> {
     if let Some((theme, kind, height)) = THEMES.iter().find_map(|theme| {
         let (music, kind, height) = theme.music?;

@@ -90,6 +90,7 @@ pub const COLLECTIONS: &[(&str, &str, &str)] = &[
     ("message", "messages", "Messages"),
     ("theme", "themes", "Themes"),
     ("media", "media", "Media assets including music"),
+    ("motion_background", "media", "Native moving backgrounds, including video and still renders. Use media.rename, media.delete or media.trigger with the same ID."),
     (
         "media_library",
         "mediaLibraries",
@@ -564,6 +565,22 @@ pub fn actions() -> Vec<Action> {
     add("media_library.edit", Edit, "Manage graphics or audio playlists and folders. Create with baseTitle, libraryType (playlist or folder) and mediaType (audio or graphics). Rename with libraryId and title. Add an existing asset with libraryId and mediaId.", &[("mutation", &json!({
         "type":"object","required":["type"],"properties":{"type":{"enum":["create","rename","duplicate","delete","deleteMany","reorder","moveParent","setCollapsed","addAsset"]}}
     }))], &[]);
+    add("motion_background.catalog", Catalog, "List moving background presets, looks, overlays, finishes, palettes and example studio components.", &[], &[]);
+    add(
+        "motion_background.preset",
+        Catalog,
+        "Inspect a starter design by preset key from motion_background.catalog.",
+        &[("preset", &id)],
+        &[],
+    );
+    add("motion_background.save", Edit, "Create from preset or copy from sourceId. Supply id to update in place. Apply optional nested design changes to the chosen base. Use motion_background.get to inspect motionBackground. Saving never triggers playback. Returns the media id.", &[
+        ("title", &id),
+        ("mode", &json!({"type":"string","enum":["live","video","still"],"description":"Live is editable real-time playback. Video renders the loop. Still requires stillPhase."}))
+    ], &[
+        ("id", &id), ("sourceId", &id), ("preset", &id),
+        ("stillPhase", &json!({"type":"number","minimum":0,"maximum":1})),
+        ("design", &json!({"type":"object","description":"Merge fields recursively. Arrays replace whole lists. Use darkColor, lightColor, midColors (3 hex colors), speed (0.5–2), intensity (0–2), style (look, loopSeconds 4–30, fps 24/30/60, resolution, effects), studio (layers, filters, timer, audioSource, caption, folder, favorite). Set timer to null to remove it."}))
+    ]);
     add("media.import", Edit, "Import a local image, video or audio file into an existing playlist of the matching media type.", &[("path", &id), ("libraryId", &id)], &[]);
     add(
         "media.rename",

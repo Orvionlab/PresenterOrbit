@@ -381,7 +381,7 @@ fn tools() -> Vec<Value> {
     tools.extend([
         json!({
             "name":"orbit_index",
-            "description":"Discover Presenter Orbit actions for show preparation, live cues, timers, stage, recordings, themes, media, audio and video. Pass no arguments for the index, domain for a category, or action for one input schema.",
+            "description":"Discover Presenter Orbit actions for show preparation, live cues, timers, stage, recordings, themes, moving backgrounds (motion_background), media, audio and video. Pass no arguments for the index, domain for a category, or action for one input schema.",
             "annotations":{"readOnlyHint":true,"openWorldHint":false},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{"action":{"type":"string"},"domain":{"type":"string"}}}
         }),
@@ -433,12 +433,20 @@ impl Orbit {
         let url = format!("http://127.0.0.1:{port}/api/v1/mcp/{path}");
         let online = path.starts_with("lyrics/")
             || (path == "presentations" && body.is_some_and(|b| b.get("lyricResultId").is_some()));
+        let timeout = if body.is_some_and(|b| b["action"] == "motion_background.save") {
+            // Video exports can take several minutes, especially at UHD resolution.
+            1800
+        } else if online {
+            30
+        } else {
+            5
+        };
         let response = match body {
             Some(body) => self
                 .agent
                 .post(&url)
                 .config()
-                .timeout_global(Some(Duration::from_secs(if online { 30 } else { 5 })))
+                .timeout_global(Some(Duration::from_secs(timeout)))
                 .build()
                 .header("Authorization", &authorization)
                 .header("Content-Type", "application/json")

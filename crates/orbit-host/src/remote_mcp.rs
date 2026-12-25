@@ -10,6 +10,8 @@ use crate::mcp_actions::{actions, Access, COLLECTIONS};
 
 #[path = "remote_mcp_edit.rs"]
 mod edit;
+#[path = "remote_mcp_motion.rs"]
+mod motion;
 #[path = "remote_mcp_lyrics.rs"]
 mod songs;
 
@@ -513,6 +515,14 @@ fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, St
         .as_str()
         .ok_or("Workspace path is required.")?;
     let mut result = json!({"workspaceId":workspace_id(path),"revision":snapshot["revision"]});
+    if action == "motion_background.catalog" {
+        result["catalog"] = motion::catalog();
+        return Ok(result);
+    }
+    if action == "motion_background.preset" {
+        result["design"] = motion::preset(&parameters["preset"])?;
+        return Ok(result);
+    }
     if matches!(action, "presentation.cues" | "playlist.cues") {
         let mut cues = read_cues(workspace, action, parameters)?;
         cues["workspaceId"] = result["workspaceId"].take();
@@ -551,6 +561,7 @@ fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, St
         .find(|(name, _, _)| *name == domain)
         .ok_or("Unknown workspace collection.")?;
     let items = entries(workspace, field)?;
+    let backgrounds = domain == "motion_background";
     if method == "list" {
         let offset = parameters["offset"].as_u64().unwrap_or(0);
         let limit = parameters["limit"].as_u64().unwrap_or(25);
@@ -568,6 +579,7 @@ fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, St
         };
         let matching = items
             .iter()
+            .filter(|item| !backgrounds || crate::motion_background::is_native_design(item))
             .filter(|item| {
                 query.is_empty()
                     || title(item).to_lowercase().contains(&query)
@@ -583,7 +595,14 @@ fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, St
             .take(limit as usize)
             .map(|item| {
                 let mut summary = json!({"id":item["id"],"title":title(item)});
-                for key in ["type", "folder", "mediaType", "parentId", "libraryId"] {
+                for key in [
+                    "type",
+                    "folder",
+                    "mediaType",
+                    "parentId",
+                    "libraryId",
+                    "motionBackgroundLive",
+                ] {
                     if let Some(value) = item.get(key) {
                         summary[key] = value.clone();
                     }
@@ -596,6 +615,9 @@ fn read_action(app: &Host, action: &str, parameters: &Value) -> Result<Value, St
         result["nextOffset"] = json!(offset.checked_add(limit).filter(|next| *next < total));
     } else {
         let item = find(items, &parameters["id"])?;
+        if backgrounds && !crate::motion_background::is_native_design(item) {
+            return Err("Select a native moving background.".into());
+        }
         result["item"] = if method == "layout" {
             find(entries(item, "slides")?, &parameters["layoutId"])?.clone()
         } else {
