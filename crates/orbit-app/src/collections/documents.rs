@@ -28,6 +28,7 @@ use crate::state::slices::{
     Content, CreateMenu, CreateMenuKind, DocumentMenu, NewPresentation, NewPresentationState,
     Selected, Source, Ui,
 };
+use crate::state::view_state::NamedScroll;
 use crate::theme_picker::ThemePicker;
 
 use crate::resolution::{self, SizeDialog};
@@ -323,6 +324,16 @@ impl DocumentsView {
             header_color: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn scroll_lists(&self) -> Vec<NamedScroll> {
+        vec![("documents", self.scroll.0.borrow().base_handle.clone())]
+    }
+
+    /// Builds the rows of a restored selection without the jump to the top that a new selection makes.
+    pub fn settle_scroll(&mut self, cx: &App) {
+        self.ensure_rows(translator(cx), cx);
+        self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
     }
 
     /// The rows only change when the content or the selected library or playlist does.

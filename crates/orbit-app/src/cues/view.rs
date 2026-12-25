@@ -1,4 +1,5 @@
 use crate::automation::slide_authoring::timer_seconds;
+use crate::state::view_state::SlidesView;
 mod arrangement_bar;
 pub(crate) use arrangement_bar::{ArrangementBar, ArrangementSurface};
 mod arrangement_manager;
@@ -77,6 +78,10 @@ struct MediaDrop {
     document: usize,
     cue: usize,
     placement: MediaPlacement,
+}
+
+fn columns_for(size: f32) -> usize {
+    (10. - size).round() as usize
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -265,6 +270,8 @@ pub struct CueView {
     workspace: String,
     playlist_rows: Vec<PlaylistRow>,
     playlist_scroll: ListState,
+    /// The saved position, until the slides it belongs to are loaded.
+    restored_top: Option<ListOffset>,
     list_metrics: (Pixels, Pixels),
     _subscriptions: Vec<Subscription>,
 }
@@ -392,7 +399,7 @@ impl CueView {
             let orbit_ui::controls::SliderEvent::Change(value) = event else {
                 return;
             };
-            view.columns = (10. - value.end()).round() as usize;
+            view.columns = columns_for(value.end());
             view.playlist_scroll.reset(view.playlist_rows.len());
             cx.notify();
         });
@@ -474,6 +481,7 @@ impl CueView {
             workspace: String::new(),
             playlist_rows: Vec::new(),
             playlist_scroll,
+            restored_top: None,
             list_metrics: (px(0.), px(0.)),
             _subscriptions: subscriptions,
         }
@@ -686,12 +694,13 @@ impl CueView {
                 self.rows.push((document, start, item.cues.len()));
             }
         }
-        let top = self.scroll.logical_scroll_top();
+        let restored = self.restored_top.take();
+        let top = restored.unwrap_or_else(|| self.scroll.logical_scroll_top());
         self.scroll.reset(self.rows.len());
         if top.item_ix < self.rows.len() {
             self.scroll.scroll_to(top);
         }
-        let scroll = self.playlist_scroll.logical_scroll_top();
+        let scroll = restored.unwrap_or_else(|| self.playlist_scroll.logical_scroll_top());
         self.playlist_rows.clear();
         if self.continuous {
             if let Some(playlist) = self
@@ -831,6 +840,41 @@ impl CueView {
             }
         })
         .detach();
+        cx.notify();
+    }
+    pub fn view_state(&self, cx: &App) -> SlidesView {
+        let top = self.restored_top.unwrap_or_else(|| {
+            if self.continuous {
+                self.playlist_scroll.logical_scroll_top()
+            } else {
+                self.scroll.logical_scroll_top()
+            }
+        });
+        SlidesView {
+            mode: self.mode.key().to_string(),
+            size: self.size.read(cx).value().end(),
+            row: top.item_ix,
+            offset: f32::from(top.offset_in_item),
+        }
+    }
+    pub fn restore_view(
+        &mut self,
+        saved: &SlidesView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_view(&saved.mode, cx);
+        self.columns = columns_for(saved.size);
+        self.size
+            .update(cx, |size, cx| size.set_value(saved.size, window, cx));
+        self.restored_top = Some(ListOffset {
+            item_ix: saved.row,
+            offset_in_item: px(saved.offset),
+        });
+        // The saved position replaces the jump to the restored playlist entry.
+        self.runtime
+            .ui
+            .update(cx, |ui, _| ui.playlist_reveal = None);
         cx.notify();
     }
     pub fn view_mode(&self) -> &'static str {

@@ -29,6 +29,7 @@ use super::tree_actions::{
 };
 use crate::state::runtime::Runtime;
 use crate::state::slices::{CreateMenu, CreateMenuKind, TreeMenu};
+use crate::state::view_state::NamedScroll;
 
 /// The payload of a drag in either tree.
 #[derive(Clone)]
@@ -172,6 +173,13 @@ impl TreesView {
             folder_open: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn scroll_lists(&self) -> Vec<NamedScroll> {
+        vec![
+            ("libraries", self.library_scroll.clone()),
+            ("playlists", self.playlist_scroll.clone()),
+        ]
     }
 
     fn dismiss_selection(&self, kind: TreeKind, cx: &mut Context<Self>) {

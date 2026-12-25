@@ -39,6 +39,7 @@ mod tree;
 mod video_inputs_inspector;
 use super::model::{self, text, Playlist};
 use crate::state::runtime::Runtime;
+use crate::state::view_state::{MediaView, NamedScroll};
 use gpui::{
     div, prelude::*, uniform_list, Context, Entity, ExternalPaths, Focusable, Render, SharedString,
     Subscription, Window,
@@ -196,7 +197,44 @@ impl gpui::EventEmitter<MotionEditorChanged> for MediaBin {}
 pub struct SidebarChanged;
 impl gpui::EventEmitter<SidebarChanged> for MediaBin {}
 
+fn columns_for(size: f32) -> usize {
+    (12. - 11. * size).round() as usize
+}
+
 impl MediaBin {
+    pub fn scroll_lists(&self) -> Vec<NamedScroll> {
+        vec![
+            ("media-libraries", self.graphics_library_scroll.clone()),
+            ("media", self.grid_scroll.0.borrow().base_handle.clone()),
+            ("audio-libraries", self.audio_library_scroll.clone()),
+            ("audio", self.audio_scroll.0.borrow().base_handle.clone()),
+        ]
+    }
+
+    pub fn view_state(&self, cx: &gpui::App) -> MediaView {
+        MediaView {
+            library: self.library.clone(),
+            audio_library: self.audio_library.clone(),
+            grid: self.grid,
+            size: self.grid_size.read(cx).value().end(),
+            sidebar_collapsed: self.sidebar_collapsed,
+            audio_collapsed: self.audio_collapsed,
+        }
+    }
+
+    pub fn restore_view(&mut self, saved: MediaView, window: &mut Window, cx: &mut Context<Self>) {
+        self.library = saved.library;
+        self.audio_library = saved.audio_library;
+        self.grid = saved.grid;
+        self.grid_columns = columns_for(saved.size);
+        self.grid_size
+            .update(cx, |size, cx| size.set_value(saved.size, window, cx));
+        self.sidebar_collapsed = saved.sidebar_collapsed;
+        self.audio_collapsed = saved.audio_collapsed;
+        self.rebuild();
+        cx.notify();
+    }
+
     pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = &self.filter_input {
             window.focus(&input.read(cx).focus_handle(cx), cx);
@@ -309,7 +347,7 @@ impl MediaBin {
                 let orbit_ui::controls::SliderEvent::Change(value) = event else {
                     return;
                 };
-                this.grid_columns = (12. - 11. * value.end()).round() as usize;
+                this.grid_columns = columns_for(value.end());
                 this.card_bounds.borrow_mut().clear();
                 this.grid_scroll
                     .scroll_to_item(0, gpui::ScrollStrategy::Top);

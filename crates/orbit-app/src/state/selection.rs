@@ -4,10 +4,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use futures::channel::oneshot;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::lane::Lanes;
 use super::slices::{Content, Source, Ui};
+use super::view_state::ViewState;
 use crate::collections::model::{Entry, EntryKind, Playlist};
 use crate::collections::selection::{click_entry_row, select_library, select_playlist, Modifiers};
 
@@ -129,6 +130,8 @@ pub(crate) struct Store {
     entries: Entries,
     previews: BTreeMap<String, PreviewPreferences>,
     preview_path: Option<PathBuf>,
+    views: BTreeMap<String, ViewState>,
+    view_path: Option<PathBuf>,
     pending: Option<oneshot::Receiver<Result<(), String>>>,
 }
 
@@ -140,22 +143,17 @@ impl Store {
             Err(error) => Err(error.to_string()),
         };
         let preview_path = path.with_file_name("workspace-previews.json");
-        let (previews, preview_path) = match fs::read(&preview_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(error) => Err(error.to_string()),
-        }
-        .map(|values| (values, Some(preview_path)))
-        .unwrap_or_else(|error| {
-            eprintln!("Could not read preview preferences: {error}");
-            (BTreeMap::new(), None)
-        });
+        let (previews, preview_path) = read_preferences(preview_path, "preview preferences");
+        let (views, view_path) =
+            read_preferences(path.with_file_name("workspace-views.json"), "view state");
         match entries {
             Ok(entries) => Self {
                 path: Some(path),
                 entries,
                 previews,
                 preview_path,
+                views,
+                view_path,
                 pending: None,
             },
             Err(error) => {
@@ -163,6 +161,8 @@ impl Store {
                 Self {
                     previews,
                     preview_path,
+                    views,
+                    view_path,
                     ..Self::default()
                 }
             }
@@ -215,10 +215,36 @@ impl Store {
         }
         self.previews.insert(workspace, preview);
         let entries = self.previews.clone();
+        self.save_preferences(lanes, path, entries, "preview preferences");
+    }
+
+    pub fn view(&self, workspace: &str) -> Option<ViewState> {
+        self.views.get(workspace).cloned()
+    }
+
+    pub fn remember_view(&mut self, lanes: &Lanes, workspace: &str, view: ViewState) {
+        let Some(path) = self.view_path.clone() else {
+            return;
+        };
+        if self.views.get(workspace) == Some(&view) {
+            return;
+        }
+        self.views.insert(workspace.to_string(), view);
+        let entries = self.views.clone();
+        self.save_preferences(lanes, path, entries, "view state");
+    }
+
+    fn save_preferences(
+        &mut self,
+        lanes: &Lanes,
+        path: PathBuf,
+        entries: impl Serialize + Send + 'static,
+        what: &'static str,
+    ) {
         self.pending = Some(lanes.task("\0workspace-selection", move || {
             let result = save(&path, &entries);
             if let Err(error) = &result {
-                eprintln!("Could not save preview preferences: {error}");
+                eprintln!("Could not save {what}: {error}");
             }
             result
         }));
@@ -231,6 +257,23 @@ impl Store {
             }
         }
     }
+}
+
+/// An unreadable file is left alone: without a path nothing overwrites it.
+fn read_preferences<T: DeserializeOwned>(
+    path: PathBuf,
+    what: &str,
+) -> (BTreeMap<String, T>, Option<PathBuf>) {
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error.to_string()),
+    }
+    .map(|values| (values, Some(path)))
+    .unwrap_or_else(|error| {
+        eprintln!("Could not read {what}: {error}");
+        (BTreeMap::new(), None)
+    })
 }
 
 fn save(path: &Path, entries: &impl Serialize) -> Result<(), String> {

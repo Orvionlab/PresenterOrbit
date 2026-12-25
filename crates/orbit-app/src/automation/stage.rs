@@ -25,6 +25,7 @@ use crate::collections::selection::RowSelection;
 use crate::inline_name::InlineName;
 use crate::output::preview::{Frames, Preview, Source};
 use crate::state::runtime::Runtime;
+use crate::state::view_state::NamedScroll;
 
 /// `getStageEntries`: the stage screens of a screen configuration, in its order.
 pub fn stage_screens(config: &Value) -> Vec<(String, Value)> {
@@ -123,6 +124,10 @@ fn small(
 }
 
 impl StagePanel {
+    pub fn scroll_lists(&self) -> Vec<NamedScroll> {
+        vec![("stage", self.screen_scroll.clone())]
+    }
+
     pub fn new(
         runtime: Runtime,
         open: Opener,

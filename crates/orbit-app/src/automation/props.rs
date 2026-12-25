@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::collections::selection::{dismiss_on_click_outside, RowSelection};
+use crate::state::view_state::{NamedScroll, PropsView};
 
 use gpui::{div, prelude::*, relative, Context, Entity, SharedString, Window};
 use orbit_ui::controls::{
@@ -113,6 +114,7 @@ pub struct PropsPanel {
     filter: Option<Entity<InputState>>,
     query: String,
     grid: bool,
+    scroll: gpui::ScrollHandle,
     timer_spans: HashMap<String, (f64, f64)>,
     size: Entity<SliderState>,
     transitions: Entity<crate::transitions::TransitionDefaults>,
@@ -236,10 +238,31 @@ impl PropsPanel {
             filter: None,
             query: String::new(),
             grid: true,
+            scroll: gpui::ScrollHandle::new(),
             timer_spans: HashMap::new(),
             size,
             transitions,
         }
+    }
+
+    pub fn scroll_lists(&self) -> Vec<NamedScroll> {
+        vec![("props", self.scroll.clone())]
+    }
+
+    pub fn view_state(&self, cx: &gpui::App) -> PropsView {
+        PropsView {
+            collection: self.collection.clone(),
+            grid: self.grid,
+            size: self.size.read(cx).value().end(),
+        }
+    }
+
+    pub fn restore_view(&mut self, saved: PropsView, window: &mut Window, cx: &mut Context<Self>) {
+        self.collection = saved.collection;
+        self.grid = saved.grid;
+        self.size
+            .update(cx, |size, cx| size.set_value(saved.size, window, cx));
+        cx.notify();
     }
 
     fn filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1041,7 +1064,8 @@ impl Render for PropsPanel {
             .p(theme.metrics.field_padding_x)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
         if let Some(prop) = shown
             .iter()
             .find(|prop| self.created.as_deref().is_some_and(|id| prop["id"] == id))

@@ -18,6 +18,7 @@ use super::validate;
 use super::{action_list, action_palette, media_drop};
 use crate::collections::selection::dismiss_on_click_outside;
 use crate::state::runtime::Runtime;
+use crate::state::view_state::NamedScroll;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
@@ -87,6 +88,7 @@ pub struct Panels {
     timer_drop: Option<(String, bool)>,
     timer_mutations: std::collections::VecDeque<TimerMutation>,
     timer_active: Option<Value>,
+    timer_scroll: gpui::ScrollHandle,
     macro_selection: crate::collections::selection::RowSelection,
     macro_focus: FocusHandle,
     macro_menu: Option<(Option<String>, gpui::Point<gpui::Pixels>)>,
@@ -236,6 +238,7 @@ impl Panels {
             timer_drop: None,
             timer_mutations: Default::default(),
             timer_active: None,
+            timer_scroll: gpui::ScrollHandle::new(),
             macro_selection: Default::default(),
             macro_focus: cx.focus_handle().tab_stop(true),
             macro_menu: None,
@@ -325,6 +328,14 @@ impl Panels {
             cx.notify();
         }
         changed
+    }
+
+    pub fn scroll_lists(&self) -> Vec<NamedScroll> {
+        vec![
+            ("timers", self.timer_scroll.clone()),
+            ("messages", self.message_scroll.clone()),
+            ("macros", self.macro_scroll.clone()),
+        ]
     }
 
     fn clear_macro_selection(&mut self, cx: &mut Context<Self>) {

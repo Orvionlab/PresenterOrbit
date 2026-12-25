@@ -358,6 +358,16 @@ impl Runtime {
             .remember(&self.lanes, self.content.read(cx), self.ui.read(cx));
     }
 
+    pub fn saved_view(&self, workspace: &str) -> Option<super::view_state::ViewState> {
+        self.selection.borrow().view(workspace)
+    }
+
+    pub fn remember_view(&self, workspace: &str, view: super::view_state::ViewState) {
+        self.selection
+            .borrow_mut()
+            .remember_view(&self.lanes, workspace, view);
+    }
+
     pub fn preview_preferences(&self, path: &str) -> crate::output::scene::PreviewPreferences {
         self.selection.borrow().preview(path)
     }

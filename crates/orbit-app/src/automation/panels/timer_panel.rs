@@ -235,6 +235,7 @@ impl Panels {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.timer_scroll)
             .on_drag_move::<TimerDrag>(cx.listener(|this, _, _, cx| {
                 if this.timer_drop.take().is_some() {
                     cx.notify();

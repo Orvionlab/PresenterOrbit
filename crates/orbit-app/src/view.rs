@@ -37,6 +37,7 @@ use crate::native_window::WindowControl;
 use crate::startup::{self, Startup};
 use crate::state::lane::Lanes;
 use crate::state::runtime::Runtime;
+use crate::state::view_state::{self, NamedScroll, ViewState};
 
 pub struct HostEvent {
     pub event: String,
@@ -227,6 +228,8 @@ pub struct AppView {
     host_error: Option<String>,
     transport_tab: &'static str,
     utility_tab: &'static str,
+    /// The workspace whose saved view is on screen.
+    viewed_workspace: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -418,7 +421,8 @@ impl AppView {
         }));
         let focus = cx.focus_handle();
         let runtime = Runtime::new(host.clone(), Lanes::default(), cx);
-        subscriptions.push(cx.on_app_quit(|view, _| {
+        subscriptions.push(cx.on_app_quit(|view, cx| {
+            view.remember_view(cx);
             view.runtime.finish_selection_save();
             std::future::ready(())
         }));
@@ -717,6 +721,21 @@ impl AppView {
         ] {
             subscriptions.push(subscription);
         }
+        subscriptions.push(
+            cx.observe_in(&runtime.content, window, |this, _, window, cx| {
+                this.restore_view(window, cx)
+            }),
+        );
+        // Also between quits, so a power cut or a workspace switch keeps the view.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            if this.update(cx, |this, cx| this.remember_view(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
         let slide_tools = slide_tools::SlideTools::install(&runtime, &cue_thumbnails, &canvas, cx);
         let utility = cx.new(|_| Utility(automation.clone().into()));
         let mut view = Self {
@@ -780,6 +799,7 @@ impl AppView {
             host_error: None,
             transport_tab: TRANSPORT_TABS[0].0,
             utility_tab: "props",
+            viewed_workspace: String::new(),
             _subscriptions: subscriptions,
         };
         view.register_commands(cx);
@@ -789,6 +809,73 @@ impl AppView {
         });
         view.load(window, cx);
         view
+    }
+
+    fn scroll_lists(&self, cx: &App) -> Vec<NamedScroll> {
+        [
+            self.trees.read(cx).scroll_lists(),
+            self.documents.read(cx).scroll_lists(),
+            self.media.read(cx).scroll_lists(),
+            self.automation.read(cx).scroll_lists(),
+            self.props.read(cx).scroll_lists(),
+            self.stage.read(cx).scroll_lists(),
+        ]
+        .concat()
+    }
+
+    fn remember_view(&self, cx: &App) {
+        let path = &self.runtime.content.read(cx).workspace_path;
+        if path.is_empty() || *path != self.viewed_workspace {
+            return;
+        }
+        let view = ViewState {
+            transport_tab: self.transport_tab.to_string(),
+            utility_tab: self.utility_tab.to_string(),
+            media_visible: self.media_visible,
+            scroll: view_state::offsets(&self.scroll_lists(cx)),
+            slides: self.cue_thumbnails.read(cx).view_state(cx),
+            media: self.media.read(cx).view_state(cx),
+            props: self.props.read(cx).view_state(cx),
+            macro_collection: self.automation.read(cx).collection.clone(),
+        };
+        self.runtime.remember_view(path, view);
+    }
+
+    /// Puts the tabs and lists back when another workspace opens, at startup too.
+    fn restore_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.runtime.content.read(cx).workspace_path.clone();
+        if path == self.viewed_workspace {
+            return;
+        }
+        let saved = self.runtime.saved_view(&path);
+        self.viewed_workspace = path;
+        let Some(saved) = saved else {
+            return;
+        };
+        let known = |tabs: &[(&'static str, &str)], id: &str| {
+            tabs.iter().map(|(tab, _)| *tab).find(|tab| *tab == id)
+        };
+        if let Some(tab) = known(&TRANSPORT_TABS, &saved.transport_tab) {
+            self.transport_tab = tab;
+        }
+        if let Some(tab) = known(&UTILITY_PANELS, &saved.utility_tab) {
+            self.utility_tab = tab;
+        }
+        self.media_visible = saved.media_visible;
+        self.cue_thumbnails
+            .update(cx, |cues, cx| cues.restore_view(&saved.slides, window, cx));
+        self.media
+            .update(cx, |media, cx| media.restore_view(saved.media, window, cx));
+        self.props
+            .update(cx, |props, cx| props.restore_view(saved.props, window, cx));
+        self.automation.update(cx, |panels, cx| {
+            panels.collection = saved.macro_collection;
+            cx.notify();
+        });
+        self.documents
+            .update(cx, |documents, cx| documents.settle_scroll(cx));
+        view_state::restore_offsets(&self.scroll_lists(cx), &saved.scroll);
+        cx.notify();
     }
 
     /// Closes the editors that replace the slides. `false` keeps an editor that cannot close yet.

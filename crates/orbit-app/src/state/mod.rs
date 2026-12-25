@@ -8,4 +8,5 @@ pub(crate) mod selection;
 pub mod slices;
 
 pub mod text_files;
+pub mod view_state;
 pub mod workspace;
