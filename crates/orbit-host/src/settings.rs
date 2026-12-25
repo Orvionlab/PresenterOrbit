@@ -735,7 +735,7 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
         Value::String(normalized_string_option(
             configured.get("appAccent"),
             &["blue", "red", "purple", "green"],
-            "blue",
+            "red",
         )),
     );
     normalized.insert(

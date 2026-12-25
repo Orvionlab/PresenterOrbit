@@ -98,7 +98,7 @@ fn dark() -> Colors {
         border_soft: rgb(0x3f3f3f),
         accent: rgb(0x2f78bf),
         accent_hover: rgb(0x3e7fc3),
-        accent_soft: rgb(0x575757),
+        accent_soft: rgb(0x2f5070),
         accent_selected: rgb(0x1d73c9),
         live: rgb(0xf7a600),
         output_live: rgb(0x30d56f),
@@ -235,7 +235,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemeSetting::Red,
-            accent: AccentSetting::Blue,
+            accent: AccentSetting::Red,
             text_scale: TextScale::Default,
             density: UiDensity::Comfortable,
         }
