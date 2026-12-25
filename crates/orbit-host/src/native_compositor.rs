@@ -4195,6 +4195,23 @@ fn push_background_media_layer(
             "backgroundSaturation",
         ],
     );
+    if let Some(design) = content
+        .get("backgroundMotionDesign")
+        .filter(|_| !renderer.static_images && crate::motion_background::live_shader_ready())
+    {
+        let layer = live_background_layer(content, design, (width, height), &renderer.output);
+        let (pixels, bounds) =
+            layer.map_or_else(Default::default, |layer| (layer.pixels, layer.bounds));
+        layers.push(NativeLayerFrame {
+            id: id.to_string(),
+            visual_key: layer_visual_key(&key_source),
+            pixels,
+            bounds,
+            dynamic_media: true,
+            replace: false,
+        });
+        return;
+    }
     let geometry = FrameGeometry {
         width,
         height,
@@ -4944,7 +4961,6 @@ fn paint_background_media(
         effects: &effects,
         colors,
     };
-    let mut shared = false;
     let (image, cacheable) = match content
         .get("backgroundMotionDesign")
         .filter(|_| !renderer.static_images)
@@ -4954,68 +4970,15 @@ fn paint_background_media(
             if !crate::motion_background::live_shader_ready() {
                 return;
             }
-            let Ok(seconds) = background_timer_seconds(content, design) else {
-                return;
-            };
-            if changed && !background_unmoved(content) {
-                let output_name = renderer.output.clone();
-                let selection = &content["backgroundSelectionId"];
-                let picture = shared_background::picture(
-                    Background {
-                        source: [design, selection],
-                        size: (0, 0),
-                        picture: None,
-                        effects: &effects,
-                        colors,
-                    },
-                    &output_name,
-                    || {
-                        let live = crate::motion_background::live_frame(
-                            &mut renderer.motion_frames,
-                            design,
-                            seconds,
-                            selection,
-                            None,
-                        )
-                        .ok()?;
-                        changed_background_image(live.picture, applied).map(Arc::new)
-                    },
-                );
-                shared = true;
-                (picture, false)
-            } else {
-                let scale = content["backgroundScale"].as_str().unwrap_or("fit");
-                let size = (output.width as u32, output.height as u32);
-                let Ok(live) = crate::motion_background::live_frame(
-                    &mut renderer.motion_frames,
-                    design,
-                    seconds,
-                    &content["backgroundSelectionId"],
-                    background_unmoved(content).then_some((scale, size)),
-                ) else {
-                    return;
-                };
-                if live.placed {
-                    let size = (
-                        live.picture.width() as usize,
-                        live.picture.height() as usize,
-                    );
-                    let target = (output.width, output.height);
-                    let picture = live.picture.as_bytes();
-                    if colors.is_neutral() {
-                        copy_centered(output.pixels, target, picture, size);
-                    } else if size.0 >= target.0 && size.1 >= target.1 {
-                        copy_centered(output.pixels, target, picture, size);
-                        colors.apply(output.pixels, 2);
-                    } else {
-                        let mut adjusted = picture.to_vec();
-                        colors.apply(&mut adjusted, 2);
-                        copy_centered(output.pixels, target, &adjusted, size);
-                    }
-                    return;
-                }
-                (Some(Arc::clone(live.picture)), false)
+            if let Some(layer) = live_background_layer(
+                content,
+                design,
+                (output.width, output.height),
+                &renderer.output,
+            ) {
+                paint_live_layer(output, &layer);
             }
+            return;
         }
         None if video_picture.is_some() => (video_picture, false),
         None => background_media_image(
@@ -5044,19 +5007,20 @@ fn paint_background_media(
         effects: &[],
         colors: ColorAdjustment::NEUTRAL,
     };
-    let (image, applied) = if shared {
-        (image, unchanged)
-    } else if changed && !cacheable && outgoing_elapsed.is_none() {
+    let (image, applied) = if changed && !cacheable && outgoing_elapsed.is_none() {
         let background = Background {
             source: [source.unwrap_or(&Value::Null), &Value::Null],
             size: (image.width(), image.height()),
             // Each thread decodes its own video frames, while a photo is the same for all of them.
             picture: media_type.eq_ignore_ascii_case("video").then_some(&image),
+            max_age: shared_background::MAX_AGE,
             effects: &effects,
             colors,
         };
         let compute = || changed_background_image(&image, applied).map(Arc::new);
-        let Some(image) = shared_background::picture(background, &renderer.output, compute) else {
+        let Some(image) =
+            shared_background::PICTURES.picture(background, &renderer.output, compute)
+        else {
             return;
         };
         (image, unchanged)
@@ -5081,6 +5045,142 @@ fn paint_background_media(
         cacheable.then_some(background_image_cache),
         applied,
     );
+}
+
+/// Two outputs drift to at most half a frame apart. Sound must not reach one of them later than that.
+fn live_picture_age(design: &Value) -> std::time::Duration {
+    if design["studio"]["sensitivity"].as_f64() == Some(0.) {
+        shared_background::MAX_AGE
+    } else {
+        std::time::Duration::from_millis(20)
+    }
+}
+
+/// A live background as it covers an output of this size, trimmed like any other layer.
+#[derive(Clone)]
+pub(crate) struct LiveLayer {
+    pixels: Arc<Vec<u8>>,
+    bounds: Option<NativeLayerBounds>,
+}
+
+fn live_background_layer(
+    content: &Value,
+    design: &Value,
+    (width, height): (usize, usize),
+    output: &str,
+) -> Option<LiveLayer> {
+    // An invalid chain leaves the CSS background.
+    let effects = content
+        .get("backgroundEffects")
+        .map_or(Ok(Vec::new()), crate::native_media_effects::resolve_chain)
+        .ok()?;
+    let applied = ImageEffects {
+        effects: &effects,
+        colors: ColorAdjustment::of_background(content),
+    };
+    let seconds = background_timer_seconds(content, design).ok()?;
+    let placement = json!([
+        content["backgroundSelectionId"],
+        content["backgroundScale"],
+        content["backgroundMediaTransform"],
+    ]);
+    let size = (width as u32, height as u32);
+    let background = Background {
+        source: [design, &placement],
+        size,
+        picture: None,
+        max_age: live_picture_age(design),
+        effects: applied.effects,
+        colors: applied.colors,
+    };
+    shared_background::LAYERS.picture(background, output, || {
+        let pixels = live_background_pixels(content, design, seconds, applied, size, output)?;
+        let (pixels, bounds) = trim_canvas(pixels, width, height, false);
+        Some(LiveLayer { pixels, bounds })
+    })
+}
+
+fn live_background_pixels(
+    content: &Value,
+    design: &Value,
+    seconds: Option<f32>,
+    applied: ImageEffects<'_>,
+    size: (u32, u32),
+    output: &str,
+) -> Option<Vec<u8>> {
+    let selection = &content["backgroundSelectionId"];
+    let scale = content["backgroundScale"].as_str().unwrap_or("fit");
+    let target = (size.0 as usize, size.1 as usize);
+    let mut pixels = vec![0; target.0 * target.1 * 4];
+    let unmoved = background_unmoved(content);
+    let live = |output| crate::motion_background::live_frame(design, seconds, selection, output);
+    let mut applied = applied;
+    let image = if unmoved {
+        let live = live(Some((scale, size))).ok()?;
+        if live.placed {
+            let picture = &live.picture;
+            copy_centered(
+                &mut pixels,
+                target,
+                picture.as_bytes(),
+                (picture.width() as usize, picture.height() as usize),
+            );
+            if !applied.colors.is_neutral() {
+                applied.colors.apply(&mut pixels, 2);
+            }
+            return Some(pixels);
+        }
+        live.picture
+    } else if applied.effects.is_empty() && applied.colors.is_neutral() {
+        live(None).ok()?.picture
+    } else {
+        // Outputs of other sizes place the same picture differently.
+        let background = Background {
+            source: [design, selection],
+            size: (0, 0),
+            picture: None,
+            max_age: live_picture_age(design),
+            effects: applied.effects,
+            colors: applied.colors,
+        };
+        let changed = shared_background::PICTURES.picture(background, output, || {
+            changed_background_image(&live(None).ok()?.picture, applied).map(Arc::new)
+        })?;
+        applied = ImageEffects {
+            effects: &[],
+            colors: ColorAdjustment::NEUTRAL,
+        };
+        changed
+    };
+    paint_image_background(
+        PixelSurface {
+            pixels: &mut pixels,
+            width: target.0,
+            height: target.1,
+        },
+        &image,
+        ImagePlacement {
+            scale,
+            transform: content["backgroundMediaTransform"].as_object(),
+            filter: image::imageops::FilterType::Triangle,
+        },
+        None,
+        applied,
+    );
+    Some(pixels)
+}
+
+fn paint_live_layer(output: &mut RenderTarget, layer: &LiveLayer) {
+    let Some(bounds) = layer.bounds else {
+        return;
+    };
+    for (y, source) in layer.pixels.chunks_exact(bounds.width * 4).enumerate() {
+        let start = ((bounds.y + y) * output.width + bounds.x) * 4;
+        let row = &mut output.pixels[start..start + source.len()];
+        for (x, color) in source.as_chunks::<4>().0.iter().enumerate() {
+            blend_pixel(row, bounds.width, x, 0, *color, 1.0);
+        }
+    }
 }
 
 fn background_timer_seconds(content: &Value, design: &Value) -> Result<Option<f32>, String> {
@@ -5639,10 +5739,11 @@ fn adjusted_object_media_image(
             source: [&photo_path, &Value::Null],
             size: (image.width(), image.height()),
             picture: photo.is_none().then_some(image),
+            max_age: shared_background::MAX_AGE,
             effects: &effects,
             colors,
         };
-        shared_background::picture(background, &renderer.output, compute)
+        shared_background::PICTURES.picture(background, &renderer.output, compute)
     };
     Some((changed?, applied.animate()))
 }
@@ -6897,6 +6998,21 @@ fn paint_image_in_rect(
             }
             DynamicImage::ImageRgb8(rgb) => {
                 paint_scaled::<3>(&mut pixels[start..], width * 4, rgb, size, part);
+                return;
+            }
+            DynamicImage::ImageRgba8(rgba) if (rendered_width, rendered_height) == size => {
+                let first = top as usize * width * 4;
+                let rows = &mut pixels[first..first + target_height * width * 4];
+                for_each_row(rows, width * 4, |y, row| {
+                    let from = ((part.offset.1 + y) * size.0 + part.offset.0) * 4;
+                    let source = &rgba.as_raw()[from..from + target_width * 4];
+                    let row = &mut row[left as usize * 4..][..target_width * 4];
+                    for (x, &[red, green, blue, alpha]) in
+                        source.as_chunks::<4>().0.iter().enumerate()
+                    {
+                        blend_pixel(row, target_width, x, 0, [blue, green, red, alpha], 1.0);
+                    }
+                });
                 return;
             }
             // Enlarging is faster below, where it needs no filter over more pixels.

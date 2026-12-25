@@ -76,8 +76,10 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   a PNG cover through the workspace revision lane. Audience scenes carry the live
   design of the selected background to the native compositor, which renders it at
   up to 30 frames per second with a 1920-pixel long edge and scales it to the output
-  on the graphics card. Effects and color adjustments on a moving background are computed
-  once per picture and shared by the display and NDI compositors (`shared_background.rs`);
+  on the graphics card. Outputs of the same size share one finished picture, which is at most
+  20 ms old for a design that follows sound. Effects and color adjustments on moving media, in
+  backgrounds and in slides, are computed once per picture and shared by the display and NDI
+  compositors (`shared_background.rs`);
   media effect chains run on the graphics card (`native_media_effects/effects.wgsl`), and on
   the processor for small pictures, without a usable adapter, or until the shader is ready, so a change
   to an effect goes in both; photos with a moving effect are first reduced to what the largest output needs;

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 mod gpu;
@@ -580,7 +580,7 @@ pub(crate) fn save_image(
         .map_err(|error| error.to_string())
 }
 
-pub(crate) struct LiveFrame {
+struct LiveFrame {
     design: Value,
     renderer: Renderer,
     size: (u32, u32),
@@ -599,9 +599,12 @@ pub(crate) struct LiveFrame {
     tick: Option<u64>,
 }
 
-pub(crate) struct LiveImage<'a> {
+/// The designs that all outputs of this process show, so that each is drawn by one renderer.
+static LIVE_FRAMES: Mutex<VecDeque<LiveFrame>> = Mutex::new(VecDeque::new());
+
+pub(crate) struct LiveImage {
     /// Opaque RGBA for the compositor to process, or BGRA in output order when it is placed.
-    pub picture: &'a Arc<image::DynamicImage>,
+    pub picture: Arc<image::DynamicImage>,
     /// Already scaled for the output: it only needs centering.
     pub placed: bool,
 }
@@ -640,7 +643,8 @@ fn live_clock() -> f64 {
 }
 
 /// Frees designs that left the screen. A running timer keeps its start time while it is hidden.
-pub(crate) fn release_unused(cache: &mut VecDeque<LiveFrame>) {
+pub(crate) fn release_unused() {
+    let mut cache = LIVE_FRAMES.lock().unwrap_or_else(PoisonError::into_inner);
     if cache.is_empty() {
         return;
     }
@@ -659,14 +663,14 @@ pub(crate) fn live_shader_ready() -> bool {
 
 /// `output` is the scale mode and size to draw at, or `None` when the compositor still has to
 /// process the picture at the design size.
-pub(crate) fn live_frame<'a>(
-    cache: &'a mut VecDeque<LiveFrame>,
+pub(crate) fn live_frame(
     design: &Value,
     timer_seconds: Option<f32>,
     selection: &Value,
     output: Option<(&str, (u32, u32))>,
-) -> Result<LiveImage<'a>, String> {
+) -> Result<LiveImage, String> {
     const LONGEST_SHADER_SIDE: u32 = 1920;
+    let mut cache = LIVE_FRAMES.lock().unwrap_or_else(PoisonError::into_inner);
     let elapsed = live_clock();
     let output = output.map_or_else(Default::default, |(scale, size)| (scale.to_owned(), size));
     let mut frame = if let Some(index) = cache.iter().position(|frame| {
@@ -762,10 +766,10 @@ pub(crate) fn live_frame<'a>(
     }
     cache.push_front(frame);
     // A background transition renders two designs together, at each output size.
-    cache.truncate(8);
+    cache.truncate(16);
     let frame = &cache[0];
     Ok(LiveImage {
-        picture: &frame.picture,
+        picture: Arc::clone(&frame.picture),
         placed: frame.placed,
     })
 }

@@ -253,7 +253,6 @@ pub struct NativeRenderRuntime {
     scroll_buffer: Vec<u8>,
     pub(crate) stage_preview_frames: HashMap<String, Arc<crate::native_compositor::NativeFrame>>,
     pub(crate) static_images: bool,
-    pub(crate) motion_frames: std::collections::VecDeque<crate::motion_background::LiveFrame>,
     /// The namespace of the output being rendered.
     pub(crate) output: String,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
@@ -852,7 +851,6 @@ impl NativeRenderRuntime {
             scroll_buffer: Vec::new(),
             stage_preview_frames: HashMap::new(),
             static_images: false,
-            motion_frames: Default::default(),
             output: String::new(),
             media_fill_moves: false,
             media_text: Vec::new(),
@@ -878,7 +876,6 @@ impl NativeRenderRuntime {
         self.prop_video_clocks.clear();
         self.video_failures.clear();
         self.stage_preview_frames.clear();
-        self.motion_frames.clear();
         self.camera_preview = None;
         self.input_pending = false;
         self.prepare_video_start = false;
@@ -962,7 +959,7 @@ impl NativeRenderRuntime {
         self.video_failures.retain(|path, _| path.is_file());
         self.media_text
             .retain(|text| text.last_used.elapsed() < Duration::from_secs(1));
-        crate::motion_background::release_unused(&mut self.motion_frames);
+        crate::motion_background::release_unused();
         crate::shared_background::release_unused();
     }
 
