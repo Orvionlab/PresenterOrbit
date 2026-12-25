@@ -15,7 +15,7 @@ use super::{
 use crate::collections::model::natural_cmp;
 use crate::state::runtime::Runtime;
 
-/// `getPreviewScreenEntries` / `getPreviewScreenEntry`: audience first, then stage; prefer an enabled screen.
+/// `getPreviewScreenEntries`: audience first, then stage.
 pub fn screens(snapshot: &Value) -> Vec<(String, Value)> {
     let Some(config) = snapshot["screenConfig"].as_object() else {
         return Vec::new();
@@ -34,6 +34,7 @@ pub fn screens(snapshot: &Value) -> Vec<(String, Value)> {
     screens
 }
 
+/// Ignores `enabled`: turning outputs on or off must not switch the preview to another screen.
 pub fn selected_screen<'a>(
     screens: &'a [(String, Value)],
     selected: &str,
@@ -41,7 +42,6 @@ pub fn selected_screen<'a>(
     screens
         .iter()
         .find(|(id, _)| id == selected)
-        .or_else(|| screens.iter().find(|(_, config)| config["enabled"] == true))
         .or(screens.first())
 }
 
