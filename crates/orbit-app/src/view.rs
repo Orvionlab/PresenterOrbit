@@ -3,6 +3,7 @@ use std::path::PathBuf;
 #[path = "e2e/mod.rs"]
 mod e2e;
 mod slide_tools;
+mod titlebar;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -2447,11 +2448,15 @@ impl AppView {
         }
     }
 
-    fn menu_bar(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn menu_bar(&self, t: Translator, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        let titlebar = titlebar::integrated(window);
         let open = self.menu.as_ref().map(|menu| menu.id);
         div()
             .id("app-menu-bar")
+            .when(titlebar && cfg!(target_os = "macos"), |bar| {
+                bar.pl(px(titlebar::TRAFFIC_LIGHTS_WIDTH))
+            })
             .debug_selector(|| "region-menu-bar".to_string())
             .flex()
             .flex_none()
@@ -2468,6 +2473,14 @@ impl AppView {
                     .items_stretch()
                     .min_w_0()
                     .px(theme.metrics.space_sm)
+                    .when(titlebar, |bar| {
+                        bar.child(
+                            gpui::img(self.logo.clone())
+                                .flex_none()
+                                .self_center()
+                                .size(theme.metrics.space_lg),
+                        )
+                    })
                     .children(MenuId::ALL.into_iter().map(|id| {
                         let name = id.name();
                         div()
@@ -2500,6 +2513,9 @@ impl AppView {
                             )
                     })),
             )
+            .when(titlebar, |bar| {
+                bar.child(titlebar::controls(window, &theme))
+            })
     }
 
     fn output_menu(
@@ -3085,7 +3101,7 @@ impl AppView {
             })
     }
 
-    fn shell(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn shell(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
         let (left, right, media) = (
@@ -3107,7 +3123,7 @@ impl AppView {
             .bg(theme.colors.shell_bg)
             .text_color(theme.colors.text)
             .text_size(theme.metrics.font_md)
-            .child(self.menu_bar(t, cx))
+            .child(self.menu_bar(t, window, cx))
             .child(crate::external::strip(&self.runtime, &self.external, cx))
             .child(self.tool_bar(right, t, cx))
             .child(if self.media.read(cx).motion_editor_open() {
@@ -3490,7 +3506,8 @@ impl Render for AppView {
                     MouseButton::Left,
                     cx.listener(|view, _, _, cx| view.end_drag(cx)),
                 )
-                .child(self.shell(width, cx))
+                .child(self.shell(width, window, cx))
+                .children(titlebar::resize_handles(window, &theme))
                 .children(palette)
                 .children(canvas_media_inspector)
                 .children(menu)
