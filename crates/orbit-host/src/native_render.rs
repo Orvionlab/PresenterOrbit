@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use crate::native_compositor::{borrowed_rgba, scale_part, Kernel, ScaledPart, LANCZOS, TRIANGLE};
 use cosmic_text::{
     Align, Attrs, Color, Family, FeatureTag, FontFeatures, FontSystem, LineEnding, LineIter, Style,
     SwashCache, Weight,
@@ -256,6 +257,10 @@ pub struct NativeRenderRuntime {
     /// The namespace of the output being rendered.
     pub(crate) output: String,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
+    /// The media in the next text box changes every frame, so it is scaled as quickly as a video.
+    pub(crate) media_fill_moves: bool,
+    /// The letters of text boxes with moving media, which stay the same while the media plays.
+    media_text: Vec<MediaText>,
     pub(crate) cut_out_backdrop: Option<CutOutBackdrop>,
     pub(crate) text_animation: Option<TextAnimation>,
     pub(crate) canvas_text_layer: Option<String>,
@@ -849,6 +854,8 @@ impl NativeRenderRuntime {
             static_images: false,
             motion_frames: Default::default(),
             output: String::new(),
+            media_fill_moves: false,
+            media_text: Vec::new(),
             cut_out_backdrop: None,
             text_animation: None,
             canvas_text_layer: None,
@@ -953,6 +960,8 @@ impl NativeRenderRuntime {
         self.prop_video_clocks
             .retain(|_, clock| clock.last_used_frame == current_frame);
         self.video_failures.retain(|path, _| path.is_file());
+        self.media_text
+            .retain(|text| text.last_used.elapsed() < Duration::from_secs(1));
         crate::motion_background::release_unused(&mut self.motion_frames);
         crate::shared_background::release_unused();
     }
@@ -2178,12 +2187,10 @@ impl NativeRenderRuntime {
         true
     }
 
+    /// Lays out the text and draws its letters. `None` when nothing remains to paint.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_text_box_with_media(
+    fn text_coverage(
         &mut self,
-        pixels: &mut [u8],
-        canvas_width: usize,
-        canvas_height: usize,
         text: &str,
         left: isize,
         top: isize,
@@ -2192,18 +2199,8 @@ impl NativeRenderRuntime {
         font_size: f32,
         bgra: [u8; 4],
         style: &Map<String, Value>,
-        media_fill: Option<&DynamicImage>,
-        gradient_object_bounds: Option<(usize, usize)>,
         caret_source: Option<&str>,
-    ) -> bool {
-        if (text.is_empty() && caret_source.is_none())
-            || box_width == 0
-            || box_height == 0
-            || font_size <= 0.0
-        {
-            return false;
-        }
-
+    ) -> Option<TextCoverage> {
         let scale = text_scale(style, font_size);
         let (blocks, runs) = self.wrapped_text_blocks(text, box_width, font_size, style);
 
@@ -2219,7 +2216,7 @@ impl NativeRenderRuntime {
             );
         }
         if text.is_empty() {
-            return false;
+            return None;
         }
         let gradient_bounds =
             text_gradient_layout_bounds(&blocks, vertical_offset, box_width, box_height);
@@ -2362,6 +2359,88 @@ impl NativeRenderRuntime {
                 bgra[3],
             );
         }
+        Some(TextCoverage {
+            masks,
+            outlines,
+            gradient_bounds,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_box_with_media(
+        &mut self,
+        pixels: &mut [u8],
+        canvas_width: usize,
+        canvas_height: usize,
+        text: &str,
+        left: isize,
+        top: isize,
+        box_width: usize,
+        box_height: usize,
+        font_size: f32,
+        bgra: [u8; 4],
+        style: &Map<String, Value>,
+        media_fill: Option<&DynamicImage>,
+        gradient_object_bounds: Option<(usize, usize)>,
+        caret_source: Option<&str>,
+    ) -> bool {
+        if (text.is_empty() && caret_source.is_none())
+            || box_width == 0
+            || box_height == 0
+            || font_size <= 0.0
+        {
+            return false;
+        }
+
+        let scale = text_scale(style, font_size);
+        let reusable =
+            self.media_fill_moves && self.text_animation.is_none() && caret_source.is_none();
+        let look = reusable.then(|| MediaTextLook {
+            text: text.to_owned(),
+            size: (box_width, box_height),
+            font_size,
+            color: bgra,
+            style: style
+                .iter()
+                .filter(|(key, _)| !key.starts_with("mediaFill"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        });
+        let known = look
+            .as_ref()
+            .and_then(|look| self.media_text.iter_mut().find(|known| known.look == *look));
+        let coverage = if let Some(known) = known {
+            known.last_used = Instant::now();
+            Arc::clone(&known.coverage)
+        } else {
+            let Some(coverage) = self.text_coverage(
+                text,
+                left,
+                top,
+                box_width,
+                box_height,
+                font_size,
+                bgra,
+                style,
+                caret_source,
+            ) else {
+                return false;
+            };
+            let coverage = Arc::new(coverage);
+            if let Some(look) = look {
+                self.media_text.push(MediaText {
+                    look,
+                    coverage: Arc::clone(&coverage),
+                    last_used: Instant::now(),
+                });
+            }
+            coverage
+        };
+        let TextCoverage {
+            masks,
+            outlines,
+            gradient_bounds,
+        } = &*coverage;
         let TextMasks {
             all: mask,
             fill,
@@ -2379,7 +2458,7 @@ impl NativeRenderRuntime {
                 .round()
                 .clamp(0.0, 64.0) as usize;
             let (padded_mask, padded_width, padded_height) =
-                pad_alpha_mask(&mask, box_width, box_height, blur_radius);
+                pad_alpha_mask(mask, box_width, box_height, blur_radius);
             let shadow_mask =
                 blur_alpha_mask(&padded_mask, padded_width, padded_height, blur_radius);
             let mut shadow_color = style_color(style, "shadowColor", [0, 0, 0, 255]);
@@ -2401,12 +2480,12 @@ impl NativeRenderRuntime {
             );
         }
 
-        for ((radius, mut color), group) in outlines {
+        for (&(radius, mut color), group) in outlines {
             let [x, y, right, bottom] = group.bounds;
             let width = (right - x) as usize + 2 * radius;
             let height = (bottom - y) as usize + 2 * radius;
             let mut coverage = vec![0u8; width * height];
-            for (col, row, alpha, _) in group.pixels {
+            for &(col, row, alpha, _) in &group.pixels {
                 let pixel = &mut coverage
                     [((row - y) as usize + radius) * width + (col - x) as usize + radius];
                 *pixel = (*pixel).max(alpha);
@@ -2425,7 +2504,9 @@ impl NativeRenderRuntime {
                 color,
             );
         }
-        if strokes.is_empty() && style.get("strokeEnabled").and_then(Value::as_bool) == Some(true) {
+        if run_strokes(style, scale).is_empty()
+            && style.get("strokeEnabled").and_then(Value::as_bool) == Some(true)
+        {
             // CSS text strokes are centered on the glyph outline. The mask
             // is painted before the fill, so only the outside half remains
             // visible; dilating by the full width made native strokes twice
@@ -2435,7 +2516,7 @@ impl NativeRenderRuntime {
                 .clamp(0.0, 64.0) as usize;
             if stroke_radius > 0 {
                 let (padded_mask, padded_width, padded_height) =
-                    pad_alpha_mask(&mask, box_width, box_height, stroke_radius);
+                    pad_alpha_mask(mask, box_width, box_height, stroke_radius);
                 let stroke_mask =
                     dilate_alpha_mask(&padded_mask, padded_width, padded_height, stroke_radius);
                 let mut stroke_color = style_color(style, "strokeColor", [0, 0, 0, 255]);
@@ -2458,7 +2539,7 @@ impl NativeRenderRuntime {
             pixels,
             canvas_width,
             canvas_height,
-            fill.as_deref().unwrap_or(&mask),
+            fill.as_deref().unwrap_or(mask),
             box_width,
             box_height,
             left,
@@ -2466,8 +2547,9 @@ impl NativeRenderRuntime {
             bgra,
             style,
             media_fill,
+            self.media_fill_moves,
             self.cut_out_backdrop.as_ref(),
-            gradient_bounds,
+            *gradient_bounds,
             gradient_object_bounds.map(|(width, height)| TextGradientBounds {
                 left: 0.0,
                 top: 0.0,
@@ -2475,7 +2557,7 @@ impl NativeRenderRuntime {
                 height: height as f32,
             }),
         );
-        for (color, overlay) in &overlays {
+        for (color, overlay) in overlays {
             rendered |= paint_alpha_mask(
                 pixels,
                 canvas_width,
@@ -3145,6 +3227,27 @@ struct TextMasks {
     overlays: Vec<(Color, Vec<u8>)>,
 }
 
+struct TextCoverage {
+    masks: TextMasks,
+    outlines: BTreeMap<(usize, [u8; 4]), GlyphGroup>,
+    gradient_bounds: Option<TextGradientBounds>,
+}
+
+struct MediaText {
+    look: MediaTextLook,
+    coverage: Arc<TextCoverage>,
+    last_used: Instant,
+}
+
+#[derive(PartialEq)]
+struct MediaTextLook {
+    text: String,
+    size: (usize, usize),
+    font_size: f32,
+    color: [u8; 4],
+    style: Map<String, Value>,
+}
+
 type GlyphPixel = (i32, i32, u8, Option<Color>);
 
 #[derive(Default)]
@@ -3665,6 +3768,7 @@ fn paint_text_fill_mask_with_media(
     color: [u8; 4],
     style: &Map<String, Value>,
     media_fill: Option<&DynamicImage>,
+    media_fill_moves: bool,
     backdrop: Option<&CutOutBackdrop>,
     gradient_bounds: Option<TextGradientBounds>,
     gradient_object_bounds: Option<TextGradientBounds>,
@@ -3688,6 +3792,7 @@ fn paint_text_fill_mask_with_media(
                 },
                 style,
                 image,
+                if media_fill_moves { TRIANGLE } else { LANCZOS },
             );
         }
         return paint_alpha_mask(
@@ -3849,8 +3954,9 @@ fn paint_media_fill_mask(
     }: TextMask<'_>,
     style: &Map<String, Value>,
     image: &DynamicImage,
+    kernel: Kernel,
 ) -> bool {
-    let source = image.to_rgba8();
+    let source = borrowed_rgba(image);
     if source.width() == 0 || source.height() == 0 || mask_width == 0 || mask_height == 0 {
         return false;
     }
@@ -3886,64 +3992,74 @@ fn paint_media_fill_mask(
     } else {
         (source_height * factor).round().max(1.0) as usize
     };
-    let rendered = image::imageops::resize(
-        &source,
-        rendered_width as u32,
-        rendered_height as u32,
-        image::imageops::FilterType::Lanczos3,
-    );
     let alignment = style
         .get("mediaFillAlignment")
         .and_then(Value::as_str)
         .unwrap_or("Middle Center");
     let alignment_x = text_media_alignment_factor(alignment, false);
     let alignment_y = text_media_alignment_factor(alignment, true);
-    let rendered_left =
-        ((mask_width as isize - rendered.width() as isize) as f64 * alignment_x).round() as isize;
-    let rendered_top =
-        ((mask_height as isize - rendered.height() as isize) as f64 * alignment_y).round() as isize;
+    // Only the part of the picture inside the text box is scaled.
+    let place = |rendered: usize, target: usize, alignment: f64| {
+        let start = ((target as f64 - rendered as f64) * alignment).round() as isize;
+        (start.max(0), (-start).max(0) as usize)
+    };
+    let (rendered_left, offset_x) = place(rendered_width, mask_width, alignment_x);
+    let (rendered_top, offset_y) = place(rendered_height, mask_height, alignment_y);
+    let rendered = scale_part(
+        &source,
+        ScaledPart {
+            scaled: (rendered_width, rendered_height),
+            offset: (offset_x, offset_y),
+            size: (
+                rendered_width.min(mask_width),
+                rendered_height.min(mask_height),
+            ),
+        },
+        kernel,
+    );
     let layer_opacity = style_number(style, "_layerOpacity", 1.0).clamp(0.0, 1.0);
-    let mut painted = false;
+    let painted = std::sync::atomic::AtomicBool::new(false);
 
-    for y in 0..mask_height {
-        for x in 0..mask_width {
-            let coverage = mask[y * mask_width + x];
-            if coverage == 0 {
-                continue;
+    let first = top.clamp(0, canvas_height as isize) as usize;
+    let last = (top + mask_height as isize).clamp(first as isize, canvas_height as isize) as usize;
+    crate::native_media_effects::for_each_row(
+        &mut pixels[first * canvas_width * 4..last * canvas_width * 4],
+        canvas_width * 4,
+        |row, pixels| {
+            let y = (first + row) as isize - top;
+            let source_y = y - rendered_top;
+            if source_y < 0 || source_y >= rendered.height() as isize {
+                return;
             }
-            let source_x = x as isize - rendered_left;
-            let source_y = y as isize - rendered_top;
-            if source_x < 0
-                || source_y < 0
-                || source_x >= rendered.width() as isize
-                || source_y >= rendered.height() as isize
+            let mut row_painted = false;
+            for (x, &coverage) in mask[y as usize * mask_width..][..mask_width]
+                .iter()
+                .enumerate()
             {
-                continue;
+                let source_x = x as isize - rendered_left;
+                let target_x = left + x as isize;
+                if coverage == 0
+                    || source_x < 0
+                    || source_x >= rendered.width() as isize
+                    || target_x < 0
+                    || target_x >= canvas_width as isize
+                {
+                    continue;
+                }
+                let [red, green, blue, alpha] =
+                    rendered.get_pixel(source_x as u32, source_y as u32).0;
+                let mut source_color = [blue, green, red, alpha];
+                source_color[3] = (source_color[3] as f32 * layer_opacity).round() as u8;
+                source_color[3] = ((source_color[3] as u16 * coverage as u16) / 255) as u8;
+                blend_bgra_pixel(pixels, canvas_width, target_x as usize, 0, source_color);
+                row_painted = true;
             }
-            let [red, green, blue, alpha] = rendered.get_pixel(source_x as u32, source_y as u32).0;
-            let target_x = left + x as isize;
-            let target_y = top + y as isize;
-            if target_x < 0
-                || target_y < 0
-                || target_x >= canvas_width as isize
-                || target_y >= canvas_height as isize
-            {
-                continue;
+            if row_painted {
+                painted.store(true, Ordering::Relaxed);
             }
-            let mut source_color = [blue, green, red, alpha];
-            source_color[3] = (source_color[3] as f32 * layer_opacity).round() as u8;
-            source_color[3] = ((source_color[3] as u16 * coverage as u16) / 255) as u8;
-            blend_bgra_pixel(
-                pixels,
-                canvas_width,
-                target_x as usize,
-                target_y as usize,
-                source_color,
-            );
-            painted = true;
-        }
-    }
-    painted
+        },
+    );
+    painted.into_inner()
 }
 
 fn text_media_alignment_factor(alignment: &str, vertical: bool) -> f64 {

@@ -2631,6 +2631,12 @@ struct ImageEffects<'a> {
     colors: ColorAdjustment,
 }
 
+impl ImageEffects<'_> {
+    fn animate(&self) -> bool {
+        self.effects.iter().any(|effect| effect.animates())
+    }
+}
+
 struct ImagePlacement<'a> {
     scale: &'a str,
     transform: Option<&'a serde_json::Map<String, Value>>,
@@ -4272,8 +4278,8 @@ fn push_background_media_layer(
     ));
 }
 
-fn effects_animate(content: &Value) -> bool {
-    content.get("backgroundEffects").is_some_and(|effects| {
+fn effects_animate(effects: Option<&Value>) -> bool {
+    effects.is_some_and(|effects| {
         crate::native_media_effects::resolve_chain(effects)
             .map_or(true, |chain| chain.iter().any(|effect| effect.animates()))
     })
@@ -4289,7 +4295,7 @@ fn background_video_picture(
         || !content["backgroundMediaType"]
             .as_str()
             .is_some_and(|kind| kind.eq_ignore_ascii_case("video"))
-        || effects_animate(content)
+        || effects_animate(content.get("backgroundEffects"))
     {
         return None;
     }
@@ -5031,7 +5037,7 @@ fn paint_background_media(
             && (media_type.eq_ignore_ascii_case("image") || !path.exists()));
         return;
     };
-    let animated = effects.iter().any(|effect| effect.animates());
+    let animated = applied.animate();
     output.dynamic_media |= animated;
     let cacheable = cacheable && !animated;
     let unchanged = ImageEffects {
@@ -5145,7 +5151,7 @@ fn background_media_image(
         && background_unadjusted(content);
     let frame = if unadjusted_fit {
         renderer.image_frame_for_size(path, output.width, output.height)
-    } else if effects_animate(content) {
+    } else if effects_animate(content.get("backgroundEffects")) {
         renderer.image_frame_for_effects(path, output.width.max(output.height) as u32)
     } else {
         renderer.image_frame(path)
@@ -5175,37 +5181,81 @@ fn write_opaque_rgb(pixels: &mut [u8], rgb: &[u8]) {
 }
 
 /// The part of a scaled picture that lands in the target.
-struct ScaledPart {
-    scaled: (usize, usize),
-    offset: (usize, usize),
-    size: (usize, usize),
+pub(crate) struct ScaledPart {
+    pub scaled: (usize, usize),
+    pub offset: (usize, usize),
+    pub size: (usize, usize),
 }
 
-// Use the same separable triangle filter as image::imageops::resize, but keep only one row of
-// floating-point samples instead of a full intermediate frame, and skip what falls outside the target.
+/// Paints a picture with the triangle filter over what is already in `pixels`.
 fn paint_scaled<const CHANNELS: usize>(
+    pixels: &mut [u8],
+    stride: usize,
+    source: &[u8],
+    source_size: (usize, usize),
+    part: ScaledPart,
+) {
+    let width = part.size.0;
+    resample::<CHANNELS>(
+        pixels,
+        stride,
+        source,
+        source_size,
+        part,
+        TRIANGLE,
+        |row, x, color| {
+            let alpha = color.get(3).copied().unwrap_or(255);
+            blend_pixel(row, width, x, 0, [color[2], color[1], color[0], alpha], 1.0);
+        },
+    );
+}
+
+/// How far a filter reaches in pixels, and the weight at a distance.
+pub(crate) type Kernel = (f32, fn(f32) -> f32);
+
+pub(crate) const TRIANGLE: Kernel = (1., |x| (1. - x.abs()).max(0.));
+pub(crate) const LANCZOS: Kernel = (3., |x| {
+    let sinc = |x: f32| {
+        let x = x * std::f32::consts::PI;
+        if x == 0. {
+            1.
+        } else {
+            x.sin() / x
+        }
+    };
+    if x.abs() < 3. {
+        sinc(x) * sinc(x / 3.)
+    } else {
+        0.
+    }
+});
+
+// The same separable filters as image::imageops::resize, on all threads. Each target row keeps only one
+// row of floating-point samples instead of a full intermediate frame, and what falls outside the target
+// is skipped.
+fn resample<const CHANNELS: usize>(
     pixels: &mut [u8],
     stride: usize,
     source: &[u8],
     (source_width, source_height): (usize, usize),
     part: ScaledPart,
+    (reach, kernel): Kernel,
+    store: impl Fn(&mut [u8], usize, [u8; CHANNELS]) + Sync,
 ) {
-    fn taps(source: usize, target: usize, index: usize, weights: &mut Vec<f32>) -> usize {
+    let taps = |source: usize, target: usize, index: usize, weights: &mut Vec<f32>| {
         let ratio = source as f32 / target as f32;
-        let radius = ratio.max(1.);
+        let spread = ratio.max(1.);
         let center = (index as f32 + 0.5) * ratio;
-        let first = (center - radius).floor() as usize;
-        let end = source.min((center + radius).ceil() as usize);
+        let first = (center - reach * spread).floor() as usize;
+        let end = source.min((center + reach * spread).ceil() as usize);
         weights.clear();
-        weights.extend(
-            (first..end).map(|pos| (1. - ((pos as f32 - (center - 0.5)) / radius).abs()).max(0.)),
-        );
+        weights.extend((first..end).map(|pos| kernel((pos as f32 - (center - 0.5)) / spread)));
         let sum: f32 = weights.iter().sum();
         for weight in weights {
             *weight /= sum;
         }
         first
-    }
+    };
 
     let (width, height) = part.size;
     let horizontal: Vec<_> = (0..width)
@@ -5243,16 +5293,7 @@ fn paint_scaled<const CHANNELS: usize>(
                     color[channel] += sample[channel] * weight;
                 }
             }
-            let color = color.map(|value| value.round() as u8);
-            let alpha = color.get(3).copied().unwrap_or(255);
-            blend_pixel(
-                dest,
-                width,
-                x,
-                0,
-                [color[2], color[1], color[0], alpha],
-                1.0,
-            );
+            store(dest, x, color.map(|value| value.round() as u8));
         }
     });
 }
@@ -5558,13 +5599,15 @@ fn adjusted_media_image(image: &DynamicImage, colors: ColorAdjustment) -> Option
     })
 }
 
-/// Applies an object's color adjustments and effect chain (`{prefix}Effects`).
+/// Applies an object's color adjustments and effect chain (`{prefix}Effects`), once for all outputs.
 /// Returns the image and whether the chain animates; `None` when the chain is
 /// invalid (content is validated with the workspace, so this is not expected).
 fn adjusted_object_media_image(
     image: &Arc<DynamicImage>,
     fields: &serde_json::Map<String, Value>,
     prefix: &str,
+    renderer: &NativeRenderRuntime,
+    photo: Option<&Path>,
 ) -> Option<(Arc<DynamicImage>, bool)> {
     let number = |suffix: &str, neutral: f64| {
         json_number(fields.get(&format!("{prefix}{suffix}"))).unwrap_or(neutral)
@@ -5573,28 +5616,35 @@ fn adjusted_object_media_image(
         Some(chain) => crate::native_media_effects::resolve_chain(chain).ok()?,
         None => Vec::new(),
     };
-    let adjusted = adjusted_media_image(
-        image,
-        ColorAdjustment {
-            desaturate: false,
-            brightness: number("Brightness", 0.0),
-            contrast: number("Contrast", 1.0),
-            hue: number("Hue", 0.0),
-            saturation: number("Saturation", 1.0),
-        },
-    )
-    .map(Arc::new)
-    .unwrap_or_else(|| image.clone());
-    if effects.is_empty() {
-        return Some((adjusted, false));
+    let colors = ColorAdjustment {
+        desaturate: false,
+        brightness: number("Brightness", 0.0),
+        contrast: number("Contrast", 1.0),
+        hue: number("Hue", 0.0),
+        saturation: number("Saturation", 1.0),
+    };
+    if effects.is_empty() && colors.is_neutral() {
+        return Some((image.clone(), false));
     }
-    let animated = effects.iter().any(|effect| effect.animates());
-    let affected = crate::native_media_effects::apply_chain(
-        &borrowed_rgba(&adjusted),
-        &effects,
-        native_output_elapsed_seconds(),
-    );
-    Some((Arc::new(DynamicImage::ImageRgba8(affected)), animated))
+    let applied = ImageEffects {
+        effects: &effects,
+        colors,
+    };
+    let compute = || changed_background_image(image, applied).map(Arc::new);
+    let changed = if renderer.static_images {
+        compute()
+    } else {
+        let photo_path = json!(photo);
+        let background = Background {
+            source: [&photo_path, &Value::Null],
+            size: (image.width(), image.height()),
+            picture: photo.is_none().then_some(image),
+            effects: &effects,
+            colors,
+        };
+        shared_background::picture(background, &renderer.output, compute)
+    };
+    Some((changed?, applied.animate()))
 }
 
 fn render_background_layers(
@@ -5666,7 +5716,7 @@ fn render_background_layers(
     )]
 }
 
-fn borrowed_rgba(image: &DynamicImage) -> std::borrow::Cow<'_, image::RgbaImage> {
+pub(crate) fn borrowed_rgba(image: &DynamicImage) -> std::borrow::Cow<'_, image::RgbaImage> {
     match image.as_rgba8() {
         Some(image) => std::borrow::Cow::Borrowed(image),
         None => std::borrow::Cow::Owned(rgba_copy(image)),
@@ -5714,45 +5764,58 @@ fn scale_blur_backdrop(image: &DynamicImage, width: u32, height: u32) -> image::
     // A layer collapsed to zero on one side still reaches this point.
     let (width, height) = (width.max(1), height.max(1));
     let cropped = crop_to_shape(image, width, height).into_rgba8();
-    let small = scale_bilinear(&cropped, width.div_ceil(8), height.div_ceil(8));
+    let small = scale_picture(
+        &cropped,
+        width.div_ceil(8),
+        height.div_ceil(8),
+        image::imageops::FilterType::Triangle,
+    );
     let blurred = DynamicImage::ImageRgba8(small).blur(2.75).into_rgba8();
-    scale_bilinear(&blurred, width, height)
+    scale_picture(
+        &blurred,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
-/// The triangle filter runs on the output render path, so it uses the vectorized scaler.
+/// `image::imageops::resize` on all threads, for the two filters of the output render path.
 fn scale_picture(
     image: &image::RgbaImage,
     width: u32,
     height: u32,
     filter: image::imageops::FilterType,
 ) -> image::RgbaImage {
-    if filter == image::imageops::FilterType::Triangle {
-        scale_bilinear(image, width, height)
-    } else {
-        image::imageops::resize(image, width, height, filter)
-    }
+    let kernel = match filter {
+        _ if image.dimensions() == (width, height) => return image.clone(),
+        image::imageops::FilterType::Triangle => TRIANGLE,
+        image::imageops::FilterType::Lanczos3 => LANCZOS,
+        _ => return image::imageops::resize(image, width, height, filter),
+    };
+    let size = (width as usize, height as usize);
+    let part = ScaledPart {
+        scaled: size,
+        offset: (0, 0),
+        size,
+    };
+    scale_part(image, part, kernel)
 }
 
-fn scale_bilinear(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
-    use pic_scale::{
-        ImageStore, ImageStoreMut, ImageStoreScaling, ResamplingFunction, ScalingOptions,
-        ThreadingPolicy,
-    };
-    let mut scaled = image::RgbaImage::new(width, height);
-    ImageStore::<u8, 4>::from_slice(image, image.width() as usize, image.height() as usize)
-        .and_then(|source| {
-            let mut target =
-                ImageStoreMut::from_slice(&mut scaled, width as usize, height as usize)?;
-            source.scale(
-                &mut target,
-                ScalingOptions {
-                    resampling_function: ResamplingFunction::Bilinear,
-                    premultiply_alpha: false,
-                    threading_policy: ThreadingPolicy::Adaptive,
-                },
-            )
-        })
-        .expect("backdrop dimensions are positive");
+pub(crate) fn scale_part(
+    image: &image::RgbaImage,
+    part: ScaledPart,
+    kernel: Kernel,
+) -> image::RgbaImage {
+    let mut scaled = image::RgbaImage::new(part.size.0 as u32, part.size.1 as u32);
+    resample::<4>(
+        &mut scaled,
+        part.size.0 * 4,
+        image,
+        (image.width() as usize, image.height() as usize),
+        part,
+        kernel,
+        |row, x, color| row[x * 4..][..4].copy_from_slice(&color),
+    );
     scaled
 }
 
@@ -6486,6 +6549,8 @@ fn draw_slide_media_in_bounds(
     crop_scale_y: f64,
     feather_amount: ShapeFeather,
 ) -> bool {
+    let width = (right - left).max(1) as usize;
+    let height = (bottom - top).max(1) as usize;
     let ndi = layer.get("fillType").and_then(Value::as_str) == Some("ndi");
     let web = layer.get("fillType").and_then(Value::as_str) == Some("web");
     let is_video = layer
@@ -6497,6 +6562,8 @@ fn draw_slide_media_in_bounds(
             .and_then(Value::as_str)
             .is_some_and(|value| value.eq_ignore_ascii_case("video"));
     let mut playback_opacity = 1.0;
+    let mut photo = None;
+    let mut moves = false;
     let image = if ndi {
         output.dynamic_media = true;
         // Video inputs reuse the live-input fill; the layer carries either an NDI or a camera source.
@@ -6565,9 +6632,19 @@ fn draw_slide_media_in_bounds(
                 frame
             }
         } else {
-            match renderer.image_frame(&path) {
+            let frame = if effects_animate(layer.get("mediaEffects")) {
+                let side = [output.width, output.height, width, height]
+                    .into_iter()
+                    .max();
+                renderer.image_frame_for_effects(&path, side.unwrap_or(0) as u32)
+            } else {
+                renderer.image_frame(&path)
+            };
+            match frame {
                 Ok(frame) => {
                     output.dynamic_media |= frame.dynamic;
+                    moves = frame.dynamic;
+                    photo = Some(path);
                     Some(frame.image)
                 }
                 // Stills decode local images synchronously, so waiting does not bring back a failed read.
@@ -6583,12 +6660,13 @@ fn draw_slide_media_in_bounds(
         output.dynamic_media = true;
         return false;
     };
-    let Some((image, animated)) = adjusted_object_media_image(&image, layer, "media") else {
+    let Some((image, animated)) =
+        adjusted_object_media_image(&image, layer, "media", renderer, photo.as_deref())
+    else {
         return false;
     };
     output.dynamic_media |= animated;
-    let width = (right - left).max(1) as usize;
-    let height = (bottom - top).max(1) as usize;
+    moves |= animated;
     let scale = layer
         .get("mediaScale")
         .and_then(Value::as_str)
@@ -6627,7 +6705,7 @@ fn draw_slide_media_in_bounds(
             crop_scale_x,
             crop_scale_y,
             feather_amount,
-            filter: if is_video || ndi {
+            filter: if is_video || ndi || moves {
                 image::imageops::FilterType::Triangle
             } else {
                 image::imageops::FilterType::Lanczos3
@@ -8593,7 +8671,7 @@ fn draw_text_layer(
             .and_then(Value::as_str)
             .is_some_and(|value| value.eq_ignore_ascii_case("Media Fill"));
     let media_fill = if media_fill_enabled {
-        text_media_fill_image(&style, renderer)
+        text_media_fill_image(&style, renderer, output.width.max(output.height) as u32)
     } else {
         None
     };
@@ -8603,6 +8681,7 @@ fn draw_text_layer(
     if let Some(frame) = media_fill.as_ref() {
         output.dynamic_media |= frame.dynamic;
     }
+    renderer.media_fill_moves = media_fill.as_ref().is_some_and(|frame| frame.dynamic);
     let media_fill_image = media_fill.as_ref().map(|frame| frame.image.as_ref());
     let text_color = [
         color[0],
@@ -8658,6 +8737,7 @@ fn draw_text_layer(
 fn text_media_fill_image(
     style: &serde_json::Map<String, Value>,
     renderer: &mut NativeRenderRuntime,
+    output_side: u32,
 ) -> Option<NativeImageFrame> {
     let path = ["mediaFillSourcePath", "mediaFillUrl"]
         .into_iter()
@@ -8677,7 +8757,8 @@ fn text_media_fill_image(
             )
         });
     let mut playback_opacity = 1.0;
-    let frame = if media_type.eq_ignore_ascii_case("video") || extension_video {
+    let video = media_type.eq_ignore_ascii_case("video") || extension_video;
+    let frame = if video {
         let frame = renderer
             .video_frame_with_clock(
                 &path,
@@ -8694,11 +8775,15 @@ fn text_media_fill_image(
             });
         playback_opacity = native_fill_playback::opacity(renderer, &path, style, "mediaFill");
         frame
+    } else if effects_animate(style.get("mediaFillEffects")) {
+        renderer.image_frame_for_effects(&path, output_side).ok()
     } else {
         renderer.image_frame(&path).ok()
     };
     let frame = frame?;
-    let (mut image, animated) = adjusted_object_media_image(&frame.image, style, "mediaFill")?;
+    let photo = (!video).then_some(path.as_path());
+    let (mut image, animated) =
+        adjusted_object_media_image(&frame.image, style, "mediaFill", renderer, photo)?;
     if playback_opacity < 1.0 {
         let mut faded = image.to_rgba8();
         for pixel in faded.pixels_mut() {

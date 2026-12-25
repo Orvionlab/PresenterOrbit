@@ -46,7 +46,8 @@ static BACKGROUNDS: Mutex<Vec<Shared>> = Mutex::new(Vec::new());
 /// An older picture is left from before a pause.
 const FRESH: Duration = Duration::from_millis(100);
 const UNUSED: Duration = Duration::from_secs(1);
-const CAPACITY: usize = 8;
+/// Slides can hold several objects with effects.
+const CAPACITY: usize = 16;
 
 /// The newest picture that `output` has not shown yet, or the result of `compute`.
 pub(crate) fn picture(
