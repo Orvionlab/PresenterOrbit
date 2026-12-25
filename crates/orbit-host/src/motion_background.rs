@@ -447,37 +447,13 @@ impl Design {
 
     pub fn preset(look: Look) -> Self {
         let (colors, warp, angle) = match look {
-            Look::Wave => (
-                ["#05061a", "#1a1a5e", "#5b3fd0", "#c46cf0", "#ffe3f6"],
-                0.45,
-                -6.0,
-            ),
-            Look::Aurora => (
-                ["#020912", "#0b2a4a", "#3a4fb0", "#3fe0a8", "#d6fff0"],
-                0.7,
-                0.0,
-            ),
-            Look::Ripple => (
-                ["#040a18", "#12315a", "#3f6fa8", "#f0a884", "#fff0de"],
-                0.3,
-                0.0,
-            ),
-            Look::Grid => (
-                ["#03060f", "#0c2050", "#1f62c8", "#58c8f0", "#e6fbff"],
-                0.15,
-                0.0,
-            ),
-            _ => (
-                ["#090f25", "#273b53", "#466781", "#6493b0", "#82bfdf"],
-                0.4,
-                0.0,
-            ),
+            Look::Wave => (["#05061a", "#5b3fd0", "#c46cf0", "#ffe3f6"], 0.45, -6.0),
+            Look::Aurora => (["#020912", "#3a4fb0", "#3fe0a8", "#d6fff0"], 0.7, 0.0),
+            Look::Ripple => (["#040a18", "#3f6fa8", "#f0a884", "#fff0de"], 0.3, 0.0),
+            Look::Grid => (["#03060f", "#1f62c8", "#58c8f0", "#e6fbff"], 0.15, 0.0),
+            _ => (["#090f25", "#466781", "#6493b0", "#82bfdf"], 0.4, 0.0),
         };
-        let [dark, low, mid, high, light] = colors.map(String::from);
-        Self {
-            dark_color: dark,
-            light_color: light,
-            mid_colors: Some([low, mid, high]),
+        let mut design = Self {
             intensity: 0.85,
             style: Some(Style {
                 look,
@@ -487,7 +463,9 @@ impl Design {
                 ..Style::default()
             }),
             ..Self::default()
-        }
+        };
+        presets::apply_palette(&mut design, colors);
+        design
     }
 }
 

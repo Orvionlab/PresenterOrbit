@@ -202,8 +202,8 @@ impl Piece {
                     kind,
                     match kind {
                         Overlay::Shade => design.dark_color.clone(),
-                        Overlay::Baubles => PALETTES[11].1[3].into(),
-                        Overlay::StringLights => PALETTES[4].1[3].into(),
+                        Overlay::Baubles => PALETTES[11].1[2].into(),
+                        Overlay::StringLights => PALETTES[4].1[2].into(),
                         _ => design.light_color.clone(),
                     },
                 );
@@ -1001,115 +1001,35 @@ pub const FINISHES: [(Finish, &str); 32] = [
     (Finish::LightLeaks, "filterLightLeaks"),
 ];
 
-pub const PALETTES: [(&str, [&str; 5]); 27] = [
-    (
-        "deepSea",
-        ["#020611", "#06213f", "#0b6e8f", "#38c6c0", "#d8fff3"],
-    ),
-    (
-        "ember",
-        ["#080201", "#2a0602", "#a3260b", "#f2701d", "#ffd59a"],
-    ),
-    (
-        "lavender",
-        ["#07040f", "#1d1040", "#6b4bb8", "#c79bf2", "#fbe9ff"],
-    ),
-    (
-        "northern",
-        ["#01060a", "#063b2a", "#11a36f", "#5ef0c0", "#c9b6ff"],
-    ),
-    (
-        "goldHour",
-        ["#070401", "#2b1a05", "#9b6a14", "#e8b649", "#fff4d1"],
-    ),
-    (
-        "rose",
-        ["#0a0207", "#3a0b24", "#b8336a", "#f28fb4", "#ffe3ee"],
-    ),
-    (
-        "midnight",
-        ["#02030a", "#0a0f2e", "#24348f", "#5a7bea", "#cfe0ff"],
-    ),
-    (
-        "mono",
-        ["#000000", "#111111", "#555555", "#aaaaaa", "#f2f2f2"],
-    ),
-    (
-        "sunrise",
-        ["#0b0310", "#3b0f4f", "#d1406a", "#f7a35c", "#fff1c1"],
-    ),
-    (
-        "glacier",
-        ["#03080d", "#0c2233", "#4f8fb3", "#a9d8ea", "#ffffff"],
-    ),
-    (
-        "olive",
-        ["#050602", "#1b2108", "#5c6b1f", "#b2bf5a", "#f1f4d0"],
-    ),
-    (
-        "crimson",
-        ["#050001", "#1a0005", "#6e0015", "#d1213d", "#ff9aa6"],
-    ),
-    (
-        "copper",
-        ["#050201", "#1f0c04", "#7a3814", "#c9773b", "#f6c79a"],
-    ),
-    (
-        "cobalt",
-        ["#01020a", "#030a2b", "#0f2fa8", "#3d6ff2", "#c4d6ff"],
-    ),
-    (
-        "oxblood",
-        ["#040001", "#140203", "#4d0a10", "#9b1c24", "#e8857a"],
-    ),
-    (
-        "saffron",
-        ["#060300", "#241303", "#8a4d07", "#e3992a", "#ffe2a3"],
-    ),
-    (
-        "jade",
-        ["#010504", "#031a14", "#0c5c45", "#2fae86", "#b9f0d8"],
-    ),
-    (
-        "plum",
-        ["#050107", "#1a0620", "#55165f", "#a347a8", "#f0c2ec"],
-    ),
-    (
-        "steel",
-        ["#020304", "#0b0f14", "#3a4652", "#8e9aa6", "#eef2f5"],
-    ),
-    (
-        "violetNight",
-        ["#02010a", "#0d0626", "#3a1d8f", "#7d5cf0", "#ddd2ff"],
-    ),
-    (
-        "dusk",
-        ["#060a1c", "#1c2452", "#7c3c70", "#f0875c", "#ffe4b5"],
-    ),
-    (
-        "alpenglow",
-        ["#080e1c", "#1f3555", "#64779f", "#eda58c", "#fff1de"],
-    ),
-    (
-        "harbor",
-        ["#020d13", "#0a3040", "#2a7480", "#eb9c48", "#ffe9c4"],
-    ),
-    (
-        "neonNight",
-        ["#05030f", "#1c1148", "#7727a0", "#ff5a9e", "#ffdff0"],
-    ),
-    (
-        "iris",
-        ["#03040f", "#131f60", "#4a3dbd", "#b86cee", "#ffe6fb"],
-    ),
-    (
-        "mistyForest",
-        ["#040b0c", "#102a2c", "#3e6966", "#b7cdb2", "#fff3d8"],
-    ),
-    (
-        "royalGold",
-        ["#040612", "#101a46", "#2e4a94", "#e2aa42", "#fff2cf"],
-    ),
+/// Shadow, midtone, glow and highlight.
+pub const PALETTES: [(&str, [&str; 4]); 27] = [
+    ("deepSea", ["#020611", "#0b6e8f", "#38c6c0", "#d8fff3"]),
+    ("ember", ["#080201", "#a3260b", "#f2701d", "#ffd59a"]),
+    ("lavender", ["#07040f", "#6b4bb8", "#c79bf2", "#fbe9ff"]),
+    ("northern", ["#01060a", "#11a36f", "#5ef0c0", "#c9b6ff"]),
+    ("goldHour", ["#070401", "#9b6a14", "#e8b649", "#fff4d1"]),
+    ("rose", ["#0a0207", "#b8336a", "#f28fb4", "#ffe3ee"]),
+    ("midnight", ["#02030a", "#24348f", "#5a7bea", "#cfe0ff"]),
+    ("mono", ["#000000", "#555555", "#aaaaaa", "#f2f2f2"]),
+    ("sunrise", ["#0b0310", "#d1406a", "#f7a35c", "#fff1c1"]),
+    ("glacier", ["#03080d", "#4f8fb3", "#a9d8ea", "#ffffff"]),
+    ("olive", ["#050602", "#5c6b1f", "#b2bf5a", "#f1f4d0"]),
+    ("crimson", ["#050001", "#6e0015", "#d1213d", "#ff9aa6"]),
+    ("copper", ["#050201", "#7a3814", "#c9773b", "#f6c79a"]),
+    ("cobalt", ["#01020a", "#0f2fa8", "#3d6ff2", "#c4d6ff"]),
+    ("oxblood", ["#040001", "#4d0a10", "#9b1c24", "#e8857a"]),
+    ("saffron", ["#060300", "#8a4d07", "#e3992a", "#ffe2a3"]),
+    ("jade", ["#010504", "#0c5c45", "#2fae86", "#b9f0d8"]),
+    ("plum", ["#050107", "#55165f", "#a347a8", "#f0c2ec"]),
+    ("steel", ["#020304", "#3a4652", "#8e9aa6", "#eef2f5"]),
+    ("violetNight", ["#02010a", "#3a1d8f", "#7d5cf0", "#ddd2ff"]),
+    ("dusk", ["#060a1c", "#7c3c70", "#f0875c", "#ffe4b5"]),
+    ("alpenglow", ["#080e1c", "#64779f", "#eda58c", "#fff1de"]),
+    ("harbor", ["#020d13", "#2a7480", "#eb9c48", "#ffe9c4"]),
+    ("neonNight", ["#05030f", "#7727a0", "#ff5a9e", "#ffdff0"]),
+    ("iris", ["#03040f", "#4a3dbd", "#b86cee", "#ffe6fb"]),
+    ("mistyForest", ["#040b0c", "#3e6966", "#b7cdb2", "#fff3d8"]),
+    ("royalGold", ["#040612", "#2e4a94", "#e2aa42", "#fff2cf"]),
 ];
 
 struct LookDefaults {
@@ -1163,7 +1083,7 @@ impl LookDefaults {
 struct Preset {
     key: &'static str,
     look: Look,
-    colors: [&'static str; 5],
+    colors: [&'static str; 4],
     customize: fn(&mut Design, &mut Style),
 }
 
@@ -1196,10 +1116,31 @@ impl Preset {
     }
 }
 
-pub fn apply_palette(design: &mut Design, [base, low, mid, high, light]: [&str; 5]) {
-    design.dark_color = base.into();
-    design.mid_colors = Some([low.into(), mid.into(), high.into()]);
-    design.light_color = light.into();
+/// The shaders and saved designs use five stops; the second follows from the shadow and midtone.
+pub fn color_stops([shadow, mid, glow, highlight]: [&str; 4]) -> [String; 5] {
+    let low = match (super::color_channels(shadow), super::color_channels(mid)) {
+        (Ok(shadow), Ok(mid)) => {
+            let [blue, green, red]: [u16; 3] =
+                std::array::from_fn(|c| (u16::from(shadow[c]) * 7 + u16::from(mid[c]) * 3) / 10);
+            format!("#{red:02x}{green:02x}{blue:02x}")
+        }
+        // Validation of the design reports the invalid color itself.
+        _ => shadow.into(),
+    };
+    [
+        shadow.into(),
+        low,
+        mid.into(),
+        glow.into(),
+        highlight.into(),
+    ]
+}
+
+pub fn apply_palette(design: &mut Design, palette: [&str; 4]) {
+    let [shadow, low, mid, glow, highlight] = color_stops(palette);
+    design.dark_color = shadow;
+    design.mid_colors = Some([low, mid, glow]);
+    design.light_color = highlight;
 }
 
 pub fn enable_color_stops(design: &mut Design) {
@@ -1255,7 +1196,7 @@ pub fn random_design(seed: [u8; 16]) -> Design {
 const fn preset(
     key: &'static str,
     look: Look,
-    colors: [&'static str; 5],
+    colors: [&'static str; 4],
     customize: fn(&mut Design, &mut Style),
 ) -> Preset {
     Preset {
@@ -1365,7 +1306,7 @@ const GALLERY: [Preset; 29] = [
     preset(
         "glowField",
         Look::Mesh,
-        ["#010403", "#02100c", "#0b5c47", "#3fe0b0", "#d9c8ff"],
+        ["#010403", "#0b5c47", "#3fe0b0", "#d9c8ff"],
         |design, style| {
             style.warp = 0.4;
             style.movement = 0.35;
@@ -1384,7 +1325,7 @@ const GALLERY: [Preset; 29] = [
     preset(
         "emberCross",
         Look::Cross,
-        ["#040001", "#1a0203", "#6e0c12", "#d23a2c", "#fff0e8"],
+        ["#040001", "#6e0c12", "#d23a2c", "#fff0e8"],
         |design, style| {
             style.effects.finish = Finish::Reeded;
             design.intensity = 0.75;
@@ -1399,7 +1340,7 @@ const GALLERY: [Preset; 29] = [
     preset(
         "liquidGold",
         Look::Chrome,
-        ["#010100", "#040302", "#3a2508", "#b07d22", "#fff0c8"],
+        ["#010100", "#3a2508", "#b07d22", "#fff0c8"],
         |_, style| {
             style.effects.texture = 0.2;
             style.effects.soften = 0.05;

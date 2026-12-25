@@ -11,11 +11,12 @@ pub(super) fn duration(d: &Design) -> f32 {
         .as_ref()
         .map_or_else(|| d.style().loop_seconds, |t| t.seconds as f32)
 }
-pub(super) fn colors(d: &Design) -> [String; 5] {
+/// The four colors of a palette as the editor shows them.
+pub(super) fn colors(d: &Design) -> [String; 4] {
     let mut d = d.clone();
     presets::enable_color_stops(&mut d);
-    let [a, b, c] = d.mid_colors.unwrap_or_default();
-    [d.dark_color, a, b, c, d.light_color]
+    let [_, mid, glow] = d.mid_colors.unwrap_or_default();
+    [d.dark_color, mid, glow, d.light_color]
 }
 pub(super) fn retain_colors(editor: &MotionEditor, d: &mut Design) {
     if editor.keep_palette {
@@ -23,7 +24,7 @@ pub(super) fn retain_colors(editor: &MotionEditor, d: &mut Design) {
         presets::apply_palette(d, old.each_ref().map(String::as_str));
     }
 }
-pub(super) fn set_palette(editor: &mut MotionEditor, palette: [&str; 5]) {
+pub(super) fn set_palette(editor: &mut MotionEditor, palette: [&str; 4]) {
     presets::apply_palette(&mut editor.design, palette);
 }
 pub(super) fn matches_saved(e: &MotionEditor, item: &Value, cx: &gpui::App) -> bool {
@@ -408,7 +409,7 @@ impl MediaBin {
                                         if pixels.is_empty() {
                                             return None;
                                         }
-                                        Some([3, 24, 50, 76, 97].map(|percent| {
+                                        Some([3, 50, 76, 97].map(|percent| {
                                             let [red, green, blue] =
                                                 pixels[(pixels.len() - 1) * percent / 100];
                                             rgb_to_hex(
@@ -447,7 +448,7 @@ impl MediaBin {
     pub(super) fn palette_tools(&self, e: &MotionEditor, cx: &Context<Self>) -> impl IntoElement {
         let m = cx.theme().metrics;
         let row = || div().flex().gap(m.space_xs).flex_wrap();
-        let strip = |key: String, swatches: [String; 5]| {
+        let strip = |key: String, swatches: [String; 4]| {
             let name = key.clone();
             div()
                 .id(format!("palette-{key}"))
@@ -504,7 +505,6 @@ impl MediaBin {
                         let hue = f64::from(rgb_to_hue(hex_to_rgb(&e.design.light_color)));
                         let c = [
                             (0., 80., 7.),
-                            (12., 85., 26.),
                             (22., 70., 54.),
                             (5., 55., 84.),
                             (0., 14., 100.),

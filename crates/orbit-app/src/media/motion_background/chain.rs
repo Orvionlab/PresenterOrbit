@@ -639,7 +639,9 @@ impl MediaBin {
                             .children(
                                 palette
                                     .iter()
-                                    .map(|color| div().flex_1().bg(data_color(color))),
+                                    .enumerate()
+                                    .filter(|(stop, _)| *stop != 1)
+                                    .map(|(_, color)| div().flex_1().bg(data_color(color))),
                             )
                     }))
                     .when(movable, |tile| {

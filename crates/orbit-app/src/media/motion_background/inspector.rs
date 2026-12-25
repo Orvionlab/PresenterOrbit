@@ -145,7 +145,7 @@ fn beside_labels(cx: &App) -> gpui::Div {
         .pl(label_width(cx) + m.space_sm)
 }
 
-fn color_bar(palette: &[String; 5], cx: &App) -> gpui::Div {
+fn color_bar(palette: &[String; 4], cx: &App) -> gpui::Div {
     let theme = cx.theme();
     div()
         .flex()
@@ -788,7 +788,9 @@ impl MediaBin {
         .filled()
         .on_change(cx.processor(move |this: &mut Self, own: bool, _, cx| {
             if let Some(e) = &mut this.motion_editor {
-                e.design.studio.layers[i].palette = own.then(|| colors(&e.design));
+                e.design.studio.layers[i].palette = own.then(|| {
+                    presets::color_stops(colors(&e.design).each_ref().map(String::as_str))
+                });
                 e.record_edit(cx);
                 cx.notify();
             }
@@ -800,23 +802,29 @@ impl MediaBin {
         );
         match &layer.palette {
             None => panel.child(color_bar(&colors(&e.design), cx)),
-            Some(palette) => panel
-                .child(self.palette_grid(palette, cx, move |e, colors| {
-                    e.design.studio.layers[i].palette = Some(colors.map(str::to_owned));
-                }))
-                .child(self.color_wells(palette, cx, move |e, stop, color| {
-                    if let Some(palette) = &mut e.design.studio.layers[i].palette {
-                        palette[stop] = color;
-                    }
-                })),
+            Some([shadow, _, mid, glow, highlight]) => {
+                let palette = [shadow, mid, glow, highlight].map(String::clone);
+                panel
+                    .child(self.palette_grid(&palette, cx, move |e, colors| {
+                        e.design.studio.layers[i].palette = Some(presets::color_stops(colors));
+                    }))
+                    .child(
+                        self.color_wells(&palette.clone(), cx, move |e, stop, color| {
+                            let mut palette = palette.clone();
+                            palette[stop] = color;
+                            e.design.studio.layers[i].palette =
+                                Some(presets::color_stops(palette.each_ref().map(String::as_str)));
+                        }),
+                    )
+            }
         }
     }
 
     fn palette_grid(
         &self,
-        current: &[String; 5],
+        current: &[String; 4],
         cx: &Context<Self>,
-        choose: impl Fn(&mut MotionEditor, [&'static str; 5]) + 'static,
+        choose: impl Fn(&mut MotionEditor, [&'static str; 4]) + 'static,
     ) -> impl IntoElement {
         let theme = *cx.theme();
         let m = theme.metrics;
@@ -856,14 +864,14 @@ impl MediaBin {
     /// One color picker per stop of a palette.
     fn color_wells(
         &self,
-        palette: &[String; 5],
+        palette: &[String; 4],
         cx: &Context<Self>,
         change: impl Fn(&mut MotionEditor, usize, String) + 'static,
     ) -> impl IntoElement {
         let theme = *cx.theme();
         let m = theme.metrics;
         let change = Rc::new(change);
-        let names = ["dark", "colorLow", "colorMid", "colorHigh", "light"];
+        let names = ["colorLow", "colorMid", "glow", "colorHigh"];
         div()
             .flex()
             .gap(m.space_xs)
