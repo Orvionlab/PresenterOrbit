@@ -687,7 +687,7 @@ impl MediaBin {
                 .filter(|rename| rename.id == id)
             {
                 TextInput::new("media-library-rename", &rename.input)
-                    .compact()
+                    .inline_rename()
                     .into_any_element()
             } else {
                 div().truncate().child(title).into_any_element()

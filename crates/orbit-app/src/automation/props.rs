@@ -18,9 +18,9 @@ use orbit_ui::controls::{
 use orbit_ui::{ActiveTheme, FrameSize};
 use serde_json::{json, Value};
 
-use super::form::{get, Form, Kind, Spec};
 use super::media_drop::{self, Target};
 use crate::canvas::DocumentKind;
+use crate::inline_name::InlineName;
 use crate::media::AssetDrag;
 use crate::output::preview::{Preview, Source};
 use crate::state::runtime::Runtime;
@@ -105,10 +105,11 @@ pub struct PropsPanel {
     clipboard: Option<Value>,
     status: String,
     /// The prop whose name is being edited.
-    renaming: Option<String>,
+    renaming: Option<InlineName>,
+    /// A created prop whose name field opens once its row is shown.
+    created: Option<String>,
     selection: RowSelection,
     list_focus: gpui::FocusHandle,
-    form: Form,
     filter: Option<Entity<InputState>>,
     query: String,
     grid: bool,
@@ -125,8 +126,8 @@ fn timer_remaining(deadline: f64, now: f64) -> f64 {
     }
 }
 
-fn name_form(panel: &mut PropsPanel) -> &mut Form {
-    &mut panel.form
+fn name_slot(panel: &mut PropsPanel) -> &mut Option<InlineName> {
+    &mut panel.renaming
 }
 
 fn small(
@@ -161,6 +162,7 @@ impl PropsPanel {
                 this.selection = RowSelection::default();
                 this.menu = None;
                 this.renaming = None;
+                this.created = None;
                 this.timer_spans.clear();
                 this.previews.clear();
             }
@@ -228,9 +230,9 @@ impl PropsPanel {
             clipboard: None,
             status: String::new(),
             renaming: None,
+            created: None,
             selection: RowSelection::default(),
             list_focus: cx.focus_handle().tab_stop(true),
-            form: Form::default(),
             filter: None,
             query: String::new(),
             grid: true,
@@ -532,11 +534,19 @@ impl PropsPanel {
         self.lists(cx).3
     }
 
-    fn begin_rename(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
-        self.renaming = Some(id.to_string());
-        self.form.reset(json!({"title": title}));
-        self.form.request_focus("title");
-        cx.notify();
+    fn begin_rename(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let centered = self.grid;
+        InlineName::start(
+            self,
+            name_slot,
+            (id, title),
+            centered,
+            |this, id, title, cx| {
+                this.send(json!({"type": "rename", "propId": id, "title": title}), cx);
+            },
+            window,
+            cx,
+        );
     }
 
     fn create_prop(&mut self, cx: &mut Context<Self>) {
@@ -546,15 +556,7 @@ impl PropsPanel {
             json!({"type": "create", "baseTitle": "New prop", "folder": folder}),
             |this, response| {
                 if let Some(id) = response["createdPropId"].as_str() {
-                    this.renaming = Some(id.to_string());
-                    let title = response["workspace"]["props"]
-                        .as_array()
-                        .and_then(|props| props.iter().find(|prop| prop["id"] == id))
-                        .map(|prop| prop["title"].clone());
-                    if let Some(title) = title {
-                        this.form.reset(json!({"title":title}));
-                        this.form.request_focus("title");
-                    }
+                    this.created = Some(id.to_string());
                 }
             },
             cx,
@@ -764,10 +766,10 @@ impl PropsPanel {
             let owner = owner.clone();
             let id = id.clone();
             let title = prop["title"].as_str().unwrap_or("").to_string();
-            move |_, _, cx| {
+            move |_, window, cx| {
                 owner
                     .update(cx, |panel, cx| {
-                        panel.begin_rename(&id, &title, cx);
+                        panel.begin_rename(&id, &title, window, cx);
                     })
                     .ok();
             }
@@ -1040,6 +1042,16 @@ impl Render for PropsPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
+        if let Some(prop) = shown
+            .iter()
+            .find(|prop| self.created.as_deref().is_some_and(|id| prop["id"] == id))
+        {
+            let (id, title) = (prop["id"].as_str(), prop["title"].as_str());
+            if let Some((id, title)) = id.zip(title) {
+                self.begin_rename(id, title, window, cx);
+            }
+            self.created = None;
+        }
         for (index, prop) in shown.into_iter().enumerate() {
             let id = prop["id"].as_str().unwrap_or("").to_string();
             let on_air = live
@@ -1193,7 +1205,7 @@ impl Render for PropsPanel {
                 .as_ref()
                 .filter(|(target, _)| *target == id && cx.has_active_drag());
             let grid = self.grid;
-            let mut row = div()
+            let row = div()
                 .id(SharedString::from(format!("prop-{id}")))
                 .debug_selector({ let id = id.clone(); move || format!("prop-row-{id}") })
                 .relative()
@@ -1250,18 +1262,19 @@ impl Render for PropsPanel {
                     })
                     .when(!grid, |title| title.flex_1().min_w_0())
                     .truncate()
-                    .child(match transport {
-                        Some(transport) => transport.w_full().into_any_element(),
-                        None => div()
+                    .child(match (self.renaming.as_ref().filter(|rename| rename.id == id), transport) {
+                        (Some(rename), _) => rename.field(name_slot, cx),
+                        (None, Some(transport)) => transport.w_full().into_any_element(),
+                        (None, None) => div()
                             .id(SharedString::from(format!("prop-name-{id}")))
                             .min_w_0()
                             .truncate()
                             .child(title.clone())
                             .on_click(cx.listener({
                                 let id = id.clone();
-                                move |this, event: &gpui::ClickEvent, _, cx| {
+                                move |this, event: &gpui::ClickEvent, window, cx| {
                                     if event.click_count() == 2 {
-                                        this.begin_rename(&id, &title, cx);
+                                        this.begin_rename(&id, &title, window, cx);
                                     }
                                 }
                             }))
@@ -1277,50 +1290,6 @@ impl Render for PropsPanel {
                         .when(*after, |line| line.right(-gap)).when(!after, |line| line.left(-gap)))
                     .when(!grid, |line| line.left_0().right_0().h(theme.metrics.space_2xs)
                         .when(*after, |line| line.bottom(-gap)).when(!after, |line| line.top(-gap)))));
-            if self.renaming.as_deref() == Some(id.as_str()) {
-                row = row
-                    .child(self.form.field(
-                        "prop-name",
-                        &Spec::new("title", t.t("common.rename"), Kind::Text),
-                        name_form,
-                        window,
-                        cx,
-                    ))
-                    .child(small(
-                        format!("prop-rename-save-{id}"),
-                        t.t("automation.macros.save"),
-                        ButtonVariant::Primary,
-                        cx,
-                        {
-                            let id = id.clone();
-                            move |this, cx| {
-                                let title = get(&this.form.draft, "title")
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_string();
-                                this.renaming = None;
-                                if !title.is_empty() {
-                                    this.send(
-                                        json!({"type": "rename", "propId": id, "title": title}),
-                                        cx,
-                                    );
-                                }
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .child(small(
-                        format!("prop-rename-cancel-{id}"),
-                        t.t("common.cancel"),
-                        secondary,
-                        cx,
-                        |this, cx| {
-                            this.renaming = None;
-                            cx.notify();
-                        },
-                    ));
-            }
             list = list.child(media_drops.row(row, index, &id, self.media_drop.as_ref(), cx));
         }
         column

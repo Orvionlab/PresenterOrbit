@@ -7,6 +7,11 @@ use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
 use super::video_inputs::*;
+use crate::inline_name::InlineName;
+
+fn rename_slot(view: &mut VideoInputs) -> &mut Option<InlineName> {
+    &mut view.media_rename
+}
 
 impl VideoInputs {
     /// Polls frames of the draft's source every 33 ms on a worker, as `startInputPreview` does. A missing frame
@@ -327,7 +332,43 @@ impl VideoInputs {
         let index = div()
             .text_color(theme.colors.text_muted)
             .child(index.to_string());
-        let name = div().flex_1().min_w_0().truncate().child(title.clone());
+        let name = div().flex_1().min_w_0().child(
+            match self
+                .media_rename
+                .as_ref()
+                .filter(|rename| rename.id == item_id)
+            {
+                Some(rename) => rename.field(rename_slot, cx),
+                None => div()
+                    .id(SharedString::from(format!(
+                        "video-input-media-name-{item_id}"
+                    )))
+                    .truncate()
+                    .child(title.clone())
+                    .on_click(cx.listener({
+                        let (id, title) = (item_id.clone(), title.clone());
+                        move |view, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() != 2 || event.modifiers().modified() {
+                                return;
+                            }
+                            // The first click took the input live; the second must not take it again.
+                            cx.stop_propagation();
+                            InlineName::start(
+                                view,
+                                rename_slot,
+                                (&id, &title),
+                                false,
+                                |view, id, title, cx| {
+                                    view.patch_media_item(id.to_owned(), "title", json!(title), cx);
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .into_any_element(),
+            },
+        );
         let tile = if self.media_columns.is_some() {
             let thumbnail = super::video_inputs_settings::thumbnail(
                 input,

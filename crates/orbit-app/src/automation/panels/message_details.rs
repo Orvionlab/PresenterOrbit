@@ -99,7 +99,7 @@ impl Panels {
         let input = self.message_rename.as_ref().map(|rename| {
             TextInput::new("message-inline-rename", &rename.input)
                 .label(Runtime::translator(cx).t("automation.messages.name"))
-                .compact()
+                .inline_rename()
         });
         div()
             .id("message-inline-title")

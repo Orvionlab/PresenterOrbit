@@ -19,6 +19,7 @@ mod external;
 mod foreground;
 mod gap;
 mod imports;
+mod inline_name;
 mod keys;
 mod layout;
 mod locked;

@@ -145,6 +145,9 @@ pub struct MediaBin {
     maintenance: Option<(bool, Value)>,
     maintenance_request: u64,
     effect_menu: Option<effects::OpenEffectMenu>,
+    /// Opens the preset menu unless a second click turns the press into a rename.
+    effect_menu_delay: Option<gpui::Task<()>>,
+    effect_preset_rename: Option<crate::inline_name::InlineName>,
     effect_preset_dialog: Option<effects::PresetDialog>,
     motion_editor: Option<motion_background::MotionEditor>,
     effect_catalog: Vec<Value>,
@@ -408,6 +411,8 @@ impl MediaBin {
             maintenance: None,
             maintenance_request: 0,
             effect_menu: None,
+            effect_menu_delay: None,
+            effect_preset_rename: None,
             effect_preset_dialog: None,
             motion_editor: None,
             effect_catalog: vec![],
@@ -508,6 +513,8 @@ impl MediaBin {
             self.queued_thumbnail = None;
             self.maintenance_request += 1;
             self.effect_menu = None;
+            self.effect_menu_delay = None;
+            self.effect_preset_rename = None;
             self.effect_preset_dialog = None;
             self.close_motion_editor(cx);
             self.motion_menu_anchor = None;
@@ -612,6 +619,8 @@ impl MediaBin {
         self.transport_rate_slider = None;
         self.reset_marker_editor();
         self.effect_menu = None;
+        self.effect_menu_delay = None;
+        self.effect_preset_rename = None;
         self.effect_preset_dialog = None;
         self.thumbnail_status.clear();
         self.selected = id.to_string();

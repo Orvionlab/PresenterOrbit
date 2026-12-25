@@ -993,7 +993,8 @@ impl DocumentsView {
                 (Some(rename), _) => div()
                     .flex_1()
                     .min_w_0()
-                    .child(TextInput::new("document-rename", &rename.input).compact())
+                    .when(strong, |title| title.font_weight(gpui::FontWeight::BOLD))
+                    .child(TextInput::new("document-rename", &rename.input).inline_rename())
                     .into_any_element(),
                 (None, None) => div()
                     .flex_1()

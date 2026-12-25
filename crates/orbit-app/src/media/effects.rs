@@ -1,4 +1,5 @@
 use super::*;
+use crate::inline_name::InlineName;
 
 pub(super) type OpenEffectMenu = (
     EffectMenu,
@@ -87,7 +88,71 @@ fn apply_preset(item: &mut Value, preset: &Value) {
     item["mediaEffects"] = json!(chain(preset));
 }
 
+const DOUBLE_CLICK: Duration = Duration::from_millis(250);
+
+fn preset_slot(view: &mut MediaBin) -> &mut Option<InlineName> {
+    &mut view.effect_preset_rename
+}
+
 impl MediaBin {
+    fn preset_clicked(
+        &mut self,
+        linked: Option<&(String, String)>,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.effect_menu_delay.take().is_some();
+        let menu = (EffectMenu::Presets, event.position(), window.focused(cx));
+        match linked {
+            Some((id, title)) if pending && event.click_count() == 2 => InlineName::start(
+                self,
+                preset_slot,
+                (id, title),
+                true,
+                Self::rename_effect_preset,
+                window,
+                cx,
+            ),
+            Some(_) if matches!(event, gpui::ClickEvent::Mouse(_)) => {
+                self.effect_menu_delay = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DOUBLE_CLICK).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.effect_menu_delay = None;
+                        this.effect_menu = Some(menu);
+                        cx.notify();
+                    });
+                }));
+            }
+            _ => {
+                self.effect_menu = Some(menu);
+                cx.notify();
+            }
+        }
+    }
+
+    fn rename_effect_preset(&mut self, id: &str, title: String, cx: &mut Context<Self>) {
+        if self.preset_name_taken(Some(id), &title) {
+            let message = cx
+                .global::<Translator>()
+                .t("media.effects.duplicatePresetName");
+            self.runtime.status.update(cx, |status, cx| {
+                status.message = message;
+                cx.notify();
+            });
+            return;
+        }
+        let mut presets = self.effect_presets().to_vec();
+        if let Some(preset) = presets.iter_mut().find(|preset| preset["id"] == id) {
+            preset["title"] = json!(title);
+            self.mutate(
+                "saveWorkspaceContent",
+                vec![json!({"mediaEffectPresets": presets})],
+                cx,
+            );
+        }
+    }
+
     pub(super) fn effect_variable(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
         let Some((index, name)) = key
             .strip_prefix("effect:")
@@ -132,23 +197,37 @@ impl MediaBin {
                 }
             },
         );
+        let linked = preset.map(|preset| {
+            (
+                text(preset, "id").to_owned(),
+                text(preset, "title").to_owned(),
+            )
+        });
         let mut body = div().flex().flex_col().gap(theme.metrics.space_xs);
         if self.macro_media.is_none() && self.video_action.is_none() {
+            let control = match &self.effect_preset_rename {
+                Some(rename) => div()
+                    .flex()
+                    .items_center()
+                    .h(theme.metrics.control_height_compact)
+                    .text_size(theme.metrics.font_md)
+                    .child(rename.field(preset_slot, cx))
+                    .into_any_element(),
+                None => ActionButton::new("media-preset", title)
+                    .compact()
+                    .variant(ButtonVariant::Soft)
+                    .disabled(self.edits_blocked())
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.preset_clicked(linked.as_ref(), event, window, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            };
             body = body.child(
-                Field::new(
-                    t.t("media.effects.preset"),
-                    ActionButton::new("media-preset", title)
-                        .compact()
-                        .variant(ButtonVariant::Soft)
-                        .disabled(self.edits_blocked())
-                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                            this.effect_menu =
-                                Some((EffectMenu::Presets, event.position(), window.focused(cx)));
-                            cx.notify();
-                        })),
-                )
-                .inline()
-                .label_width(theme.metrics.space_lg * 7.),
+                Field::new(t.t("media.effects.preset"), control)
+                    .inline()
+                    .label_width(theme.metrics.space_lg * 7.),
             );
         }
         for (index, effect) in effects.iter().enumerate() {

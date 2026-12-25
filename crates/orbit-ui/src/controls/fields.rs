@@ -2,7 +2,7 @@ use gpui::{
     div, prelude::*, relative, AnyElement, App, ElementId, Entity, Focusable, Pixels, SharedString,
     Window,
 };
-use gpui_base::input::{Input, InputState, TextareaState};
+use gpui_base::input::{Input, InputEditorStyle, InputState, TextareaState};
 use gpui_base::slider::SliderState;
 use gpui_base::{InputBase, Slider, SliderIndicator, SliderThumb, SliderTrack};
 
@@ -309,7 +309,8 @@ impl TextInput {
         self
     }
 
-    /// Edit a row label without adding horizontal padding or changing the row height.
+    /// Edit a label in place: an input fill that covers only the text, without a border. The text keeps the size,
+    /// line height and alignment of its surroundings.
     pub fn inline_rename(mut self) -> Self {
         self.inline_rename = true;
         self.compact().focus_ring(false)
@@ -320,6 +321,55 @@ impl TextInput {
         self.focus_ring = enabled;
         self
     }
+}
+
+/// The input of [`TextInput::inline_rename`] with a fill that covers only the glyphs. It is as tall as a line of
+/// the surrounding text, so replacing a label with it moves nothing.
+fn inline_name(state: &Entity<InputState>, window: &Window, cx: &mut App) -> gpui::Div {
+    // The input scrolls a caret that comes within 10px of its right edge.
+    const CARET_ROOM: Pixels = gpui::px(12.);
+    const CARET: Pixels = gpui::px(1.);
+    let theme = *cx.theme();
+    let style = window.text_style();
+    let centered = style.text_align == gpui::TextAlign::Center;
+    state.update(cx, |state, cx| {
+        if centered {
+            state.set_text_align(gpui::TextAlign::Center, cx);
+        }
+        state.set_editor_style(InputEditorStyle {
+            selection: theme.colors.text.opacity(0.35).into(),
+            ..Default::default()
+        });
+    });
+    let text = state.read(cx).value();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    let line = window.text_system().shape_line(text, size, &[run], None);
+    let width = line.width.ceil();
+    gpui::div()
+        .flex()
+        .items_center()
+        .h(window.line_height())
+        .w(width + CARET_ROOM)
+        .max_w_full()
+        .when(centered, |name| name.mx_auto())
+        .child(
+            gpui::div()
+                .relative()
+                .w_full()
+                .line_height((line.ascent + line.descent).ceil())
+                .child(
+                    gpui::div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .when(centered, |fill| fill.left((CARET_ROOM - CARET) / 2.))
+                        .w(width + CARET)
+                        .max_w_full()
+                        .bg(theme.colors.control_bg),
+                )
+                .child(Input::new(state)),
+        )
 }
 
 impl RenderOnce for TextInput {
@@ -344,9 +394,21 @@ impl RenderOnce for TextInput {
             metrics.control_height
         })
         .when(self.inline_rename, |frame| {
-            frame.h(metrics.row_height).px_0().border_0()
+            let mut frame = frame
+                .h_auto()
+                .px_0()
+                .border_0()
+                .bg(gpui::transparent_black());
+            frame.text_style().font_size = None;
+            frame
         })
-        .child(Input::new(&self.state))
+        .map(|frame| {
+            if self.inline_rename {
+                frame.child(inline_name(&self.state, window, cx))
+            } else {
+                frame.child(Input::new(&self.state))
+            }
+        })
     }
 }
 

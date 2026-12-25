@@ -273,6 +273,7 @@ pub struct VideoInputs {
     pub(super) settings_mode: bool,
     pub(super) settings_list: Entity<crate::settings::rows::InputListState>,
     pub(super) media_menu: Option<VideoMediaMenu>,
+    pub(super) media_rename: Option<crate::inline_name::InlineName>,
     pub(super) inspected_tile: Option<String>,
     pub(super) media_clipboard: Option<(String, Value)>,
     pub(super) media_drop: Option<(usize, bool)>,
@@ -333,6 +334,7 @@ impl VideoInputs {
             settings_mode: false,
             settings_list,
             media_menu: None,
+            media_rename: None,
             inspected_tile: None,
             media_clipboard: None,
             media_drop: None,
@@ -376,6 +378,7 @@ impl VideoInputs {
             self.source_menu = None;
             self.audio_source_menu = None;
             self.media_menu = None;
+            self.media_rename = None;
             self.inspected_tile = None;
             self.discovery = None;
             self.audio_channels

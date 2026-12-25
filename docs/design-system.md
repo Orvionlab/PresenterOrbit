@@ -55,7 +55,7 @@ Each state has exactly one color and is never reused for another meaning.
 
 In slide and media grids, drag from empty space to select intersecting thumbnails. The translucent marquee stays within its viewport. Selected thumbnails share an outer frame that leaves the live tally visible.
 
-Use `TextInput::inline_rename` for direct editing in a row label. It keeps the row height and small label font, with no horizontal inset.
+Use `TextInput::inline_rename` for direct editing in a row label. It has an input fill that covers only the typed text, without a border or inset, and inherits the label's font size, line height and alignment, so the text does not move when editing starts.
 
 ## Layout rules
 

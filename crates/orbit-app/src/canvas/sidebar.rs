@@ -956,7 +956,7 @@ impl SlideCanvas {
                 .flex_1()
                 .min_w_0()
                 .debug_selector(|| "canvas-slide-rename".into())
-                .child(TextInput::new("canvas-slide-name-input", &rename.input).compact())
+                .child(TextInput::new("canvas-slide-name-input", &rename.input).inline_rename())
                 .into_any_element()
         } else {
             div()
@@ -1425,7 +1425,10 @@ impl SlideCanvas {
             let title = if let Some(rename) = rename {
                 title
                     .debug_selector(|| "canvas-object-rename".to_owned())
-                    .child(TextInput::new("canvas-object-name-input", &rename.input).compact())
+                    .line_height(name_line_height)
+                    .child(
+                        TextInput::new("canvas-object-name-input", &rename.input).inline_rename(),
+                    )
                     .into_any_element()
             } else {
                 let name = layer["name"]

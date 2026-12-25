@@ -1275,10 +1275,7 @@ impl Panels {
                     )
                     .when_else(
                         renaming,
-                        |row| {
-                            row.h(theme.metrics.control_height_compact)
-                                .child(self.message_title_field(cx))
-                        },
+                        |row| row.child(self.message_title_field(cx)),
                         |row| {
                             row.cursor_grab().child(
                                 div()
@@ -2096,11 +2093,7 @@ impl Render for Panels {
                                             .w_full()
                                             .text_center()
                                             .h(theme.metrics.control_height_compact)
-                                            .when(!renaming, |title| {
-                                                title.line_height(
-                                                    theme.metrics.control_height_compact,
-                                                )
-                                            })
+                                            .line_height(theme.metrics.control_height_compact)
                                     })
                                     .when_else(
                                         renaming,
@@ -2116,7 +2109,7 @@ impl Render for Panels {
                                                             &rename.input,
                                                         )
                                                         .label(t.t("automation.macros.name"))
-                                                        .compact()
+                                                        .inline_rename()
                                                     })),
                                             )
                                         },

@@ -339,7 +339,7 @@ impl TreesView {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(TextInput::new(id, &rename.input).compact())
+                .child(TextInput::new(id, &rename.input).inline_rename())
                 .into_any_element(),
         )
     }

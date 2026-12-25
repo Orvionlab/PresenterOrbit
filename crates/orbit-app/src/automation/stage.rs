@@ -22,6 +22,7 @@ use super::form::{get, Form, Kind, Spec};
 use super::props::Opener;
 use crate::canvas::DocumentKind;
 use crate::collections::selection::RowSelection;
+use crate::inline_name::InlineName;
 use crate::output::preview::{Frames, Preview, Source};
 use crate::state::runtime::Runtime;
 
@@ -52,7 +53,7 @@ pub struct StagePanel {
     busy: bool,
     form: Form,
     /// The screen being renamed.
-    renaming: Option<String>,
+    renaming: Option<InlineName>,
     selection: RowSelection,
     menu: Option<(Option<String>, Point<Pixels>)>,
     picker: Option<(String, Bounds<Pixels>)>,
@@ -84,6 +85,10 @@ pub(crate) fn stage_source(layout: &Value, workspace_path: &str) -> Option<(Sour
         slide: Arc::new(slide),
     };
     Some((source, size))
+}
+
+fn name_slot(panel: &mut StagePanel) -> &mut Option<InlineName> {
+    &mut panel.renaming
 }
 
 fn title_form(panel: &mut StagePanel) -> &mut Form {
@@ -196,17 +201,22 @@ impl StagePanel {
         cx.notify();
     }
 
-    fn begin_rename(&mut self, id: &str, label: &str, cx: &mut Context<Self>) {
-        self.renaming = Some(id.to_string());
-        self.form.reset(json!({"title": label}));
-        self.form.request_focus("title");
+    fn begin_rename(&mut self, id: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        InlineName::start(
+            self,
+            name_slot,
+            (id, label),
+            false,
+            |this, id, label, cx| this.screen_patch(id, json!({"label": label}), cx),
+            window,
+            cx,
+        );
         if let Some(position) = stage_screens(&self.screens(cx))
             .iter()
             .position(|(screen, _)| screen == id)
         {
-            self.screen_scroll.scroll_to_item(position + 1);
+            self.screen_scroll.scroll_to_item(position);
         }
-        cx.notify();
     }
 
     fn context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
@@ -239,9 +249,9 @@ impl StagePanel {
             let targets = self.selection.targets(id, &order);
             entries.push(
                 MenuItem::new(t.t("common.rename"))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         let _ = rename.update(cx, |this, cx| {
-                            this.begin_rename(&rename_id, &label, cx);
+                            this.begin_rename(&rename_id, &label, window, cx);
                         });
                     })
                     .into(),
@@ -488,7 +498,6 @@ impl Render for StagePanel {
         let t: Translator = Runtime::translator(cx);
         let theme = *cx.theme();
         let gap = theme.metrics.space_xs;
-        let secondary = ButtonVariant::Secondary;
         let workspace = self.runtime.content.read(cx).workspace.clone();
         let layouts = workspace["stageLayouts"]
             .as_array()
@@ -712,18 +721,22 @@ impl Render for StagePanel {
                         .flex()
                         .flex_col()
                         .child(
-                            div()
-                                .id(SharedString::from(format!("stage-name-{id}")))
-                                .truncate()
-                                .child(label.clone())
-                                .on_click(cx.listener({
-                                    let id = id.clone();
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                        if event.click_count() == 2 {
-                                            this.begin_rename(&id, &label, cx);
+                            match self.renaming.as_ref().filter(|rename| rename.id == id) {
+                                Some(rename) => rename.field(name_slot, cx),
+                                None => div()
+                                    .id(SharedString::from(format!("stage-name-{id}")))
+                                    .truncate()
+                                    .child(label.clone())
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |this, event: &gpui::ClickEvent, window, cx| {
+                                            if event.click_count() == 2 {
+                                                this.begin_rename(&id, &label, window, cx);
+                                            }
                                         }
-                                    }
-                                })),
+                                    }))
+                                    .into_any_element(),
+                            },
                         )
                         .child(
                             div()
@@ -740,53 +753,6 @@ impl Render for StagePanel {
                         .child(trigger),
                 );
             screen_list = screen_list.child(row);
-            if self.renaming.as_deref() == Some(id.as_str()) {
-                screen_list = screen_list.child(
-                    div()
-                        .flex()
-                        .gap(gap)
-                        .child(self.form.field(
-                            "stage-name",
-                            &Spec::new("title", t.t("common.rename"), Kind::Text),
-                            title_form,
-                            window,
-                            cx,
-                        ))
-                        .child(small(
-                            format!("stage-rename-save-{id}"),
-                            t.t("automation.macros.save"),
-                            ButtonVariant::Primary,
-                            cx,
-                            {
-                                let id = id.clone();
-                                move |this, cx| {
-                                    let label = get(&this.form.draft, "title")
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .trim()
-                                        .to_string();
-                                    this.renaming = None;
-                                    if !label.is_empty() {
-                                        this.screen_patch(&id, json!({"label": label}), cx);
-                                    }
-                                    this.form.reset(json!({"title": ""}));
-                                    cx.notify();
-                                }
-                            },
-                        ))
-                        .child(small(
-                            format!("stage-rename-cancel-{id}"),
-                            t.t("common.cancel"),
-                            secondary,
-                            cx,
-                            |this, cx| {
-                                this.renaming = None;
-                                this.form.reset(json!({"title": ""}));
-                                cx.notify();
-                            },
-                        )),
-                );
-            }
         }
         column = column.child(screen_list);
         let area = self.message_field(message["text"].as_str().unwrap_or(""), window, cx);
