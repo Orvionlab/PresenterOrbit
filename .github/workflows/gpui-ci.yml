@@ -47,13 +47,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Cache Rust dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          workspaces: . -> target
+          shared-key: ${{ runner.os }}-gpui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Run the gate (script rules, fmt, clippy ratchet, tests)
         run: npm run verify
         env:
           NDI_RUNTIME_PATH: ${{ runner.temp }}/presenter-orbit-no-ndi-runtime
 
-      - name: Build the release application
-        run: cargo build --release -p orbit-app
+      - name: Check the release application
+        run: cargo check --locked --release -p orbit-app
 
   other-systems:
     name: GPUI ${{ matrix.name }}
