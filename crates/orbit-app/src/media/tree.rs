@@ -754,31 +754,47 @@ impl MediaBin {
                         .min_w_0()
                         .child(label),
                 )
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    let order = library_order(&this.libraries, audio);
-                    let keys = event.modifiers();
-                    let modifiers = Modifiers::from(keys);
-                    if (modifiers.range || modifiers.toggle)
-                        && this.library_selection(audio).is_empty()
-                    {
-                        let active = this.library_for(audio).clone();
-                        this.library_selection_mut(audio).select(
-                            &order,
-                            &active,
-                            Default::default(),
-                        );
-                    }
-                    this.library_selection_mut(audio).select(&order, &id, keys);
-                    cx.notify();
-                    if modifiers.range || modifiers.toggle {
-                        return;
-                    }
-                    if folder {
-                        this.toggle_folder(&id, audio, cx);
-                        return;
-                    }
-                    this.open_media_library(&id, audio, cx);
-                }))
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if this
+                            .library_rename
+                            .as_ref()
+                            .is_some_and(|rename| rename.id == id)
+                        {
+                            return;
+                        }
+                        let order = library_order(&this.libraries, audio);
+                        let keys = event.modifiers();
+                        let modifiers = Modifiers::from(keys);
+                        if (modifiers.range || modifiers.toggle)
+                            && this.library_selection(audio).is_empty()
+                        {
+                            let active = this.library_for(audio).clone();
+                            this.library_selection_mut(audio).select(
+                                &order,
+                                &active,
+                                Default::default(),
+                            );
+                        }
+                        this.library_selection_mut(audio).select(&order, &id, keys);
+                        cx.notify();
+                        if modifiers.range || modifiers.toggle {
+                            return;
+                        }
+                        if event.click_count() >= 2 {
+                            this.audio = audio;
+                            if !this.edits_blocked() {
+                                this.begin_library_rename(id.clone(), window, cx);
+                            }
+                            return;
+                        }
+                        if folder {
+                            this.toggle_folder(&id, audio, cx);
+                            return;
+                        }
+                        this.open_media_library(&id, audio, cx);
+                    }),
+                )
                 .on_drag(drag, |drag, _, _, cx| {
                     let label = if drag.ids.len() > 1 {
                         format!("{} ({})", drag.title, drag.ids.len())

@@ -532,6 +532,13 @@ impl PropsPanel {
         self.lists(cx).3
     }
 
+    fn begin_rename(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
+        self.renaming = Some(id.to_string());
+        self.form.reset(json!({"title": title}));
+        self.form.request_focus("title");
+        cx.notify();
+    }
+
     fn create_prop(&mut self, cx: &mut Context<Self>) {
         let folder = self.collection_now(cx);
         // The stored name is English, as in React.
@@ -756,14 +763,11 @@ impl PropsPanel {
         let rename = MenuItem::new(t.t("common.rename")).on_click({
             let owner = owner.clone();
             let id = id.clone();
-            let title = prop["title"].clone();
+            let title = prop["title"].as_str().unwrap_or("").to_string();
             move |_, _, cx| {
                 owner
                     .update(cx, |panel, cx| {
-                        panel.renaming = Some(id.clone());
-                        panel.form.reset(json!({"title":title}));
-                        panel.form.request_focus("title");
-                        cx.notify();
+                        panel.begin_rename(&id, &title, cx);
                     })
                     .ok();
             }
@@ -1248,7 +1252,20 @@ impl Render for PropsPanel {
                     .truncate()
                     .child(match transport {
                         Some(transport) => transport.w_full().into_any_element(),
-                        None => div().min_w_0().truncate().child(title).into_any_element(),
+                        None => div()
+                            .id(SharedString::from(format!("prop-name-{id}")))
+                            .min_w_0()
+                            .truncate()
+                            .child(title.clone())
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, event: &gpui::ClickEvent, _, cx| {
+                                    if event.click_count() == 2 {
+                                        this.begin_rename(&id, &title, cx);
+                                    }
+                                }
+                            }))
+                            .into_any_element(),
                     }))
                 .when(!grid, |row| row.child(div().flex_none().w(theme.metrics.space_lg * 5.)
                     .text_size(theme.metrics.font_sm)

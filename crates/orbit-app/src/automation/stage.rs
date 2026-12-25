@@ -196,6 +196,19 @@ impl StagePanel {
         cx.notify();
     }
 
+    fn begin_rename(&mut self, id: &str, label: &str, cx: &mut Context<Self>) {
+        self.renaming = Some(id.to_string());
+        self.form.reset(json!({"title": label}));
+        self.form.request_focus("title");
+        if let Some(position) = stage_screens(&self.screens(cx))
+            .iter()
+            .position(|(screen, _)| screen == id)
+        {
+            self.screen_scroll.scroll_to_item(position + 1);
+        }
+        cx.notify();
+    }
+
     fn context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
         let (screen, point) = self.menu.as_ref()?;
         let t = Runtime::translator(cx);
@@ -217,9 +230,6 @@ impl StagePanel {
                 .unwrap_or(id)
                 .to_owned();
             let workspace = &self.runtime.content.read(cx).workspace;
-            let rename_position = stage_screens(&screens)
-                .iter()
-                .position(|(screen, _)| screen == id);
             let rename = owner.clone();
             let rename_id = id.clone();
             let order: Vec<_> = stage_screens(&screens)
@@ -231,13 +241,7 @@ impl StagePanel {
                 MenuItem::new(t.t("common.rename"))
                     .on_click(move |_, _, cx| {
                         let _ = rename.update(cx, |this, cx| {
-                            this.renaming = Some(rename_id.clone());
-                            this.form.reset(json!({"title": label}));
-                            this.form.request_focus("title");
-                            if let Some(position) = rename_position {
-                                this.screen_scroll.scroll_to_item(position + 1);
-                            }
-                            cx.notify();
+                            this.begin_rename(&rename_id, &label, cx);
                         });
                     })
                     .into(),
@@ -707,7 +711,20 @@ impl Render for StagePanel {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().truncate().child(label.clone()))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("stage-name-{id}")))
+                                .truncate()
+                                .child(label.clone())
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        if event.click_count() == 2 {
+                                            this.begin_rename(&id, &label, cx);
+                                        }
+                                    }
+                                })),
+                        )
                         .child(
                             div()
                                 .truncate()

@@ -563,8 +563,14 @@ impl TreesView {
             title: title.clone(),
         };
         let line = self.insertion_line(TreeKind::Library, &id, 18., cx);
-        let (selector_id, click_id, menu_id, hover_id, drop_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone(), id);
+        let (selector_id, click_id, rename_id, menu_id, hover_id, drop_id) = (
+            id.clone(),
+            id.clone(),
+            id.clone(),
+            id.clone(),
+            id.clone(),
+            id,
+        );
         list_row(("library", index), selected, cx)
             .relative()
             .debug_selector(move || format!("library-{selector_id}"))
@@ -584,6 +590,13 @@ impl TreesView {
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if this.rename.is_some() {
+                    return;
+                }
+                if event.click_count() >= 2 {
+                    this.runtime.ui.update(cx, |ui, cx| {
+                        ui.rename_library_id = rename_id.clone();
+                        cx.notify();
+                    });
                     return;
                 }
                 let modifiers: Modifiers = event.modifiers().into();
