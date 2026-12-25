@@ -43,9 +43,9 @@ use gpui::{
 };
 use orbit_ui::controls::{
     growing_textarea_state, input_state, textarea_state, ActionButton, ButtonVariant, ContextMenu,
-    Dialog, EmptyState, Field, IconButton, InputEvent, InputState, MenuEntry, MenuItem,
-    PanelHeader, Popover, Scrollbar, SegmentedControl, SegmentedOption, Select, SelectOption,
-    TextInput, Textarea, TextareaState,
+    Dialog, Field, IconButton, InputEvent, InputState, MenuEntry, MenuItem, PanelHeader, Popover,
+    Scrollbar, SegmentedControl, SegmentedOption, Select, SelectOption, TextInput, Textarea,
+    TextareaState,
 };
 use orbit_ui::controls::{Backspace, Delete};
 use orbit_ui::{ActiveTheme, Translator};
@@ -4639,11 +4639,7 @@ impl Render for CueView {
         };
         let body = if self.rows.is_empty() && (!self.continuous || self.playlist_rows.is_empty()) {
             self.visible.clear();
-            if self.loading {
-                EmptyState::new(t.t("status.workspace.loading")).into_any_element()
-            } else {
-                div().flex_1().into_any_element()
-            }
+            div().flex_1().into_any_element()
         } else if self.continuous {
             gpui::list(
                 self.playlist_scroll.clone(),
