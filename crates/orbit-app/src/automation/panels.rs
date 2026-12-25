@@ -2070,10 +2070,25 @@ impl Render for Panels {
                             )
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("macro-title-{id}")))
                                     .debug_selector({
                                         let id = id.clone();
                                         move || format!("macro-title-{id}")
                                     })
+                                    .on_click(cx.listener({
+                                        let id = id.clone();
+                                        move |this, event: &gpui::ClickEvent, window, cx| {
+                                            if renaming
+                                                || event.click_count() != 2
+                                                || event.modifiers().modified()
+                                            {
+                                                return;
+                                            }
+                                            // The first click ran the macro; the second must not run it again.
+                                            cx.stop_propagation();
+                                            this.rename_macro(&id, window, cx);
+                                        }
+                                    }))
                                     .min_w_0()
                                     .when(table, |title| title.flex_1())
                                     .when(!table, |title| {

@@ -244,7 +244,7 @@ impl Panels {
         self.rename_macro(&id, window, cx);
     }
 
-    fn rename_macro(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn rename_macro(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .macro_rename
             .as_ref()

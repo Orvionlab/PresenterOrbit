@@ -114,9 +114,28 @@ impl MediaBin {
             .as_ref()
             .filter(|rename| item["id"] == rename.id)
         else {
+            let id = text(item, "id").to_owned();
             return div()
+                .id(SharedString::from(format!("media-name-{id}")))
                 .truncate()
                 .child(text(item, "title").to_owned())
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if event.click_count() != 2
+                            || event.modifiers().modified()
+                            || this.suppress_click
+                            || this.edits_blocked()
+                        {
+                            return;
+                        }
+                        // The first click took the item live; the second must not take it again.
+                        cx.stop_propagation();
+                        this.graphics_finish(cx);
+                        this.select_asset(&id, cx);
+                        this.begin_item_rename(window, cx);
+                        cx.notify();
+                    }),
+                )
                 .into_any_element();
         };
         crate::settings::rows::blur_on_outside(div().id("media-rename"), &rename.input)
