@@ -13,21 +13,53 @@ offers direct keypad controls and live key feedback without Companion.
 
 ## Local MCP
 
-In Presenter Orbit, open **Settings → Local MCP**, enable the service, and set
-its password. Keep Orbit running while using MCP. Local MCP works independently
-of Network and ProPresenter Remote.
+Enable **Settings → Local MCP** and keep Orbit running. Local MCP works
+independently of Network and ProPresenter Remote. On first enable, Orbit
+creates separate access keys for Claude Code, Codex and Antigravity in
+`mcp-keys.json` in the Orbit profile directory. Protect this file and the
+client configurations as secrets. They contain the keys in plain text.
 
-Copy the install command for your client. It starts the stdio bridge with
+Choose **Add** for one app. Orbit runs the installed CLI (`claude`, `codex`
+or `agy`) on its PATH. The CLI receives that app’s key as an argument and
+saves it in its local user configuration. Restart the named app after changes.
+Existing entries with the previous shared password need **Reconnect**.
+Orbit manages the `presenter_orbit` entry for this profile. If the client launches
+the Orbit app with only `--mcp`, it uses the app’s default profile. Choose
+**Link to this profile** to replace a mismatched registration with the current
+profile path and key. Explicit paths to other profiles are left alone.
+Project entries are outside this check.
+
+**Remove** revokes the app’s key before asking its CLI to remove the entry.
+Under **Advanced**, select an app to show, copy or renew its key. Renewal
+invalidates the previous key even if the CLI cannot update the entry.
+Choose **Reconnect** for a stale entry or **Add** if the entry was removed.
+Other keys remain valid. Anyone holding a key can use the permissions assigned to that key.
+
+For manual setup, copy the command under **Advanced** and run it in PowerShell 7
+on Windows or Bash or Zsh on macOS and Linux. Paste the selected app’s key at
+the prompt. The command itself contains no key.
+
+The status refreshes every two seconds while this panel is open. Ask the app
+to list Orbit libraries and check the time on its row. Each row tracks the last
+request authenticated with that client’s key, including requests denied by its
+permissions. Invalid keys do not count. Orbit stores only the latest UTC timestamp per client in
+`mcp-activity.json` in the profile directory. Times survive restarts and are
+shown in local time. The bridge cannot access Orbit data while Orbit is closed.
+
+The client starts the stdio bridge with
 `--data-dir` pointing to the current profile and sets
 `PRESENTER_ORBIT_MCP_PASSWORD` in the bridge environment. Orbit binds an
 OS-assigned port on `127.0.0.1`. The bridge reads the profile's `mcp.endpoint`
 before each request, so restarting Orbit needs no client reconfiguration.
-The file contains a port and a session ID, never the password. A lock keeps
+The file contains a port and a session ID, never an access key. A lock keeps
 a second instance from taking over the same profile and rejects stale records
 after a crash. Use separate data directories for simultaneous instances.
 
-The Local MCP permission switches apply to all clients using the password.
-Read permissions are enabled by default. **Create presentations**, **Create and
+Select an app under **Permissions** to change what its access key allows.
+Orbit checks the key on each request. Changes apply to the next request without
+restarting the app. Renewing a key preserves that app’s permissions.
+New profiles start with both read permissions enabled. If MCP is already enabled
+and has no per-client grants, all permissions start off until you select them. **Create presentations**, **Create and
 delete playlists**, **Edit workspace content**, **Control live playback**, and
 **Configure audio and video outputs** are
 disabled by default. The playlist permission also allows the source
@@ -35,14 +67,14 @@ presentation edits described below.
 
 ### Codex
 
-Under **Settings → Local MCP**, copy the Codex install command and run it once
+Under **Settings → Local MCP → Advanced**, copy the Codex install command and run it once
 in PowerShell 7. The command includes the bridge path and profile directory. For example:
 
 ```powershell
-codex mcp add presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit MCP password')) -- 'C:\Path\To\orbit-mcp.exe' --data-dir 'C:\Path\To\OrbitPresenter'
+codex mcp add presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit access key')) -- 'C:\Path\To\orbit-mcp.exe' --data-dir 'C:\Path\To\OrbitPresenter'
 ```
 
-PowerShell masks the password as you enter it. Codex stores the value in its
+PowerShell masks the key as you enter it. Codex stores the value in its
 local configuration. Keep Orbit open, restart Codex, and open a local session
 on that computer. Use `/mcp` to check for `presenter_orbit`, then ask for your
 Orbit libraries. A hosted ChatGPT web session does not read this local
@@ -59,16 +91,22 @@ you want Codex to save a presentation.
 
 ### Claude Code
 
-Under **Settings → Local MCP**, copy the Claude Code install command and run
+Under **Settings → Local MCP → Advanced**, copy the Claude Code install command and run
 it once in PowerShell 7. For example:
 
 ```powershell
-claude mcp add --transport stdio --scope user presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit MCP password')) -- 'C:\Path\To\orbit-mcp.exe' --data-dir 'C:\Path\To\OrbitPresenter'
+claude mcp add --transport stdio --scope user presenter_orbit --env ("PRESENTER_ORBIT_MCP_PASSWORD=" + (Read-Host -MaskInput 'Orbit access key')) -- 'C:\Path\To\orbit-mcp.exe' --data-dir 'C:\Path\To\OrbitPresenter'
 ```
 
-Claude Code saves the password in your user configuration and makes the
+Claude Code saves the key in your user configuration and makes the
 server available across projects. Keep Orbit open, start a new Claude Code
 session, and use `/mcp` to check the connection.
+
+### Antigravity
+
+Orbit uses [Antigravity CLI](https://antigravity.google/docs/mcp/) to register
+a local stdio server with `agy mcp add`. Check the registration with
+`agy mcp list` or remove it with `agy mcp remove presenter_orbit`.
 
 ### Available tools
 

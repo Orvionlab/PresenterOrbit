@@ -25,7 +25,7 @@ getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 url = "2"
 # Accent-insensitive Bible search; already in the lockfile through url.
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
@@ -70,6 +70,7 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 # mDNS/DNS-SD advertisement for the current ProPresenter Remote service.
 mdns-sd = { version = "0.21.6", default-features = false }
 iroh = "1.7.0"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
 spake2 = { version = "0.4", features = ["getrandom"] }
 

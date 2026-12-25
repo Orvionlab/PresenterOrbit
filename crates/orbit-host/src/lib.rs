@@ -170,6 +170,7 @@ pub use output_scene::{image_appearance, resolve_stage_layout};
 
 pub mod mcp_actions;
 pub mod mcp_endpoint;
+pub mod mcp_setup;
 mod portable_bundle;
 mod portable_bundle_commands;
 mod powerpoint_import;
@@ -1042,7 +1043,7 @@ fn normalize_native_settings(settings: &mut Value) -> Result<(), String> {
     );
     settings.insert("audioSettings".to_string(), audio_settings);
     let remote_settings =
-        remote::normalize_settings_value(settings.get("remoteSettings").unwrap_or(&Value::Null));
+        remote::normalize_settings_value(settings.get("remoteSettings").unwrap_or(&Value::Null))?;
     settings.insert("remoteSettings".to_string(), remote_settings);
     let general_settings = settings::normalize_general_settings_value(
         settings.get("generalSettings").unwrap_or(&Value::Null),

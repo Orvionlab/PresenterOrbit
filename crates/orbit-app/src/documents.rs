@@ -21,9 +21,8 @@ pub fn listen(
     application: &Application,
     host: &orbit_host::Host,
     document: Option<PathBuf>,
-) -> Result<Option<UnboundedReceiver<PathBuf>>, String> {
+) -> Result<Option<UnboundedReceiver<Option<PathBuf>>>, String> {
     let (sender, receiver) = unbounded();
-    #[cfg(not(target_os = "macos"))]
     {
         let events = sender.clone();
         if host.forward_document(document.as_deref(), move |path| {
@@ -33,9 +32,16 @@ pub fn listen(
         }
     }
     #[cfg(target_os = "macos")]
-    let _ = host;
+    {
+        let events = sender.clone();
+        application.on_reopen(move |_| {
+            let _ = events.unbounded_send(None);
+        });
+    }
     if let Some(path) = document {
-        sender.unbounded_send(path).map_err(|e| e.to_string())?;
+        sender
+            .unbounded_send(Some(path))
+            .map_err(|e| e.to_string())?;
     }
     application.on_open_urls(move |urls| {
         for url in urls {
@@ -44,7 +50,7 @@ pub fn listen(
                 .and_then(|url| url.to_file_path().ok())
                 .filter(|path| supported(path))
             {
-                let _ = sender.unbounded_send(path);
+                let _ = sender.unbounded_send(Some(path));
             }
         }
     });
@@ -52,34 +58,37 @@ pub fn listen(
 }
 
 pub fn dispatch(
-    mut documents: UnboundedReceiver<PathBuf>,
+    mut documents: UnboundedReceiver<Option<PathBuf>>,
     view: WeakEntity<AppView>,
     window: gpui::AnyWindowHandle,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        while let Some(path) = documents.next().await {
-            if !path.is_absolute() || !supported(&path) {
-                continue;
+        while let Some(request) = documents.next().await {
+            if let Some(path) = request {
+                if !path.is_absolute() || !supported(&path) {
+                    continue;
+                }
+                while let Ok(false) = view.update(cx, |v, cx| v.open_document(&path, cx)) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(150))
+                        .await;
+                }
+                if path.extension().is_none_or(|ext| ext != "orbitbundle") {
+                    continue;
+                }
             }
-            while let Ok(false) = view.update(cx, |v, cx| v.open_document(&path, cx)) {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-            }
-            if path.extension().is_some_and(|ext| ext == "orbitbundle") {
-                let _ = window.update(cx, |_, window, cx| {
-                    #[cfg(any(windows, target_os = "macos"))]
-                    if let Some(view) = view.upgrade() {
-                        view.read(cx).restore(window);
-                    }
-                    #[cfg(not(any(windows, target_os = "macos")))]
-                    {
-                        let _ = cx;
-                        window.activate_window();
-                    }
-                });
-            }
+            let _ = window.update(cx, |_, window, cx| {
+                #[cfg(any(windows, target_os = "macos"))]
+                if let Some(view) = view.upgrade() {
+                    view.read(cx).restore(window);
+                }
+                #[cfg(not(any(windows, target_os = "macos")))]
+                {
+                    let _ = cx;
+                    window.activate_window();
+                }
+            });
         }
     })
     .detach();

@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::{
-    command_result, current_status, execute_command, remote_pro7::password_matches, string_setting,
-    Host, HttpRequest, SharedState,
+    command_result, current_status, execute_command, remote_pro7::password_matches, Host,
+    HttpRequest, SharedState,
 };
 use crate::mcp_actions::{actions, Access, COLLECTIONS};
+use crate::mcp_setup::Client;
 
 #[path = "remote_mcp_edit.rs"]
 mod edit;
@@ -15,32 +16,69 @@ mod motion;
 #[path = "remote_mcp_lyrics.rs"]
 mod songs;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Settings {
     pub enabled: bool,
-    pub password: String,
-    pub read_status: bool,
-    pub read_catalog: bool,
-    pub create_presentations: bool,
-    pub manage_playlists: bool,
-    pub edit_content: bool,
-    pub control_live: bool,
-    pub configure_outputs: bool,
+    pub permissions: ClientPermissions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClientPermissions {
+    claude: Permissions,
+    codex: Permissions,
+    antigravity: Permissions,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Permissions {
+    read_status: bool,
+    read_catalog: bool,
+    create_presentations: bool,
+    manage_playlists: bool,
+    edit_content: bool,
+    control_live: bool,
+    configure_outputs: bool,
+}
+
+impl ClientPermissions {
+    fn read_only() -> Self {
+        let read = Permissions {
+            read_status: true,
+            read_catalog: true,
+            ..Permissions::default()
+        };
+        Self {
+            claude: read,
+            codex: read,
+            antigravity: read,
+        }
+    }
 }
 
 impl Settings {
-    pub(super) fn from_value(value: &Value) -> Self {
-        Self {
-            enabled: value["mcpEnabled"] == true,
-            password: string_setting(value.as_object(), "mcpPassword"),
-            read_status: value.get("mcpReadStatus").is_none_or(|flag| flag == true),
-            read_catalog: value.get("mcpReadCatalog").is_none_or(|flag| flag == true),
-            create_presentations: value["mcpCreatePresentations"] == true,
-            manage_playlists: value["mcpManagePlaylists"] == true,
-            edit_content: value["mcpEditContent"] == true,
-            control_live: value["mcpControlLive"] == true,
-            configure_outputs: value["mcpConfigureOutputs"] == true,
-        }
+    pub(super) fn from_value(value: &Value) -> Result<Self, String> {
+        let enabled = match value.get("mcpEnabled") {
+            Some(flag) => flag.as_bool().ok_or("mcpEnabled must be a boolean.")?,
+            None => false,
+        };
+        let permissions = match value.get("mcpPermissions") {
+            // An already active listener must never gain access when switching to per-client grants.
+            None if enabled => ClientPermissions::default(),
+            None => ClientPermissions::read_only(),
+            Some(Value::Object(map)) if map.values().all(Value::is_object) => {
+                serde_json::from_value(value["mcpPermissions"].clone())
+                    .map_err(|error| format!("Invalid MCP permissions: {error}"))?
+            }
+            Some(_) => {
+                return Err("MCP permissions must be an object of client permissions.".into())
+            }
+        };
+        Ok(Self {
+            enabled,
+            permissions,
+        })
     }
 }
 
@@ -52,14 +90,14 @@ pub(super) fn handle(
     session: Uuid,
 ) -> (u16, Value) {
     let error = |code, message| (code, json!({"error":message}));
-    let Ok(settings) = shared.lock().map(|state| state.settings.mcp.clone()) else {
+    let Ok(keys) = crate::mcp_setup::Keys::read(app) else {
+        return error(503, "Local MCP access keys are unavailable.");
+    };
+    let Ok(state) = shared.lock() else {
         return error(503, "Local MCP settings are unavailable.");
     };
-    if !settings.enabled || settings.password.is_empty() {
-        return error(
-            403,
-            "Enable Local MCP and set its password in Presenter Orbit.",
-        );
+    if !state.settings.mcp.enabled {
+        return error(403, "Enable Local MCP in Presenter Orbit.");
     }
     if request.has_origin || request.host != address.to_string() {
         return error(
@@ -67,9 +105,28 @@ pub(super) fn handle(
             "Local MCP requires a direct connection on this computer.",
         );
     }
-    let password = crate::mcp_endpoint::authorization(session, &settings.password);
-    if !password_matches(&request.authorization, &password) {
-        return error(401, "Presenter Orbit rejected the MCP password.");
+    let Some(client) = [Client::Claude, Client::Codex, Client::Antigravity]
+        .into_iter()
+        .find(|client| {
+            let expected = crate::mcp_endpoint::authorization(session, &keys.key(*client));
+            password_matches(&request.authorization, &expected)
+        })
+    else {
+        return error(
+            401,
+            "Presenter Orbit rejected the MCP access key. Reconnect this client.",
+        );
+    };
+    let permissions = &state.settings.mcp.permissions;
+    let settings = match client {
+        Client::Claude => permissions.claude,
+        Client::Codex => permissions.codex,
+        Client::Antigravity => permissions.antigravity,
+    };
+    let activity = Arc::clone(&state.mcp_activity);
+    drop(state);
+    if let Err(error) = activity.record(app, client) {
+        eprintln!("[mcp-activity] {error}");
     }
     if request.method == "POST" && request.path == "/api/v1/mcp/action" {
         return handle_action(app, shared, &settings, &request.body);
@@ -408,7 +465,7 @@ struct ActionRequest {
 fn handle_action(
     app: &Host,
     shared: &Mutex<SharedState>,
-    settings: &Settings,
+    settings: &Permissions,
     body: &[u8],
 ) -> (u16, Value) {
     let error = |code, message: &str| (code, json!({"error":message}));

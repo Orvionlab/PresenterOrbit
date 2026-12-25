@@ -412,7 +412,9 @@ impl Orbit {
         let password = std::env::var("PRESENTER_ORBIT_MCP_PASSWORD")
             .ok()
             .filter(|value| !value.is_empty())
-            .ok_or("Set PRESENTER_ORBIT_MCP_PASSWORD to the Presenter Orbit MCP password.")?;
+            .ok_or(
+                "Set PRESENTER_ORBIT_MCP_PASSWORD to the client access key from Presenter Orbit.",
+            )?;
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)

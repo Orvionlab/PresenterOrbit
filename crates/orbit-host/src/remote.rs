@@ -74,7 +74,7 @@ impl Default for RemoteSettings {
             enabled: false,
             port: DEFAULT_PORT,
             password: String::new(),
-            mcp: remote_mcp::Settings::from_value(&Value::Null),
+            mcp: remote_mcp::Settings::default(),
             pro7: Pro7Settings::default(),
             tcp_enabled: false,
             tcp_port: 49323,
@@ -83,6 +83,7 @@ impl Default for RemoteSettings {
 }
 
 struct SharedState {
+    mcp_activity: Arc<crate::mcp_setup::Activity>,
     lyric_results: VecDeque<(uuid::Uuid, crate::lyrics::Track)>,
     settings: RemoteSettings,
     status: Value,
@@ -651,6 +652,7 @@ impl RemoteServer {
     pub fn new() -> Self {
         Self {
             shared: Arc::new(Mutex::new(SharedState {
+                mcp_activity: Arc::default(),
                 settings: RemoteSettings::default(),
                 lyric_results: VecDeque::new(),
                 status: json!({}),
@@ -673,17 +675,14 @@ impl RemoteServer {
 
     pub fn update_settings(&mut self, value: &Value, app: &Host) -> Result<Option<String>, String> {
         validate_settings_value(value)?;
-        let next = normalize_settings(value);
+        let next = normalize_settings(value)?;
         let previous = self
             .shared
             .lock()
             .map_err(|_| "Remote server state is unavailable.".to_string())?
             .settings
             .clone();
-        self.shared
-            .lock()
-            .map_err(|_| "Remote server state is unavailable.")?
-            .settings = next.clone();
+
         let backend = |mcp_session| {
             Arc::new(remote_pro7::AppBackend {
                 app: app.clone(),
@@ -700,6 +699,13 @@ impl RemoteServer {
             || (next.mcp.enabled && !self.mcp.is_running());
         if restart_mcp {
             self.mcp.stop();
+        }
+        {
+            let mut shared = self
+                .shared
+                .lock()
+                .map_err(|_| "Remote server state is unavailable.")?;
+            shared.settings = next.clone();
         }
         if restart_network {
             self.pro7.stop();
@@ -729,8 +735,11 @@ impl RemoteServer {
         if restart_mcp {
             self.local_mcp_error = if next.mcp.enabled {
                 let session = uuid::Uuid::new_v4();
-                self.mcp
-                    .start_local_mcp(backend(Some(session)), app, session)
+                crate::mcp_setup::Keys::initialize(app)
+                    .and_then(|()| {
+                        self.mcp
+                            .start_local_mcp(backend(Some(session)), app, session)
+                    })
                     .err()
             } else {
                 None
@@ -738,6 +747,22 @@ impl RemoteServer {
         }
         network_result?;
         Ok(self.local_mcp_error.clone())
+    }
+
+    pub(crate) fn mcp_status(&self, app: &Host) -> crate::mcp_setup::Status {
+        use crate::mcp_setup::Status;
+        let Ok(shared) = self.shared.lock() else {
+            return Status::Unavailable;
+        };
+        if !shared.settings.mcp.enabled {
+            return Status::Off;
+        }
+        if !self.mcp.is_running() {
+            return Status::Unavailable;
+        }
+        let activity = Arc::clone(&shared.mcp_activity);
+        drop(shared);
+        Status::Ready(activity.snapshot(app))
     }
 
     pub fn local_mcp_error(&self) -> Option<&str> {
@@ -784,9 +809,9 @@ pub fn network_address() -> Result<String, String> {
     Ok(address.to_string())
 }
 
-fn normalize_settings(value: &Value) -> RemoteSettings {
+fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
     let object = value.as_object();
-    RemoteSettings {
+    Ok(RemoteSettings {
         enabled: object
             .and_then(|value| value.get("enabled"))
             .and_then(Value::as_bool)
@@ -797,7 +822,7 @@ fn normalize_settings(value: &Value) -> RemoteSettings {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        mcp: remote_mcp::Settings::from_value(value),
+        mcp: remote_mcp::Settings::from_value(value)?,
         pro7: Pro7Settings {
             enabled: object
                 .and_then(|value| value.get("enabled"))
@@ -825,7 +850,7 @@ fn normalize_settings(value: &Value) -> RemoteSettings {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         tcp_port: port_setting(object, "tcpPort", 49323),
-    }
+    })
 }
 
 fn port_setting(object: Option<&serde_json::Map<String, Value>>, field: &str, default: u16) -> u16 {
@@ -865,55 +890,28 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
             return Err(format!("{field} must be a port between 1024 and 65535."));
         }
     }
-    for field in [
-        "mcpEnabled",
-        "mcpReadStatus",
-        "mcpReadCatalog",
-        "mcpCreatePresentations",
-        "mcpManagePlaylists",
-        "mcpEditContent",
-        "mcpControlLive",
-        "mcpConfigureOutputs",
-    ] {
-        if object.get(field).is_some_and(|value| !value.is_boolean()) {
-            return Err(format!("{field} must be a boolean."));
-        }
-    }
-    if object
-        .get("mcpPassword")
-        .is_some_and(|value| !value.is_string())
-    {
-        return Err("MCP password must be text.".into());
-    }
-    let settings = normalize_settings(value);
+    let settings = normalize_settings(value)?;
     if settings.enabled && settings.tcp_enabled && settings.port == settings.tcp_port {
         return Err("The network and TCP/IP ports must be different.".into());
     }
     Ok(())
 }
 
-pub fn normalize_settings_value(value: &Value) -> Value {
-    let settings = normalize_settings(value);
-    json!({
+pub fn normalize_settings_value(value: &Value) -> Result<Value, String> {
+    let settings = normalize_settings(value)?;
+    Ok(json!({
         "enabled": settings.enabled,
         "port": settings.port,
         "password": settings.password,
         "mcpEnabled": settings.mcp.enabled,
-        "mcpPassword": settings.mcp.password,
-        "mcpReadStatus": settings.mcp.read_status,
-        "mcpReadCatalog": settings.mcp.read_catalog,
-        "mcpCreatePresentations": settings.mcp.create_presentations,
-        "mcpManagePlaylists": settings.mcp.manage_playlists,
-        "mcpEditContent": settings.mcp.edit_content,
-        "mcpControlLive": settings.mcp.control_live,
-        "mcpConfigureOutputs": settings.mcp.configure_outputs,
+        "mcpPermissions": settings.mcp.permissions,
         "networkName": settings.pro7.network_name,
         "proPresenterEnabled": settings.pro7.remote_enabled,
         "stageEnabled": settings.pro7.stage_enabled,
         "tcpEnabled": settings.tcp_enabled,
         "tcpPort": settings.tcp_port,
         "proPresenterStagePassword": settings.pro7.stage_password,
-    })
+    }))
 }
 
 fn read_http_request<R: Read>(reader: &mut R) -> Result<HttpRequest, RequestReadError> {
