@@ -5295,7 +5295,6 @@ fn paint_scaled<const CHANNELS: usize>(
     source_size: (usize, usize),
     part: ScaledPart,
 ) {
-    let width = part.size.0;
     resample::<CHANNELS>(
         pixels,
         stride,
@@ -5305,7 +5304,8 @@ fn paint_scaled<const CHANNELS: usize>(
         TRIANGLE,
         |row, x, color| {
             let alpha = color.get(3).copied().unwrap_or(255);
-            blend_pixel(row, width, x, 0, [color[2], color[1], color[0], alpha], 1.0);
+            let color = [color[2], color[1], color[0], alpha];
+            blend_over(&mut row.as_chunks_mut::<4>().0[x], color, 1.);
         },
     );
 }
@@ -5393,7 +5393,8 @@ fn resample<const CHANNELS: usize>(
                     color[channel] += sample[channel] * weight;
                 }
             }
-            store(dest, x, color.map(|value| value.round() as u8));
+            // The conversion clamps, so adding a half is the same as `round`, without its call.
+            store(dest, x, color.map(|value| (value + 0.5) as u8));
         }
     });
 }
@@ -5676,9 +5677,9 @@ impl ColorAdjustment {
                 });
                 let luminance = rotated[0] * 0.213 + rotated[1] * 0.715 + rotated[2] * 0.072;
                 for (channel, value) in [red, 1, blue].into_iter().zip(rotated) {
-                    pixel[channel] = (luminance + self.saturation * (value - luminance))
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
+                    // The conversion clamps, so adding a half is the same as `round`, without its call.
+                    pixel[channel] =
+                        (luminance + self.saturation * (value - luminance) + 0.5) as u8;
                 }
             }
             for channel in &mut pixel[..3] {
@@ -7007,10 +7008,13 @@ fn paint_image_in_rect(
                     let from = ((part.offset.1 + y) * size.0 + part.offset.0) * 4;
                     let source = &rgba.as_raw()[from..from + target_width * 4];
                     let row = &mut row[left as usize * 4..][..target_width * 4];
-                    for (x, &[red, green, blue, alpha]) in
-                        source.as_chunks::<4>().0.iter().enumerate()
+                    for (pixel, &[red, green, blue, alpha]) in row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(source.as_chunks::<4>().0)
                     {
-                        blend_pixel(row, target_width, x, 0, [blue, green, red, alpha], 1.0);
+                        blend_over(pixel, [blue, green, red, alpha], 1.);
                     }
                 });
                 return;
@@ -7129,6 +7133,20 @@ fn paint_image_in_rect(
     let center_x = target_width as f32 * 0.5;
     let center_y = target_height as f32 * 0.5;
     let plain = radians == 0.0 && shape.is_none() && backdrop.is_none() && crop == (0, 0, 0, 0);
+    let start = rendered_left.max(left).max(0);
+    let end = (rendered_left + rendered_width as isize)
+        .min(left + target_width as isize)
+        .min(width as isize);
+    // Without a turn every row reads the same columns, so a row is mixed from two source rows first.
+    let columns = (plain && enlarged && !quarter_turn && start < end).then(|| {
+        (start..end)
+            .map(|x| {
+                let x = (x - rendered_left) as usize;
+                let x = if flip_x { rendered_width - 1 - x } else { x };
+                source_pair(x, step_x, source.width() as usize)
+            })
+            .collect::<Vec<_>>()
+    });
     let first = (top - outset).clamp(0, height as isize) as usize;
     let last =
         (top + target_height as isize + outset).clamp(first as isize, height as isize) as usize;
@@ -7142,10 +7160,13 @@ fn paint_image_in_rect(
                 if !(0..rendered_height as isize).contains(&y) {
                     return;
                 }
-                let start = rendered_left.max(left).max(0);
-                let end = (rendered_left + rendered_width as isize)
-                    .min(left + target_width as isize)
-                    .min(width as isize);
+                if let Some(columns) = &columns {
+                    let y = y as usize;
+                    let y = if flip_y { rendered_height - 1 - y } else { y };
+                    let pixels = &mut pixels[start as usize * 4..end as usize * 4];
+                    enlarge_row(pixels, &source, columns, y, step_y, opacity);
+                    return;
+                }
                 for target_x in start..end {
                     let [red, green, blue, alpha] = rendered_pixel(target_x - rendered_left, y);
                     blend_pixel(
@@ -7222,6 +7243,53 @@ fn paint_image_in_rect(
             }
         },
     );
+}
+
+/// The two source positions that an enlarged position lies between, and how far it is to the second.
+fn source_pair(position: usize, step: f32, length: usize) -> (usize, usize, f32) {
+    let place = (position as f32 + 0.5) * step - 0.5;
+    let whole = place.floor();
+    let last = length - 1;
+    let first = whole.max(0.) as usize;
+    let second = (whole + 1.).max(0.) as usize;
+    (first.min(last), second.min(last), place - whole)
+}
+
+/// `blend_pixel` for pictures that are mostly opaque.
+#[inline(always)]
+fn blend_over(pixel: &mut [u8; 4], color: [u8; 4], opacity: f32) {
+    if color[3] == 255 && opacity == 1. {
+        *pixel = color;
+    } else {
+        blend_pixel(pixel, 1, 0, 0, color, opacity);
+    }
+}
+
+fn enlarge_row(
+    pixels: &mut [u8],
+    source: &image::RgbaImage,
+    columns: &[(usize, usize, f32)],
+    y: usize,
+    step: f32,
+    opacity: f32,
+) {
+    let (above, below, mix) = source_pair(y, step, source.height() as usize);
+    // A mirrored row runs from right to left.
+    let (one, other) = (columns[0], columns[columns.len() - 1]);
+    let left = one.0.min(other.0);
+    let right = one.1.max(other.1) + 1;
+    let width = source.width() as usize;
+    let part = |y: usize| &source.as_raw().as_chunks::<4>().0[y * width + left..y * width + right];
+    let row: Vec<[f32; 4]> = part(above)
+        .iter()
+        .zip(part(below))
+        .map(|(above, below)| lanes::mix(lanes::from_bytes(*above), lanes::from_bytes(*below), mix))
+        .collect();
+    for (pixel, &(first, second, mix)) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
+        let color = lanes::mix(row[first - left], row[second - left], mix);
+        let [red, green, blue, alpha] = lanes::to_bytes(color);
+        blend_over(pixel, [blue, green, red, alpha], opacity);
+    }
 }
 
 fn alignment_factor(alignment: &str, vertical: bool) -> f64 {

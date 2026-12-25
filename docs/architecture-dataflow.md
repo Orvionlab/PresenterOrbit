@@ -77,7 +77,8 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   design of the selected background to the native compositor, which renders it at
   up to 30 frames per second with a 1920-pixel long edge and scales it to the output
   on the graphics card. Outputs of the same size share one finished picture, which is at most
-  20 ms old for a design that follows sound. Effects and color adjustments on moving media, in
+  20 ms old for a design that follows sound. Outputs of other sizes share the drawing when it runs
+  at the same shader size, and each scales and reads it for itself. Effects and color adjustments on moving media, in
   backgrounds and in slides, are computed once per picture and shared by the display and NDI
   compositors (`shared_background.rs`);
   media effect chains run on the graphics card (`native_media_effects/effects.wgsl`), and on

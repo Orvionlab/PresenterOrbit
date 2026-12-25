@@ -583,20 +583,35 @@ pub(crate) fn save_image(
 struct LiveFrame {
     design: Value,
     renderer: Renderer,
-    size: (u32, u32),
-    /// The output scale and size this frame was made for.
-    output: (String, (u32, u32)),
-    placed: bool,
+    /// The size at which the renderer draws.
+    shader: (u32, u32),
+    outputs: Vec<LiveOutput>,
     loop_seconds: f64,
     timer_duration: Option<f32>,
     start: f64,
     last_used: f64,
     selection: Value,
-    picture: Arc<image::DynamicImage>,
     /// New pictures per second. The output timer runs at 30 and drifts past equal ticks, which repeats
     /// pictures, so a design that follows sound changes twice as often.
     rate: f64,
     tick: Option<u64>,
+    /// How old a picture may be when an output of another size starts to show it.
+    max_age: f64,
+    phase: f32,
+    drawn: u64,
+    drawn_at: f64,
+}
+
+/// The pictures of a design at one size.
+struct LiveOutput {
+    scale: String,
+    size: (u32, u32),
+    placed: bool,
+    view: gpu::View,
+    picture: Arc<image::DynamicImage>,
+    /// The drawing that `picture` shows.
+    shown: Option<u64>,
+    last_used: f64,
 }
 
 /// The designs that all outputs of this process show, so that each is drawn by one renderer.
@@ -650,8 +665,14 @@ pub(crate) fn release_unused() {
     }
     let now = live_clock();
     let before = cache.len();
-    cache.retain(|frame| frame.timer_duration.is_some() || now - frame.last_used < 1.0);
-    if cache.len() != before {
+    let mut unused = false;
+    cache.retain_mut(|frame| {
+        let outputs = frame.outputs.len();
+        frame.outputs.retain(|output| now - output.last_used < 1.0);
+        unused |= frame.outputs.len() != outputs;
+        frame.timer_duration.is_some() || now - frame.last_used < 1.0
+    });
+    if unused || cache.len() != before {
         gpu::reclaim();
     }
 }
@@ -669,109 +690,171 @@ pub(crate) fn live_frame(
     selection: &Value,
     output: Option<(&str, (u32, u32))>,
 ) -> Result<LiveImage, String> {
-    const LONGEST_SHADER_SIDE: u32 = 1920;
     let mut cache = LIVE_FRAMES.lock().unwrap_or_else(PoisonError::into_inner);
     let elapsed = live_clock();
-    let output = output.map_or_else(Default::default, |(scale, size)| (scale.to_owned(), size));
-    let mut frame = if let Some(index) = cache.iter().position(|frame| {
-        frame.output == output && frame.design == *design && frame.selection == *selection
-    }) {
-        cache
-            .remove(index)
-            .ok_or("The moving background cache entry disappeared.")?
-    } else {
-        let mut input = design.clone();
-        let media = input.as_object_mut().and_then(|d| d.remove("sources"));
-        let settings: Design = serde_json::from_value(input)
-            .map_err(|error| format!("Invalid live background: {error}"))?;
-        let style = settings.style();
-        let placed = (output.1 != (0, 0))
-            .then(|| placed_size(style.resolution, &output.0, output.1))
-            .flatten();
-        let largest = style.resolution.preview_dimensions(LONGEST_SHADER_SIDE);
-        let size = placed.unwrap_or(largest);
-        let shader = if size.0.max(size.1) <= LONGEST_SHADER_SIDE {
-            size
-        } else {
-            largest
-        };
-        let visible = placed.map_or(size, |_| (size.0.min(output.1 .0), size.1.min(output.1 .1)));
-        let renderer = Renderer::enlarged(
-            &settings,
-            shader,
-            size,
-            visible,
-            media
-                .as_ref()
-                .and_then(Value::as_array)
-                .map_or(&[], Vec::as_slice),
-            false,
-        )?;
-        let size = renderer.size();
-        LiveFrame {
-            design: design.clone(),
-            renderer,
-            size,
-            output,
-            placed: placed.is_some(),
-            loop_seconds: f64::from(style.loop_seconds),
-            timer_duration: settings
-                .studio
-                .timer
-                .as_ref()
-                .map(|timer| timer.seconds as f32),
-            // Outputs of another size show the same run of the timer.
-            start: cache
+    let (scale, size) = output.unwrap_or_default();
+    let known = cache.iter().position(|frame| {
+        frame.design == *design
+            && frame.selection == *selection
+            && frame
+                .outputs
                 .iter()
-                .find(|frame| frame.design == *design && frame.selection == *selection)
-                .map_or(elapsed, |frame| frame.start),
-            last_used: elapsed,
-            selection: selection.clone(),
-            picture: Arc::new(image::DynamicImage::new_rgba8(size.0, size.1)),
-            rate: if settings.studio.sensitivity > 0. {
-                60.0
-            } else {
-                30.0
-            },
-            tick: None,
+                .any(|output| output.is_for(scale, size))
+    });
+    let index = match known {
+        Some(index) => index,
+        None => add_output(&mut cache, design, selection, elapsed, (scale, size))?,
+    };
+    let mut frame = cache
+        .remove(index)
+        .ok_or("The moving background cache entry disappeared.")?;
+    let result = frame.picture(scale, size, elapsed, timer_seconds);
+    cache.push_front(frame);
+    // A background transition renders two designs together.
+    cache.truncate(16);
+    result
+}
+
+/// Lets an output share the renderer of outputs with other sizes, or starts one. Returns its place.
+fn add_output(
+    cache: &mut VecDeque<LiveFrame>,
+    design: &Value,
+    selection: &Value,
+    elapsed: f64,
+    (scale, output): (&str, (u32, u32)),
+) -> Result<usize, String> {
+    const LONGEST_SHADER_SIDE: u32 = 1920;
+    let mut input = design.clone();
+    let media = input.as_object_mut().and_then(|d| d.remove("sources"));
+    let settings: Design = serde_json::from_value(input)
+        .map_err(|error| format!("Invalid live background: {error}"))?;
+    let style = settings.style();
+    let placed = (output != (0, 0))
+        .then(|| placed_size(style.resolution, scale, output))
+        .flatten();
+    let largest = style.resolution.preview_dimensions(LONGEST_SHADER_SIDE);
+    let size = placed.unwrap_or(largest);
+    let shader = if size.0.max(size.1) <= LONGEST_SHADER_SIDE {
+        size
+    } else {
+        largest
+    };
+    let same = |frame: &LiveFrame| frame.design == *design && frame.selection == *selection;
+    let index = match cache
+        .iter()
+        .position(|frame| same(frame) && frame.shader == shader)
+    {
+        Some(index) => index,
+        None => {
+            let media = media.as_ref().and_then(Value::as_array);
+            let renderer =
+                Renderer::without_view(&settings, shader, media.map_or(&[], Vec::as_slice), false)?;
+            let follows_sound = settings.studio.sensitivity > 0.;
+            let timer = settings.studio.timer.as_ref();
+            let frame = LiveFrame {
+                design: design.clone(),
+                renderer,
+                shader,
+                outputs: Vec::new(),
+                loop_seconds: f64::from(style.loop_seconds),
+                timer_duration: timer.map(|timer| timer.seconds as f32),
+                // Outputs of another size show the same run of the timer.
+                start: cache
+                    .iter()
+                    .find(|frame| same(frame))
+                    .map_or(elapsed, |frame| frame.start),
+                last_used: elapsed,
+                selection: selection.clone(),
+                rate: if follows_sound { 60.0 } else { 30.0 },
+                tick: None,
+                max_age: if follows_sound { 0.02 } else { 0.1 },
+                phase: 0.,
+                drawn: 0,
+                drawn_at: elapsed,
+            };
+            cache.push_front(frame);
+            0
         }
     };
-    frame.last_used = elapsed;
-    let tick = (elapsed * frame.rate) as u64;
-    if frame.tick != Some(tick) {
-        let phase = match frame.timer_duration {
-            Some(duration) => timer_seconds.map_or_else(
-                || (elapsed - frame.start) as f32 / duration,
-                |remaining| 1.0 - remaining / duration,
-            ),
-            None => ((tick as f64 / frame.rate) / frame.loop_seconds).fract() as f32,
-        };
-        if Arc::get_mut(&mut frame.picture).is_none() {
-            // A transition still shows the previous picture.
-            frame.picture = Arc::new(image::DynamicImage::new_rgba8(frame.size.0, frame.size.1));
-        }
-        let pixels = Arc::get_mut(&mut frame.picture)
-            .and_then(image::DynamicImage::as_mut_rgba8)
-            .ok_or("The moving background picture is in use.")?;
-        frame.renderer.paint(phase, pixels)?;
-        if !frame.placed {
-            let row_bytes = frame.size.0 as usize * 4;
-            crate::native_media_effects::for_each_row(pixels, row_bytes, |_, row| {
-                for pixel in row.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
-            });
-        }
-        frame.tick = Some(tick);
+    let frame = &mut cache[index];
+    let visible = placed.map_or(size, |_| (size.0.min(output.0), size.1.min(output.1)));
+    let view = frame.renderer.view(&settings, size, visible)?;
+    let (width, height) = view.size();
+    frame.outputs.push(LiveOutput {
+        scale: scale.to_owned(),
+        size: output,
+        placed: placed.is_some(),
+        view,
+        picture: Arc::new(image::DynamicImage::new_rgba8(width, height)),
+        shown: None,
+        last_used: elapsed,
+    });
+    Ok(index)
+}
+
+impl LiveOutput {
+    fn is_for(&self, scale: &str, size: (u32, u32)) -> bool {
+        self.scale == scale && self.size == size
     }
-    cache.push_front(frame);
-    // A background transition renders two designs together, at each output size.
-    cache.truncate(16);
-    let frame = &cache[0];
-    Ok(LiveImage {
-        picture: Arc::clone(&frame.picture),
-        placed: frame.placed,
-    })
+}
+
+impl LiveFrame {
+    fn picture(
+        &mut self,
+        scale: &str,
+        size: (u32, u32),
+        elapsed: f64,
+        timer_seconds: Option<f32>,
+    ) -> Result<LiveImage, String> {
+        let output = self
+            .outputs
+            .iter_mut()
+            .find(|output| output.is_for(scale, size))
+            .ok_or("The moving background output disappeared.")?;
+        self.last_used = elapsed;
+        output.last_used = elapsed;
+        let tick = (elapsed * self.rate) as u64;
+        let unseen = self.drawn > 0
+            && output.shown != Some(self.drawn)
+            && elapsed - self.drawn_at < self.max_age;
+        if self.tick != Some(tick) && !unseen {
+            self.phase = match self.timer_duration {
+                Some(duration) => timer_seconds.map_or_else(
+                    || (elapsed - self.start) as f32 / duration,
+                    |remaining| 1.0 - remaining / duration,
+                ),
+                None => ((tick as f64 / self.rate) / self.loop_seconds).fract() as f32,
+            };
+            self.renderer.draw_live(self.phase)?;
+            self.drawn += 1;
+            self.drawn_at = elapsed;
+            self.tick = Some(tick);
+        }
+        if output.shown != Some(self.drawn) {
+            if Arc::get_mut(&mut output.picture).is_none() {
+                // A transition still shows the previous picture.
+                let (width, height) = output.view.size();
+                output.picture = Arc::new(image::DynamicImage::new_rgba8(width, height));
+            }
+            let pixels = Arc::get_mut(&mut output.picture)
+                .and_then(image::DynamicImage::as_mut_rgba8)
+                .ok_or("The moving background picture is in use.")?;
+            self.renderer.read(&output.view, self.phase, pixels)?;
+            if !output.placed {
+                let row_bytes = output.view.size().0 as usize * 4;
+                crate::native_media_effects::for_each_row(pixels, row_bytes, |_, row| {
+                    for pixel in row.as_chunks_mut::<4>().0 {
+                        pixel.swap(0, 2);
+                    }
+                });
+            }
+            output.shown = Some(self.drawn);
+        }
+        Ok(LiveImage {
+            picture: Arc::clone(&output.picture),
+            placed: output.placed,
+        })
+    }
 }
 
 fn webm_encoder() -> Option<&'static Path> {

@@ -455,20 +455,43 @@ pub struct Renderer {
     reduced: Target,
     optics: bool,
     clear: wgpu::Color,
-    enlarged: Option<(Target, wgpu::BindGroup)>,
+    /// Where `paint` reads its pictures. Live backgrounds have a view for each output instead.
+    view: Option<View>,
     scene_binding: wgpu::BindGroup,
     params: wgpu::Buffer,
-    pixels: wgpu::Buffer,
     settings: [[f32; 4]; ROWS],
     duration_ratio: f32,
     pulse: (f32, f32),
     audio_source: super::AudioSource,
     bass_only: bool,
+    render: Mutex<super::media::Media>,
+}
+
+/// The picture of a renderer at the size of one output.
+pub(super) struct View {
+    enlarged: Option<(Target, wgpu::BindGroup)>,
+    pixels: wgpu::Buffer,
     caption: Option<super::studio::Caption>,
     width: u32,
     height: u32,
     pitch: u32,
-    render: Mutex<super::media::Media>,
+}
+
+impl View {
+    /// The size of the pictures `Renderer::read` returns.
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
+fn check_size(gpu: &Gpu, (width, height): (u32, u32)) -> Result<(), String> {
+    let limit = gpu.device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 || width > limit || height > limit {
+        return Err(format!(
+            "Motion shader size {width}x{height} exceeds the graphics device limit of {limit}."
+        ));
+    }
+    Ok(())
 }
 
 fn bind(
@@ -664,46 +687,24 @@ impl Renderer {
         items: &[serde_json::Value],
         wait: bool,
     ) -> Result<Self, String> {
-        Self::enlarged(
-            design,
-            (width, height),
-            (width, height),
-            (width, height),
-            items,
-            wait,
-        )
+        let size = (width, height);
+        let mut renderer = Self::without_view(design, size, items, wait)?;
+        renderer.view = Some(renderer.view(design, size, size)?);
+        Ok(renderer)
     }
 
-    /// Runs the shader at one size and lets the graphics card scale the picture to the output size.
+    /// Lets the graphics card scale the picture to the output size.
     /// Only the middle of `visible` size is read back, unless a caption still has to be drawn over it all.
-    pub(super) fn enlarged(
+    pub(super) fn view(
+        &self,
         design: &Design,
-        (width, height): (u32, u32),
         output: (u32, u32),
         visible: (u32, u32),
-        items: &[serde_json::Value],
-        wait: bool,
-    ) -> Result<Self, String> {
-        super::validate_design(design)?;
+    ) -> Result<View, String> {
         let design = &design.clone().chained();
-        let gpu = context()?;
+        let gpu = self.gpu;
         let device = &gpu.device;
-        let limit = device.limits().max_texture_dimension_2d;
-        for (width, height) in [(width, height), output] {
-            if width == 0 || height == 0 || width > limit || height > limit {
-                return Err(format!(
-                    "Motion shader size {width}x{height} exceeds the graphics device limit of {limit}."
-                ));
-            }
-        }
-        let style = design.style();
-        let effects = style.effects;
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Motion shader settings"),
-            size: UNIFORM_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        check_size(gpu, output)?;
         let read = if design.studio.caption.trim().is_empty() {
             visible
         } else {
@@ -717,19 +718,13 @@ impl Renderer {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let target = Target::new(
-            device,
-            width,
-            height,
-            OUTPUT,
-            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let enlarged = (output != (width, height)).then(|| {
+        let shader = (self.target.texture.width(), self.target.texture.height());
+        let enlarged = (output != shader).then(|| {
             let binding = bind(
                 device,
                 &gpu.enlarge,
                 &[
-                    wgpu::BindingResource::TextureView(&target.view),
+                    wgpu::BindingResource::TextureView(&self.target.view),
                     wgpu::BindingResource::Sampler(&gpu.sampler),
                 ],
             );
@@ -742,6 +737,42 @@ impl Renderer {
             );
             (target, binding)
         });
+        Ok(View {
+            enlarged,
+            pixels,
+            caption: super::studio::Caption::new(design, output.0 as usize, output.1 as usize)?,
+            width: read.0,
+            height: read.1,
+            pitch,
+        })
+    }
+
+    pub(super) fn without_view(
+        design: &Design,
+        (width, height): (u32, u32),
+        items: &[serde_json::Value],
+        wait: bool,
+    ) -> Result<Self, String> {
+        super::validate_design(design)?;
+        let design = &design.clone().chained();
+        let gpu = context()?;
+        let device = &gpu.device;
+        check_size(gpu, (width, height))?;
+        let style = design.style();
+        let effects = style.effects;
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Motion shader settings"),
+            size: UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let target = Target::new(
+            device,
+            width,
+            height,
+            OUTPUT,
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let optics = effects.soften > 0.0 || style.glow > 0.0 || effects.streak > 0.0;
         let light = |width, height| {
             Target::new(
@@ -965,7 +996,6 @@ impl Renderer {
                     (f32::from(bpm) * style.loop_seconds / 60.).round()
                 }),
             ),
-            caption: super::studio::Caption::new(design, output.0 as usize, output.1 as usize)?,
             gpu,
             target,
             layer,
@@ -981,30 +1011,29 @@ impl Renderer {
                 b: blue,
                 a: 1.,
             },
-            enlarged,
+            view: None,
             scene_binding,
             params,
-            pixels,
             settings,
-            width: read.0,
-            height: read.1,
-            pitch,
             render: Mutex::new(media),
         })
     }
 
-    /// The size of the pictures `paint` returns.
-    pub(super) fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+    pub fn paint(&self, turns: f32, pixels: &mut [u8]) -> Result<(), String> {
+        self.paint_with_audio(turns, pixels, self.spectrum()?)
     }
 
-    pub fn paint(&self, turns: f32, pixels: &mut [u8]) -> Result<(), String> {
-        let spectrum = if self.pulse.0 > 0. {
-            crate::native_audio::motion_spectrum(&self.audio_source)?
+    fn spectrum(&self) -> Result<[f32; 8], String> {
+        if self.pulse.0 > 0. {
+            crate::native_audio::motion_spectrum(&self.audio_source)
         } else {
-            [0.; 8]
-        };
-        self.paint_with_audio(turns, pixels, spectrum)
+            Ok([0.; 8])
+        }
+    }
+
+    /// Draws the picture that every view reads next.
+    pub(super) fn draw_live(&self, turns: f32) -> Result<(), String> {
+        self.draw(turns, self.spectrum()?)
     }
 
     pub fn paint_with_audio(
@@ -1013,11 +1042,19 @@ impl Renderer {
         pixels: &mut [u8],
         spectrum: [f32; 8],
     ) -> Result<(), String> {
+        let view = self
+            .view
+            .as_ref()
+            .ok_or("The motion shader has no picture to read.")?;
+        self.draw(turns, spectrum)?;
+        self.read(view, turns, pixels)
+    }
+
+    fn draw(&self, turns: f32, spectrum: [f32; 8]) -> Result<(), String> {
         if spectrum.iter().any(|v| !(0.0..=1.0).contains(v)) {
             return Err("Invalid audio spectrum.".into());
         }
-        let width_bytes = self.width as usize * 4;
-        if pixels.len() != width_bytes * self.height as usize || !turns.is_finite() {
+        if !turns.is_finite() {
             return Err("The motion shader received an invalid frame.".into());
         }
         let mut media = self
@@ -1087,7 +1124,7 @@ impl Renderer {
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Motion shader render and readback"),
+                label: Some("Motion shader render"),
             });
         let blank = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let mut shown = 0;
@@ -1152,7 +1189,24 @@ impl Renderer {
             0,
             blank,
         );
-        let target = if let Some((enlarged, binding)) = &self.enlarged {
+        self.gpu.queue.submit([command.finish()]);
+        Ok(())
+    }
+
+    /// Copies the last drawn picture at the size of the view.
+    pub(super) fn read(&self, view: &View, turns: f32, pixels: &mut [u8]) -> Result<(), String> {
+        let width_bytes = view.width as usize * 4;
+        if pixels.len() != width_bytes * view.height as usize {
+            return Err("The motion shader received an invalid frame.".into());
+        }
+        let mut command = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Motion shader readback"),
+            });
+        let blank = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let target = if let Some((enlarged, binding)) = &view.enlarged {
             draw(
                 &mut command,
                 &enlarged.view,
@@ -1168,28 +1222,28 @@ impl Renderer {
         command.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
-                    x: (target.texture.width() - self.width) / 2,
-                    y: (target.texture.height() - self.height) / 2,
+                    x: (target.texture.width() - view.width) / 2,
+                    y: (target.texture.height() - view.height) / 2,
                     z: 0,
                 },
                 ..target.texture.as_image_copy()
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &self.pixels,
+                buffer: &view.pixels,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(self.pitch),
-                    rows_per_image: Some(self.height),
+                    bytes_per_row: Some(view.pitch),
+                    rows_per_image: Some(view.height),
                 },
             },
             wgpu::Extent3d {
-                width: self.width,
-                height: self.height,
+                width: view.width,
+                height: view.height,
                 depth_or_array_layers: 1,
             },
         );
         let submitted = self.gpu.queue.submit([command.finish()]);
-        let slice = self.pixels.slice(..);
+        let slice = view.pixels.slice(..);
         let (send, received) = std::sync::mpsc::sync_channel(1);
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
@@ -1206,14 +1260,14 @@ impl Renderer {
             let data = slice.get_mapped_range();
             for (output, input) in pixels
                 .chunks_exact_mut(width_bytes)
-                .zip(data.chunks_exact(self.pitch as usize))
+                .zip(data.chunks_exact(view.pitch as usize))
             {
                 output.copy_from_slice(&input[..width_bytes]);
             }
         }
-        self.pixels.unmap();
-        if let Some(caption) = &self.caption {
-            caption.draw(pixels, settings[16][0]);
+        view.pixels.unmap();
+        if let Some(caption) = &view.caption {
+            caption.draw(pixels, turns);
         }
         Ok(())
     }
