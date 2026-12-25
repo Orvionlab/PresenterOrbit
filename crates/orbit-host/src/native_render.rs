@@ -342,6 +342,8 @@ pub struct NativeImageFrame {
 struct NativeImageAsset {
     frames: Vec<Arc<DynamicImage>>,
     reduced_frames: Vec<Arc<DynamicImage>>,
+    /// See `image_frame_for_effects`.
+    effects_frame: Option<Arc<DynamicImage>>,
     frame_ends_seconds: Vec<f64>,
     total_duration_seconds: f64,
     loop_count: LoopCount,
@@ -1012,6 +1014,36 @@ impl NativeRenderRuntime {
             {
                 frame.image = image.clone();
             }
+        }
+        Ok(frame)
+    }
+
+    /// A photo for effects that run on every frame, reduced as far as every output still shows it sharp.
+    pub(crate) fn image_frame_for_effects(
+        &mut self,
+        path: &Path,
+        output_side: u32,
+    ) -> Result<NativeImageFrame, String> {
+        let mut frame = self.image_frame(path)?;
+        // The largest output decides, so that all outputs share one picture.
+        let side = self.video_max_size.map_or(output_side, |(width, height)| {
+            output_side.max(width).max(height)
+        });
+        let (width, height) = (frame.image.width(), frame.image.height());
+        if frame.dynamic || self.static_images || width.min(height) <= side {
+            return Ok(frame);
+        }
+        let factor = f64::from(side) / f64::from(width.min(height));
+        let [width, height] =
+            [width, height].map(|length| (f64::from(length) * factor).round() as u32);
+        if let Some(asset) = self.image_assets.get_mut(path) {
+            let reduced = asset
+                .effects_frame
+                .take()
+                .filter(|image| (image.width(), image.height()) == (width, height))
+                .unwrap_or_else(|| Arc::new(frame.image.thumbnail_exact(width, height)));
+            frame.image = Arc::clone(&reduced);
+            asset.effects_frame = Some(reduced);
         }
         Ok(frame)
     }
@@ -4785,6 +4817,7 @@ fn decode_native_image_asset(
         return Ok(NativeImageAsset {
             frames: vec![Arc::new(image)],
             reduced_frames: Vec::new(),
+            effects_frame: None,
             frame_ends_seconds: vec![0.0],
             total_duration_seconds: 0.0,
             loop_count: LoopCount::Infinite,
@@ -4828,6 +4861,7 @@ fn decode_native_image_asset(
     Ok(NativeImageAsset {
         frames,
         reduced_frames: Vec::new(),
+        effects_frame: None,
         frame_ends_seconds,
         total_duration_seconds,
         loop_count,

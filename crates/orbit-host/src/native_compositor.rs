@@ -4272,23 +4272,24 @@ fn push_background_media_layer(
     ));
 }
 
+fn effects_animate(content: &Value) -> bool {
+    content.get("backgroundEffects").is_some_and(|effects| {
+        crate::native_media_effects::resolve_chain(effects)
+            .map_or(true, |chain| chain.iter().any(|effect| effect.animates()))
+    })
+}
+
 /// The current picture of a live background video whose look only changes with that picture.
 fn background_video_picture(
     content: &Value,
     renderer: &mut NativeRenderRuntime,
 ) -> Option<Arc<DynamicImage>> {
-    let animated = || {
-        content.get("backgroundEffects").is_some_and(|effects| {
-            crate::native_media_effects::resolve_chain(effects)
-                .map_or(true, |chain| chain.iter().any(|effect| effect.animates()))
-        })
-    };
     if renderer.static_images
         || content.get("backgroundMotionDesign").is_some()
         || !content["backgroundMediaType"]
             .as_str()
             .is_some_and(|kind| kind.eq_ignore_ascii_case("video"))
-        || animated()
+        || effects_animate(content)
     {
         return None;
     }
@@ -4956,6 +4957,8 @@ fn paint_background_media(
                 let picture = shared_background::picture(
                     Background {
                         source: [design, selection],
+                        size: (0, 0),
+                        picture: None,
                         effects: &effects,
                         colors,
                     },
@@ -5039,10 +5042,10 @@ fn paint_background_media(
         (image, unchanged)
     } else if changed && !cacheable && outgoing_elapsed.is_none() {
         let background = Background {
-            source: [
-                source.unwrap_or(&Value::Null),
-                &content["backgroundPlaybackState"],
-            ],
+            source: [source.unwrap_or(&Value::Null), &Value::Null],
+            size: (image.width(), image.height()),
+            // Each thread decodes its own video frames, while a photo is the same for all of them.
+            picture: media_type.eq_ignore_ascii_case("video").then_some(&image),
             effects: &effects,
             colors,
         };
@@ -5142,6 +5145,8 @@ fn background_media_image(
         && background_unadjusted(content);
     let frame = if unadjusted_fit {
         renderer.image_frame_for_size(path, output.width, output.height)
+    } else if effects_animate(content) {
+        renderer.image_frame_for_effects(path, output.width.max(output.height) as u32)
     } else {
         renderer.image_frame(path)
     };
@@ -5169,14 +5174,21 @@ fn write_opaque_rgb(pixels: &mut [u8], rgb: &[u8]) {
     }
 }
 
-// Use the same separable triangle filter as image::imageops::resize, but keep
-// only one row of floating-point samples instead of a full intermediate frame.
-fn paint_scaled_rgb(
+/// The part of a scaled picture that lands in the target.
+struct ScaledPart {
+    scaled: (usize, usize),
+    offset: (usize, usize),
+    size: (usize, usize),
+}
+
+// Use the same separable triangle filter as image::imageops::resize, but keep only one row of
+// floating-point samples instead of a full intermediate frame, and skip what falls outside the target.
+fn paint_scaled<const CHANNELS: usize>(
     pixels: &mut [u8],
     stride: usize,
-    rgb: &image::RgbImage,
-    width: usize,
-    height: usize,
+    source: &[u8],
+    (source_width, source_height): (usize, usize),
+    part: ScaledPart,
 ) {
     fn taps(source: usize, target: usize, index: usize, weights: &mut Vec<f32>) -> usize {
         let ratio = source as f32 / target as f32;
@@ -5195,39 +5207,54 @@ fn paint_scaled_rgb(
         first
     }
 
-    let source_width = rgb.width() as usize;
+    let (width, height) = part.size;
     let horizontal: Vec<_> = (0..width)
         .map(|x| {
             let mut weights = Vec::new();
-            let first = taps(source_width, width, x, &mut weights);
+            let first = taps(source_width, part.scaled.0, x + part.offset.0, &mut weights);
             (first, weights)
         })
         .collect();
-    let mut vertical = Vec::new();
-    let mut row = vec![0f32; source_width * 3];
-    for y in 0..height {
-        let first = taps(rgb.height() as usize, height, y, &mut vertical);
-        row.fill(0.);
+    let (Some((left, _)), Some((last, weights))) = (horizontal.first(), horizontal.last()) else {
+        return;
+    };
+    let (left, right) = (*left, last + weights.len());
+    let end = pixels.len().min(height * stride);
+    for_each_row(&mut pixels[..end], stride, |y, dest| {
+        let mut vertical = Vec::new();
+        let mut row = vec![[0f32; CHANNELS]; right - left];
+        let first = taps(
+            source_height,
+            part.scaled.1,
+            y + part.offset.1,
+            &mut vertical,
+        );
         for (dy, &weight) in vertical.iter().enumerate() {
-            let start = (first + dy) * row.len();
-            let source = &rgb.as_raw()[start..start + row.len()];
-            for (value, &byte) in row.iter_mut().zip(source) {
-                *value += f32::from(byte) * weight;
+            let start = (first + dy) * source_width;
+            let source = &source.as_chunks::<CHANNELS>().0[start + left..start + right];
+            for (values, bytes) in row.as_flattened_mut().iter_mut().zip(source.as_flattened()) {
+                *values += f32::from(*bytes) * weight;
             }
         }
-        let samples = row.as_chunks::<3>().0;
-        let dest = &mut pixels[y * stride..y * stride + width * 4];
-        for (pixel, (first, weights)) in dest.as_chunks_mut::<4>().0.iter_mut().zip(&horizontal) {
-            let mut color = [0f32; 3];
-            for (sample, &weight) in samples[*first..].iter().zip(weights) {
-                for channel in 0..3 {
+        for (x, (first, weights)) in horizontal.iter().enumerate() {
+            let mut color = [0f32; CHANNELS];
+            for (sample, &weight) in row[first - left..].iter().zip(weights) {
+                for channel in 0..CHANNELS {
                     color[channel] += sample[channel] * weight;
                 }
             }
-            let [red, green, blue] = color.map(|value| value.round() as u8);
-            *pixel = [blue, green, red, 255];
+            let color = color.map(|value| value.round() as u8);
+            let alpha = color.get(3).copied().unwrap_or(255);
+            blend_pixel(
+                dest,
+                width,
+                x,
+                0,
+                [color[2], color[1], color[0], alpha],
+                1.0,
+            );
         }
-    }
+    });
 }
 
 pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<NativeFrame, String> {
@@ -5525,7 +5552,7 @@ impl ColorAdjustment {
 
 fn adjusted_media_image(image: &DynamicImage, colors: ColorAdjustment) -> Option<DynamicImage> {
     (!colors.is_neutral()).then(|| {
-        let mut pixels = image.to_rgba8();
+        let mut pixels = rgba_copy(image);
         colors.apply(&mut pixels, 0);
         DynamicImage::ImageRgba8(pixels)
     })
@@ -5642,8 +5669,30 @@ fn render_background_layers(
 fn borrowed_rgba(image: &DynamicImage) -> std::borrow::Cow<'_, image::RgbaImage> {
     match image.as_rgba8() {
         Some(image) => std::borrow::Cow::Borrowed(image),
-        None => std::borrow::Cow::Owned(image.to_rgba8()),
+        None => std::borrow::Cow::Owned(rgba_copy(image)),
     }
+}
+
+/// `to_rgba8` on all threads, because video pictures need it for every frame.
+fn rgba_copy(image: &DynamicImage) -> image::RgbaImage {
+    let source: &[u8] = match image {
+        DynamicImage::ImageRgb8(rgb) => rgb,
+        _ => return image.to_rgba8(),
+    };
+    let width = image.width() as usize;
+    let mut copy = image::RgbaImage::new(image.width(), image.height());
+    for_each_row(&mut copy, width * 4, |y, row| {
+        let source = &source[y * width * 3..][..width * 3];
+        for (pixel, &[red, green, blue]) in row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(source.as_chunks::<3>().0)
+        {
+            *pixel = [red, green, blue, 255];
+        }
+    });
+    copy
 }
 
 /// The largest centered part of the image with the shape of `width` by `height`.
@@ -6736,8 +6785,8 @@ fn paint_image_in_rect(
         && opacity == 1.0
         && matches!(shape, None | Some(ShapeGeometry::Rectangle))
         && feather_amount.amount == 0.0
-        && rendered_width == target_width
-        && rendered_height == target_height
+        && rendered_width >= target_width
+        && rendered_height >= target_height
         && left >= 0
         && top >= 0
         && left as usize + target_width <= width
@@ -6747,23 +6796,39 @@ fn paint_image_in_rect(
             .iter()
             .all(|key| layer.get(*key) != Some(&Value::Bool(true)))
     {
-        if let Some(rgb) = image.as_rgb8() {
-            if rgb.width() as usize != target_width || rgb.height() as usize != target_height {
-                let start = (top as usize * width + left as usize) * 4;
-                paint_scaled_rgb(
-                    &mut pixels[start..],
-                    width * 4,
-                    rgb,
-                    target_width,
-                    target_height,
-                );
+        let start = (top as usize * width + left as usize) * 4;
+        let size = (image.width() as usize, image.height() as usize);
+        let centered = |rendered: usize, target: usize, vertical| {
+            ((rendered - target) as f64 * alignment_factor(alignment, vertical)).round() as usize
+        };
+        let part = ScaledPart {
+            scaled: (rendered_width, rendered_height),
+            offset: (
+                centered(rendered_width, target_width, false),
+                centered(rendered_height, target_height, true),
+            ),
+            size: (target_width, target_height),
+        };
+        match image {
+            DynamicImage::ImageRgb8(rgb) if size == part.size => {
+                for (y, row) in rgb.as_raw().chunks_exact(target_width * 3).enumerate() {
+                    let start = start + y * width * 4;
+                    write_opaque_rgb(&mut pixels[start..start + target_width * 4], row);
+                }
                 return;
             }
-            for (y, row) in rgb.as_raw().chunks_exact(target_width * 3).enumerate() {
-                let start = ((top as usize + y) * width + left as usize) * 4;
-                write_opaque_rgb(&mut pixels[start..start + target_width * 4], row);
+            DynamicImage::ImageRgb8(rgb) => {
+                paint_scaled::<3>(&mut pixels[start..], width * 4, rgb, size, part);
+                return;
             }
-            return;
+            // Enlarging is faster below, where it needs no filter over more pixels.
+            DynamicImage::ImageRgba8(rgba)
+                if rendered_width < size.0 && rendered_height < size.1 =>
+            {
+                paint_scaled::<4>(&mut pixels[start..], width * 4, rgba, size, part);
+                return;
+            }
+            _ => {}
         }
     }
     let source = borrowed_rgba(image);

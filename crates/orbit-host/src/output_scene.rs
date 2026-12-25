@@ -1368,11 +1368,13 @@ fn build_screen_scene_base(
     config: &OutputScreenConfigInput,
     live_prop_slides: Option<&[&Value]>,
 ) -> Result<OutputScene, String> {
-    if input
-        .media
-        .iter()
-        .any(|item| item["motionBackgroundLive"] == true)
-    {
+    // Live backgrounds and media effects both run on the graphics card.
+    if input.media.iter().any(|item| {
+        item["motionBackgroundLive"] == true
+            || item["mediaEffects"]
+                .as_array()
+                .is_some_and(|chain| !chain.is_empty())
+    }) {
         crate::motion_background::warm_up();
     }
     let test_pattern = config

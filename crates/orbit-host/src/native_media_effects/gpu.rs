@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 
-use super::{blur_radius, moment, ResolvedEffect, MAX_CHAIN};
+use super::{blur_radius, for_each_row, moment, ResolvedEffect, MAX_CHAIN};
 
 const VALUES: usize = 6;
 const MOMENTS: usize = 8;
@@ -31,20 +31,23 @@ struct Gpu {
     blur: wgpu::ComputePipeline,
     pack: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
-    steps: wgpu::Buffer,
-    /// Kept between pictures, because outputs process one size many times per second.
-    pictures: Mutex<Option<Pictures>>,
+    /// Kept between pictures, because outputs process the same sizes many times per second.
+    /// Each output thread takes one out while it uses it.
+    pictures: Mutex<Vec<Pictures>>,
 }
 
 /// Textures for one picture size.
 struct Pictures {
     size: (u32, u32),
     last_used: Instant,
+    steps: wgpu::Buffer,
     input: wgpu::Texture,
     /// The source, two alternating results and two for the blur.
     views: [wgpu::TextureView; 5],
     unused: wgpu::TextureView,
     bytes: wgpu::Buffer,
+    /// Mapped between pictures, so that all threads can fill it at once.
+    upload: wgpu::Buffer,
     download: wgpu::Buffer,
 }
 
@@ -67,10 +70,16 @@ pub(super) fn apply_chain(
     chain: &[ResolvedEffect],
     seconds: f32,
 ) -> Option<RgbaImage> {
-    let gpu = GPU.get()?.as_ref().ok()?;
+    if image.width() * image.height() < MIN_PIXELS {
+        return None;
+    }
+    let Some(gpu) = GPU.get() else {
+        crate::motion_background::warm_up();
+        return None;
+    };
+    let gpu = gpu.as_ref().ok()?;
     let limit = gpu.device.limits().max_texture_dimension_2d;
-    if image.width() * image.height() < MIN_PIXELS
-        || image.width().max(image.height()) > limit
+    if image.width().max(image.height()) > limit
         || chain.len() > MAX_CHAIN
         || FAILED.load(Ordering::Relaxed)
     {
@@ -89,15 +98,16 @@ pub(super) fn apply_chain(
 /// Frees the textures once no picture has needed them for a while.
 pub(crate) fn release_unused() {
     if let Some(Ok(gpu)) = GPU.get() {
-        if let Ok(mut pictures) = gpu.pictures.try_lock() {
-            if pictures
-                .as_ref()
-                .is_some_and(|pictures| pictures.last_used.elapsed() > UNUSED)
-            {
-                *pictures = None;
-            }
-        }
+        gpu.pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|pictures| pictures.last_used.elapsed() < UNUSED);
     }
+}
+
+/// The bytes per row that a copy from a buffer into a texture requires.
+fn upload_stride(width: u32) -> u32 {
+    (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
 /// Half of the kernel that three box filters of this radius make together.
@@ -208,12 +218,6 @@ impl Gpu {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            steps: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Media effect steps"),
-                size: STRIDE * MAX_STEPS as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
             pictures: Mutex::default(),
         };
         match pollster::block_on(device.pop_error_scope()) {
@@ -263,6 +267,12 @@ impl Gpu {
         Pictures {
             size: (width, height),
             last_used: Instant::now(),
+            steps: self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Media effect steps"),
+                size: STRIDE * MAX_STEPS as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             views: [
                 input.create_view(&Default::default()),
                 result((width, height)),
@@ -272,6 +282,12 @@ impl Gpu {
             ],
             input,
             unused: result((1, 1)),
+            upload: self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Media effect upload"),
+                size: u64::from(upload_stride(width)) * u64::from(height),
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            }),
             bytes: buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
             download: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
         }
@@ -284,32 +300,44 @@ impl Gpu {
         seconds: f32,
     ) -> Result<RgbaImage, String> {
         let size = image.dimensions();
-        let mut kept = self.pictures.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.as_ref().is_none_or(|pictures| pictures.size != size) {
-            *kept = Some(self.pictures(size));
-        }
-        let pictures = kept.as_mut().ok_or("The effect textures are missing.")?;
-        pictures.last_used = Instant::now();
+        let kept = {
+            let mut pictures = self.pictures.lock().unwrap_or_else(PoisonError::into_inner);
+            let index = pictures.iter().position(|pictures| pictures.size == size);
+            index.map(|index| pictures.swap_remove(index))
+        };
+        let mut pictures = kept.unwrap_or_else(|| self.pictures(size));
         let full = wgpu::Extent3d {
             width: size.0,
             height: size.1,
             depth_or_array_layers: 1,
         };
-        self.queue.write_texture(
-            pictures.input.as_image_copy(),
-            image,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.0 * 4),
-                rows_per_image: None,
+        let row_length = size.0 as usize * 4;
+        let stride = upload_stride(size.0);
+        for_each_row(
+            &mut pictures.upload.slice(..).get_mapped_range_mut(),
+            stride as usize,
+            |y, row| {
+                row[..row_length].copy_from_slice(&image.as_raw()[y * row_length..][..row_length])
             },
-            full,
         );
+        pictures.upload.unmap();
 
         let mut uniforms = Vec::new();
         let steps = self.steps(chain, size, seconds, &mut uniforms);
-        self.queue.write_buffer(&self.steps, 0, &uniforms);
+        self.queue.write_buffer(&pictures.steps, 0, &uniforms);
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &pictures.upload,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            pictures.input.as_image_copy(),
+            full,
+        );
         for (index, step) in steps.iter().enumerate() {
             let result = step
                 .result
@@ -322,7 +350,7 @@ impl Gpu {
             };
             let resources = [
                 wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.steps,
+                    buffer: &pictures.steps,
                     offset: 0,
                     size: NonZeroU64::new(STEP_BYTES),
                 }),
@@ -358,22 +386,38 @@ impl Gpu {
             pictures.bytes.size(),
         );
         let submitted = self.queue.submit([encoder.finish()]);
-        let (send, received) = std::sync::mpsc::sync_channel(1);
-        pictures
-            .download
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
+        let (send, received) = std::sync::mpsc::channel();
+        for (buffer, mode) in [
+            (&pictures.download, wgpu::MapMode::Read),
+            (&pictures.upload, wgpu::MapMode::Write),
+        ] {
+            let send = send.clone();
+            buffer.slice(..).map_async(mode, move |result| {
                 let _ = send.send(result);
             });
+        }
         self.device
             .poll(wgpu::PollType::wait_for(submitted))
             .map_err(|error| error.to_string())?;
-        received
-            .recv()
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        let bytes = pictures.download.slice(..).get_mapped_range().to_vec();
+        for _ in 0..2 {
+            received
+                .recv()
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+        }
+        let mut bytes = vec![0; size.0 as usize * size.1 as usize * 4];
+        {
+            let mapped = pictures.download.slice(..).get_mapped_range();
+            for_each_row(&mut bytes, row_length, |y, row| {
+                row.copy_from_slice(&mapped[y * row_length..][..row_length]);
+            });
+        }
         pictures.download.unmap();
+        pictures.last_used = Instant::now();
+        self.pictures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(pictures);
         RgbaImage::from_raw(size.0, size.1, bytes)
             .ok_or_else(|| "The effect result has the wrong size.".into())
     }
