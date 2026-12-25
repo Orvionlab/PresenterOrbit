@@ -65,7 +65,7 @@ mod pptx_slide;
 mod pptx_text;
 
 #[path = "propresenter_assets.rs"]
-mod propresenter_assets;
+pub(crate) mod propresenter_assets;
 
 #[path = "propresenter_charts.rs"]
 mod propresenter_charts;

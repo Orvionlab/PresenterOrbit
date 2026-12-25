@@ -1,4 +1,7 @@
-use crate::external_presentation::ExportedSlideImages;
+use crate::{
+    external_presentation::ExportedSlideImages, workspace::propresenter_assets,
+    workspace_import::Destination,
+};
 use serde_json::json;
 use std::{
     fs,
@@ -27,52 +30,6 @@ impl PowerPointMode {
     }
 }
 
-pub struct ImportDirectory {
-    pub path: PathBuf,
-    committed: bool,
-}
-
-impl ImportDirectory {
-    pub fn create(workspace_path: &Path) -> Result<Self, String> {
-        let workspace = workspace_path
-            .parent()
-            .ok_or("Workspace folder is required.")?
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
-        let assets = workspace.join("Media/Assets");
-        for folder in [workspace.join("Media"), assets.clone()] {
-            let metadata = fs::symlink_metadata(&folder).map_err(|error| error.to_string())?;
-            if metadata.file_type().is_symlink()
-                || !metadata.is_dir()
-                || !folder
-                    .canonicalize()
-                    .map_err(|error| error.to_string())?
-                    .starts_with(&workspace)
-            {
-                return Err("PowerPoint images require a managed workspace asset folder.".into());
-            }
-        }
-        let path = assets.join(format!("PowerPoint-{}", Uuid::new_v4()));
-        fs::create_dir(&path).map_err(|error| error.to_string())?;
-        Ok(Self {
-            path,
-            committed: false,
-        })
-    }
-
-    pub fn commit(&mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for ImportDirectory {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-}
-
 pub fn require_library(
     workspace: &impl crate::WorkspaceRead,
     library_id: &str,
@@ -94,12 +51,12 @@ pub fn insert_images(
     workspace_path: &Path,
     library_id: &str,
     import: &crate::portable_bundle_commands::ExternalImport,
-    directory: &ImportDirectory,
+    (root, mut destination): (PathBuf, Destination),
     images: &ExportedSlideImages,
 ) -> Result<(crate::workspace_document::WorkspaceDocument, String), String> {
     let current = crate::workspace::shared_workspace(workspace_path)?;
     require_library(&current, library_id)?;
-    validate_images(workspace_path, directory, images)?;
+    validate_export(&root, images)?;
     let source = &import.source;
     let title = &import.title;
     let file_name = source
@@ -145,6 +102,9 @@ pub fn insert_images(
         "schemaVersion":2,"sourceType":"presenter-orbit","sourcePath":"","size":{"width":width,"height":height},
         "slides":[{"id":"image","name":"Image","width":width,"height":height,"background":"#000000",
             "backgroundEnabled":true,"layers":[]}]});
+    let mut records = json!([item, theme]);
+    propresenter_assets::publish(workspace_path, &root, &mut destination, &mut records)?;
+    let [item, theme] = [records[0].take(), records[1].take()];
     let last_used = current["lastUsedPresentationThemeId"].clone();
     let workspace = crate::workspace::save_with_records(
         workspace_path,
@@ -152,34 +112,10 @@ pub fn insert_images(
         vec![("library", item), ("themes", theme)],
         &json!({"libraries":libraries,"lastUsedPresentationThemeId":last_used}),
     )?;
+    destination.commit();
     Ok((workspace, item_id))
 }
 
-fn validate_images(
-    workspace_path: &Path,
-    directory: &ImportDirectory,
-    images: &ExportedSlideImages,
-) -> Result<(), String> {
-    let assets = workspace_path
-        .parent()
-        .ok_or("Workspace folder is required.")?
-        .join("Media/Assets")
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let root = directory
-        .path
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if root.parent() != Some(assets.as_path())
-        || fs::symlink_metadata(&directory.path)
-            .map_err(|error| error.to_string())?
-            .file_type()
-            .is_symlink()
-    {
-        return Err("PowerPoint export directory must stay in the managed asset folder.".into());
-    }
-    validate_export(&root, images)
-}
 pub(crate) fn validate_export(root: &Path, images: &ExportedSlideImages) -> Result<(), String> {
     if images.slides.is_empty()
         || images.slides.len() > 500

@@ -1,3 +1,4 @@
+use crate::workspace_import::Destination;
 use serde_json::{json, Value};
 #[path = "propresenter_assets/sticker.rs"]
 mod sticker;
@@ -92,9 +93,6 @@ impl<'a> Capture<'a> {
             .extension()
             .and_then(|extension| extension.to_str())
             .ok_or("Imported media extension is required.")?;
-        if self.paths.is_empty() {
-            fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
-        }
         let target = self
             .root
             .join(format!("{}.{}", self.paths.len(), extension));
@@ -141,7 +139,6 @@ impl<'a> Capture<'a> {
         if sources.is_empty() {
             return Ok(());
         }
-        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
         let targets = sources
             .iter()
             .enumerate()
@@ -261,7 +258,7 @@ impl<'a> Capture<'a> {
     }
 }
 
-pub(super) fn media_directory(workspace_path: &Path, name: &str) -> Result<PathBuf, String> {
+fn assets_directory(workspace_path: &Path) -> Result<PathBuf, String> {
     let folder = workspace_path
         .parent()
         .ok_or("Workspace folder is required.")?
@@ -274,33 +271,68 @@ pub(super) fn media_directory(workspace_path: &Path, name: &str) -> Result<PathB
     if !media.starts_with(&folder) {
         return Err("Imported media must remain inside the workspace.".into());
     }
-    let container = media.join(name);
-    fs::create_dir_all(&container).map_err(|error| error.to_string())?;
-    let container = container
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if !container.starts_with(&media) {
-        return Err("Imported media folder escapes the workspace.".into());
-    }
-    Ok(container)
+    Ok(media)
 }
 
-pub(super) fn sync_imported_media(workspace_path: &Path, directory: &Path) -> Result<(), String> {
-    if !directory.try_exists().map_err(|error| error.to_string())? {
-        return Ok(());
-    }
-    let workspace = super::workspace_folder(workspace_path)?;
+/// Reserves a temporary folder for the media of one import; `publish` empties and removes it.
+pub(crate) fn reserve_staging(workspace_path: &Path) -> Result<(PathBuf, Destination), String> {
+    let root = assets_directory(workspace_path)?.join(uuid::Uuid::new_v4().to_string());
+    let destination = Destination::reserve(&root.join("assets"))?;
+    Ok((root, destination))
+}
+
+/// Moves staged media into Media/Assets under the content-based names of other managed media and
+/// points `patch` at them. Media the workspace already holds is reused.
+pub(crate) fn publish(
+    workspace_path: &Path,
+    staged: &Path,
+    destination: &mut Destination,
+    patch: &mut Value,
+) -> Result<(), String> {
+    let assets = assets_directory(workspace_path)?;
     let mut files = Vec::new();
-    super::collect_transaction_files(directory, directory, &mut files)?;
-    for file in files {
-        let file = directory.join(file);
-        super::sync_file(&file)?;
-        super::sync_directory_chain(
-            file.parent().ok_or("Imported media has no parent.")?,
-            workspace,
-        )?;
+    super::collect_transaction_files(staged, staged, &mut files)?;
+    let targets = super::parallel_map(&files, |file| {
+        let (marker, _) = crate::workspace_sync::asset_fingerprint(&staged.join(file))?;
+        let target = assets.join(crate::workspace_sync::marker_file_name(&marker)?);
+        if target.exists() {
+            crate::workspace_sync::verify_asset(&target, &marker)?;
+        }
+        Ok::<_, String>(target)
+    });
+    let mut moved = HashMap::new();
+    for (file, target) in files.iter().zip(targets) {
+        let (source, target) = (staged.join(file), target?);
+        if !target.exists() {
+            super::sync_file(&source)?;
+            crate::workspace_sync::replace_file_atomically(&source, &target)?;
+            destination.published.push(target.clone());
+        }
+        let url = |path: &Path| {
+            url::Url::from_file_path(path)
+                .map(String::from)
+                .map_err(|()| "Imported media path is invalid.")
+        };
+        moved.insert(url(&source)?, json!(url(&target)?));
+        moved.insert(source.to_string_lossy().into_owned(), json!(target));
     }
+    super::sync_directory_chain(&assets, super::workspace_folder(workspace_path)?)?;
+    fs::remove_dir_all(staged).map_err(|error| error.to_string())?;
+    repoint(patch, &moved);
     Ok(())
+}
+
+fn repoint(value: &mut Value, moved: &HashMap<String, Value>) {
+    match value {
+        Value::String(text) => {
+            if let Some(target) = moved.get(text.as_str()) {
+                *value = target.clone();
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(|value| repoint(value, moved)),
+        Value::Object(object) => object.values_mut().for_each(|value| repoint(value, moved)),
+        _ => {}
+    }
 }
 
 pub(super) fn save(
@@ -310,16 +342,13 @@ pub(super) fn save(
     progress: super::Progress,
     persist: impl FnOnce(Value, Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let container = media_directory(workspace_path, "ProPresenter Imports")?;
+    let (root, mut destination) = reserve_staging(workspace_path)?;
     let folder = workspace_path
         .parent()
         .ok_or("Workspace folder is required.")?
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    let mut capture = Capture::new(
-        container.join(uuid::Uuid::new_v4().to_string()),
-        source_root,
-    );
+    let mut capture = Capture::new(root, source_root);
     let mut charts = Vec::new();
     let result = (|| {
         let keys = ["library", "themes", "props", "masks", "stageLayouts"];
@@ -337,7 +366,7 @@ pub(super) fn save(
             .extend(capture.warnings.iter().map(|warning| json!(warning)));
         super::propresenter_charts::attach(&folder, &mut patch, &mut charts)?;
         let workspace = super::read_workspace(workspace_path)?;
-        sync_imported_media(workspace_path, &capture.root)?;
+        publish(workspace_path, &capture.root, &mut destination, &mut patch)?;
         persist(workspace, patch)
     })();
     if result.is_err() {
@@ -345,10 +374,8 @@ pub(super) fn save(
             fs::remove_dir_all(&directory)
                 .map_err(|error| format!("Imported chord chart cleanup failed: {error}"))?;
         }
-        if capture.root.exists() {
-            fs::remove_dir_all(&capture.root)
-                .map_err(|error| format!("Imported media cleanup failed: {error}"))?;
-        }
+    } else {
+        destination.commit();
     }
     result
 }

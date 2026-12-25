@@ -35,12 +35,12 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
             json!({"canceled":false,"unchanged":true,"revision":expected_revision,"itemId":import.id}),
         );
     }
-    let mut directory = powerpoint_import::ImportDirectory::create(&path)?;
+    let staging = workspace::propresenter_assets::reserve_staging(&path)?;
     let images = app
         .state::<external_presentation::ExternalPresentationService>()
         .export_images(
             &import.source,
-            &directory.path,
+            &staging.0,
             (1920, 1080),
             std::sync::Arc::new(|_, _| true),
         )?;
@@ -48,8 +48,7 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
     io.require_revision(&path, expected_revision)?;
     let before = workspace::shared_workspace(&path)?;
     let (saved, item_id) =
-        powerpoint_import::insert_images(&path, library, &import, &directory, &images)?;
-    directory.commit();
+        powerpoint_import::insert_images(&path, library, &import, staging, &images)?;
     let mut response = json!({"canceled":false,"revision":io.advance_revision(&path),
         "itemId":item_id,"slideCount":images.slides.len(),"hiddenSlideCount":images.hidden_slide_count});
     crate::answer_workspace(&mut response, Some(before), true, &saved);

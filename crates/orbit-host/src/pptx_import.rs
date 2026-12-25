@@ -7,7 +7,7 @@ use super::pptx_slide::{convert_slide, Deck, Media};
 use super::{content_themes, read_workspace, safe_name, save_workspace, unique_id};
 use crate::workspace_import::{place, same_title, Duplicate};
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::path::Path;
 
 const MAX_IMPORT_WARNINGS: usize = 64;
 const PRESENTATION_PART: &str = "ppt/presentation.xml";
@@ -97,46 +97,33 @@ pub fn import(
         }
     };
 
-    let container =
-        super::propresenter_assets::media_directory(workspace_path, "PowerPoint Imports")?;
-    let root = container.join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&root).map_err(|error| error.to_string())?;
-    let result = (|| {
-        let (slides, report) = convert(source, &root, (1920, 1080), &|_, _| true)?;
-        // Slide graphics live in theme layouts, as for every other imported presentation.
-        let mut items =
-            vec![json!({ "id": id, "title": title, "libraryId": library_id, "slides": slides })];
-        let mut themes = workspace["themes"]
-            .as_array()
-            .cloned()
-            .ok_or("Themes are invalid.")?;
-        content_themes::import_layouts(&mut items, &mut themes)?;
-        let mut patch = workspace.clone();
-        patch["themes"] = json!(themes);
-        for item in items {
-            place(&mut patch, library_index, item)?;
-        }
-        let warnings = patch["importWarnings"]
-            .as_array_mut()
-            .ok_or("Import warnings are required.")?;
-        for message in &report.0 {
-            if warnings.len() < MAX_IMPORT_WARNINGS {
-                warnings.push(json!(format!("library/{id}: {message}")));
-            }
-        }
-        super::propresenter_assets::sync_imported_media(workspace_path, &root)?;
-        Ok((save_workspace(workspace_path, &patch)?, report.0))
-    })();
-    let empty = fs::read_dir(&root)
-        .map_err(|error| error.to_string())?
-        .next()
-        .is_none();
-    if result.is_err() || empty {
-        fs::remove_dir_all(&root).map_err(|error| {
-            format!("PowerPoint import cleanup of its media folder failed: {error}")
-        })?;
+    let (root, mut destination) = super::propresenter_assets::reserve_staging(workspace_path)?;
+    let (slides, report) = convert(source, &root, (1920, 1080), &|_, _| true)?;
+    // Slide graphics live in theme layouts, as for every other imported presentation.
+    let mut items =
+        vec![json!({ "id": id, "title": title, "libraryId": library_id, "slides": slides })];
+    let mut themes = workspace["themes"]
+        .as_array()
+        .cloned()
+        .ok_or("Themes are invalid.")?;
+    content_themes::import_layouts(&mut items, &mut themes)?;
+    let mut patch = workspace.clone();
+    patch["themes"] = json!(themes);
+    for item in items {
+        place(&mut patch, library_index, item)?;
     }
-    result
+    let warnings = patch["importWarnings"]
+        .as_array_mut()
+        .ok_or("Import warnings are required.")?;
+    for message in &report.0 {
+        if warnings.len() < MAX_IMPORT_WARNINGS {
+            warnings.push(json!(format!("library/{id}: {message}")));
+        }
+    }
+    super::propresenter_assets::publish(workspace_path, &root, &mut destination, &mut patch)?;
+    let saved = save_workspace(workspace_path, &patch)?;
+    destination.commit();
+    Ok((saved, report.0))
 }
 
 pub(super) fn convert(

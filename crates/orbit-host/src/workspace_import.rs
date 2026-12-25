@@ -8,6 +8,8 @@ pub struct Destination {
     folder: PathBuf,
     owned: bool,
     committed: bool,
+    /// Files this import added outside `folder`; they are removed with it when the import fails.
+    pub(crate) published: Vec<PathBuf>,
 }
 
 impl Destination {
@@ -29,6 +31,7 @@ impl Destination {
             folder,
             owned,
             committed: false,
+            published: Vec::new(),
         })
     }
     pub fn commit(mut self) {
@@ -38,7 +41,15 @@ impl Destination {
 
 impl Drop for Destination {
     fn drop(&mut self) {
-        if self.owned && !self.committed {
+        if self.committed {
+            return;
+        }
+        for file in &self.published {
+            if let Err(error) = fs::remove_file(file) {
+                eprintln!("Failed to remove incomplete import media: {error}");
+            }
+        }
+        if self.owned && self.folder.exists() {
             if let Err(error) = fs::remove_dir_all(&self.folder) {
                 eprintln!("Failed to remove incomplete ProPresenter import: {error}");
             }

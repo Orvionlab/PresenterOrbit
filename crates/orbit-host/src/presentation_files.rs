@@ -4,7 +4,7 @@ use super::{
     set_playlist_entries, unique_id, unique_presentation_entry_id,
 };
 use crate::{
-    workspace_import::{place, same_title, unique_import_title, Destination, Duplicate},
+    workspace_import::{place, same_title, unique_import_title, Duplicate},
     Host,
 };
 use serde_json::{json, Value};
@@ -158,9 +158,7 @@ pub(crate) fn prepare(
         }
     };
     if create {
-        let root = propresenter_assets::media_directory(path, "Presentation Imports")?
-            .join(uuid::Uuid::new_v4().to_string());
-        let destination = Destination::reserve(&root.join("assets"))?;
+        let (root, mut destination) = propresenter_assets::reserve_staging(path)?;
         let slides = if has_extension(source, &["pdf"]) {
             pdf_slides(source, &root)?
         } else if has_extension(source, &["pptx", "ppsx"])
@@ -210,16 +208,10 @@ pub(crate) fn prepare(
             .ok_or("Missing library.")?;
         let [item] = items;
         place(&mut data, index, item)?;
+        propresenter_assets::publish(path, &root, &mut destination, &mut data)?;
+        assets = Some(destination);
         if let Value::Object(object) = data {
             patch = object;
-        }
-        propresenter_assets::sync_imported_media(path, &root)?;
-        if fs::read_dir(&root)
-            .map_err(|e| e.to_string())?
-            .next()
-            .is_some()
-        {
-            assets = Some(destination);
         }
     }
     if let Some(playlist_id) = playlist_id {

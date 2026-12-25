@@ -663,9 +663,7 @@ pub(crate) fn prepare_import(
     let source_root = source
         .parent()
         .ok_or("ProPresenter source folder is required.")?;
-    let container = propresenter_assets::media_directory(workspace_path, "ProPresenter Bundles")?;
-    let root = container.join(uuid::Uuid::new_v4().to_string());
-    let assets = crate::workspace_import::Destination::reserve(&root.join("assets"))?;
+    let (root, mut assets) = propresenter_assets::reserve_staging(workspace_path)?;
     let mut warnings = if archive.zip.is_some() {
         let mut extractor = Extractor {
             archive: &mut archive,
@@ -679,9 +677,12 @@ pub(crate) fn prepare_import(
         extractor.warnings
     } else {
         let mut capture = propresenter_assets::Capture::new(root.clone(), source_root);
+        let content = json!({ "library": items, "themes": new_themes });
+        capture.convert_stickers(&content, &["library", "themes"], &|_, _, _| {})?;
         for value in items.iter_mut().chain(new_themes.iter_mut()) {
             capture.rewrite(value, &source.display().to_string())?;
         }
+        capture.copy_pending(&|_, _, _| {})?;
         capture.warnings
     };
     warnings.extend(notices);
@@ -736,7 +737,7 @@ pub(crate) fn prepare_import(
         .as_array_mut()
         .ok_or("Import warnings are required.")?
         .extend(warnings.iter().map(|warning| json!(warning)));
-    propresenter_assets::sync_imported_media(workspace_path, &root)?;
+    propresenter_assets::publish(workspace_path, &root, &mut assets, &mut patch)?;
     let Value::Object(patch) = patch else {
         return Err("Workspace import patch is invalid.".into());
     };
