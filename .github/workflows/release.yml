@@ -57,6 +57,25 @@ jobs:
         continue-on-error: true
         run: node scripts/prepare-propresenter-proto.mts --check-latest
 
+  # Runs beside the packaging jobs, since the tag is often pushed together with main.
+  ci:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26.5.1
+          package-manager-cache: false
+      - name: Wait for CI to pass on the release commit
+        run: node scripts/require-green-ci.mts "$RELEASE_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.check.outputs.sha }}
+
   windows-media:
     if: needs.check.outputs.windows == 'true'
     needs: check
@@ -112,6 +131,14 @@ jobs:
           PRESENTER_ORBIT_UPDATE_PUBLIC_KEY: ${{ vars.PRESENTER_ORBIT_UPDATE_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Smoke test the portable package
+        run: |
+          $zip = Get-ChildItem dist/gpui -Filter *-portable.zip | Select-Object -First 1
+          $folder = Join-Path $env:RUNNER_TEMP "gpui-portable"
+          New-Item -ItemType Directory $folder | Out-Null
+          tar.exe -xf $zip.FullName -C $folder
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/gpui-smoke.mts --dir $folder --seconds 20
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-package-windows-x64
@@ -190,9 +217,9 @@ jobs:
             dist/gpui/updates/**
 
   publish:
-    needs: [check, package-windows, package]
+    needs: [check, ci, package-windows, package]
     if: >-
-      !cancelled() && needs.check.result == 'success' &&
+      !cancelled() && needs.check.result == 'success' && needs.ci.result == 'success' &&
       (needs.check.outputs.windows == 'false' || needs.package-windows.result == 'success') &&
       (needs.check.outputs.targets == '[]' || needs.package.result == 'success')
     runs-on: ubuntu-24.04
