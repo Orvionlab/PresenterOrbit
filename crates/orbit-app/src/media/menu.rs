@@ -519,7 +519,7 @@ impl MediaBin {
                         .disabled(self.busy)
                         .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.open_motion_editor(true, window, cx);
+                                this.open_motion_editor(super::MotionStart::Selected, window, cx);
                             });
                         })
                         .into(),

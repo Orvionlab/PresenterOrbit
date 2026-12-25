@@ -4,8 +4,9 @@ mod chain;
 mod inspector;
 #[path = "motion_background/studio.rs"]
 mod studio;
-use super::{MediaBin, MotionEditorChanged};
+use super::{MediaBin, MotionEditorChanged, MotionStart};
 use crate::resolution::{self, SizeDialog};
+use crate::state::view_state::MotionDraft;
 use chain::Part;
 use gpui::{
     div, prelude::*, AnyElement, Context, Entity, Focusable, ScrollHandle, Subscription, Window,
@@ -36,9 +37,9 @@ fn gallery_keys() -> impl Iterator<Item = &'static str> {
     presets::THEMES.iter().flat_map(presets::Theme::keys)
 }
 
-/// Where a new background starts: a loop of 20 seconds in Full HD.
-fn new_design(look: Look) -> Design {
-    let mut design = Design::preset(look);
+/// Where a new background starts: no layers, a loop of 20 seconds in Full HD.
+fn new_design() -> Design {
+    let mut design = Design::preset(Look::Empty);
     design.style = Some(Style {
         resolution: Resolution::FullHd,
         loop_seconds: 20.,
@@ -230,6 +231,18 @@ impl MotionEditor {
         design
     }
 
+    fn draft(&self, cx: &gpui::App) -> MotionDraft {
+        let mut design = self.design(cx);
+        design.studio.folder = self.folder.read(cx).value().to_string();
+        MotionDraft {
+            id: self.id.clone(),
+            title: self.title.read(cx).value().to_string(),
+            design: json!(design),
+            live: self.live,
+            preset: self.selected_preset.map(str::to_owned),
+        }
+    }
+
     fn record_edit(&mut self, cx: &gpui::App) {
         let design = self.design(cx);
         if design != self.committed {
@@ -274,9 +287,19 @@ impl MediaBin {
     }
 
     pub fn close_motion_editor(&mut self, cx: &mut Context<Self>) {
-        if self.motion_editor.take().is_some() {
+        if self.motion_editor.is_some() {
+            self.motion_draft = self.motion_draft(cx);
+            self.motion_editor = None;
             cx.emit(MotionEditorChanged);
             cx.notify();
+        }
+    }
+
+    /// The open design, or else the one that was open last.
+    pub(super) fn motion_draft(&self, cx: &gpui::App) -> Option<MotionDraft> {
+        match &self.motion_editor {
+            Some(editor) => Some(editor.draft(cx)),
+            None => self.motion_draft.clone(),
         }
     }
 
@@ -327,15 +350,15 @@ impl MediaBin {
         let entries = vec![
             MenuItem::new(t.t("media.orbitContent.new"))
                 .disabled(self.busy)
-                .on_click(
-                    cx.processor(|this, (), window, cx| this.open_motion_editor(false, window, cx)),
-                )
+                .on_click(cx.processor(|this, (), window, cx| {
+                    this.open_motion_editor(MotionStart::New, window, cx)
+                }))
                 .into(),
             MenuItem::new(t.t("media.orbitContent.editSelected"))
                 .disabled(self.busy || !edit)
-                .on_click(
-                    cx.processor(|this, (), window, cx| this.open_motion_editor(true, window, cx)),
-                )
+                .on_click(cx.processor(|this, (), window, cx| {
+                    this.open_motion_editor(MotionStart::Selected, window, cx)
+                }))
                 .into(),
         ];
         let weak = cx.weak_entity();
@@ -356,36 +379,54 @@ impl MediaBin {
         )
     }
 
-    pub fn open_motion_editor(&mut self, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_motion_editor(
+        &mut self,
+        start: MotionStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu_position = None;
         self.motion_menu_anchor = None;
         if self.busy || self.workspace.is_empty() || self.motion_editor_open() {
             return;
         }
         let t = *cx.global::<Translator>();
-        let (id, title, design, live) = if edit {
+        // Taken, so a design that cannot be read does not block the next start.
+        let last = self
+            .motion_draft
+            .take()
+            .filter(|_| start == MotionStart::Last);
+        let draft = if start == MotionStart::Selected {
             let Some(item) = self.rows.iter().find(|item| item["id"] == self.selected) else {
                 return;
             };
-            let Ok(design) = serde_json::from_value::<Design>(item["motionBackground"].clone())
-            else {
-                crate::cues::actions::error(&self.runtime, cx, t.t("media.orbitContent.invalid"));
-                return;
-            };
-            (
-                Some(self.selected.clone()),
-                super::text(item, "title").to_owned(),
-                design,
-                item["motionBackgroundLive"] == true,
-            )
+            MotionDraft {
+                id: Some(self.selected.clone()),
+                title: super::text(item, "title").to_owned(),
+                design: item["motionBackground"].clone(),
+                live: item["motionBackgroundLive"] == true,
+                preset: None,
+            }
         } else {
-            (
-                None,
-                t.t("media.orbitContent.wave"),
-                new_design(Look::Wave),
-                false,
-            )
+            last.unwrap_or_else(|| MotionDraft {
+                id: None,
+                title: studio::tr(cx, "newBackground"),
+                design: json!(new_design()),
+                live: false,
+                preset: None,
+            })
         };
+        let Ok(design) = serde_json::from_value::<Design>(draft.design) else {
+            crate::cues::actions::error(&self.runtime, cx, t.t("media.orbitContent.invalid"));
+            return;
+        };
+        // A background deleted since then is saved as a new one.
+        let id = draft
+            .id
+            .filter(|id| self.media.iter().any(|item| item["id"] == id.as_str()));
+        let selected_preset = draft
+            .preset
+            .and_then(|preset| gallery_keys().find(|key| *key == preset));
         let design = design.chained();
         let preview = cx.new(|cx| FrameView::new(|_, _| {}, cx));
         let progress = range_state(0.0, 1.0, 0.001, 0.0, cx);
@@ -408,7 +449,7 @@ impl MediaBin {
             style: Some(style),
             ..design.clone()
         };
-        let title = input_state(title, window, cx);
+        let title = input_state(draft.title, window, cx);
         window.focus(&title.read(cx).focus_handle(cx), cx);
         cx.subscribe(&title, |this, input, event: &InputEvent, cx| {
             if let (Some(editor), InputEvent::Change) = (&mut this.motion_editor, event) {
@@ -513,13 +554,13 @@ impl MediaBin {
             saved_gallery: false,
             webm_supported: false,
             saving_still: false,
-            selected_preset: (!edit).then_some("wave"),
+            selected_preset,
             undo: Vec::new(),
             redo: Vec::new(),
             committed,
             last_save_progress: 0,
             save_progress: Arc::new(SaveProgress::default()),
-            live,
+            live: draft.live,
             saved: false,
             error: String::new(),
         });
@@ -651,7 +692,8 @@ impl MediaBin {
             if let Some(editor) = &mut self.motion_editor {
                 let previous = editor.title.read(cx).value().to_string();
                 if editor.id.is_none()
-                    && gallery_keys().any(|id| studio::full_name(cx, id) == previous)
+                    && (previous == studio::tr(cx, "newBackground")
+                        || gallery_keys().any(|id| studio::full_name(cx, id) == previous))
                 {
                     let name = studio::full_name(cx, key);
                     editor
@@ -1057,10 +1099,12 @@ impl MediaBin {
                 }
                 return;
             }
-            if let Some(editor) = self.motion_editor.as_mut().filter(|editor| editor.live) {
+            if let Some(editor) = self.motion_editor.as_mut() {
                 editor.id = Some(id.to_owned());
-                editor.saved = true;
-                return;
+                if editor.live {
+                    editor.saved = true;
+                    return;
+                }
             }
         }
         self.close_motion_editor(cx);
@@ -1115,7 +1159,7 @@ impl MediaBin {
         editor.playing_since = Some(Instant::now());
         editor.error.clear();
         editor.part = Part::Layer(0);
-        Self::set_motion_design(editor, new_design(Look::Empty), cx);
+        Self::set_motion_design(editor, new_design(), cx);
         editor.record_edit(cx);
         cx.notify();
     }

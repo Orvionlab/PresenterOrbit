@@ -10,4 +10,4 @@ pub use video_inputs::VideoInputs;
 pub(crate) use view::{choice_submenu, reveal_asset};
 pub(crate) use view::{transparency_background, AssetDrag};
 pub(crate) use view::{video_loop, MacroMedia};
-pub use view::{AudioBin, MediaBin, MotionEditorChanged, SidebarChanged};
+pub use view::{AudioBin, MediaBin, MotionEditorChanged, MotionStart, SidebarChanged};

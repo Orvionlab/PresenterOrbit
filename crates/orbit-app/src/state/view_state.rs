@@ -37,6 +37,18 @@ pub struct MediaView {
     pub size: f32,
     pub sidebar_collapsed: bool,
     pub audio_collapsed: bool,
+    pub motion: Option<MotionDraft>,
+}
+
+/// The motion background that was last open in the editor, saved or not.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotionDraft {
+    pub id: Option<String>,
+    pub title: String,
+    /// Parsed when the editor opens, so an invalid design does not make the other views unreadable.
+    pub design: serde_json::Value,
+    pub live: bool,
+    pub preset: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

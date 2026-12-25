@@ -1137,8 +1137,9 @@ impl AppView {
         self.commands
             .register("open-motion-editor", false, move |window, cx| {
                 let _ = weak.update(cx, |view, cx| {
-                    view.media
-                        .update(cx, |media, cx| media.open_motion_editor(false, window, cx));
+                    view.media.update(cx, |media, cx| {
+                        media.open_motion_editor(crate::media::MotionStart::Last, window, cx)
+                    });
                 });
             });
         let weak = cx.weak_entity();

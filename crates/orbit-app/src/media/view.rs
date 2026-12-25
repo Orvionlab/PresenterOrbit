@@ -39,7 +39,7 @@ mod tree;
 mod video_inputs_inspector;
 use super::model::{self, text, Playlist};
 use crate::state::runtime::Runtime;
-use crate::state::view_state::{MediaView, NamedScroll};
+use crate::state::view_state::{MediaView, MotionDraft, NamedScroll};
 use gpui::{
     div, prelude::*, uniform_list, Context, Entity, ExternalPaths, Focusable, Render, SharedString,
     Subscription, Window,
@@ -151,6 +151,7 @@ pub struct MediaBin {
     effect_preset_rename: Option<crate::inline_name::InlineName>,
     effect_preset_dialog: Option<effects::PresetDialog>,
     motion_editor: Option<motion_background::MotionEditor>,
+    motion_draft: Option<MotionDraft>,
     effect_catalog: Vec<Value>,
     inputs: inspector::Inputs,
     preview: Arc<Mutex<orbit_host::PreviewAudio>>,
@@ -194,6 +195,14 @@ pub struct MediaBin {
 pub struct MotionEditorChanged;
 impl gpui::EventEmitter<MotionEditorChanged> for MediaBin {}
 
+/// What the motion background editor opens with.
+#[derive(Clone, Copy, PartialEq)]
+pub enum MotionStart {
+    New,
+    Selected,
+    Last,
+}
+
 pub struct SidebarChanged;
 impl gpui::EventEmitter<SidebarChanged> for MediaBin {}
 
@@ -219,6 +228,7 @@ impl MediaBin {
             size: self.grid_size.read(cx).value().end(),
             sidebar_collapsed: self.sidebar_collapsed,
             audio_collapsed: self.audio_collapsed,
+            motion: self.motion_draft(cx),
         }
     }
 
@@ -231,6 +241,7 @@ impl MediaBin {
             .update(cx, |size, cx| size.set_value(saved.size, window, cx));
         self.sidebar_collapsed = saved.sidebar_collapsed;
         self.audio_collapsed = saved.audio_collapsed;
+        self.motion_draft = saved.motion;
         self.rebuild();
         cx.notify();
     }
@@ -453,6 +464,7 @@ impl MediaBin {
             effect_preset_rename: None,
             effect_preset_dialog: None,
             motion_editor: None,
+            motion_draft: None,
             effect_catalog: vec![],
             cloud_only: HashSet::new(),
             inputs: Default::default(),
@@ -555,6 +567,7 @@ impl MediaBin {
             self.effect_preset_rename = None;
             self.effect_preset_dialog = None;
             self.close_motion_editor(cx);
+            self.motion_draft = None;
             self.motion_menu_anchor = None;
             self.transport_rate_slider = None;
             for (_, details) in self.details.drain() {
