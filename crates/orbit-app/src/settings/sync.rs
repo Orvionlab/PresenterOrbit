@@ -4,14 +4,11 @@
 
 use std::collections::HashMap;
 
-use super::ui::{Field, OutputField};
+use super::ui::OutputField;
 use futures::StreamExt;
 use gpui::{div, prelude::*, AnyElement, Context, Global, SharedString, Window};
 use orbit_host::PackageProgress;
-use orbit_ui::controls::{
-    ActionButton, CheckboxField, ProgressBar, SegmentedControl, SegmentedOption, Select,
-    SelectOption,
-};
+use orbit_ui::controls::{ActionButton, CheckboxField, ProgressBar};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
@@ -32,7 +29,6 @@ pub const SCOPES: [&str; 7] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
-    Select,
     Package,
     Preview,
     Apply,
@@ -42,7 +38,6 @@ impl Operation {
     fn key(self) -> &'static str {
         match self {
             Self::Package => "package",
-            Self::Select => "select",
             Self::Preview => "preview",
             Self::Apply => "apply",
         }
@@ -58,9 +53,7 @@ struct Binding {
 
 #[derive(Debug)]
 pub struct SyncPanel {
-    folder_mode: bool,
     package: Option<String>,
-    pub direction: String,
     pub scopes: Vec<&'static str>,
     pub replace: bool,
     pub preview: Option<Value>,
@@ -77,9 +70,7 @@ pub struct SyncPanel {
 impl Default for SyncPanel {
     fn default() -> Self {
         Self {
-            folder_mode: false,
             package: None,
-            direction: "upload".into(),
             scopes: SCOPES[..4].to_vec(),
             replace: false,
             preview: None,
@@ -105,13 +96,6 @@ impl SyncPanel {
         self.status = None;
     }
 
-    pub fn set_direction(&mut self, direction: &str) {
-        if self.direction != direction {
-            self.direction = direction.to_string();
-            self.invalidate();
-        }
-    }
-
     /// `updateScopes`: the list keeps the canonical scope order.
     pub fn set_scope(&mut self, scope: &'static str, enabled: bool) {
         self.scopes = SCOPES
@@ -134,15 +118,10 @@ impl SyncPanel {
         }
     }
 
-    pub fn repository_changed(&mut self) {
-        self.invalidate();
-    }
-
     pub fn request(&self, repository: &str) -> Option<Value> {
         (!repository.is_empty() && !self.scopes.is_empty()).then(|| {
             json!({
                 "repository": repository,
-                "direction": self.direction,
                 "scopes": self.scopes,
                 "replace": self.replace,
             })
@@ -172,18 +151,18 @@ impl SyncPanel {
             && !self.in_flight
     }
 
-    pub fn begin_select(&mut self) -> bool {
+    pub fn begin_package(&mut self) -> bool {
         if self.in_flight {
             return false;
         }
         self.in_flight = true;
-        self.busy = Some(Operation::Select);
+        self.busy = Some(Operation::Package);
         self.error.clear();
         self.status = None;
         true
     }
 
-    pub fn finish_select(&mut self) {
+    pub fn finish_package(&mut self) {
         self.in_flight = false;
         self.busy = None;
     }
@@ -345,14 +324,8 @@ pub fn accept(runtime: &Runtime, event: &Value, cx: &mut gpui::App) -> Result<()
 }
 
 impl SettingsView {
-    fn sync_repository(&self, cx: &gpui::App) -> String {
-        if let Some(path) = &self.sync.package {
-            return path.clone();
-        }
-        self.settings(cx)["generalSettings"]["syncRepositoryPath"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
+    fn sync_repository(&self) -> String {
+        self.sync.package.clone().unwrap_or_default()
     }
 
     fn sync_workspace(&self, cx: &gpui::App) -> String {
@@ -368,10 +341,9 @@ impl SettingsView {
         document: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.sync.begin_select() {
+        if !self.sync.begin_package() {
             return;
         }
-        self.sync.busy = Some(Operation::Package);
         self.sync.export_report = None;
         let workspace = self.sync_workspace(cx);
         let selection = if action == "export" {
@@ -403,15 +375,13 @@ impl SettingsView {
             let result = job.await;
             let _ = this.update(cx, |view, cx| {
                 view.sync.progress = None;
-                view.sync.finish_select();
+                view.sync.finish_package();
                 if view.sync_workspace(cx) == workspace {
                     match result {
                         Ok(value) if value["canceled"] == true => {}
                         Ok(value) if action == "import" => {
                             view.sync.invalidate();
-                            view.sync.folder_mode = false;
                             view.sync.package = value["path"].as_str().map(str::to_owned);
-                            view.sync.direction = "download".into();
                             view.sync.replace = false;
                             view.sync.scopes = SCOPES
                                 .into_iter()
@@ -439,42 +409,8 @@ impl SettingsView {
         .detach();
     }
 
-    pub(super) fn choose_sync_repository(&mut self, cx: &mut Context<Self>) {
-        if !self.sync.begin_select() {
-            return;
-        }
-        cx.notify();
-        self.host_call(
-            "selectSyncRepository",
-            Vec::new(),
-            cx,
-            |view, result, cx| {
-                view.sync.finish_select();
-                match result {
-                    Ok(chosen) => {
-                        if let Some(path) = chosen["path"].as_str() {
-                            view.set_sync_repository(path, cx);
-                        }
-                    }
-                    Err(error) => view.sync.error = error,
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    pub(super) fn set_sync_repository(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.sync.package = None;
-        self.sync.invalidate();
-        if self.sync_repository(cx) == path {
-            return;
-        }
-        self.patch_general(json!({ "syncRepositoryPath": path }), cx);
-        self.sync.repository_changed();
-    }
-
     pub(super) fn create_sync_preview(&mut self, cx: &mut Context<Self>) {
-        let (repository, workspace) = (self.sync_repository(cx), self.sync_workspace(cx));
+        let (repository, workspace) = (self.sync_repository(), self.sync_workspace(cx));
         let Some((request, generation)) = self.sync.begin_preview(&repository, &workspace) else {
             return;
         };
@@ -493,7 +429,7 @@ impl SettingsView {
     }
 
     pub(super) fn apply_sync_preview(&mut self, cx: &mut Context<Self>) {
-        let (repository, workspace) = (self.sync_repository(cx), self.sync_workspace(cx));
+        let (repository, workspace) = (self.sync_repository(), self.sync_workspace(cx));
         let Some((request, generation, token)) = self.sync.begin_apply(&repository, &workspace)
         else {
             return;
@@ -505,28 +441,20 @@ impl SettingsView {
             .borrow_mut()
             .push(("applyWorkspaceSync", json!([workspace, request, token])));
         let (host, runtime) = (self.runtime.host.clone(), self.runtime.clone());
-        let (path, sent, download) = (
-            workspace.clone(),
-            request.clone(),
-            request["direction"] == "download",
-        );
+        let (path, sent) = (workspace.clone(), request.clone());
         let apply =
             move || host.invoke("applyWorkspaceSync", vec![json!(path), sent, json!(token)]);
         let lanes = runtime.lanes.clone();
         cx.spawn(async move |view, cx| {
-            let result = if download {
-                lanes
-                    .workspace(&workspace, move |_| apply())
-                    .await
-                    .map_err(|_| "The workspace queue stopped.".to_string())
-                    .and_then(|result| result)
-            } else {
-                cx.background_spawn(async move { apply() }).await
-            };
+            let result = lanes
+                .workspace(&workspace, move |_| apply())
+                .await
+                .map_err(|_| "The workspace queue stopped.".to_string())
+                .and_then(|result| result);
             view.update(cx, |view, cx| {
                 let t = *cx.global::<Translator>();
                 let error = match &result {
-                    Ok(applied) if download => {
+                    Ok(applied) => {
                         let revision = applied["revision"].as_i64();
                         match revision {
                             None => Some(t.t("settings.sync.missingRevision")),
@@ -543,7 +471,6 @@ impl SettingsView {
                             .err(),
                         }
                     }
-                    Ok(_) => None,
                     Err(error) => Some(error.clone()),
                 };
                 view.sync.finish_apply(generation, result.is_ok(), error);
@@ -557,11 +484,11 @@ impl SettingsView {
     pub(super) fn sync_panel(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         let theme = *cx.theme();
-        let (repository, workspace) = (self.sync_repository(cx), self.sync_workspace(cx));
+        let (repository, workspace) = (self.sync_repository(), self.sync_workspace(cx));
         let busy = self.sync.busy;
         let applying = matches!(busy, Some(Operation::Apply | Operation::Package));
         let weak = cx.weak_entity();
-        let (direction_weak, replace_weak) = (weak.clone(), weak.clone());
+        let replace_weak = weak.clone();
         let mut scopes = stack(cx).child(
             div()
                 .text_size(theme.metrics.font_lg)
@@ -748,136 +675,51 @@ impl SettingsView {
             self.sync.can_preview(&repository, &workspace),
             self.sync.can_apply(&repository, &workspace),
         );
-        let folder_mode = self.sync.folder_mode;
         let has_file = self.sync.package.is_some();
-        let method = SegmentedControl::new(
-            "share-method",
-            t.t("settings.nav.sync"),
-            vec![
-                SegmentedOption::text(false, t.t("settings.sync.fileMode")),
-                SegmentedOption::text(true, t.t("settings.sync.folderMode")),
-            ],
-            folder_mode,
-        )
-        .on_change(move |folder, _, cx| {
-            weak.update(cx, |v, cx| {
-                if v.sync.busy.is_none() && v.sync.folder_mode != folder {
-                    v.sync.folder_mode = folder;
-                    v.sync.package = None;
-                    v.sync.direction = "upload".into();
-                    v.sync.replace = false;
-                    v.sync.invalidate();
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
         stack(cx)
             .id("settings-sync")
             .child(title(t.t("settings.sync.title"), cx))
-            .child(div().self_start().child(method))
-            .child(muted(
-                t.t(if folder_mode {
-                    "settings.sync.folderHelp"
-                } else {
-                    "settings.sync.description"
-                }),
-                cx,
-            ))
-            .when(!folder_mode, |panel| {
-                panel.child(
-                    action_row(cx).children(["export", "import"].into_iter().map(|action| {
-                        ActionButton::new(action, t.t(&format!("settings.sync.package.{action}")))
-                            .disabled(
-                                busy.is_some()
-                                    || workspace.is_empty()
-                                    || (action == "export" && self.sync.scopes.is_empty()),
-                            )
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.workspace_package(action, None, cx)
-                            }))
-                    })),
-                )
-            })
-            .when(folder_mode || has_file, |panel| {
+            .child(muted(t.t("settings.sync.description"), cx))
+            .child(
+                action_row(cx).children(["export", "import"].into_iter().map(|action| {
+                    ActionButton::new(action, t.t(&format!("settings.sync.package.{action}")))
+                        .disabled(
+                            busy.is_some()
+                                || workspace.is_empty()
+                                || (action == "export" && self.sync.scopes.is_empty()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.workspace_package(action, None, cx)
+                        }))
+                })),
+            )
+            .when(has_file, |panel| {
                 panel.child(OutputField::new(
                     t.t("settings.sync.repository"),
-                    if repository.is_empty() {
-                        t.t("settings.sync.noRepository")
-                    } else {
-                        path_for_display(&repository)
-                    },
+                    path_for_display(&repository),
                 ))
             })
-            .when(folder_mode, |panel| {
-                panel
-                    .child(
-                        action_row(cx)
-                            .child(
-                                ActionButton::new(
-                                    "sync-choose",
-                                    t.t("settings.sync.chooseRepository"),
-                                )
-                                .icon("folder")
-                                .disabled(busy.is_some())
-                                .on_click(
-                                    cx.listener(|view, _, _, cx| view.choose_sync_repository(cx)),
-                                ),
-                            )
-                            .children(busy.map(|busy| {
-                                muted(t.t(&format!("settings.sync.busy.{}", busy.key())), cx)
-                            })),
-                    )
-                    .child(Field::new(
-                        t.t("settings.sync.direction"),
-                        Select::new(
-                            "sync-direction",
-                            vec![
-                                SelectOption::new(
-                                    "upload".to_string(),
-                                    t.t("settings.sync.upload"),
-                                ),
-                                SelectOption::new(
-                                    "download".to_string(),
-                                    t.t("settings.sync.download"),
-                                ),
-                            ],
-                            self.sync.direction.clone(),
-                        )
-                        .disabled(applying || self.sync.package.is_some())
-                        .on_change(move |value, _, cx| {
-                            direction_weak
-                                .update(cx, |view, cx| {
-                                    view.sync.set_direction(&value);
-                                    cx.notify();
-                                })
-                                .ok();
-                        }),
-                    ))
-            })
-            .when(!folder_mode, |panel| {
-                panel.children(busy.map(|busy| {
-                    let (label, percent) = match self.sync.progress {
-                        Some(PackageProgress::Reading) => (t.t("settings.sync.reading"), None),
-                        Some(PackageProgress::Checking(count)) => {
-                            (format!("{} {count}", t.t("settings.sync.checking")), None)
-                        }
-                        Some(PackageProgress::Writing(percent)) => (
-                            format!("{} {percent}%", t.t("settings.sync.writing")),
-                            Some(percent),
-                        ),
-                        Some(PackageProgress::Finishing) => (t.t("settings.sync.finishing"), None),
-                        None => (t.t(&format!("settings.sync.busy.{}", busy.key())), None),
-                    };
-                    stack(cx)
-                        .child(muted(label.clone(), cx))
-                        .children(percent.map(|p| {
-                            ProgressBar::new("share-write-progress", label, f32::from(p) / 100.0)
-                        }))
-                }))
-            })
+            .children(busy.map(|busy| {
+                let (label, percent) = match self.sync.progress {
+                    Some(PackageProgress::Reading) => (t.t("settings.sync.reading"), None),
+                    Some(PackageProgress::Checking(count)) => {
+                        (format!("{} {count}", t.t("settings.sync.checking")), None)
+                    }
+                    Some(PackageProgress::Writing(percent)) => (
+                        format!("{} {percent}%", t.t("settings.sync.writing")),
+                        Some(percent),
+                    ),
+                    Some(PackageProgress::Finishing) => (t.t("settings.sync.finishing"), None),
+                    None => (t.t(&format!("settings.sync.busy.{}", busy.key())), None),
+                };
+                stack(cx).child(muted(label.clone(), cx)).children(
+                    percent.map(|p| {
+                        ProgressBar::new("share-write-progress", label, f32::from(p) / 100.0)
+                    }),
+                )
+            }))
             .child(scopes)
-            .when(folder_mode || has_file, |panel| {
+            .when(has_file, |panel| {
                 panel
                     .child(
                         CheckboxField::new(

@@ -67,9 +67,9 @@ const SETTINGS: &[(&str, &[&str])] = &[
     (
         "sync",
         &[
-            "settings.sync.repository",
-            "settings.sync.direction",
             "settings.sync.scopes",
+            "settings.sync.package.export",
+            "settings.sync.package.import",
         ],
     ),
     (
@@ -220,7 +220,6 @@ const SETTINGS: &[(&str, &[&str])] = &[
     (
         "media",
         &[
-            "settings.media.manageAutomatically",
             "settings.media.relinkMissing",
             "media.cleanup.title",
             "settings.media.altClick",

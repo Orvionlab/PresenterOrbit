@@ -436,7 +436,6 @@ fn bridge_invoke_inner(
         "readWorkspaceKeys" => read_workspace_keys(app, state, &args),
         "backup" => backup::command(app, &args),
         "workspacePackage" => workspace_sync_commands::package(app, state, &args, &mut |_| {}),
-        "selectSyncRepository" => workspace_sync_commands::select_repository(),
         "previewWorkspaceSync" => workspace_sync_commands::run(app, state, &args, false),
         "applyWorkspaceSync" => workspace_sync_commands::run(app, state, &args, true),
         "selectOrbitWorkspaceFolder" => select_orbit_workspace_folder(app, state),
@@ -567,7 +566,7 @@ fn bridge_invoke_inner(
         "listMissingMedia" => list_missing_media(state, &args),
         "reviewMediaCleanup" => review_media_cleanup(state, &args),
         "cleanUnusedMedia" => clean_unused_media(state, &args),
-        "relinkMissingMedia" => relink_missing_media(app, state, &args),
+        "relinkMissingMedia" => relink_missing_media(state, &args),
         "relinkMissingMediaFromSearchPaths" => {
             relink_missing_media_from_search_paths(app, state, &args)
         }
@@ -2794,7 +2793,6 @@ fn select_pro_presenter_workspace(
         &source,
         &destination,
         workspace::propresenter_app_preferences().as_deref(),
-        manage_media_setting(app)?,
         &selection,
         &|phase, done, total| pro_presenter_progress(app, phase, done, total),
         |workspace, patch| {
@@ -3814,7 +3812,7 @@ fn clean_unused_media(state: &AppState, args: &[Value]) -> Result<Value, String>
     Ok(result)
 }
 
-fn relink_missing_media(app: &Host, state: &AppState, args: &[Value]) -> Result<Value, String> {
+fn relink_missing_media(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let request = argument(args, 1)?;
     let Some(replacement) = FileDialog::new()
@@ -3829,8 +3827,7 @@ fn relink_missing_media(app: &Host, state: &AppState, args: &[Value]) -> Result<
     }
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, expected_workspace_revision(args, 2)?)?;
-    let mut workspace =
-        media_relink::relink(&path, &request, &replacement, manage_media_setting(app)?)?;
+    let mut workspace = media_relink::relink(&path, &request, &replacement)?;
     let revision = workspace_io.advance_revision(&path);
     let cleanup_warning = workspace
         .as_object_mut()
@@ -9652,14 +9649,6 @@ fn string_argument(args: &[Value], index: usize, label: &str) -> Result<String, 
         .ok_or_else(|| format!("{label} must be a string."))
 }
 
-fn manage_media_setting(app: &Host) -> Result<bool, String> {
-    Ok(
-        settings::normalize_general_settings_value(&read_settings(app)?["generalSettings"])
-            ["manageMediaAutomatically"]
-            == true,
-    )
-}
-
 /// Keeps isolated profiles from importing settings from the older shared app data directory.
 pub struct SkipLegacySettings;
 
@@ -10104,8 +10093,7 @@ fn relink_missing_media_from_search_paths(
     let matches = media_relink::search_missing_sources(&overview, &search_paths)?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_revision(&path, base_revision)?;
-    let (workspace, relinked) =
-        media_relink::relink_matches(&path, &matches, general["manageMediaAutomatically"] == true)?;
+    let (workspace, relinked) = media_relink::relink_matches(&path, &matches)?;
     let revision = if workspace.is_some() {
         workspace_io.advance_revision(&path)
     } else {

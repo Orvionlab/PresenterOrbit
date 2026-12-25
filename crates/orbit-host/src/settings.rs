@@ -791,15 +791,7 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
                 .is_some_and(json_value_is_truthy),
         ),
     );
-    normalized.insert(
-        "syncRepositoryPath".to_string(),
-        serde_json::json!(configured
-            .get("syncRepositoryPath")
-            .and_then(Value::as_str)
-            .unwrap_or_default()),
-    );
     for (key, default) in [
-        ("manageMediaAutomatically", true),
         ("relinkMissingMedia", false),
         ("altClickSuppressesVideoAutoStart", false),
     ] {

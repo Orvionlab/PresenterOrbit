@@ -1964,12 +1964,6 @@
   "@settings.import.instructions": {
     "description": "Instruction text for setting up an Orbit workspace and importing ProPresenter data."
   },
-  "settings.sync.fileMode": "File",
-  "@settings.sync.fileMode": {"description": "Content sharing method, fileMode."},
-  "settings.sync.folderMode": "Shared folder",
-  "@settings.sync.folderMode": {"description": "Content sharing method, folderMode."},
-  "settings.sync.folderHelp": "Choose the same empty folder on both computers. Copy to it on the first computer, then copy from it on the second.",
-  "@settings.sync.folderHelp": {"description": "Content sharing method, folderHelp."},
   "settings.sync.title": "Share content between computers",
   "@settings.sync.title": {
     "description": "Title for the workspace synchronization settings panel."
@@ -1978,29 +1972,9 @@
   "@settings.sync.description": {
     "description": "Instructions for selecting and applying a workspace sync."
   },
-  "settings.sync.repository": "Shared folder or file",
+  "settings.sync.repository": "Shared file",
   "@settings.sync.repository": {
-    "description": "Label for the selected sync repository folder."
-  },
-  "settings.sync.noRepository": "No repository selected",
-  "@settings.sync.noRepository": {
-    "description": "Empty value shown before a sync repository folder is selected."
-  },
-  "settings.sync.chooseRepository": "Choose shared folder…",
-  "@settings.sync.chooseRepository": {
-    "description": "Button for selecting the sync repository folder."
-  },
-  "settings.sync.direction": "Direction",
-  "@settings.sync.direction": {
-    "description": "Label for the sync direction setting."
-  },
-  "settings.sync.upload": "Copy to folder",
-  "@settings.sync.upload": {
-    "description": "Option that uploads selected workspace content to the repository."
-  },
-  "settings.sync.download": "Copy to this workspace",
-  "@settings.sync.download": {
-    "description": "Option that downloads selected repository content to the active workspace."
+    "description": "Label for the opened shared content file."
   },
   "settings.sync.scopes": "What do you want to share?",
   "@settings.sync.scopes": {
@@ -2081,10 +2055,6 @@
   "settings.sync.status.applied": "Sync applied.",
   "@settings.sync.status.applied": {
     "description": "Success status shown after workspace sync is applied."
-  },
-  "settings.sync.busy.select": "Choose a repository folder…",
-  "@settings.sync.busy.select": {
-    "description": "Busy status shown while the repository folder picker is open."
   },
   "settings.sync.busy.preview": "Preparing preview…",
   "@settings.sync.busy.preview": {
@@ -11922,14 +11892,6 @@
   },
   "settings.media.management": "Media Management",
   "@settings.media.management": {
-    "description": "Media settings panel and missing media search."
-  },
-  "settings.media.manageAutomatically": "Manage Media Automatically",
-  "@settings.media.manageAutomatically": {
-    "description": "Media settings panel and missing media search."
-  },
-  "settings.media.manageAutomaticallyDescription": "Copies imported media into the workspace Media assets folder, so media never go missing when the original file moves.",
-  "@settings.media.manageAutomaticallyDescription": {
     "description": "Media settings panel and missing media search."
   },
   "settings.media.relinkMissing": "Relink Missing Media Using Search Paths",

@@ -135,12 +135,7 @@ pub(crate) fn validate_replacement(path: &Path, media_type: &str) -> Result<(), 
     Ok(())
 }
 
-pub fn relink(
-    workspace_path: &Path,
-    request: &Value,
-    replacement: &Path,
-    manage_media: bool,
-) -> Result<Value, String> {
+pub fn relink(workspace_path: &Path, request: &Value, replacement: &Path) -> Result<Value, String> {
     let mut workspace = crate::workspace::read_media_value(workspace_path)?;
     let original = candidate(&workspace, &request["media"])?;
     let id = original["id"].as_str().ok_or("Media id is required.")?;
@@ -209,6 +204,7 @@ pub fn relink(
     for key in [
         "assetFile",
         "sourceUrl",
+        "externalSource",
         "thumbnailFile",
         "thumbnailTimeSeconds",
         "thumbnailUrl",
@@ -219,11 +215,6 @@ pub fn relink(
         object.remove(key);
     }
     object.insert("sourcePath".into(), json!(replacement));
-    if manage_media {
-        object.remove("externalSource");
-    } else {
-        object.insert("externalSource".into(), json!(true));
-    }
     // A relinked smart-folder file leaves its folder and becomes managed media.
     if smart_library(&workspace, &original).is_some() {
         object.remove("libraryId");
@@ -331,11 +322,10 @@ pub fn search_missing_sources(
 pub fn relink_matches(
     workspace_path: &Path,
     matches: &[(Value, PathBuf)],
-    manage_media: bool,
 ) -> Result<(Option<Value>, usize), String> {
     let mut saved = None;
     for (asset, replacement) in matches {
-        saved = Some(relink(workspace_path, asset, replacement, manage_media)?);
+        saved = Some(relink(workspace_path, asset, replacement)?);
     }
     Ok((saved, matches.len()))
 }

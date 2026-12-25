@@ -583,14 +583,6 @@ impl SettingsView {
         let management = group(
             [
                 toggle(
-                    "media-manage-automatically",
-                    "manageMediaAutomatically",
-                    "settings.media.manageAutomatically",
-                    "settings.media.manageAutomaticallyDescription",
-                    flag("manageMediaAutomatically", true),
-                    cx,
-                ),
-                toggle(
                     "media-relink-missing",
                     "relinkMissingMedia",
                     "settings.media.relinkMissing",

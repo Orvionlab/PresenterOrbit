@@ -900,17 +900,9 @@
   "settings.export.nextStep": "Open in ProPresenter 22 het werkruimtebeheer, klik op + en importeer deze map als oudere (legacy) werkruimte.",
   "settings.export.reveal": "Map tonen",
   "settings.import.instructions": "Importeer een ProPresenter-werkruimte in de geselecteerde Orbit-werkruimte, of exporteer deze voor gebruik in ProPresenter.",
-  "settings.sync.fileMode": "Bestand",
-  "settings.sync.folderMode": "Gedeelde map",
-  "settings.sync.folderHelp": "Kies op de eerste computer een lege gedeelde map en kopieer de inhoud ernaartoe. Kies op de tweede computer dezelfde map en kopieer de inhoud naar je werkruimte.",
   "settings.sync.title": "Inhoud delen tussen computers",
   "settings.sync.description": "Kies wat je in een bestand wilt bewaren of open een bestand van een andere computer om de inhoud te bekijken.",
-  "settings.sync.repository": "Gedeelde map of bestand",
-  "settings.sync.noRepository": "Geen synchronisatiemap gekozen",
-  "settings.sync.chooseRepository": "Gedeelde map kiezen…",
-  "settings.sync.direction": "Richting",
-  "settings.sync.upload": "Naar de map kopiëren",
-  "settings.sync.download": "Naar deze werkruimte kopiëren",
+  "settings.sync.repository": "Gedeeld bestand",
   "settings.sync.scopes": "Wat wil je delen?",
   "settings.sync.scope.libraries": "Liederen en presentaties",
   "settings.sync.scope.playlists": "Playlists",
@@ -937,7 +929,6 @@
   "settings.sync.unavailable": "Werkruimtesynchronisatie is niet beschikbaar.",
   "settings.sync.missingRevision": "De download heeft geen werkruimterevisie teruggegeven.",
   "settings.sync.status.applied": "Synchronisatie toegepast.",
-  "settings.sync.busy.select": "Synchronisatiemap kiezen…",
   "settings.sync.busy.preview": "Voorbeeld voorbereiden…",
   "settings.sync.busy.apply": "Synchronisatie toepassen…",
   "settings.sync.linkedMedia": "Gekoppelde media gaan automatisch mee.",
@@ -5222,14 +5213,6 @@
   "portableBundle.duplicate.replace": "Vervangen",
   "settings.media.management": "Mediabeheer",
   "@settings.media.management": {
-    "description": "Media settings panel and missing media search."
-  },
-  "settings.media.manageAutomatically": "Media automatisch beheren",
-  "@settings.media.manageAutomatically": {
-    "description": "Media settings panel and missing media search."
-  },
-  "settings.media.manageAutomaticallyDescription": "Kopieert geïmporteerde media naar de map Media/Assets van de werkruimte, zodat media niet kwijtraken als het originele bestand verplaatst wordt.",
-  "@settings.media.manageAutomaticallyDescription": {
     "description": "Media settings panel and missing media search."
   },
   "settings.media.relinkMissing": "Ontbrekende media opnieuw koppelen via zoekpaden",

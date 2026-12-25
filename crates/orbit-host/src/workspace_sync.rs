@@ -126,7 +126,7 @@ struct Snapshot {
 }
 
 struct Repository {
-    generation: Option<String>,
+    generation: String,
     content: Value,
     assets: HashMap<String, PathBuf>,
     scopes: BTreeSet<String>,
@@ -144,23 +144,16 @@ struct Plan {
 pub fn preview(
     workspace_path: &Path,
     repository: &Path,
-    direction: &str,
     scopes: &[String],
     replace: bool,
 ) -> Result<Value, String> {
-    let mut request = request(workspace_path, repository, direction, scopes, replace)?;
+    let mut request = request(workspace_path, repository, scopes, replace)?;
     let current = crate::workspace::read_workspace(&request.workspace_path)?;
-    ensure_repository_unlocked(&request.repository_root)?;
     let mut repository_state = load_repository(&request.repository_root)?;
     let workspace_snapshot = prepare_snapshot(&mut request, &current, &mut repository_state)?;
-    let (source, destination) = match request.direction.as_str() {
-        "upload" => (&workspace_snapshot.content, &repository_state.content),
-        "download" => (&repository_state.content, &workspace_snapshot.content),
-        _ => unreachable!(),
-    };
+    let (source, destination) = (&repository_state.content, &workspace_snapshot.content);
     let plan = merge(source, destination, &request)?;
-    let unresolved =
-        validate_dependencies(&plan.merged, &current, &request.scopes, &request.direction)?;
+    let unresolved = validate_dependencies(&plan.merged, &current, &request.scopes, "download")?;
     let token = plan_token(&request, source, &repository_state, destination, &current)?;
     Ok(plan_value(
         &request,
@@ -175,24 +168,17 @@ pub fn preview(
 pub fn apply(
     workspace_path: &Path,
     repository: &Path,
-    direction: &str,
     scopes: &[String],
     replace: bool,
     expected_token: &str,
 ) -> Result<(Value, Vec<String>), String> {
-    let mut request = request(workspace_path, repository, direction, scopes, replace)?;
-    let _repository_lock = acquire_repository_lock(&request.repository_root)?;
+    let mut request = request(workspace_path, repository, scopes, replace)?;
     let current = crate::workspace::read_workspace(&request.workspace_path)?;
     let mut repository_state = load_repository(&request.repository_root)?;
     let workspace_snapshot = prepare_snapshot(&mut request, &current, &mut repository_state)?;
-    let (source, destination) = match request.direction.as_str() {
-        "upload" => (&workspace_snapshot.content, &repository_state.content),
-        "download" => (&repository_state.content, &workspace_snapshot.content),
-        _ => unreachable!(),
-    };
+    let (source, destination) = (&repository_state.content, &workspace_snapshot.content);
     let plan = merge(source, destination, &request)?;
-    let findings =
-        validate_dependencies(&plan.merged, &current, &request.scopes, &request.direction)?;
+    let findings = validate_dependencies(&plan.merged, &current, &request.scopes, "download")?;
     let token = plan_token(&request, source, &repository_state, destination, &current)?;
     if !findings.blockers.is_empty() {
         return Err(findings.blockers.join("\n"));
@@ -201,13 +187,7 @@ pub fn apply(
         return Err("Sync preview is stale. Preview the operation again.".into());
     }
 
-    let needs_upload_scope_marker = request.direction == "upload"
-        && request
-            .scopes
-            .iter()
-            .any(|scope| !repository_state.scopes.contains(scope.name()));
-    let can_relink = request.direction == "download"
-        && request.scopes.contains(&Scope::Media)
+    let can_relink = request.scopes.contains(&Scope::Media)
         && current["mediaLibraries"]
             .as_array()
             .into_iter()
@@ -217,80 +197,55 @@ pub fn apply(
                     && library["sourcePath"].is_null()
                     && matching_smart_folder(library).is_some()
             });
-    if plan.added == 0 && plan.updated == 0 && !needs_upload_scope_marker && !can_relink {
+    if plan.added == 0 && plan.updated == 0 && !can_relink {
         return Ok((current, request.scope_names));
     }
 
-    let result = match request.direction.as_str() {
-        "upload" => {
-            let assets = combine_assets(&repository_state.assets, &workspace_snapshot.assets)?;
-            let scopes = repository_state
-                .scopes
-                .iter()
-                .cloned()
-                .chain(request.scopes.iter().map(|scope| scope.name().to_string()))
-                .collect::<BTreeSet<_>>();
-            write_repository(
-                &request.repository_root,
-                &plan.merged,
-                &assets,
-                &scopes,
-                &repository_state,
-                &request,
-                &workspace_snapshot,
-            )?;
-            Ok(current)
+    let mut selected = plan.merged.clone();
+    let asset_sources = combine_assets(&repository_state.assets, &workspace_snapshot.assets)?;
+    let additional_assets = prepare_download(
+        &mut selected,
+        &request.workspace_root,
+        &asset_sources,
+        &workspace_snapshot.assets,
+    )?;
+    // The merge keeps destination rows in place and appends new rows. Retain the
+    // original references when an untouched local record has unavailable media.
+    for field in request.scopes.iter().flat_map(|scope| scope.fields()) {
+        if matches!(*field, "media" | "mediaLibraries") {
+            continue;
         }
-        "download" => {
-            let mut selected = plan.merged.clone();
-            let asset_sources =
-                combine_assets(&repository_state.assets, &workspace_snapshot.assets)?;
-            let additional_assets = prepare_download(
-                &mut selected,
-                &request.workspace_root,
-                &asset_sources,
-                &workspace_snapshot.assets,
-            )?;
-            // The merge keeps destination rows in place and appends new rows. Retain the
-            // original references when an untouched local record has unavailable media.
-            for field in request.scopes.iter().flat_map(|scope| scope.fields()) {
-                if matches!(*field, "media" | "mediaLibraries") {
-                    continue;
-                }
-                let rows = selected[*field]
-                    .as_array_mut()
-                    .ok_or("Missing sync collection.")?;
-                for (index, row) in rows.iter_mut().enumerate() {
-                    let local = &workspace_snapshot.content[*field][index];
-                    if local == &plan.merged[*field][index] {
-                        let mut missing = HashSet::new();
-                        collect_prefixed(local, &mut missing, MISSING_PREFIX);
-                        if !missing.is_empty() {
-                            *row = current[*field][index].clone();
-                        }
-                    }
+        let rows = selected[*field]
+            .as_array_mut()
+            .ok_or("Missing sync collection.")?;
+        for (index, row) in rows.iter_mut().enumerate() {
+            let local = &workspace_snapshot.content[*field][index];
+            if local == &plan.merged[*field][index] {
+                let mut missing = HashSet::new();
+                collect_prefixed(local, &mut missing, MISSING_PREFIX);
+                if !missing.is_empty() {
+                    *row = current[*field][index].clone();
                 }
             }
-            if request.scopes.contains(&Scope::Media) {
-                restore_local_smart_folders(&mut selected, &current)?;
-            }
-            let mut patch = Map::new();
-            for scope in &request.scopes {
-                for field in scope.fields() {
-                    patch.insert((*field).to_string(), selected[*field].take());
-                }
-            }
-            crate::workspace::save_read_workspace_with_routing(
-                &request.workspace_path,
-                current,
-                &Value::Object(patch),
-                &additional_assets,
-                None,
-                &selected["recordIds"],
-            )
         }
-        _ => unreachable!(),
-    }?;
+    }
+    if request.scopes.contains(&Scope::Media) {
+        restore_local_smart_folders(&mut selected, &current)?;
+    }
+    let mut patch = Map::new();
+    for scope in &request.scopes {
+        for field in scope.fields() {
+            patch.insert((*field).to_string(), selected[*field].take());
+        }
+    }
+    let result = crate::workspace::save_read_workspace_with_routing(
+        &request.workspace_path,
+        current,
+        &Value::Object(patch),
+        &additional_assets,
+        None,
+        &selected["recordIds"],
+    )?;
     Ok((result, request.scope_names))
 }
 
@@ -300,7 +255,6 @@ struct Request {
     workspace_path: PathBuf,
     workspace_root: PathBuf,
     repository_root: PathBuf,
-    direction: String,
     requested: Vec<Scope>,
     implicit_media: bool,
     scopes: Vec<Scope>,
@@ -311,13 +265,9 @@ struct Request {
 fn request(
     workspace_path: &Path,
     repository: &Path,
-    direction: &str,
     scopes: &[String],
     replace: bool,
 ) -> Result<Request, String> {
-    if !matches!(direction, "upload" | "download") {
-        return Err("Sync direction must be upload or download.".into());
-    }
     if scopes.is_empty() {
         return Err("Select at least one sync scope.".into());
     }
@@ -350,9 +300,6 @@ fn request(
         .map_err(|error| error.to_string())?;
     let repository_source = repository.canonicalize().map_err(|e| e.to_string())?;
     let package = if repository.is_file() {
-        if direction != "download" {
-            return Err("Packages are read-only.".into());
-        }
         Some(crate::workspace_package::open_package(repository)?)
     } else {
         None
@@ -375,7 +322,6 @@ fn request(
         workspace_path,
         workspace_root,
         repository_root,
-        direction: direction.to_string(),
         requested: parsed.clone(),
         implicit_media: !parsed.contains(&Scope::Media),
         scopes: parsed,
@@ -390,21 +336,16 @@ fn prepare_snapshot(
     repository: &mut Repository,
 ) -> Result<Snapshot, String> {
     let ids = crate::workspace::record_ids(&request.workspace_path)?;
-    let mut local = current.clone();
-    request.scopes = if request.direction == "upload" {
-        prepare_upload(&mut local, request, &ids)?
-    } else {
-        require_repository_scopes(repository, &request.requested)?;
-        let mut scopes = linked_scopes(&mut repository.content, &request.requested)?;
-        if request.implicit_media && select_linked_media(&mut repository.content, &scopes)? {
-            scopes.push(Scope::Media);
-        }
-        scopes
-    };
+    require_repository_scopes(repository, &request.requested)?;
+    let mut scopes = linked_scopes(&mut repository.content, &request.requested)?;
+    if request.implicit_media && select_linked_media(&mut repository.content, &scopes)? {
+        scopes.push(Scope::Media);
+    }
+    request.scopes = scopes;
     request.scope_names = request.scopes.iter().map(|s| s.name().to_owned()).collect();
     capture_workspace(
         &request.workspace_root,
-        local,
+        current.clone(),
         &request.scopes,
         &ids,
         &mut |_| {},
@@ -1815,7 +1756,6 @@ fn plan_value(
     collect_markers(source, &mut asset_markers);
     collect_markers(destination, &mut asset_markers);
     json!({
-        "direction": request.direction,
         "scopes": request.scope_names,
         "replace": request.replace,
         "token": token,
@@ -1849,7 +1789,6 @@ fn plan_token(
         .repository_source
         .to_string_lossy()
         .hash(&mut hasher);
-    request.direction.hash(&mut hasher);
     request.requested.hash(&mut hasher);
     request.scope_names.hash(&mut hasher);
     request.replace.hash(&mut hasher);
@@ -1929,28 +1868,8 @@ pub(crate) fn verify_asset(path: &Path, expected: &str) -> Result<(), String> {
 
 fn load_repository(root: &Path) -> Result<Repository, String> {
     let manifest_path = root.join(MANIFEST_NAME);
-    let manifest_metadata = match fs::symlink_metadata(&manifest_path) {
-        Ok(metadata) => Some(metadata),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.to_string()),
-    };
-    let Some(metadata) = manifest_metadata else {
-        if fs::read_dir(root)
-            .map_err(|error| error.to_string())?
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name() != ".presenter-orbit-sync.lock")
-        {
-            return Err(
-                "Sync repository is not empty and has no Presenter Orbit sync manifest.".into(),
-            );
-        }
-        return Ok(Repository {
-            generation: None,
-            content: content_object(),
-            assets: HashMap::new(),
-            scopes: BTreeSet::new(),
-        });
-    };
+    let metadata = fs::symlink_metadata(&manifest_path)
+        .map_err(|error| format!("Sync repository manifest is unavailable: {error}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("Sync repository manifest must be a regular file.".into());
     }
@@ -2106,7 +2025,7 @@ fn load_repository(root: &Path) -> Result<Repository, String> {
         assets.insert(marker, path);
     }
     Ok(Repository {
-        generation: Some(generation),
+        generation,
         content,
         assets,
         scopes,
@@ -2194,66 +2113,10 @@ fn validate_portable_references(value: &Value, key: Option<&str>) -> Result<(), 
 fn require_repository_scopes(repository: &Repository, scopes: &[Scope]) -> Result<(), String> {
     for scope in scopes {
         if !repository.scopes.contains(scope.name()) {
-            return Err(format!(
-                "Sync repository has no '{}' data. Upload that scope first.",
-                scope.name()
-            ));
+            return Err(format!("The shared file has no '{}' data.", scope.name()));
         }
     }
     Ok(())
-}
-
-fn ensure_repository_unlocked(root: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(root.join(".presenter-orbit-sync.lock")) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err("Sync repository lock cannot be a symbolic link.".into())
-        }
-        Ok(_) => Err("Sync repository is locked by another or interrupted operation. Remove the lock only after confirming no sync operation is active.".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-struct RepositoryLock {
-    path: PathBuf,
-    nonce: String,
-}
-
-impl Drop for RepositoryLock {
-    fn drop(&mut self) {
-        if fs::read_to_string(&self.path).ok().as_deref() == Some(self.nonce.as_str()) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn acquire_repository_lock(root: &Path) -> Result<RepositoryLock, String> {
-    let path = root.join(".presenter-orbit-sync.lock");
-    let nonce = Uuid::new_v4().to_string();
-    let mut file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err("Sync repository is locked by another or interrupted operation. Remove the lock only after confirming no sync operation is active.".into());
-        }
-        Err(error) => return Err(format!("Could not lock sync repository: {error}")),
-    };
-    if let Err(error) = file
-        .write_all(nonce.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        if fs::read_to_string(&path).ok().as_deref() == Some(nonce.as_str()) {
-            let _ = fs::remove_file(&path);
-        }
-        return Err(format!(
-            "Could not initialize sync repository lock: {error}"
-        ));
-    }
-    Ok(RepositoryLock { path, nonce })
 }
 
 fn combine_assets(
@@ -2303,7 +2166,7 @@ pub(super) fn package_source(
     scopes: &[String],
     progress: &mut dyn FnMut(usize),
 ) -> Result<PackageSource, String> {
-    let mut request = request(db, root, "upload", scopes, false)?;
+    let mut request = request(db, root, scopes, false)?;
     let (mut workspace, ids) = crate::workspace::export_snapshot(&request.workspace_path)?;
     request.scopes = prepare_upload(&mut workspace, &request, &ids)?;
     request.scope_names = request.scopes.iter().map(|s| s.name().to_owned()).collect();
@@ -2349,109 +2212,6 @@ pub(super) fn package_source(
         generation,
         assets: snapshot.assets,
     })
-}
-
-fn write_repository(
-    root: &Path,
-    content: &Value,
-    assets: &HashMap<String, PathBuf>,
-    scopes: &BTreeSet<String>,
-    previous: &Repository,
-    request: &Request,
-    source: &Snapshot,
-) -> Result<(), String> {
-    let generation = Uuid::new_v4().to_string();
-    let staging = root.join(format!(".presenter-orbit-stage-{generation}"));
-    let generation_path = root.join("generations").join(&generation);
-    let generations_root = root.join("generations");
-    let generations_preexisted = generations_root.exists();
-    let result = (|| {
-        if let Ok(metadata) = fs::symlink_metadata(&generations_root) {
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err("Sync repository generations path must be a regular folder.".into());
-            }
-        }
-        fs::create_dir_all(&generations_root).map_err(|error| error.to_string())?;
-        fs::create_dir(&staging).map_err(|error| error.to_string())?;
-        write_snapshot(&staging, content)?;
-        let assets_root = staging.join("assets");
-        fs::create_dir(&assets_root).map_err(|error| error.to_string())?;
-        let mut markers = HashSet::new();
-        collect_markers(content, &mut markers);
-        for marker in markers {
-            let source_path = assets
-                .get(&marker)
-                .ok_or_else(|| format!("Sync asset is missing for {marker}."))?;
-            reject_symlink_components(source_path)?;
-            verify_asset(source_path, &marker)?;
-            let target = assets_root.join(marker_file_name(&marker)?);
-            fs::copy(source_path, &target).map_err(|error| error.to_string())?;
-            verify_asset(source_path, &marker)?;
-            verify_asset(&target, &marker)?;
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&target)
-                .and_then(|file| file.sync_all())
-                .map_err(|error| error.to_string())?;
-        }
-        let (mut check, ids) = crate::workspace::export_snapshot(&request.workspace_path)?;
-        let checked_scopes = prepare_upload(&mut check, request, &ids)?;
-        let rescanned = capture_workspace(
-            &request.workspace_root,
-            check,
-            &checked_scopes,
-            &ids,
-            &mut |_| {},
-        )?;
-        if rescanned.content != source.content {
-            return Err("Workspace changed while sync assets were copied. Preview again.".into());
-        }
-        if previous.generation.is_some() {
-            let repository_now = load_repository(root)?;
-            if repository_now.generation != previous.generation
-                || repository_now.scopes != previous.scopes
-                || repository_now.content != previous.content
-            {
-                return Err(
-                    "Sync repository changed while assets were copied. Preview again.".into(),
-                );
-            }
-        } else if root.join(MANIFEST_NAME).exists() {
-            return Err("Sync repository changed while assets were copied. Preview again.".into());
-        }
-
-        fs::rename(&staging, &generation_path).map_err(|error| error.to_string())?;
-        let manifest = json!({
-            "schema": MANIFEST_SCHEMA,
-            "version": 2,
-            "generation": generation,
-            "scopes": scopes.iter().collect::<Vec<_>>(),
-        });
-        replace_repository_manifest(root, &manifest)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        if staging.exists() {
-            let _ = fs::remove_dir_all(&staging);
-        }
-        let published_generation = fs::read(root.join(MANIFEST_NAME))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|manifest| {
-                manifest
-                    .get("generation")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-        if published_generation.as_deref() != Some(generation.as_str()) && generation_path.exists()
-        {
-            let _ = fs::remove_dir_all(&generation_path);
-        }
-        if !generations_preexisted {
-            let _ = fs::remove_dir(&generations_root);
-        }
-    }
-    result
 }
 
 fn replace_repository_manifest(root: &Path, manifest: &Value) -> Result<(), String> {
@@ -2772,11 +2532,7 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
 }
 
 pub(crate) fn package_scopes(root: &Path) -> Result<Vec<String>, String> {
-    let repository = load_repository(root)?;
-    if repository.generation.is_none() {
-        return Err("Missing package repository.".into());
-    }
-    Ok(repository.scopes.into_iter().collect())
+    Ok(load_repository(root)?.scopes.into_iter().collect())
 }
 
 const ALL_SCOPES: [Scope; 7] = [

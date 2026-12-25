@@ -10326,7 +10326,7 @@ fn write_media(
         if workspace_asset {
             validate_existing_workspace_path(&source_root, &source)?;
         }
-        // Unmanaged media stay at their original location; managed media are copied into Assets.
+        // Media imported while their file was missing keep their original location until relinked.
         let external = external && !workspace_asset;
         let mut file_name = String::new();
         if external {
@@ -12209,7 +12209,6 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
         None,
         &json!({}),
         None,
-        true,
         &selection,
         &|_, _, _| {},
     )?;
@@ -12218,19 +12217,17 @@ pub fn scan_pro_presenter_workspace(source: &Path) -> Result<Value, String> {
     Ok(inventory)
 }
 
-/// Imports a ProPresenter workspace; unmanaged media keep referencing their original files.
+/// Imports a ProPresenter workspace; missing media keep referencing their original files.
 pub fn import_pro_presenter_workspace_media(
     source: &Path,
     destination: &Path,
     preferences: Option<&Path>,
-    manage_media: bool,
     selection: &ImportSelection,
 ) -> Result<Value, String> {
     import_pro_presenter_workspace_using(
         source,
         destination,
         preferences,
-        manage_media,
         selection,
         &|_, _, _| {},
         |workspace, patch| {
@@ -12248,7 +12245,6 @@ pub(crate) fn import_pro_presenter_workspace_using(
     source: &Path,
     destination: &Path,
     preferences: Option<&Path>,
-    manage_media: bool,
     selection: &ImportSelection,
     progress: Progress,
     persist: impl FnOnce(Value, &Value) -> Result<Value, String>,
@@ -12273,7 +12269,6 @@ pub(crate) fn import_pro_presenter_workspace_using(
         Some(destination),
         &existing,
         preferences.filter(|_| projection.is_none()),
-        manage_media,
         selection,
         progress,
     )?;
@@ -12348,7 +12343,6 @@ fn read_pro_presenter_content(
     destination: Option<&Path>,
     existing_group_settings: &Value,
     preferences: Option<&Path>,
-    manage_media: bool,
     selection: &ImportSelection,
     progress: Progress,
 ) -> Result<Value, String> {
@@ -12438,8 +12432,7 @@ fn read_pro_presenter_content(
         Vec::new()
     };
     let (media_libraries, mut media) = if selection.wants("media") {
-        let (libraries, mut media) =
-            import_native_media(source, original, manage_media, &mut import_stats)?;
+        let (libraries, mut media) = import_native_media(source, original, &mut import_stats)?;
         selection.retain_items("media", &mut [&mut media])?;
         (libraries, media)
     } else {
@@ -13751,7 +13744,6 @@ fn import_native_clear_groups(
 fn import_native_media(
     documents: &Path,
     source: &Path,
-    manage_media: bool,
     stats: &mut ImportStats,
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut libraries = Vec::new();
@@ -13855,7 +13847,7 @@ fn import_native_media(
                     ("sourceUrl".into(), json!(&url)),
                     ("sourceId".into(), json!(url)),
                     ("type".into(), json!(media_type)),
-                    ("externalSource".into(), json!(!manage_media || !exists)),
+                    ("externalSource".into(), json!(!exists)),
                 ]);
                 item.extend(cue.settings);
                 crate::general_settings_options::apply(&mut item);

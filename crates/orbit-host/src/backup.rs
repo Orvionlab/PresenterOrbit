@@ -265,11 +265,10 @@ fn restore(app: &Host, files: Vec<(PathBuf, String)>) -> Result<(), String> {
                 let package = workspace_package::open_package(&file)?;
                 let repo = package.path().canonicalize().map_err(|e| e.to_string())?;
                 let scopes = workspace_sync::package_scopes(&repo)?;
-                let plan = workspace_sync::preview(&database, &repo, "download", &scopes, true)?;
+                let plan = workspace_sync::preview(&database, &repo, &scopes, true)?;
                 workspace_sync::apply(
                     &database,
                     &repo,
-                    "download",
                     &scopes,
                     true,
                     plan["token"].as_str().ok_or("Missing restore token.")?,
