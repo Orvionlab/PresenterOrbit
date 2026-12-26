@@ -169,6 +169,7 @@ async function stageApplication(
   await mkdir(root, { recursive: true });
   await mkdir(layout.resources, { recursive: true });
   await cp(join(projectRoot, "LICENSE"), join(layout.resources, "LICENSE"));
+  await cp(join(projectRoot, "LICENSE-EXCEPTION.md"), join(layout.resources, "LICENSE-EXCEPTION.md"));
   await cp(notices, join(layout.resources, "THIRD-PARTY-NOTICES.txt"));
   await cp(join(projectRoot, "resources"), join(layout.resources, "resources"), { recursive: true });
   if (layout.ffmpegDirectory) {

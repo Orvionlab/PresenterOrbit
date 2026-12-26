@@ -480,6 +480,7 @@ impl AuxiliaryView {
                 )
                 .child(div().child(t.format("about.version", &[("version", self.host.version())])))
                 .child(div().child(t.t("about.description")))
+                .child(div().child(t.t("about.ndiTrademark")))
                 .child(
                     div()
                         .flex()

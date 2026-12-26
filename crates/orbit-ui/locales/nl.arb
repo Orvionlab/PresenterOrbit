@@ -1089,6 +1089,7 @@
   "appMenu.help": "Help",
   "about.menuItem": "Over Presenter Orbit",
   "about.title": "Over Presenter Orbit",
+  "about.ndiTrademark": "NDI® is a registered trademark of Vizrt NDI AB",
   "settings.ndiDownload": "NDI Runtime downloaden",
   "settings.ndiCheckAgain": "Opnieuw controleren",
   "settings.ndiWebsite": "NDI® · ndi.video",

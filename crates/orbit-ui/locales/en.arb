@@ -2642,6 +2642,10 @@
   "@about.title": {
     "description": "Title of the application information dialog."
   },
+  "about.ndiTrademark": "NDI® is a registered trademark of Vizrt NDI AB",
+  "@about.ndiTrademark": {
+    "description": "Required NDI trademark attribution in the About window."
+  },
   "settings.ndiDownload": "Download NDI Runtime",
   "@settings.ndiDownload": {
     "description": "Button that opens the official NDI runtime download when the runtime is missing."

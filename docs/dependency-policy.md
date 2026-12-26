@@ -6,7 +6,7 @@ Runtime dependencies require a focused pull request that records the purpose, li
 
 ## NDI runtime
 
-The Rust host dynamically loads the user-installed NDI Runtime. Any update to the NDI ABI bindings or loader must include:
+The Rust host dynamically loads the user-installed [NDI®](https://ndi.video/) Runtime. NDI® is a registered trademark of Vizrt NDI AB. Any update to the NDI ABI bindings or loader must include:
 
 1. Review of the ABI and platform loader changes.
 2. The supported NDI Runtime versions and upstream release notes.
@@ -14,6 +14,10 @@ The Rust host dynamically loads the user-installed NDI Runtime. Any update to th
 4. An updated entry in the release evidence and, when the risk changes, an ADR.
 
 Presenter Orbit never downloads the NDI Runtime at application runtime.
+
+Settings links to the official installer when the runtime is missing. The [additional permission](../LICENSE-EXCEPTION.md) covers combining the app with the NDI® libraries. New GPL code in a process that loads the runtime needs the same permission from its copyright holder. Keep x264, x265 and other GPL codecs in the separate FFmpeg executable, never in orbit-video.
+
+Do not bundle the runtime without a separate license review. The [SDK agreement](https://downloads.ndi.tv/SDK/NDI_SDK/NDI%20SDK%20License%20Agreement.pdf) requires specific end-user terms (section 3d) and the latest SDK in each distribution (section 2b).
 
 ## Current ProPresenter Remote codec
 

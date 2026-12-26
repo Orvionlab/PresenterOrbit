@@ -46,7 +46,9 @@ See [Contributing](CONTRIBUTING.md) for setup, testing and packaging. The [archi
 
 Presenter Orbit is an independent project. ProPresenter is a product of Renewed Vision. The importer uses [GreyShirtGuy's reference schemas](https://github.com/greyshirtguy/ProPresenter7-Proto).
 
+NDI output and inputs need the separately installed [NDI®](https://ndi.video/) Runtime. NDI® is a registered trademark of Vizrt NDI AB.
+
 ## License
 
-Presenter Orbit's source and original sample content are licensed under the GNU General Public License v3.0 only. See [LICENSE](LICENSE) for the full text.
+Presenter Orbit's source and original sample content are licensed under the GNU General Public License v3.0 only. See [LICENSE](LICENSE) for the full text. An [additional permission](LICENSE-EXCEPTION.md) allows combining Presenter Orbit with the NDI® libraries.
 Bundled components retain their licenses. The app and release packages include third-party notices for Rust dependencies and Tabler Icons. The Companion module has [its own MIT license](integrations/companion-orbit/LICENSE). Windows and macOS packages include separate notices and corresponding source for FFmpeg, described in [Bundled FFmpeg](docs/bundled-ffmpeg.md).
