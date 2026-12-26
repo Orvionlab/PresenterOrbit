@@ -269,7 +269,11 @@ impl Gpu {
         };
         let layer_layout = resources("Motion layer", wgpu::TextureViewDimension::D2Array);
         let filter_layout = resources("Motion filter", wgpu::TextureViewDimension::D2);
+        // wgpu panics when a thread waits over a second for the OpenGL context, so compile in turn there.
+        let in_turn = adapter.get_info().backend == wgpu::Backend::Gl;
+        let turn = Mutex::new(());
         let compile = |source: String, group: usize, layout, label| {
+            let _turn = in_turn.then(|| turn.lock().unwrap_or_else(PoisonError::into_inner));
             let module = shader(label, source, &group.to_string());
             pipeline(
                 &device,
