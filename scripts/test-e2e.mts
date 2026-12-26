@@ -60,5 +60,9 @@ for (const harness of harnesses) {
     env: { ...process.env, PRESENTER_ORBIT_E2E_EXECUTABLE: app },
   });
   if (tests.error) throw tests.error;
-  if (tests.status !== 0) process.exit(tests.status ?? 1);
+  if (tests.status !== 0) {
+    const reason = tests.signal ?? `exit status ${tests.status}`;
+    console.error(`E2E harness ${harness} failed (${reason}).`);
+    process.exit(tests.status ?? 1);
+  }
 }
