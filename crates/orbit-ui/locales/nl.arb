@@ -888,7 +888,7 @@
   "settings.remote.mcp.copyCommand": "Commando kopiëren",
   "settings.remote.mcp.passwordPrompt": "Orbit-toegangssleutel",
   "settings.remote.proPresenter.title": "ProPresenter Remote",
-  "settings.remote.proPresenter.description": "Verbind de huidige ProPresenter Remote-app. De compatibiliteit met de app is experimenteel.",
+  "settings.remote.proPresenter.description": "Presenter Orbit werkt met de ProPresenter-apps Remote en Stage. Draait ProPresenter ook op deze computer? Schakel dan in ProPresenter onder Settings → Network de optie Remote uit, zodat de Remote-app verbinding maakt met Orbit. ProPresenter is een product van Renewed Vision.",
   "settings.remote.proPresenter.enabled": "ProPresenter-compatibiliteit inschakelen",
   "settings.remote.proPresenter.port": "ProPresenter-poort",
   "settings.remote.proPresenter.remotePassword": "Remote-wachtwoord",

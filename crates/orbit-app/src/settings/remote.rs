@@ -348,16 +348,19 @@ impl SettingsView {
                             pro_toggle,
                         ),
                     ))
-                    .child(section(
-                        h4(t.t("settings.remote.stage.title")),
-                        app_row(
-                            t.t("settings.remote.enable"),
-                            t.t("settings.remote.password"),
-                            stage_password,
-                            gpui::px(310.),
-                            stage_toggle,
-                        ),
-                    ))
+                    .child(
+                        section(
+                            h4(t.t("settings.remote.stage.title")),
+                            app_row(
+                                t.t("settings.remote.enable"),
+                                t.t("settings.remote.password"),
+                                stage_password,
+                                gpui::px(310.),
+                                stage_toggle,
+                            ),
+                        )
+                        .child(muted(t.t("settings.remote.proPresenter.description"), cx)),
+                    )
                     .child(section(
                         h4(t.t("settings.remote.tcp.title")),
                         app_row(

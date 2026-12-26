@@ -1929,9 +1929,9 @@
   "@settings.remote.proPresenter.title": {
     "description": "User-facing title text in the settings interface."
   },
-  "settings.remote.proPresenter.description": "Connect the current ProPresenter Remote app. Client compatibility is experimental.",
+  "settings.remote.proPresenter.description": "Presenter Orbit works with the ProPresenter Remote and Stage apps. If ProPresenter is running on this computer, turn off Remote in ProPresenter under Settings → Network so the Remote app connects to Orbit. ProPresenter is a product of Renewed Vision.",
   "@settings.remote.proPresenter.description": {
-    "description": "User-facing description text in the settings interface."
+    "description": "Compatibility, connection guidance and attribution for the ProPresenter apps in Network settings."
   },
   "settings.remote.proPresenter.enabled": "Enable ProPresenter compatibility",
   "@settings.remote.proPresenter.enabled": {
