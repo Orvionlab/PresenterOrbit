@@ -1766,12 +1766,11 @@ fn prepare_media_seek(state: &AppState, selection: &Value, fraction: f64) -> Res
             .lock()
             .map_err(|_| "Native preview request state is unavailable.")?
             .is_empty()
-        && state
+        && !state
             .ndi
             .lock()
             .map_err(|_| "NDI state is unavailable.")?
-            .active_output_ids()
-            .is_empty()
+            .has_active_outputs()
     {
         return Ok(());
     }
@@ -9298,10 +9297,7 @@ pub fn has_physical_outputs(app: &Host) -> bool {
         .display_outputs
         .lock()
         .is_ok_and(|outputs| outputs.values().any(|output| output.active));
-    let ndi = state
-        .ndi
-        .lock()
-        .is_ok_and(|ndi| !ndi.active_output_ids().is_empty());
+    let ndi = state.ndi.lock().is_ok_and(|ndi| ndi.has_active_outputs());
     windowed || displays || ndi
 }
 
@@ -9376,7 +9372,7 @@ fn start_ndi_ticker(app: &Host, output_process: bool) -> std::io::Result<()> {
                         }
                     }
                 }
-                active = !ndi.active_output_ids().is_empty();
+                active = ndi.has_active_outputs();
             }
             let _ = tick_ndi_audio(state);
             if active || state.capture_audio.source_screen_id().is_some() {
