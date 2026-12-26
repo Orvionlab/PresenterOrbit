@@ -5,7 +5,7 @@
 //          [--out <dir>] [--skip-build] [--makensis <path>]
 // Without signing secrets in the environment the artifacts are unsigned, and the script says so.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { fileHash } from "./file-hash.mts";
 import { chmod, cp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
@@ -339,9 +339,7 @@ async function writeUpdateRelease(artifact: string, packageName: string) {
 async function record(path: string) {
   (report.artifacts as unknown[]).push({
     file: relative(outputRoot, path),
-    sha256: createHash("sha256")
-      .update(await readFile(path))
-      .digest("hex"),
+    sha256: await fileHash(path),
   });
 }
 

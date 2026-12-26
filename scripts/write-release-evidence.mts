@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { fileHash } from "./file-hash.mts";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -10,15 +10,13 @@ const ciRunUrl =
   process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY && process.env.GITHUB_RUN_ID
     ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
     : "local";
-const artifacts = readdirSync(outputDirectory)
+const names = readdirSync(outputDirectory)
   .filter((name) => /\.(?:exe|blockmap|dmg|zip|appimage|deb)$/i.test(name))
-  .sort()
-  .map((name) => ({
-    name,
-    sha256: createHash("sha256")
-      .update(readFileSync(join(outputDirectory, name)))
-      .digest("hex"),
-  }));
+  .sort();
+const artifacts = [];
+for (const name of names) {
+  artifacts.push({ name, sha256: await fileHash(join(outputDirectory, name)) });
+}
 
 if (artifacts.length === 0) {
   throw new Error("Release evidence requires at least one packaged application artifact.");
