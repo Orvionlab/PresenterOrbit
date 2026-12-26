@@ -1054,6 +1054,10 @@ impl NdiService {
         self.outputs.get(id).map(|output| output.monitor.clone())
     }
 
+    pub(crate) fn has_active_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
     pub(crate) fn active_output_ids(&self) -> Vec<String> {
         self.outputs.keys().cloned().collect()
     }
