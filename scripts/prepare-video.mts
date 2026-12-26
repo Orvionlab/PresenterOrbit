@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { fileHash } from "./file-hash.mts";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,10 +30,7 @@ if (windows && !existsSync(join(sdk, "include", "libavcodec", "avcodec.h"))) {
     archive,
     "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-full_build-shared.zip",
   ]);
-  if (
-    createHash("sha256").update(readFileSync(archive)).digest("hex") !==
-    "4296b396bdfd5fbc3dfc75ab4c8703354a56963232d65c4182993543df2d2f45"
-  )
+  if ((await fileHash(archive)) !== "4296b396bdfd5fbc3dfc75ab4c8703354a56963232d65c4182993543df2d2f45")
     throw new Error("FFmpeg SDK checksum mismatch.");
   run("tar.exe", ["-xf", archive, "-C", sdk, "--strip-components=1"]);
 }

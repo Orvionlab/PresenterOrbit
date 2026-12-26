@@ -16,6 +16,8 @@ Run `npm install` once. Run `npm run proto:prepare` when you need the ProPresent
 
 ## Common Commands
 
+For Rust source searches, prefer `rg -n -t rust PATTERN crates` when ripgrep is available. Narrow the path to the relevant crate or feature when possible. This skips generated output and includes new, untracked source files unless ignored. Use `git grep -n PATTERN -- "crates/*.rs"` when you only need tracked Rust files.
+
 ```bash
 cargo run -p orbit-app -- --workspace <copy>     # run the app (npm start does the same without arguments)
 cargo run -p orbit-app -- --showcase             # the orbit-ui primitives
@@ -130,7 +132,7 @@ npm run check
 npm run test:e2e
 ```
 
-`npm run verify` runs the whole gate. Prefer internal E2E automation through GPUI's test platform; leave routine visual verification to the user. Use computer-use tools only when needed and requested. See `docs/e2e-testing.md` for suite boundaries. Output-window, media, audio, and NDI changes often need hands-on verification because they depend on local hardware/runtime capabilities. Tests must seed settings and use temp folders so they never reach the real data.
+`npm run verify` runs the whole gate. When agents share a checkout, assign one agent to run the full gate after integrating their changes. Run checks and E2E sequentially against the shared Cargo target to avoid build lock contention. Prefer internal E2E automation through GPUI's test platform; leave routine visual verification to the user. Use computer-use tools only when needed and requested. See `docs/e2e-testing.md` for suite boundaries. Output-window, media, audio, and NDI changes often need hands-on verification because they depend on local hardware/runtime capabilities. Tests must seed settings and use temp folders so they never reach the real data.
 
 Do not leave known failing checks unexplained. If a check cannot be run because of local tooling, missing hardware, or environment limits, mention that explicitly.
 

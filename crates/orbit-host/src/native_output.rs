@@ -60,7 +60,7 @@ pub struct NativeOutputSurface {
     suspended: bool,
     video_delay: crate::output_delay::OutputDelay,
     delay_frames: usize,
-    delayed_frame: Option<crate::native_compositor::NativeFrame>,
+    delayed_pixels: Option<Arc<Vec<u8>>>,
 }
 
 impl NativeOutputSurface {
@@ -226,7 +226,7 @@ impl NativeOutputSurface {
             suspended: false,
             video_delay: Default::default(),
             delay_frames: 0,
-            delayed_frame: None,
+            delayed_pixels: None,
         })
     }
 
@@ -238,7 +238,7 @@ impl NativeOutputSurface {
         validate_texture_dimensions(width, height, self.gpu.max_texture_dimension_2d)?;
         self.suspended = false;
         self.video_delay.clear();
-        self.delayed_frame = None;
+        self.delayed_pixels = None;
         self.config.width = width;
         self.config.height = height;
         self.configure_surface()?;
@@ -274,7 +274,7 @@ impl NativeOutputSurface {
     ) -> Result<(), String> {
         if self.delay_frames != delay_frames {
             self.video_delay.clear();
-            self.delayed_frame = None;
+            self.delayed_pixels = None;
             self.delay_frames = delay_frames;
         }
         let delayed;
@@ -285,19 +285,15 @@ impl NativeOutputSurface {
                 std::time::Duration::from_secs_f64(1.0 / 60.0),
                 std::time::Instant::now(),
             )? {
-                self.delayed_frame = Some(ready);
+                self.delayed_pixels = Some(Arc::new(ready.pixels));
             }
-            let pixels = self
-                .delayed_frame
-                .as_ref()
-                .map(|ready| ready.pixels.clone())
-                .unwrap_or_else(|| {
-                    let mut pixels = vec![0; frame.width * frame.height * 4];
-                    for pixel in pixels.as_chunks_mut::<4>().0 {
-                        pixel[3] = 255;
-                    }
-                    pixels
-                });
+            let pixels = self.delayed_pixels.clone().unwrap_or_else(|| {
+                let mut pixels = vec![0; frame.width * frame.height * 4];
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel[3] = 255;
+                }
+                Arc::new(pixels)
+            });
             delayed = NativeLayeredFrame {
                 width: frame.width,
                 height: frame.height,
@@ -305,7 +301,7 @@ impl NativeOutputSurface {
                 layers: vec![crate::native_compositor::NativeLayerFrame {
                     id: "delayed-output".into(),
                     visual_key: 0,
-                    pixels: Arc::new(pixels),
+                    pixels,
                     bounds: Some(crate::native_compositor::NativeLayerBounds {
                         x: 0,
                         y: 0,

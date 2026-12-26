@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-const result = spawnSync("cargo", ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], {
+// CI runs the gate sequentially and can reuse dev artifacts between steps.
+const profile = process.env.CI ? [] : ["--profile", "lint"];
+const result = spawnSync("cargo", ["clippy", ...profile, "--workspace", "--all-targets", "--", "-D", "warnings"], {
   cwd: join(import.meta.dirname, ".."),
   stdio: "inherit",
   shell: false,

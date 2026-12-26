@@ -12,7 +12,6 @@ on:
       - scripts/build-package-ffmpeg.sh
       - scripts/setup-llvm-mingw.sh
       - docs/licenses/LLVM-RUNTIME-LICENSE.txt
-      - package.json
 
 permissions:
   contents: read

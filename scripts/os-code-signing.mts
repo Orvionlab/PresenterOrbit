@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rmdir } from "node:fs/promises";
+import { fileHash } from "./file-hash.mts";
+import { mkdtemp, readdir, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -167,12 +167,6 @@ export async function verifyMacDiskImage(path: string, signer: string | undefine
     // Never recursively remove a mount point, including after a failed attach/detach.
     await rmdir(mount);
   }
-}
-
-async function fileHash(path: string) {
-  return createHash("sha256")
-    .update(await readFile(path))
-    .digest("hex");
 }
 
 async function runNative(command: string, args: string[], env: Environment = {}) {

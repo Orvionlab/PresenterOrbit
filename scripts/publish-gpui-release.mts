@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { fileHash } from "./file-hash.mts";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFile, readdir, rename, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -212,9 +213,7 @@ for (const feed of feeds) {
   for (const suffix of ["", ".sig"]) {
     const path = feed.artifact + suffix;
     const objectKey = `${objectPrefix}${feed.versionPath}/${feed.fileName}${suffix}`;
-    const checksum = createHash("sha256")
-      .update(await readFile(path))
-      .digest("hex");
+    const checksum = await fileHash(path);
     const existing = aws("head-object", "--key", objectKey);
     if (existing) {
       if (JSON.parse(existing).Metadata?.sha256 !== checksum) {
@@ -265,9 +264,7 @@ const existingAssets = release.assets as { name: string; digest: string }[];
 for (const path of assets) {
   const existing = existingAssets.find((asset) => asset.name === basename(path));
   if (existing) {
-    const digest = `sha256:${createHash("sha256")
-      .update(await readFile(path))
-      .digest("hex")}`;
+    const digest = `sha256:${await fileHash(path)}`;
     if (existing.digest !== digest) {
       if (!migratingLegacyFeed) throw new Error(`GitHub has a different release asset named ${basename(path)}.`);
       command("gh", ["release", "upload", tag, path, "--repo", repo, "--clobber"]);
