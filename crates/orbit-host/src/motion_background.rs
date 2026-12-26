@@ -14,8 +14,8 @@ mod studio;
 mod words;
 pub use studio::*;
 pub mod presets;
-pub use gpu::warm_up;
 pub use gpu::Renderer;
+pub use gpu::{finish_warm_up, warm_up};
 
 pub const LIBRARY_ID: &str = "orbit-content";
 pub const SAVE_CANCELLED: &str = "Moving background save cancelled.";

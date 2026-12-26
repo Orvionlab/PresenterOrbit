@@ -444,4 +444,5 @@ fn main() {
     foreground::stop_output(&shutdown_host);
     orbit_host::stop_host(&shutdown_host);
     shutdown_outputs.shutdown();
+    orbit_host::motion_background::finish_warm_up();
 }

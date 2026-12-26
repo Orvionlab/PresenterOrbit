@@ -1,4 +1,7 @@
-use std::sync::{Mutex, OnceLock};
+use std::{
+    sync::{Mutex, OnceLock, PoisonError},
+    thread::JoinHandle,
+};
 
 use super::{color_channels, presets, Blend, Design, Look};
 
@@ -105,6 +108,7 @@ struct Gpu {
 }
 
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
+static SETUP: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 fn context() -> Result<&'static Gpu, String> {
     GPU.get_or_init(|| pollster::block_on(Gpu::new()))
@@ -116,18 +120,33 @@ pub fn warm_up() {
     static START: OnceLock<()> = OnceLock::new();
     if GPU.get().is_none() {
         START.get_or_init(|| {
-            if let Err(error) = std::thread::Builder::new()
+            let mut setup = SETUP.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::thread::Builder::new()
                 .name("orbit-motion-shader-setup".into())
                 .spawn(|| match context() {
                     Ok(gpu) => {
                         crate::native_media_effects::gpu::prepare(&gpu.device, &gpu.queue);
                     }
                     Err(error) => eprintln!("{error}"),
-                })
-            {
-                let _ = GPU.set(Err(format!("The motion shader could not start: {error}")));
+                }) {
+                Ok(handle) => *setup = Some(handle),
+                Err(error) => {
+                    let _ = GPU.set(Err(format!("The motion shader could not start: {error}")));
+                }
             }
         });
+    }
+}
+
+/// Call last before the process exits. Unix unloads the graphics driver while threads still run,
+/// so a shader that is still compiling would crash. Windows stops the threads first.
+pub fn finish_warm_up() {
+    if cfg!(windows) {
+        return;
+    }
+    let setup = SETUP.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if setup.is_some_and(|setup| setup.join().is_err()) {
+        eprintln!("The motion shader setup stopped unexpectedly.");
     }
 }
 

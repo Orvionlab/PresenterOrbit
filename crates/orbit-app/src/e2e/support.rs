@@ -278,6 +278,7 @@ impl Scenario {
         }
         orbit_host::stop_host(&self.host);
         self.services.outputs.shutdown();
+        orbit_host::motion_background::finish_warm_up();
     }
 }
 impl Drop for Scenario {

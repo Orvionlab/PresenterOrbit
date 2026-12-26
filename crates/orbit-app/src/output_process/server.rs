@@ -645,6 +645,7 @@ impl Started {
         self.outputs.shutdown();
         remove_endpoint(&self.data_dir);
         drop(self.lock);
+        orbit_host::motion_background::finish_warm_up();
         0
     }
 }
