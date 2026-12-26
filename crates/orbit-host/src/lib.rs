@@ -220,7 +220,6 @@ mod workspace_registry;
 mod workspace_routing;
 pub use workspace_routing::{effective_workspace_audio_inputs, effective_workspace_screens};
 pub mod backup;
-#[cfg(not(target_os = "macos"))]
 mod document_open;
 mod workspace_package;
 pub use workspace_package::PackageProgress;
