@@ -168,7 +168,7 @@ jobs:
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           # Tag-scoped Rust caches cannot be restored by the next release.
           shared-key: ${{ runner.os }}-gpui
