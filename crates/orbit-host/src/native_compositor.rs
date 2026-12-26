@@ -852,7 +852,7 @@ struct FadingVideo {
 struct LookTransitionState {
     token: Value,
     layers: Vec<NativeLayerFrame>,
-    displayed: Option<Vec<u8>>,
+    displayed: Option<Arc<Vec<u8>>>,
     active: Option<native_transitions::ActiveTransition>,
 }
 
@@ -2119,6 +2119,7 @@ impl NativeCompositor {
                     .as_ref()
                     .and(state.displayed.take())
                     .filter(|pixels| pixels.len() == width * height * 4)
+                    .map(Arc::unwrap_or_clone)
                     .unwrap_or_else(|| plane(&state.layers));
                 native_transitions::ActiveTransition {
                     spec,
@@ -2149,13 +2150,14 @@ impl NativeCompositor {
             width,
             height,
         );
-        state.displayed = Some(blended.clone());
+        let blended = Arc::new(blended);
+        state.displayed = Some(Arc::clone(&blended));
         let mut hasher = DefaultHasher::new();
         progress.to_bits().hash(&mut hasher);
         *layers = vec![NativeLayerFrame {
             id: "look-transition".into(),
             visual_key: hasher.finish(),
-            pixels: Arc::new(blended),
+            pixels: blended,
             bounds: Some(NativeLayerBounds {
                 x: 0,
                 y: 0,
