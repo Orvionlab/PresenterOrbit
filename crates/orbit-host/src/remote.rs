@@ -1083,11 +1083,12 @@ fn compose_status(
         .unwrap_or_else(|| json!({}));
     status["serverTimeMs"] = json!(now_ms);
     match catalog {
-        Ok(catalog) => {
-            for (key, value) in catalog.as_object().expect("catalog object") {
-                status[key] = value.clone();
+        Ok(Value::Object(catalog)) => {
+            for (key, value) in catalog {
+                status[key] = value;
             }
         }
+        Ok(_) => unreachable!("catalog object"),
         Err(error) => {
             status["controlsError"] = json!(error);
         }

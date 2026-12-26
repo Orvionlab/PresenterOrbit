@@ -477,6 +477,28 @@ impl Host {
         (width, height): (u32, u32),
         background: Option<&str>,
     ) -> Result<native_compositor::NativeFrame, String> {
+        let mut scene = Self::cue_preview_scene(snapshot, item, slide, playlist_id)?;
+        if let Some(input) = native_compositor::preview_video_input_at(
+            snapshot,
+            slide,
+            snapshot["liveVideoInputId"].as_str(),
+            width,
+            height,
+        ) {
+            scene["videoInputSlide"] = input;
+        }
+        if let Some(background) = background {
+            scene["backgroundCss"] = json!(background);
+        }
+        native_compositor::render_scene_still(&scene, width as usize, height as usize)
+    }
+
+    pub(crate) fn cue_preview_scene(
+        snapshot: &impl WorkspaceRead,
+        item: &Value,
+        slide: &Value,
+        playlist_id: &str,
+    ) -> Result<Value, String> {
         let mut input = json!({
             "liveItem": item, "liveItemId": item["id"], "liveSlide": slide, "liveSlideId": slide["id"],
             "livePlaylistId": if playlist_id.is_empty() { Value::Null } else { json!(playlist_id) },
@@ -503,25 +525,13 @@ impl Host {
                     .extend(fields);
             }
         }
-        if let Some(input) = native_compositor::preview_video_input_at(
-            snapshot,
-            slide,
-            snapshot["liveVideoInputId"].as_str(),
-            width,
-            height,
-        ) {
-            scene["videoInputSlide"] = input;
-        }
-        if let Some(background) = background {
-            scene["backgroundCss"] = json!(background);
-        }
         if let Some(composed) = scene
             .get_mut("presentationThemeSlide")
             .filter(|slide| slide.is_object())
         {
             composed["ignoreBuilds"] = json!(true);
         }
-        native_compositor::render_scene_still(&scene, width as usize, height as usize)
+        Ok(scene)
     }
 
     /// Runs one bridge method; each method validates its own `args`.

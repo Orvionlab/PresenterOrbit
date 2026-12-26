@@ -136,8 +136,7 @@ struct Target {
 }
 
 fn active_target(status: &Value) -> Result<Target, String> {
-    let path = data::live_path(status).ok_or("There is no active presentation.")?;
-    target_from_resolved(status, data::resolve(status, &path)?)
+    target_from_resolved(status, catalog::live_resolved(status)?)
 }
 
 fn focused_target(status: &Value) -> Result<Target, String> {

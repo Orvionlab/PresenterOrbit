@@ -95,13 +95,25 @@ if (process.platform === "win32") {
   const runtime = join(root, "target", "dev-run");
   mkdirSync(runtime, { recursive: true });
   const run = mkdtempSync(join(runtime, "run-"));
-  const executable = join(run, "orbit-app.exe");
+  const staged = join(run, "orbit-app.exe");
+  const executable = join(runtime, "orbit-app.exe");
   const mcp = join(runtime, "orbit-mcp.exe");
-  copyFileSync(build, executable);
   updateMcpCopy(join(dirname(build), "orbit-mcp.exe"), mcp, join(run, "orbit-mcp-next.exe"));
-  launch(executable, args, { ...process.env, PRESENTER_ORBIT_DEV_MCP_EXECUTABLE: mcp }, () => {
-    // The output process can deliberately outlive a controller that was interrupted.
-    if (removeCopy(executable)) rmdirSync(run);
+  const env = { ...process.env, PRESENTER_ORBIT_DEV_MCP_EXECUTABLE: mcp };
+  // Windows Firewall remembers the executable path. Keep it stable across development builds.
+  copyFileSync(build, staged);
+  let command = executable;
+  try {
+    renameSync(staged, executable);
+  } catch (error) {
+    // A surviving output process can still hold the previous executable open.
+    if (!isFileInUse(error) || !statSync(executable, { throwIfNoEntry: false })?.isFile()) throw error;
+    command = staged;
+    console.warn("Orbit is still in use. This temporary copy has a separate Windows Firewall path.");
+  }
+  if (command === executable) rmdirSync(run);
+  launch(command, args, env, () => {
+    if (command === staged && removeCopy(staged)) rmdirSync(run);
   });
 } else {
   const directory = dirname(build);

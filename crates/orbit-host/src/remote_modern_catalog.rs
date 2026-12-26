@@ -15,7 +15,7 @@ pub(super) fn matches_id(source_id: &str, name: &str, index: usize, selector: &s
         || selector.parse::<usize>().ok() == Some(index)
 }
 
-fn api_uuid(source_id: &str) -> Uuid {
+pub(super) fn api_uuid(source_id: &str) -> Uuid {
     Uuid::parse_str(source_id)
         .unwrap_or_else(|_| Uuid::new_v5(&Uuid::NAMESPACE_URL, source_id.as_bytes()))
 }
@@ -76,6 +76,34 @@ pub(super) fn playlist(status: &Value, selector: &str) -> Result<Value, String> 
     }))
 }
 
+// Live feedback only needs the two identities. Building every playlist item here
+// would look up all its presentations on each update, even while scrolling.
+pub(super) fn playlist_position(
+    status: &Value,
+    id: &str,
+    entry: Option<&str>,
+) -> Result<Value, String> {
+    let playlist = resolve_playlist(status, &api_uuid(id).to_string())?;
+    let item = if let Some(entry) = entry {
+        let items = required_array(
+            &playlist.value["modern"],
+            "items",
+            "Playlist items are unavailable.",
+        )?;
+        let (index, item) = one_match(
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item["id"] == entry),
+            "Playlist occurrence",
+        )?;
+        api_id(item, index, "Playlist item")?
+    } else {
+        Value::Null
+    };
+    Ok(json!({"playlist":api_id(playlist.value, playlist.api_index, "Playlist")?, "item":item}))
+}
+
 pub(super) fn presentation(status: &Value, selector: &str) -> Result<Value, String> {
     let (library, presentation, index) = resolve_presentation_source(status, selector)?;
     Ok(json!({
@@ -88,6 +116,27 @@ pub(super) fn resolve_presentation(
     selector: &str,
 ) -> Result<super::super::data::Resolved, String> {
     let (library, presentation, _) = resolve_presentation_source(status, selector)?;
+    resolved_library_presentation(library, presentation)
+}
+
+pub(super) fn resolve_in_library(
+    status: &Value,
+    library: &str,
+    selector: &str,
+) -> Result<super::super::data::Resolved, String> {
+    let (_, library) = resolve_library(status, library)?;
+    let items = required_array(
+        library,
+        "presentations",
+        "Library presentations are unavailable.",
+    )?;
+    let (_, presentation) = one_match(
+        items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| matches_item(item, *index, selector)),
+        "Presentation",
+    )?;
     resolved_library_presentation(library, presentation)
 }
 
@@ -130,13 +179,18 @@ pub(super) fn resolve_playlist_presentation(
         return Err("The playlist presentation has changed. Refresh the remote.".into());
     }
     required_string(entry, "title", "Presentation title is required.")?;
-    let path = format!("{}:{entry_index}", playlist.source_index);
+    resolved_playlist_entry(playlist.value, entry)
+}
+
+fn resolved_playlist_entry(
+    playlist: &Value,
+    entry: &Value,
+) -> Result<super::super::data::Resolved, String> {
     Ok(super::super::data::Resolved {
-        path,
         slides: required_array(entry, "slides", "Presentation slides are unavailable.")?.to_vec(),
         cue: json!({
             "command": "playlistCue",
-            "playlistId": playlist.value["id"],
+            "playlistId": playlist["id"],
             "playlistEntryId": entry["id"],
             "presentationId": entry["presentationId"]
         }),
@@ -153,7 +207,6 @@ fn resolve_library<'a>(status: &'a Value, selector: &str) -> Result<(usize, &'a 
 }
 
 struct PlaylistReference<'a> {
-    source_index: usize,
     api_index: usize,
     value: &'a Value,
 }
@@ -203,15 +256,36 @@ fn resolve_presentation_source<'a>(
     }
 }
 
+pub(super) fn live_resolved(status: &Value) -> Result<super::super::data::Resolved, String> {
+    let live = &status["presentation"];
+    let id = required_string(live, "id", "There is no active presentation.")?;
+    if let Some(entry_id) = live["playlistEntryId"].as_str() {
+        let mut matches = Vec::new();
+        for playlist in super::data::array(status, "playlists")? {
+            for entry in super::data::array(playlist, "entries")? {
+                if entry["id"] == entry_id && entry["presentationId"] == id {
+                    matches.push((playlist, entry));
+                }
+            }
+        }
+        let [(playlist, entry)] = matches.as_slice() else {
+            return Err("The live playlist occurrence must match exactly one entry.".into());
+        };
+        return resolved_playlist_entry(playlist, entry);
+    }
+    let (library, presentation, _) = resolve_presentation_by_source_id(status, id)?;
+    resolved_library_presentation(library, presentation)
+}
+
 fn resolved_library_presentation(
     library: &Value,
     presentation: &Value,
 ) -> Result<super::super::data::Resolved, String> {
     let library_id = required_string(library, "id", "Library identity is required.")?;
-    let library_title = required_string(library, "title", "Library title is required.")?;
+    required_string(library, "title", "Library title is required.")?;
     let presentation_id =
         required_string(presentation, "id", "Presentation identity is required.")?;
-    let title = required_string(presentation, "title", "Presentation title is required.")?;
+    required_string(presentation, "title", "Presentation title is required.")?;
     let mut cue = json!({
         "command": "libraryCue",
         "libraryId": library_id,
@@ -225,7 +299,6 @@ fn resolved_library_presentation(
         cue["arrangementId"] = json!(arrangement_id);
     }
     Ok(super::super::data::Resolved {
-        path: format!("{library_title}/{title}.pro"),
         slides: required_array(
             presentation,
             "slides",
@@ -464,7 +537,7 @@ fn selected_arrangement_uuid(modern: &Value) -> Result<String, String> {
         return Ok(String::new());
     };
     let Some(selected) = selected.as_str().filter(|id| !id.is_empty()) else {
-        return if selected.is_null() {
+        return if selected.is_null() || selected == "" {
             Ok(String::new())
         } else {
             Err("Selected arrangement identity is invalid.".into())
@@ -549,13 +622,8 @@ fn playlist_item(status: &Value, item: &Value, index: usize) -> Result<Value, St
     }
     let id = required_string(item, "id", "Playlist item identity is required.")?;
     let name = required_string(item, "title", "Playlist item title is required.")?;
-    let api_id = if kind == "header" {
-        json!({ "index": index, "name": name, "uuid": "" })
-    } else {
-        identity(id, name, index)
-    };
     let mut result = json!({
-        "id": api_id,
+        "id": identity(id, name, index),
         "type": kind,
         "is_hidden": item.get("isHidden").and_then(Value::as_bool).ok_or("Playlist item visibility is required.")?,
         "is_pco": item.get("isPco").and_then(Value::as_bool).ok_or("Playlist item PCO state is required.")?
@@ -641,7 +709,7 @@ fn resolve_presentation_by_source_id<'a>(
 fn playlist_candidates<'a>(playlists: &'a [Value]) -> Result<Vec<PlaylistReference<'a>>, String> {
     let mut sibling_indexes = std::collections::HashMap::<String, usize>::new();
     let mut candidates = Vec::new();
-    for (source_index, playlist) in playlists.iter().enumerate() {
+    for playlist in playlists {
         let kind = playlist_kind(playlist)?;
         let parent = playlist_parent_id(playlist)?
             .unwrap_or_default()
@@ -649,7 +717,6 @@ fn playlist_candidates<'a>(playlists: &'a [Value]) -> Result<Vec<PlaylistReferen
         let index = sibling_indexes.entry(parent).or_default();
         if kind != "folder" {
             candidates.push(PlaylistReference {
-                source_index,
                 api_index: *index,
                 value: playlist,
             });

@@ -1,5 +1,6 @@
 use crate::Host;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 use crate::{native_timers::TimerRegistry, workspace_document::WorkspaceDocument, AppState};
 
@@ -7,13 +8,13 @@ struct CachedWorkspace {
     path: std::path::PathBuf,
     revision: u64,
     document: WorkspaceDocument,
-    catalog: Option<Value>,
+    catalog: Option<Arc<Value>>,
 }
 
 impl CachedWorkspace {
-    fn catalog(&mut self) -> Result<Value, String> {
+    fn catalog(&mut self) -> Result<Arc<Value>, String> {
         if self.catalog.is_none() {
-            self.catalog = Some(workspace_catalog(&self.path, &self.document)?);
+            self.catalog = Some(Arc::new(workspace_catalog(&self.path, &self.document)?));
         }
         Ok(self.catalog.as_ref().expect("catalog was built").clone())
     }
@@ -42,7 +43,10 @@ fn workspace_entry<'a>(
 }
 
 /// Cue commands need the document, without building or copying the Remote catalog.
-fn cached_workspace(path: &std::path::Path, revision: u64) -> Result<WorkspaceDocument, String> {
+pub(crate) fn cached_workspace(
+    path: &std::path::Path,
+    revision: u64,
+) -> Result<WorkspaceDocument, String> {
     let mut cache = WORKSPACE_CATALOG
         .lock()
         .map_err(|_| "Remote catalog cache is unavailable.")?;
@@ -74,7 +78,7 @@ pub(crate) fn committed_presentation(
 fn cached_catalog(
     path: &std::path::Path,
     revision: u64,
-) -> Result<(WorkspaceDocument, Value), String> {
+) -> Result<(WorkspaceDocument, Arc<Value>), String> {
     let mut cache = WORKSPACE_CATALOG
         .lock()
         .map_err(|_| "Remote catalog cache is unavailable.")?;
@@ -104,18 +108,7 @@ pub(crate) fn release_workspace_cache() {
     }
 }
 
-pub(crate) fn workspace_snapshot(
-    state: &AppState,
-    path: &std::path::Path,
-) -> Result<(WorkspaceDocument, Value, u64), String> {
-    let mut workspace_io = crate::lock_workspace_io(state)?;
-    workspace_io.require_active(path)?;
-    let revision = workspace_io.revision(path);
-    let (document, catalog) = cached_catalog(path, revision)?;
-    Ok((document, catalog, revision))
-}
-
-pub(crate) fn catalog(app: &Host) -> Result<Value, String> {
+pub(crate) fn shared_catalog(app: &Host) -> Result<Arc<Value>, String> {
     let state = app.state::<AppState>();
     let mut workspace_io = crate::lock_workspace_io(state)?;
     let path = state
@@ -124,13 +117,25 @@ pub(crate) fn catalog(app: &Host) -> Result<Value, String> {
         .map_err(|_| "Workspace state is unavailable.")?
         .clone();
     let Some(path) = path else {
-        return Ok(
+        return Ok(Arc::new(
             json!({"workspacePath":null,"libraries":[],"playlists":[],"audienceLooks":[],"macros":[],"messages":[],"timerDefinitions":[],"messageDefinitions":[],"stageLayouts":[],"clearGroups":[],"recordingPresets":[],"mediaBins":[],"tickers":[],"ticker":null,"captureStatus":crate::capture_commands::capture_status(state)?}),
-        );
+        ));
     };
     workspace_io.require_active(&path)?;
     let revision = workspace_io.revision(&path);
-    let (_, mut catalog) = cached_catalog(&path, revision)?;
+    let (_, catalog) = cached_catalog(&path, revision)?;
+    Ok(catalog)
+}
+
+pub(crate) fn catalog(app: &Host) -> Result<Value, String> {
+    let mut catalog = (*shared_catalog(app)?).clone();
+    let Some(path) = catalog["workspacePath"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+    else {
+        return Ok(catalog);
+    };
+    let state = app.state::<AppState>();
     catalog["ticker"] =
         crate::ticker_commands::resolve(app, state, crate::native_ticker::snapshot(&path)?)?;
     catalog["captureStatus"] = crate::capture_commands::capture_status(state)?;

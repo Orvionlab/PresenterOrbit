@@ -553,6 +553,15 @@ upgrade. Requests use relative API URLs without a leading slash, for example
 `{"url":"v1/libraries","method":"GET"}`. Responses echo the complete `url` and
 contain either `data` or `error`. Optional JSON `body` carries timer/stage updates.
 
+On Windows, `npm start` normally runs `target/dev-run/orbit-app.exe` so that
+Windows Firewall can reuse the same application rule after a rebuild. If an
+earlier output process still holds the executable open, the launcher warns
+that it is using a temporary path. A rule for the normal executable does
+not cover that copy. For a manual Remote connection, check the inbound TCP
+rule for the running executable and the configured network port (default
+49321). With the phone connected, that port should have an established
+connection in addition to the listening socket.
+
 Implemented routes cover libraries, nested playlists and presentation details,
 exact zero-based cue triggering, active cue/playlist feedback, timer configuration
 and runtime control, macros and ordered macro collections, clear groups/layers,

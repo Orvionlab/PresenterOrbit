@@ -2,9 +2,46 @@
 //! copies pointers instead of record trees, so the host's document cache and the UI can hold the same records.
 
 use serde_json::{Map, Value};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Index;
 use std::sync::{Arc, OnceLock};
+
+/// Library display order compares titles case-insensitively and digit runs numerically.
+pub fn natural_cmp(first: &str, second: &str) -> Ordering {
+    let mut a = first.chars().flat_map(char::to_lowercase).peekable();
+    let mut b = second.chars().flat_map(char::to_lowercase).peekable();
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut left = String::new();
+                while let Some(digit) = a.next_if(char::is_ascii_digit) {
+                    left.push(digit);
+                }
+                let mut right = String::new();
+                while let Some(digit) = b.next_if(char::is_ascii_digit) {
+                    right.push(digit);
+                }
+                let (left, right) = (left.trim_start_matches('0'), right.trim_start_matches('0'));
+                let order = left.len().cmp(&right.len()).then_with(|| left.cmp(right));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                a.next();
+                b.next();
+                let order = x.cmp(&y);
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
 
 /// The records of one collection, in order.
 pub type Records = Arc<Vec<Arc<Value>>>;

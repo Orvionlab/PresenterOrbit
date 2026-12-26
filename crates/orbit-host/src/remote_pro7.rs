@@ -57,7 +57,8 @@ pub(super) trait Backend: Send + Sync {
     /// The accepted native output status, without reading the workspace.
     fn live(&self) -> Value;
     /// The live status joined with the workspace catalogs.
-    fn full(&self) -> Result<Value, String>;
+    fn full(&self) -> Result<Arc<Value>, String>;
+    fn catalog(&self) -> Result<Arc<Value>, String>;
     /// A status-change signal; backends without one retain periodic refreshes.
     fn status_generation(&self) -> Option<u64> {
         None
@@ -70,13 +71,14 @@ pub(super) trait Backend: Send + Sync {
     fn asset_image(&self, _kind: &str, _source_id: &str) -> Result<Vec<u8>, String> {
         Err("Native asset previews are unavailable.".into())
     }
-    fn slide_images(
+    fn slide_image(
         &self,
         workspace: &str,
-        path: &str,
-        slides: &[Value],
-        quality: u8,
-    ) -> Result<Vec<String>, String>;
+        cue: &Value,
+        slide: &Value,
+        quality: u32,
+        kind: modern::thumbnail::ThumbnailType,
+    ) -> Result<modern::thumbnail::ThumbnailResponse, String>;
 }
 
 pub(super) struct AppBackend {
@@ -127,7 +129,10 @@ impl Backend for AppBackend {
             .unwrap_or_else(|_| json!({}))
     }
 
-    fn full(&self) -> Result<Value, String> {
+    fn catalog(&self) -> Result<Arc<Value>, String> {
+        crate::remote_controls::shared_catalog(&self.app)
+    }
+    fn full(&self) -> Result<Arc<Value>, String> {
         let mut status = current_status(&self.app, &self.shared);
         status["timelinePlayhead"] = self
             .app
@@ -139,7 +144,7 @@ impl Backend for AppBackend {
             .unwrap_or(Value::Null);
         match status.get("controlsError").and_then(Value::as_str) {
             Some(error) => Err(error.to_string()),
-            None => Ok(status),
+            None => Ok(Arc::new(status)),
         }
     }
 
@@ -161,83 +166,33 @@ impl Backend for AppBackend {
         Some(self.hub.generation())
     }
 
-    fn slide_images(
+    fn slide_image(
         &self,
         workspace: &str,
-        path: &str,
-        slides: &[Value],
-        quality: u8,
-    ) -> Result<Vec<String>, String> {
+        cue: &Value,
+        slide: &Value,
+        quality: u32,
+        kind: modern::thumbnail::ThumbnailType,
+    ) -> Result<modern::thumbnail::ThumbnailResponse, String> {
         let state = self.app.state::<crate::AppState>();
-        let path_on_disk = crate::active_workspace(state, json!(workspace))?;
-        let key = format!("{path}\n{quality}\n{}", Value::from(slides.to_vec()));
-        {
+        let path = crate::active_workspace(state, json!(workspace))?;
+        let (document, revision) = {
             let mut io = crate::lock_workspace_io(state)?;
-            io.require_active(&path_on_disk)?;
-            let revision = io.revision(&path_on_disk);
-            if let Some(images) = cached_slide_images(&path_on_disk, revision, &key)? {
-                return Ok(images);
-            }
-        }
-        let (document, catalog, revision) =
-            crate::remote_controls::workspace_snapshot(state, &path_on_disk)?;
-        let images = preview::render_with_catalog(&document, &catalog, path, slides, quality)?;
+            io.require_active(&path)?;
+            let revision = io.revision(&path);
+            (
+                crate::remote_controls::cached_workspace(&path, revision)?,
+                revision,
+            )
+        };
+        let image = modern::thumbnail::slide_image(
+            &document, workspace, revision, cue, slide, quality, kind,
+        )?;
         let mut io = crate::lock_workspace_io(state)?;
-        io.require_active(&path_on_disk)?;
-        io.require_revision(&path_on_disk, revision)?;
-        drop(io);
-        store_slide_images(&path_on_disk, revision, key, &images)?;
-        Ok(images)
+        io.require_active(&path)?;
+        io.require_revision(&path, revision)?;
+        Ok(image)
     }
-}
-
-type SlideImageCache = (
-    std::path::PathBuf,
-    u64,
-    std::collections::HashMap<String, Vec<String>>,
-);
-// Remote clients re-request the same thumbnails while browsing; every workspace write starts over.
-static SLIDE_IMAGES: Mutex<Option<SlideImageCache>> = Mutex::new(None);
-// shortcut: the cache is simply cleared when full, use an LRU if large workspaces thrash it.
-const MAX_CACHED_SLIDE_IMAGES: usize = 1024;
-
-fn cached_slide_images(
-    workspace: &std::path::Path,
-    revision: u64,
-    key: &str,
-) -> Result<Option<Vec<String>>, String> {
-    let cache = SLIDE_IMAGES
-        .lock()
-        .map_err(|_| "Slide preview cache is unavailable.")?;
-    Ok(cache
-        .as_ref()
-        .filter(|(path, cached_revision, _)| path == workspace && *cached_revision == revision)
-        .and_then(|(_, _, images)| images.get(key).cloned()))
-}
-
-fn store_slide_images(
-    workspace: &std::path::Path,
-    revision: u64,
-    key: String,
-    images: &[String],
-) -> Result<(), String> {
-    let mut cache = SLIDE_IMAGES
-        .lock()
-        .map_err(|_| "Slide preview cache is unavailable.")?;
-    let current = cache
-        .as_ref()
-        .is_some_and(|(path, cached_revision, entries)| {
-            path == workspace
-                && *cached_revision == revision
-                && entries.len() < MAX_CACHED_SLIDE_IMAGES
-        });
-    if !current {
-        *cache = Some((workspace.to_path_buf(), revision, Default::default()));
-    }
-    if let Some((_, _, entries)) = cache.as_mut() {
-        entries.insert(key, images.to_vec());
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -540,7 +495,7 @@ fn accept_loop(
                     });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50))
+                thread::sleep(Duration::from_millis(10))
             }
             Err(_) => break,
         }

@@ -404,9 +404,7 @@ fn timer_token_value(status: &Value, token: &Value) -> Result<Value, String> {
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("Message timer target is unavailable.")?;
-    let timers = status["timers"]
-        .as_array()
-        .ok_or("Accepted timer status is unavailable.")?;
+    let timers = super::controls::timer_source(status)?;
     let matches = timers
         .iter()
         .enumerate()

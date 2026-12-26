@@ -128,15 +128,33 @@ fn catalog_identity<'a>(entry: &'a Value, name_field: &str) -> Result<(&'a str, 
     Ok((source_id, name))
 }
 
-fn timer_source(status: &Value) -> Result<&[Value], String> {
-    status["timers"]
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| "Accepted timer status is unavailable.".into())
+pub(super) fn timer_source(status: &Value) -> Result<&[Value], String> {
+    let timers = data::array(status, "timers")?;
+    let mut ids = std::collections::HashSet::new();
+    for timer in timers {
+        let (id, _) = catalog_identity(timer, "name")?;
+        if !ids.insert(super::catalog::api_uuid(id)) {
+            return Err("Timer UUID is ambiguous.".into());
+        }
+    }
+    Ok(timers)
+}
+
+fn resolve_timer<'a>(entries: &'a [Value], selector: &str) -> Result<(usize, &'a Value), String> {
+    if let Ok(uuid) = uuid::Uuid::parse_str(selector) {
+        for (index, timer) in entries.iter().enumerate() {
+            let (id, _) = catalog_identity(timer, "name")?;
+            if super::catalog::api_uuid(id) == uuid {
+                return Ok((index, timer));
+            }
+        }
+        return Err("The requested timer UUID is unavailable.".into());
+    }
+    resolve(entries, selector, "name")
 }
 
 fn timers(backend: &dyn Backend) -> Result<Value, String> {
-    let status = backend.full()?;
+    let status = backend.live();
     let entries = timer_source(&status)?;
     entries
         .iter()
@@ -390,7 +408,7 @@ fn whole_seconds(value: Option<&Value>, description: &str) -> Result<i64, String
 }
 
 fn current_timers(backend: &dyn Backend) -> Result<Value, String> {
-    let status = backend.full()?;
+    let status = backend.live();
     let timers = timer_source(&status)?;
     let runs = status["timerRuns"]
         .as_object()
@@ -524,9 +542,9 @@ fn api_clock(milliseconds: i64) -> String {
 }
 
 fn timer(backend: &dyn Backend, selector: &str) -> Result<Value, String> {
-    let status = backend.full()?;
+    let status = backend.live();
     let entries = timer_source(&status)?;
-    let (index, entry) = resolve(entries, selector, "name")?;
+    let (index, entry) = resolve_timer(entries, selector)?;
     timer_value(entry, index)
 }
 
@@ -537,10 +555,10 @@ fn timer_operation_one(
 ) -> Result<Value, String> {
     let status = backend.full()?;
     let entries = timer_source(&status)?;
-    let (_, timer) = resolve(entries, selector, "name")?;
+    let (_, timer) = resolve_timer(entries, selector)?;
     let action = timer_action(operation)?;
     let timer_id = catalog_identity(timer, "name")?.0;
-    backend.command(&json!({"command":"timer","id":timer_id,"action":action}))?;
+    backend.command(&json!({"command":"timer","workspacePath":data::workspace_path(&status)?,"id":timer_id,"action":action}))?;
     Ok(Value::Null)
 }
 
@@ -553,7 +571,7 @@ fn timer_operation(backend: &dyn Backend, operation: &str) -> Result<Value, Stri
         .map(|timer| catalog_identity(timer, "name").map(|(id, _)| id))
         .collect::<Result<Vec<_>, _>>()?;
     for id in ids {
-        backend.command(&json!({"command":"timer","id":id,"action":action}))?;
+        backend.command(&json!({"command":"timer","workspacePath":data::workspace_path(&status)?,"id":id,"action":action}))?;
     }
     Ok(Value::Null)
 }
@@ -575,9 +593,9 @@ fn timer_increment(backend: &dyn Backend, selector: &str, seconds: &str) -> Resu
         .ok_or("Timer increment must be finite seconds.")?;
     let status = backend.full()?;
     let entries = timer_source(&status)?;
-    let (_, timer) = resolve(entries, selector, "name")?;
+    let (_, timer) = resolve_timer(entries, selector)?;
     backend.command(
-        &json!({"command":"timer","id":timer["id"],"action":"increment","seconds":seconds}),
+        &json!({"command":"timer","workspacePath":data::workspace_path(&status)?,"id":timer["id"],"action":"increment","seconds":seconds}),
     )?;
     Ok(Value::Null)
 }
@@ -603,7 +621,7 @@ fn update_timer(
     )?;
     let status = backend.full()?;
     let entries = timer_source(&status)?;
-    let (timer_index, timer) = resolve(entries, selector, "name")?;
+    let (timer_index, timer) = resolve_timer(entries, selector)?;
     let body_id = body.get("id").ok_or("Timer update identity is required.")?;
     if !identity_matches(body_id, timer, timer_index)? {
         return Err("Timer update identity does not match the timer path.".into());
@@ -731,7 +749,7 @@ fn identity_matches(body_id: &Value, timer: &Value, index: usize) -> Result<bool
             .filter(|value| !value.is_empty())
             .ok_or("Target uuid must be a nonempty string.")?;
         supplied = true;
-        if !matches_id(id, name, index, uuid) {
+        if uuid::Uuid::parse_str(uuid).ok() != Some(super::catalog::api_uuid(id)) {
             return Ok(false);
         }
     }

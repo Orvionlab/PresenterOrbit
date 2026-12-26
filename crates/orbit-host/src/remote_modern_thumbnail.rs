@@ -1,11 +1,11 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Cursor,
     sync::{Mutex, OnceLock},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::{DynamicImage, ImageFormat};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::super::Backend;
@@ -15,13 +15,13 @@ const DEFAULT_QUALITY: u32 = 400;
 const MAX_QUALITY: u32 = 1920;
 
 #[derive(Clone)]
-pub(super) struct ThumbnailResponse {
+pub(crate) struct ThumbnailResponse {
     pub content_type: &'static str,
     pub body: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ThumbnailType {
+pub(crate) enum ThumbnailType {
     Jpeg,
     Png,
 }
@@ -31,6 +31,7 @@ type ThumbnailKey = ([u8; 32], u32, ThumbnailType);
 struct ThumbnailCache {
     entries: HashMap<ThumbnailKey, ThumbnailResponse>,
     bytes: usize,
+    recent: VecDeque<ThumbnailKey>,
 }
 static THUMBNAILS: OnceLock<Mutex<ThumbnailCache>> = OnceLock::new();
 const MAX_THUMBNAIL_CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -41,28 +42,37 @@ fn cached_thumbnail(
     key: ThumbnailKey,
     render: impl FnOnce() -> Result<ThumbnailResponse, String>,
 ) -> Result<ThumbnailResponse, String> {
-    if let Some(response) = cache
-        .lock()
-        .map_err(|_| "Thumbnail cache is unavailable.")?
-        .entries
-        .get(&key)
-        .cloned()
     {
-        return Ok(response);
+        let mut cache = cache
+            .lock()
+            .map_err(|_| "Thumbnail cache is unavailable.")?;
+        if let Some(response) = cache.entries.get(&key).cloned() {
+            cache.recent.retain(|entry| entry != &key);
+            cache.recent.push_back(key);
+            return Ok(response);
+        }
     }
     let response = render()?;
     if response.body.len() <= MAX_THUMBNAIL_CACHE_BYTES {
         let mut cache = cache
             .lock()
             .map_err(|_| "Thumbnail cache is unavailable.")?;
-        if cache.entries.len() >= MAX_THUMBNAIL_CACHE_ENTRIES
-            || cache.bytes + response.body.len() > MAX_THUMBNAIL_CACHE_BYTES
-        {
-            cache.entries.clear();
-            cache.bytes = 0;
-        }
         if !cache.entries.contains_key(&key) {
+            while cache.entries.len() >= MAX_THUMBNAIL_CACHE_ENTRIES
+                || cache.bytes + response.body.len() > MAX_THUMBNAIL_CACHE_BYTES
+            {
+                let oldest = cache
+                    .recent
+                    .pop_front()
+                    .ok_or("Thumbnail cache order is inconsistent.")?;
+                let removed = cache
+                    .entries
+                    .remove(&oldest)
+                    .ok_or("Thumbnail cache entry is missing.")?;
+                cache.bytes -= removed.body.len();
+            }
             cache.bytes += response.body.len();
+            cache.recent.push_back(key);
             cache.entries.insert(key, response.clone());
         }
     }
@@ -89,7 +99,13 @@ pub(super) fn handle(
     accept: Option<&str>,
 ) -> Result<ThumbnailResponse, String> {
     let request = parse_target(target, accept)?;
-    let status = backend.full()?;
+    let status = match &request.target {
+        ImageTarget::Presentation(id, _) if matches!(id.as_str(), "active" | "focused") => {
+            backend.full()?
+        }
+        ImageTarget::ActivePlaylist(..) => backend.full()?,
+        _ => backend.catalog()?,
+    };
     let (presentation, index) = match &request.target {
         ImageTarget::Presentation(id, index) => {
             let resolved = match id.as_str() {
@@ -146,27 +162,42 @@ pub(super) fn handle(
         .slides
         .get(index)
         .ok_or("The thumbnail cue index is unavailable.")?;
-    let images = backend.slide_images(
+    backend.slide_image(
         data::workspace_path(&status)?,
-        &presentation.path,
-        std::slice::from_ref(slide),
-        (request.quality.min(960) * 100).div_ceil(960).clamp(1, 100) as u8,
-    )?;
-    let [encoded] = images.as_slice() else {
-        return Err("The slide renderer did not return exactly one thumbnail.".into());
-    };
-    let key = (
-        Sha256::digest(encoded.as_bytes()).into(),
+        &presentation.cue,
+        slide,
         request.quality,
         request.thumbnail_type,
+    )
+}
+
+pub(in super::super) fn slide_image(
+    document: &crate::workspace_document::WorkspaceDocument,
+    workspace: &str,
+    revision: u64,
+    cue: &Value,
+    summary: &Value,
+    quality: u32,
+    kind: ThumbnailType,
+) -> Result<ThumbnailResponse, String> {
+    let key = (
+        Sha256::digest(
+            serde_json::to_vec(&(workspace, revision, cue, summary))
+                .map_err(|error| error.to_string())?,
+        )
+        .into(),
+        quality,
+        kind,
     );
     cached_thumbnail(THUMBNAILS.get_or_init(Default::default), key, || {
-        let jpeg = STANDARD
-            .decode(encoded)
-            .map_err(|_| "The slide renderer returned invalid image data.")?;
-        let decoded = image::load_from_memory(&jpeg)
-            .map_err(|_| "The slide renderer returned an unsupported image.")?;
-        encode_thumbnail(decoded, request.quality, request.thumbnail_type)
+        let frame = super::super::preview::render(document, cue, summary, quality)?;
+        let mut pixels = frame.pixels;
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let rgba = image::RgbaImage::from_raw(frame.width as u32, frame.height as u32, pixels)
+            .ok_or("The preview frame size is invalid.")?;
+        encode_thumbnail(DynamicImage::ImageRgba8(rgba), quality, kind)
     })
 }
 
@@ -402,11 +433,15 @@ fn encode_thumbnail(
     let output_height = ((u64::from(height) * u64::from(quality) + u64::from(longest) / 2)
         / u64::from(longest))
     .max(1) as u32;
-    let resized = image.resize_exact(
-        output_width,
-        output_height,
-        image::imageops::FilterType::Lanczos3,
-    );
+    let resized = if longest == quality {
+        image
+    } else {
+        image.resize_exact(
+            output_width,
+            output_height,
+            image::imageops::FilterType::Lanczos3,
+        )
+    };
     let mut body = Vec::new();
     let content_type = match thumbnail_type {
         ThumbnailType::Jpeg => {

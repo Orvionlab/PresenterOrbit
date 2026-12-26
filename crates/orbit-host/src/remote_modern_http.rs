@@ -103,7 +103,7 @@ pub(in super::super) fn serve_thumbnail(
         .peer_addr()
         .is_ok_and(|peer| access.allows(peer.ip()))
     {
-        trace_prop_image(&target, "403 Forbidden");
+        trace_image(&target, "403 Forbidden");
         write_response(
             stream,
             "403 Forbidden",
@@ -114,11 +114,11 @@ pub(in super::super) fn serve_thumbnail(
     }
     match super::thumbnail::handle(backend, target.trim_start_matches('/'), accept.as_deref()) {
         Ok(image) => {
-            trace_prop_image(&target, "200 OK");
+            trace_image(&target, "200 OK");
             write_response(stream, "200 OK", image.content_type, &image.body)
         }
         Err(error) => {
-            trace_prop_image(&target, &format!("400 Bad Request: {error}"));
+            trace_image(&target, &format!("400 Bad Request: {error}"));
             write_response(
                 stream,
                 "400 Bad Request",
@@ -130,12 +130,11 @@ pub(in super::super) fn serve_thumbnail(
     true
 }
 
-fn trace_prop_image(target: &str, status: &str) {
+fn trace_image(target: &str, status: &str) {
     #[cfg(debug_assertions)]
-    if std::env::var_os("PRESENTER_ORBIT_REMOTE_TRACE").is_some() && target.starts_with("/v1/prop/")
-    {
+    if std::env::var_os("PRESENTER_ORBIT_REMOTE_TRACE").is_some() {
         eprintln!(
-            "[modern-remote] prop HTTP GET {} {status}",
+            "[modern-remote] HTTP GET {} {status}",
             target.split('?').next().unwrap_or(target)
         );
     }

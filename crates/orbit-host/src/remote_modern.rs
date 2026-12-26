@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use tungstenite::{protocol::frame::coding::CloseCode, Message, WebSocket};
 
 use super::{close, data, Backend, AUTH_TIMEOUT, TICK};
+use catalog::live_resolved;
 
 #[path = "remote_modern_catalog.rs"]
 mod catalog;
@@ -32,7 +33,7 @@ pub(super) mod media_metadata;
 mod overlays;
 
 #[path = "remote_modern_thumbnail.rs"]
-mod thumbnail;
+pub(super) mod thumbnail;
 #[path = "remote_modern_timeline.rs"]
 mod timeline;
 
@@ -40,8 +41,9 @@ const MAX_SUBSCRIPTIONS: usize = 64;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(500);
 
 struct Subscription {
-    request: Value,
+    request: Request,
     previous: Value,
+    catalog: std::sync::Weak<Value>,
 }
 
 pub(super) struct Session {
@@ -76,6 +78,17 @@ struct Request {
 }
 
 impl Request {
+    fn catalog_only(&self) -> bool {
+        let parts = self.parts.iter().map(String::as_str).collect::<Vec<_>>();
+        match parts.as_slice() {
+            ["v1", "libraries" | "playlists"] | ["v1", "library", _] => true,
+            ["v1", "playlist" | "presentation", id] => {
+                !matches!(*id, "active" | "focused" | "slide_index")
+            }
+            _ => false,
+        }
+    }
+
     fn parse(value: &Value) -> Result<Self, String> {
         let original = value
             .get("url")
@@ -228,20 +241,7 @@ impl Session {
             trace("request-validation-failed");
         })?;
         #[cfg(debug_assertions)]
-        if std::env::var_os("PRESENTER_ORBIT_REMOTE_TRACE").is_some()
-            && request.parts.get(1).is_some_and(|part| {
-                part == "prop"
-                    || part == "props"
-                    || part == "prop_collections"
-                    || part == "prop_collection"
-            })
-        {
-            eprintln!(
-                "[modern-remote] prop websocket {} {}",
-                request.method,
-                request.parts.join("/")
-            );
-        }
+        let start = Instant::now();
         self.authenticated = true;
         if request.streaming && (request.method != "GET" || !streamable(&request.parts)) {
             return Ok(envelope(
@@ -259,12 +259,38 @@ impl Session {
             ));
         }
         let result = dispatch(backend, &request);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("PRESENTER_ORBIT_REMOTE_TRACE").is_some()
+            && matches!(
+                request.parts.get(1).map(String::as_str),
+                Some(
+                    "library"
+                        | "libraries"
+                        | "presentation"
+                        | "playlist"
+                        | "playlists"
+                        | "prop"
+                        | "props"
+                        | "prop_collection"
+                        | "prop_collections"
+                )
+            )
+        {
+            eprintln!(
+                "[modern-remote] websocket {} {} {:?} {}",
+                request.method,
+                request.parts.join("/"),
+                start.elapsed(),
+                result.as_ref().err().map_or("OK", String::as_str)
+            );
+        }
         let reply = envelope(&request.original, result);
         if request.streaming && reply.get("error").is_none() {
             self.subscriptions.insert(
-                request.original,
+                request.original.clone(),
                 Subscription {
-                    request: message,
+                    request,
+                    catalog: std::sync::Weak::new(),
                     previous: reply.clone(),
                 },
             );
@@ -279,14 +305,23 @@ impl Session {
         let snapshot = SnapshotBackend {
             backend,
             live: backend.live(),
-            full: backend.full(),
+            full: std::sync::OnceLock::new(),
+            catalog: std::sync::OnceLock::new(),
         };
         let mut replies = Vec::new();
         for subscription in self.subscriptions.values_mut() {
-            let Ok(request) = Request::parse(&subscription.request) else {
-                continue;
-            };
-            let next = envelope(&request.original, dispatch(&snapshot, &request));
+            let request = &subscription.request;
+            if request.catalog_only() {
+                let current = snapshot
+                    .catalog()
+                    .map(|catalog| Arc::downgrade(&catalog))
+                    .unwrap_or_default();
+                if current.strong_count() > 0 && current.ptr_eq(&subscription.catalog) {
+                    continue;
+                }
+                subscription.catalog = current;
+            }
+            let next = envelope(&request.original, dispatch(&snapshot, request));
             if next != subscription.previous {
                 subscription.previous = next.clone();
                 replies.push(next);
@@ -299,7 +334,8 @@ impl Session {
 struct SnapshotBackend<'a> {
     backend: &'a dyn Backend,
     live: Value,
-    full: Result<Value, String>,
+    full: std::sync::OnceLock<Result<Arc<Value>, String>>,
+    catalog: std::sync::OnceLock<Result<Arc<Value>, String>>,
 }
 
 impl Backend for SnapshotBackend<'_> {
@@ -312,20 +348,25 @@ impl Backend for SnapshotBackend<'_> {
     fn live(&self) -> Value {
         self.live.clone()
     }
-    fn full(&self) -> Result<Value, String> {
-        self.full.clone()
+    fn catalog(&self) -> Result<Arc<Value>, String> {
+        self.catalog.get_or_init(|| self.backend.catalog()).clone()
+    }
+    fn full(&self) -> Result<Arc<Value>, String> {
+        self.full.get_or_init(|| self.backend.full()).clone()
     }
     fn command(&self, command: &Value) -> Result<Value, String> {
         self.backend.command(command)
     }
-    fn slide_images(
+    fn slide_image(
         &self,
         workspace: &str,
-        path: &str,
-        slides: &[Value],
-        quality: u8,
-    ) -> Result<Vec<String>, String> {
-        self.backend.slide_images(workspace, path, slides, quality)
+        cue: &Value,
+        slide: &Value,
+        quality: u32,
+        kind: thumbnail::ThumbnailType,
+    ) -> Result<thumbnail::ThumbnailResponse, String> {
+        self.backend
+            .slide_image(workspace, cue, slide, quality, kind)
     }
 }
 
@@ -412,24 +453,11 @@ fn focused_playlist(status: &Value) -> Result<Value, String> {
     let Some(id) = status["focusedPlaylistId"].as_str() else {
         return Ok(json!({"playlist":null,"item":null}));
     };
-    let selector = catalog::identity(id, "", 0)["uuid"]
-        .as_str()
-        .ok_or("Focused playlist UUID is unavailable.")?
-        .to_string();
-    let playlist = catalog::playlist(status, &selector)?;
-    let entry = status["focusedPresentation"]["playlistEntryId"].as_str();
-    let item = match entry {
-        Some(entry) => {
-            let uuid = catalog::identity(entry, "", 0)["uuid"].clone();
-            playlist["items"]
-                .as_array()
-                .and_then(|items| items.iter().find(|item| item["id"]["uuid"] == uuid))
-                .ok_or("Focused playlist occurrence is unavailable.")?["id"]
-                .clone()
-        }
-        None => Value::Null,
-    };
-    Ok(json!({"playlist":playlist["id"],"item":item}))
+    catalog::playlist_position(
+        status,
+        id,
+        status["focusedPresentation"]["playlistEntryId"].as_str(),
+    )
 }
 
 fn live_slide_index(status: &Value) -> Result<Value, String> {
@@ -488,11 +516,6 @@ fn trigger(
     Ok(Value::Null)
 }
 
-fn live_resolved(status: &Value) -> Result<data::Resolved, String> {
-    let path = data::live_path(status).ok_or("There is no active presentation.")?;
-    data::resolve(status, &path)
-}
-
 fn active_playlist(status: &Value) -> Result<Value, String> {
     let empty = json!({"playlist":null,"item":null});
     let Some(entry_id) = status["presentation"]["playlistEntryId"].as_str() else {
@@ -510,22 +533,11 @@ fn active_playlist(status: &Value) -> Result<Value, String> {
     let [playlist] = matches.as_slice() else {
         return Err("The active playlist occurrence is unavailable or ambiguous.".into());
     };
-    let items = playlist["modern"]["items"]
-        .as_array()
-        .ok_or("The active playlist items are unavailable.")?;
-    let item_index = items
-        .iter()
-        .position(|item| item["id"].as_str() == Some(entry_id))
-        .ok_or("The active playlist item is unavailable.")?;
-    let playlist_uuid =
-        catalog::identity(data::text(playlist, "id"), data::text(playlist, "title"), 0)["uuid"]
-            .as_str()
-            .ok_or("Playlist UUID is required.")?
-            .to_string();
-    let api_playlist = catalog::playlist(status, &playlist_uuid)?;
-    Ok(
-        json!({"presentation":{"playlist":api_playlist["id"],"item":api_playlist["items"][item_index]["id"]},"announcements":empty}),
-    )
+    let id = playlist["id"]
+        .as_str()
+        .ok_or("Active playlist identity is required.")?;
+    let position = catalog::playlist_position(status, id, Some(entry_id))?;
+    Ok(json!({"presentation":position,"announcements":empty}))
 }
 
 fn announcement(status: &Value, want_index: bool) -> Result<Value, String> {
@@ -567,20 +579,20 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
     if request.method == "GET" {
         match parts.as_slice() {
             ["version"] => return Ok(version()),
-            ["v1", "libraries"] => return catalog::libraries(&backend.full()?),
-            ["v1", "library", id] => return catalog::library(&backend.full()?, id),
-            ["v1", "playlists"] => return catalog::playlists(&backend.full()?),
-            ["v1", "playlist", "active"] => return active_playlist(&backend.full()?),
-            ["v1", "playlist", "focused"] => return focused_playlist(&backend.full()?),
+            ["v1", "libraries"] => return catalog::libraries(&*backend.catalog()?),
+            ["v1", "library", id] => return catalog::library(&*backend.catalog()?, id),
+            ["v1", "playlists"] => return catalog::playlists(&*backend.catalog()?),
+            ["v1", "playlist", "active"] => return active_playlist(&*backend.full()?),
+            ["v1", "playlist", "focused"] => return focused_playlist(&*backend.full()?),
             ["v1", "playlist", id] if *id != "active" => {
-                return catalog::playlist(&backend.full()?, id)
+                return catalog::playlist(&*backend.catalog()?, id)
             }
-            ["v1", "presentation", "active"] => return active_presentation(&backend.full()?),
-            ["v1", "presentation", "focused"] => return focused_presentation(&backend.full()?),
-            ["v1", "presentation", "slide_index"] => return live_slide_index(&backend.full()?),
-            ["v1", "announcement", "active"] => return announcement(&backend.full()?, false),
-            ["v1", "announcement", "slide_index"] => return announcement(&backend.full()?, true),
-            ["v1", "presentation", id] => return catalog::presentation(&backend.full()?, id),
+            ["v1", "presentation", "active"] => return active_presentation(&*backend.full()?),
+            ["v1", "presentation", "focused"] => return focused_presentation(&*backend.full()?),
+            ["v1", "presentation", "slide_index"] => return live_slide_index(&*backend.full()?),
+            ["v1", "announcement", "active"] => return announcement(&*backend.full()?, false),
+            ["v1", "announcement", "slide_index"] => return announcement(&*backend.full()?, true),
+            ["v1", "presentation", id] => return catalog::presentation(&*backend.catalog()?, id),
             ["v1", "presentation", "active", direction, "trigger"]
                 if matches!(*direction, "next" | "previous") =>
             {
@@ -603,7 +615,7 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
                 );
             }
             ["v1", "presentation", id, position, "trigger"] => {
-                let status = backend.full()?;
+                let status = backend.catalog()?;
                 return trigger(
                     backend,
                     &status,
@@ -612,35 +624,16 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
                 );
             }
             ["v1", "library", library, presentation, position, "trigger"] => {
-                let status = backend.full()?;
-                let listing = catalog::library(&status, library)?;
-                let items = listing["items"]
-                    .as_array()
-                    .ok_or("The library presentation list is unavailable.")?;
-                let candidates = items
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, item)| {
-                        item["uuid"].as_str().is_some_and(|id| {
-                            catalog::matches_id(id, data::text(item, "name"), *index, presentation)
-                        })
-                    })
-                    .map(|(_, item)| item)
-                    .collect::<Vec<_>>();
-                let [item] = candidates.as_slice() else {
-                    return Err(
-                        "The library presentation identifier must match exactly one item.".into(),
-                    );
-                };
+                let status = backend.catalog()?;
                 return trigger(
                     backend,
                     &status,
-                    catalog::resolve_presentation(&status, data::text(item, "uuid"))?,
+                    catalog::resolve_in_library(&status, library, presentation)?,
                     index(position)?,
                 );
             }
             ["v1", "playlist", playlist, entry, position, "trigger"] => {
-                let status = backend.full()?;
+                let status = backend.catalog()?;
                 return trigger(
                     backend,
                     &status,
@@ -749,7 +742,6 @@ pub(super) fn serve(
         }
         let generation = backend.status_generation();
         if generation != status_generation || updated.elapsed() >= UPDATE_INTERVAL {
-            updated = Instant::now();
             status_generation = generation;
             for reply in session.tick(backend) {
                 let Ok(encoded) = session.codec.encode(&reply) else {
@@ -759,6 +751,7 @@ pub(super) fn serve(
                     return;
                 }
             }
+            updated = Instant::now();
         }
     }
     close(&mut socket, CloseCode::Away);

@@ -24,12 +24,20 @@ pub(crate) fn library_catalog(
         let ids = library["itemIds"]
             .as_array()
             .ok_or("Library itemIds must be an array.")?;
-        let mut presentations = Vec::new();
+        let mut members = Vec::with_capacity(ids.len());
         for id in ids {
             let item = items
                 .iter()
                 .find(|item| item["id"] == *id)
                 .ok_or("Library presentation is unavailable.")?;
+            let title = item["title"]
+                .as_str()
+                .ok_or("Library presentation title must be text.")?;
+            members.push((title, *item));
+        }
+        members.sort_by(|(a, _), (b, _)| crate::workspace_document::natural_cmp(a, b));
+        let mut presentations = Vec::with_capacity(members.len());
+        for (_, item) in members {
             let slides = arrangement_slides(item, None)?;
             let arrangements = item.get("arrangements").and_then(Value::as_array).into_iter().flatten()
                 .map(|arrangement| {
@@ -176,17 +184,15 @@ fn modern_presentation_source(
         .enumerate()
         .map(|(index, slide)| {
             let section_id = crate::output_arrangement::slide_section_id(source_slides, index);
-            let group_source_id = source_slides[..=index]
-                .iter()
-                .rev()
-                .find_map(crate::output_arrangement::slide_group_id)
-                .unwrap_or_else(|| {
-                    slide
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                });
+            let group_source_id =
+                crate::output_arrangement::effective_slide_group_id(source_slides, index)
+                    .unwrap_or_else(|| {
+                        slide
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string()
+                    });
             serde_json::json!({
                 "id": slide.get("id"),
                 "groupSourceId": group_source_id,
