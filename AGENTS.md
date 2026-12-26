@@ -16,6 +16,8 @@ Run `npm install` once. Run `npm run proto:prepare` when you need the ProPresent
 
 ## Common Commands
 
+For Rust source searches, prefer `rg -n -t rust PATTERN crates` when ripgrep is available. Narrow the path to the relevant crate or feature when possible. This skips generated output and includes new, untracked source files unless ignored. Use `git grep -n PATTERN -- "crates/*.rs"` when you only need tracked Rust files.
+
 ```bash
 cargo run -p orbit-app -- --workspace <copy>     # run the app (npm start does the same without arguments)
 cargo run -p orbit-app -- --showcase             # the orbit-ui primitives
