@@ -653,6 +653,10 @@ impl ShowcaseView {
                         ),
                     )
                     .child(ToggleSwitch::new("switch-off", "Off", false))
+                    .child(
+                        ToggleSwitch::new("switch-mixed", "Mixed", false)
+                            .mixed("Partially enabled"),
+                    )
                     .child(ToggleSwitch::new("switch-disabled", "Disabled", true).disabled(true)),
             )
             .child(

@@ -42,21 +42,6 @@ struct Permissions {
     configure_outputs: bool,
 }
 
-impl ClientPermissions {
-    fn read_only() -> Self {
-        let read = Permissions {
-            read_status: true,
-            read_catalog: true,
-            ..Permissions::default()
-        };
-        Self {
-            claude: read,
-            codex: read,
-            antigravity: read,
-        }
-    }
-}
-
 impl Settings {
     pub(super) fn from_value(value: &Value) -> Result<Self, String> {
         let enabled = match value.get("mcpEnabled") {
@@ -64,9 +49,7 @@ impl Settings {
             None => false,
         };
         let permissions = match value.get("mcpPermissions") {
-            // An already active listener must never gain access when switching to per-client grants.
-            None if enabled => ClientPermissions::default(),
-            None => ClientPermissions::read_only(),
+            None => ClientPermissions::default(),
             Some(Value::Object(map)) if map.values().all(Value::is_object) => {
                 serde_json::from_value(value["mcpPermissions"].clone())
                     .map_err(|error| format!("Invalid MCP permissions: {error}"))?

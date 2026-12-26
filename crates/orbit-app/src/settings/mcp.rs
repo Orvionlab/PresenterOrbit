@@ -2,34 +2,152 @@ use gpui::{div, AnyElement, ClipboardItem, Context, IntoElement, ParentElement, 
 use gpui::{prelude::*, AppContext};
 use orbit_host::mcp_setup::{self, Action, Client, Failure, Registration, Status};
 use orbit_ui::controls::{
-    ActionButton, ButtonVariant, Disclosure, SegmentedControl, SegmentedOption,
+    ActionButton, ButtonVariant, Disclosure, SegmentedControl, SegmentedOption, ToggleSwitch,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::json;
 
 use super::{persist, rows, ui, SettingsView};
 
+const PERMISSIONS: [(&str, &str, &str); 7] = [
+    (
+        "mcp-read-status",
+        "settings.remote.mcp.readStatus",
+        "readStatus",
+    ),
+    (
+        "mcp-read-catalog",
+        "settings.remote.mcp.readCatalog",
+        "readCatalog",
+    ),
+    (
+        "mcp-create-presentations",
+        "settings.remote.mcp.createPresentations",
+        "createPresentations",
+    ),
+    (
+        "mcp-manage-playlists",
+        "settings.remote.mcp.managePlaylists",
+        "managePlaylists",
+    ),
+    (
+        "mcp-edit-content",
+        "settings.remote.mcp.editContent",
+        "editContent",
+    ),
+    (
+        "mcp-control-live",
+        "settings.remote.mcp.controlLive",
+        "controlLive",
+    ),
+    (
+        "mcp-configure-outputs",
+        "settings.remote.mcp.configureOutputs",
+        "configureOutputs",
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct PermissionScope {
+    client: Option<Client>,
+    field: Option<&'static str>,
+}
+
+impl PermissionScope {
+    fn state(self, permissions: &serde_json::Value) -> Option<bool> {
+        let mut values = self
+            .targets()
+            .map(|(client, key)| permissions[client.id()][key] == true);
+        let first = values.next()?;
+        values.all(|value| value == first).then_some(first)
+    }
+
+    fn targets(self) -> impl Iterator<Item = (Client, &'static str)> {
+        CLIENTS
+            .into_iter()
+            .filter(move |(client, _)| self.client.is_none_or(|selected| selected == *client))
+            .flat_map(move |(client, _)| {
+                PERMISSIONS
+                    .into_iter()
+                    .filter(move |(_, _, field)| {
+                        self.field.is_none_or(|selected| selected == *field)
+                    })
+                    .map(move |(_, _, field)| (client, field))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Enabled(bool),
+    Permission(PermissionScope, bool),
+}
+
+impl Change {
+    fn apply(self, remote: &mut serde_json::Value) -> Result<(), String> {
+        match self {
+            Self::Enabled(enabled) => {
+                if !remote["mcpEnabled"].is_boolean() {
+                    return Err("Invalid MCP setting.".into());
+                }
+                remote["mcpEnabled"] = json!(enabled);
+            }
+            Self::Permission(scope, enabled) => {
+                for (client, field) in scope.targets() {
+                    let permission = &mut remote["mcpPermissions"][client.id()][field];
+                    if !permission.is_boolean() {
+                        return Err("Invalid MCP permission.".into());
+                    }
+                    *permission = json!(enabled);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl SettingsView {
-    fn set_mcp_permission(
-        &mut self,
-        client: Client,
-        field: &'static str,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        // Read inside the settings lane so consecutive toggles cannot overwrite another client's changes.
+    fn change_mcp(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.mcp.next_change += 1;
+        let id = self.mcp.next_change;
+        self.mcp.pending.push((id, change));
+        if matches!(change, Change::Enabled(_)) {
+            self.mcp.status = None;
+            self.mcp.revealed = None;
+            self.mcp.confirming = false;
+        }
+        cx.notify();
+
+        // Apply each click to the latest saved settings, even if a previous click failed.
         let task = persist::run(&self.runtime, cx, true, move |host, revision| {
             let mut settings = host.invoke("getSettings", vec![])?;
             let remote = &mut settings["remoteSettings"];
-            let permission = &mut remote["mcpPermissions"][client.id()][field];
-            if !permission.is_boolean() {
-                return Err("Invalid MCP permission.".into());
+            if matches!(change, Change::Permission(..)) && remote["mcpEnabled"] != true {
+                return Err("Local MCP is disabled.".into());
             }
-            *permission = json!(enabled);
+            change.apply(remote)?;
             host.invoke(
                 "saveSettings",
                 vec![json!({"remoteSettings":remote}), json!(revision)],
             )
+        });
+        let task = cx.spawn(async move |view, cx| {
+            let result = task.await;
+            view.update(cx, |view, cx| {
+                let switching = view.mcp.switching();
+                // A successful save includes every earlier write in the settings queue.
+                view.mcp
+                    .pending
+                    .retain(|(other, _)| *other > id || (*other < id && result.is_err()));
+                if switching && !view.mcp.switching() && view.panel == "mcp" {
+                    // Cancel the sleeping poll and read the actual listener state immediately.
+                    view.mcp.polling = None;
+                    view.poll_mcp(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+            result
         });
         self.report(task, cx);
     }
@@ -37,24 +155,15 @@ impl SettingsView {
     pub(super) fn mcp_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.poll_mcp(cx);
         let t = *cx.global::<Translator>();
-        let settings = self.settings(cx);
-        let remote = &settings["remoteSettings"];
-        let client = CLIENTS[self.mcp.selected].0;
-        let toggle = |id: &'static str, label, field: &'static str| {
-            let weak = cx.weak_entity();
-            rows::toggle_row(
-                id,
-                t.t(label),
-                None,
-                remote["mcpPermissions"][client.id()][field] == true,
-                move |value, _, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.set_mcp_permission(client, field, value, cx);
-                    });
-                },
-                cx,
-            )
-        };
+        let settings = &self.runtime.output.read(cx).settings;
+        let mut remote = settings["remoteSettings"].clone();
+        for (_, change) in &self.mcp.pending {
+            if let Err(error) = change.apply(&mut remote) {
+                return ui::muted(error, cx)
+                    .text_color(cx.theme().colors.warning)
+                    .into_any_element();
+            }
+        }
         let weak = cx.weak_entity();
         rows::column(cx)
             .child(ui::title(t.t("settings.remote.mcp.title"), cx))
@@ -89,64 +198,75 @@ impl SettingsView {
                     None,
                     remote["mcpEnabled"] == true,
                     move |enabled, _, cx| {
-                        weak.update(cx, |view, cx| {
-                            view.patch_remote(json!({"mcpEnabled":enabled}), cx)
-                        })
-                        .ok();
+                        weak.update(cx, |view, cx| view.change_mcp(Change::Enabled(enabled), cx))
+                            .ok();
                     },
                     cx,
                 )],
                 cx,
             ))
-            .child(ui::subheading(t.t("settings.remote.mcp.permissions"), cx))
-            .child(self.mcp_client_picker(
-                "mcp-permissions-client",
-                "settings.remote.mcp.permissions",
-                &t,
-                cx,
-            ))
-            .child(rows::group(
-                [
-                    toggle(
-                        "mcp-read-status",
-                        "settings.remote.mcp.readStatus",
-                        "readStatus",
-                    ),
-                    toggle(
-                        "mcp-read-catalog",
-                        "settings.remote.mcp.readCatalog",
-                        "readCatalog",
-                    ),
-                    toggle(
-                        "mcp-create-presentations",
-                        "settings.remote.mcp.createPresentations",
-                        "createPresentations",
-                    ),
-                    toggle(
-                        "mcp-manage-playlists",
-                        "settings.remote.mcp.managePlaylists",
-                        "managePlaylists",
-                    ),
-                    toggle(
-                        "mcp-edit-content",
-                        "settings.remote.mcp.editContent",
-                        "editContent",
-                    ),
-                    toggle(
-                        "mcp-control-live",
-                        "settings.remote.mcp.controlLive",
-                        "controlLive",
-                    ),
-                    toggle(
-                        "mcp-configure-outputs",
-                        "settings.remote.mcp.configureOutputs",
-                        "configureOutputs",
-                    ),
-                ],
-                cx,
-            ))
             .child(self.mcp_setup(&t, cx))
+            .child(ui::subheading(t.t("settings.remote.mcp.permissions"), cx))
+            .child(self.mcp_permissions(&remote, &t, cx))
             .into_any_element()
+    }
+
+    fn mcp_permissions(
+        &self,
+        remote: &serde_json::Value,
+        t: &Translator,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let disabled = remote["mcpEnabled"] != true;
+        let selected = self.mcp.permission_client;
+        let mut options = vec![SegmentedOption::text(
+            None,
+            t.t("settings.remote.mcp.allClients"),
+        )];
+        options.extend(CLIENTS.map(|(client, name)| SegmentedOption::text(Some(client), name)));
+        let weak = cx.weak_entity();
+        let picker = SegmentedControl::new(
+            "mcp-permissions-client",
+            t.t("settings.remote.mcp.permissions"),
+            options,
+            selected,
+        )
+        .on_change(move |client, _, cx| {
+            weak.update(cx, |view, cx| {
+                view.mcp.permission_client = client;
+                cx.notify();
+            })
+            .ok();
+        });
+        let rows = std::iter::once((
+            "mcp-all-permissions",
+            "settings.remote.mcp.allPermissions",
+            None,
+        ))
+        .chain(PERMISSIONS.map(|(id, label, field)| (id, label, Some(field))))
+        .map(|(id, label, field)| {
+            let scope = PermissionScope {
+                client: selected,
+                field,
+            };
+            let state = scope.state(&remote["mcpPermissions"]);
+            let weak = cx.weak_entity();
+            let label = t.t(label);
+            let control = ToggleSwitch::new(id, label.clone(), state == Some(true))
+                .bare()
+                .disabled(disabled)
+                .when(state.is_none(), |switch| {
+                    switch.mixed(t.t("settings.remote.mcp.mixed"))
+                })
+                .on_change(move |value, _, cx| {
+                    weak.update(cx, |view, cx| {
+                        view.change_mcp(Change::Permission(scope, value), cx)
+                    })
+                    .ok();
+                });
+            rows::setting_row(label, None, control, cx)
+        });
+        ui::stack(cx).child(picker).child(rows::group(rows, cx))
     }
 }
 
@@ -158,8 +278,11 @@ const CLIENTS: [(Client, &str); 3] = [
 
 #[derive(Default)]
 pub(super) struct Panel {
-    polling: bool,
+    polling: Option<gpui::Task<()>>,
+    next_change: u64,
+    pending: Vec<(u64, Change)>,
     advanced: bool,
+    permission_client: Option<Client>,
     selected: usize,
     revealed: Option<String>,
     confirming: bool,
@@ -171,6 +294,12 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    fn switching(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|(_, change)| matches!(change, Change::Enabled(_)))
+    }
+
     fn activity_error(&self) -> Option<&str> {
         match &self.status {
             Some(Status::Ready(Err(error))) => Some(error),
@@ -219,13 +348,12 @@ enum Operation {
 
 impl SettingsView {
     fn poll_mcp(&mut self, cx: &mut Context<Self>) {
-        if self.mcp.polling {
+        if self.mcp.polling.is_some() {
             return;
         }
-        self.mcp.polling = true;
         let host = self.runtime.host.clone();
         let mut cache = mcp_setup::RegistrationCache::default();
-        cx.spawn(async move |view, cx| loop {
+        self.mcp.polling = Some(cx.spawn(async move |view, cx| loop {
             let app = host.clone();
             let Ok(revision) = view.read_with(cx, |view, _| view.mcp.revision) else {
                 break;
@@ -242,7 +370,7 @@ impl SettingsView {
                     view.mcp.advanced = false;
                     view.mcp.revealed = None;
                     view.mcp.confirming = false;
-                    view.mcp.polling = false;
+                    view.mcp.polling = None;
                     view.mcp.status = None;
                     view.mcp.registrations = None;
                     return false;
@@ -257,7 +385,7 @@ impl SettingsView {
                     view.mcp.registrations = Some(registrations);
                     cx.notify();
                 }
-                if view.mcp.status.as_ref() != Some(&status) {
+                if !view.mcp.switching() && view.mcp.status.as_ref() != Some(&status) {
                     if !matches!(status, Status::Ready(_)) {
                         view.mcp.revealed = None;
                         view.mcp.confirming = false;
@@ -273,8 +401,7 @@ impl SettingsView {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(2))
                 .await;
-        })
-        .detach();
+        }));
     }
 
     fn configure_mcp(&mut self, client: Client, operation: Operation, cx: &mut Context<Self>) {
@@ -315,6 +442,7 @@ impl SettingsView {
                     Ok(Some(key)) if matches!(operation, Operation::Reveal) => {
                         if view.panel == "mcp"
                             && view.mcp.advanced
+                            && matches!(view.mcp.status, Some(Status::Ready(_)))
                             && CLIENTS[view.mcp.selected].0 == client
                         {
                             view.mcp.revealed = Some(key);

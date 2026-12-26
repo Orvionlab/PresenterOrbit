@@ -55,15 +55,15 @@ The file contains a port and a session ID, never an access key. A lock keeps
 a second instance from taking over the same profile and rejects stale records
 after a crash. Use separate data directories for simultaneous instances.
 
-Select an app under **Permissions** to change what its access key allows.
+New profiles start with all MCP permissions off. Enable local MCP to edit
+**Permissions**. Select an app or **All clients** (including apps you have
+not added yet). **All permissions** changes every permission in that selection.
+A centered switch indicates mixed permissions. Click once to enable the
+selection and again to disable it. Disabling local MCP preserves existing grants.
+
 Orbit checks the key on each request. Changes apply to the next request without
 restarting the app. Renewing a key preserves that app’s permissions.
-New profiles start with both read permissions enabled. If MCP is already enabled
-and has no per-client grants, all permissions start off until you select them. **Create presentations**, **Create and
-delete playlists**, **Edit workspace content**, **Control live playback**, and
-**Configure audio and video outputs** are
-disabled by default. The playlist permission also allows the source
-presentation edits described below.
+The playlist permission also allows the source presentation edits described below.
 
 ### Codex
 

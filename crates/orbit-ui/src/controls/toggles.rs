@@ -12,6 +12,7 @@ pub struct ToggleSwitch {
     id: ElementId,
     label: SharedString,
     checked: bool,
+    mixed: Option<SharedString>,
     disabled: bool,
     bare: bool,
     label_size: Option<Pixels>,
@@ -24,11 +25,19 @@ impl ToggleSwitch {
             id: id.into(),
             label: label.into(),
             checked,
+            mixed: None,
             disabled: false,
             bare: false,
             label_size: None,
             on_change: None,
         }
+    }
+
+    /// Center the thumb for a partial selection. The first click enables the whole selection.
+    pub fn mixed(mut self, description: impl Into<SharedString>) -> Self {
+        self.checked = false;
+        self.mixed = Some(description.into());
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -62,10 +71,14 @@ impl RenderOnce for ToggleSwitch {
         let on_change = self.on_change.clone();
         let checked = self.checked;
         let disabled = self.disabled;
+        let accessible = match &self.mixed {
+            Some(description) => format!("{label} · {description}").into(),
+            None => self.label,
+        };
         let switch = Switch::new(self.id)
             .checked(self.checked)
             .disabled(self.disabled)
-            .accessibility_label(self.label)
+            .accessibility_label(accessible)
             .flex()
             .flex_none()
             .items_center()
@@ -85,6 +98,7 @@ impl RenderOnce for ToggleSwitch {
                 theme.colors.panel_bg_soft
             })
             .when(self.checked, |this| this.justify_end())
+            .when(self.mixed.is_some(), |this| this.justify_center())
             .when(self.disabled, |this| this.opacity(0.55))
             .when(!self.disabled, |this| {
                 this.cursor_pointer()

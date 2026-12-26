@@ -1721,6 +1721,18 @@
   "@settings.remote.mcp.permissions": {
     "description": "Heading for the capabilities an MCP client may use."
   },
+  "settings.remote.mcp.allClients": "All clients",
+  "@settings.remote.mcp.allClients": {
+    "description": "Permission scope covering every supported MCP client."
+  },
+  "settings.remote.mcp.allPermissions": "All permissions",
+  "@settings.remote.mcp.allPermissions": {
+    "description": "Change every permission for the selected MCP clients."
+  },
+  "settings.remote.mcp.mixed": "Partially enabled",
+  "@settings.remote.mcp.mixed": {
+    "description": "Some permissions in the selected scope are enabled."
+  },
   "settings.remote.mcp.readStatus": "Read live status",
   "@settings.remote.mcp.readStatus": {
     "description": "Allow MCP clients to read the live presentation and output state."

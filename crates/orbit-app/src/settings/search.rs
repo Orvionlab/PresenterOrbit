@@ -251,6 +251,8 @@ const SETTINGS: &[(&str, &[&str])] = &[
             "settings.remote.mcp.advanced",
             "settings.remote.mcp.key",
             "settings.remote.mcp.permissions",
+            "settings.remote.mcp.allClients",
+            "settings.remote.mcp.allPermissions",
             "settings.remote.mcp.setup",
         ],
     ),
