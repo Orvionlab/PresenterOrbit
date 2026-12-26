@@ -2,9 +2,11 @@
 //! saved remote settings and saves; the host validates ports and passwords.
 
 use gpui::{div, prelude::*, AnyElement, Context, Window};
-use orbit_ui::controls::{Disclosure, ToggleSwitch};
+use orbit_ui::controls::{ActionButton, ButtonVariant, Disclosure, ToggleSwitch};
 use orbit_ui::{ActiveTheme, Translator};
+use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
+use std::rc::Rc;
 
 use super::persist::save_payload;
 use super::ui::muted;
@@ -15,6 +17,58 @@ pub struct Remote {
     pub address: Option<Result<String, String>>,
     pub requested: bool,
     pub link_open: bool,
+    qr: Option<(String, Rc<QrCode>)>,
+}
+
+impl Remote {
+    fn browser_qr(&mut self, url: &str, cx: &gpui::App) -> AnyElement {
+        let code = match &self.qr {
+            Some((cached, code)) if cached == url => Rc::clone(code),
+            _ => match QrCode::encode_text(url, QrCodeEcc::Medium) {
+                Ok(code) => {
+                    let code = Rc::new(code);
+                    self.qr = Some((url.to_owned(), Rc::clone(&code)));
+                    code
+                }
+                Err(_) => {
+                    return muted(
+                        cx.global::<Translator>()
+                            .t("settings.remote.browser.qrError"),
+                        cx,
+                    )
+                    .into_any_element()
+                }
+            },
+        };
+        let [dark, light] = orbit_ui::theme::QR_COLORS;
+        let module = gpui::px(4.);
+        let quiet_zone = 4;
+        let side = module * (code.size() + 2 * quiet_zone) as f32;
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                window.paint_quad(gpui::fill(bounds, light));
+                for y in 0..code.size() {
+                    for x in 0..code.size() {
+                        if code.get_module(x, y) {
+                            let origin = bounds.origin
+                                + gpui::point(
+                                    module * (x + quiet_zone) as f32,
+                                    module * (y + quiet_zone) as f32,
+                                );
+                            window.paint_quad(gpui::fill(
+                                gpui::Bounds::new(origin, gpui::size(module, module)),
+                                dark,
+                            ));
+                        }
+                    }
+                }
+            },
+        )
+        .size(side)
+        .flex_none()
+        .into_any_element()
+    }
 }
 
 /// The ports `PortInput` accepts.
@@ -73,6 +127,69 @@ impl SettingsView {
             })
             .ok();
         })
+    }
+
+    fn browser_remote(&mut self, remote: &Value, cx: &mut Context<Self>) -> gpui::Div {
+        let t = *cx.global::<Translator>();
+        let metrics = cx.theme().metrics;
+        let port = valid_port(&remote["port"].to_string());
+        let ready = remote["enabled"] == true
+            && remote["proPresenterEnabled"] == true
+            && remote["password"].as_str().is_some_and(|s| !s.is_empty())
+            && port.is_some();
+        let open = ActionButton::new("remote-open-browser", t.t("settings.remote.browser.open"))
+            .variant(ButtonVariant::Secondary)
+            .disabled(!ready)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(port) = port {
+                    view.host_call(
+                        "openExternalUrl",
+                        vec![json!(format!("http://127.0.0.1:{port}/"))],
+                        cx,
+                        |view, result, cx| {
+                            if let Err(error) = result {
+                                view.fail(error, cx);
+                            }
+                        },
+                    );
+                }
+            }));
+        let mut qr = None;
+        let controls = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(metrics.space_sm)
+            .child(div().flex().items_center().child(open))
+            .when(ready, |row| {
+                let address = match (&self.remote.address, port) {
+                    (Some(Ok(ip)), Some(port)) => {
+                        let url = format!("http://{ip}:{port}/");
+                        qr = Some(self.remote.browser_qr(&url, cx));
+                        url
+                    }
+                    (None, _) => t.t("settings.remote.addressLoading"),
+                    _ => t.t("settings.remote.addressUnavailable"),
+                };
+                row.child(div().text_size(metrics.font_sm).child(address))
+            })
+            .child(muted(
+                t.t(if qr.is_some() {
+                    "settings.remote.browser.sharedHelp"
+                } else if ready {
+                    "settings.remote.browser.login"
+                } else {
+                    "settings.remote.browser.setup"
+                }),
+                cx,
+            ));
+        div()
+            .flex()
+            .items_center()
+            .gap(metrics.space_md)
+            .child(controls)
+            .children(qr)
     }
 
     pub(super) fn remote_panel(
@@ -348,6 +465,10 @@ impl SettingsView {
                             pro_toggle,
                         ),
                     ))
+                    .child(section(
+                        h4(t.t("settings.remote.browser.title")),
+                        self.browser_remote(&remote, cx),
+                    ))
                     .child(
                         section(
                             h4(t.t("settings.remote.stage.title")),
@@ -371,7 +492,7 @@ impl SettingsView {
                             tcp_toggle,
                         ),
                     ))
-                    .child(muted(t.t("settings.remote.browser.sharedHelp"), cx)),
+                    .child(muted(t.t("settings.remote.tcp.help"), cx)),
             )
             .into_any_element()
     }

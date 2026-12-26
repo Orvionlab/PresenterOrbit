@@ -1668,10 +1668,30 @@
     "description": "hidePassword in the network settings panel."
   },
   "settings.remote.hidePassword": "Hide password",
-  "@settings.remote.browser.sharedHelp": {
-    "description": "browser.sharedHelp in the network settings panel."
+  "@settings.remote.browser.open": {
+    "description": "Opens the web remote on this computer."
   },
-  "settings.remote.browser.sharedHelp": "Open this computer’s IP address and network port in a browser. Enable Remote and sign in as presenter-orbit with the Remote password. TCP/IP uses its own port and does not require a password.",
+  "settings.remote.browser.open": "Open in browser",
+  "@settings.remote.browser.setup": {
+    "description": "Explains how to enable the web remote while the button is disabled."
+  },
+  "settings.remote.browser.setup": "To control slides from your phone or computer, enable Network and ProPresenter Remote and set a Remote password. You can leave TCP/IP off.",
+  "@settings.remote.browser.sharedHelp": {
+    "description": "Explains how to use the displayed network address and sign in."
+  },
+  "settings.remote.browser.sharedHelp": "Connect your phone to the same network as this computer. Scan the QR code or open the address above. Sign in as presenter-orbit with the ProPresenter Remote password.",
+  "@settings.remote.browser.login": {
+    "description": "Local browser sign-in instructions while the network address is unavailable."
+  },
+  "settings.remote.browser.login": "Sign in as presenter-orbit with the ProPresenter Remote password.",
+  "@settings.remote.browser.qrError": {
+    "description": "Shown if the network address cannot be encoded as a QR code."
+  },
+  "settings.remote.browser.qrError": "Could not create the QR code. Open the web address on your phone.",
+  "@settings.remote.tcp.help": {
+    "description": "Distinguishes the unauthenticated control socket from browser access."
+  },
+  "settings.remote.tcp.help": "Leave TCP/IP off for browser control. Only enable it for software that sends commands directly to this separate port. Anyone on the network can then control Orbit without a password.",
   "settings.remote.tcp.title": "TCP/IP",
   "@settings.remote.tcp.title": {
     "description": "Direct TCP/IP control section title."

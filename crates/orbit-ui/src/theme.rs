@@ -17,6 +17,9 @@ pub const PROGRAM_PREVIEW_BG: Rgba = Rgba {
 /// A light caret with a dark outline stays visible over arbitrary slide pixels.
 pub const CANVAS_CARET_COLORS: [gpui::Hsla; 2] = [gpui::black(), gpui::white()];
 
+/// Keep QR modules dark on a light quiet zone in every theme.
+pub const QR_COLORS: [gpui::Hsla; 2] = [gpui::black(), gpui::white()];
+
 /// Neutral cue strip when a slide does not belong to a group.
 pub const CUE_UNGROUPED: Rgba = Rgba {
     r: 0.36,
