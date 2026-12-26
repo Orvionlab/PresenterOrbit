@@ -255,10 +255,10 @@ impl MediaBin {
         let output_subscription = cx.observe(&runtime.output, |this, _, cx| {
             let backgrounds = this.runtime.output.read(cx).live["backgrounds"]
                 .as_array()
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default();
-            if backgrounds != this.backgrounds {
-                this.backgrounds = backgrounds;
+            if backgrounds != this.backgrounds.as_slice() {
+                this.backgrounds = backgrounds.to_vec();
                 this.file_unassigned(cx);
                 this.rebuild();
             }
@@ -702,16 +702,17 @@ impl MediaBin {
             .cloned()
             .collect();
         if !self.library.is_empty() {
-            let backgrounds: Vec<_> = self
-                .runtime_backgrounds()
-                .into_iter()
-                .filter(|background| background["libraryId"] == self.library)
-                .collect();
-            self.rows.extend(backgrounds.into_iter().map(|mut item| {
-                item["type"] = json!("background");
-                item["title"] = item["name"].clone();
-                item
-            }));
+            self.rows.extend(
+                self.backgrounds
+                    .iter()
+                    .filter(|background| background["libraryId"] == self.library)
+                    .cloned()
+                    .map(|mut item| {
+                        item["type"] = json!("background");
+                        item["title"] = item["name"].clone();
+                        item
+                    }),
+            );
         }
         if self.rows.iter().any(|item| item["type"] == "background") {
             if let Some(order) = self
@@ -833,9 +834,6 @@ impl MediaBin {
             let media = json!(self.media);
             self.mutate("relinkMissingMediaFromSearchPaths", vec![media], cx);
         }
-    }
-    fn runtime_backgrounds(&self) -> Vec<Value> {
-        self.backgrounds.clone()
     }
     fn mutate(&mut self, method: &'static str, args: Vec<Value>, cx: &mut Context<Self>) {
         if matches!(method, "saveMediaSettings" | "saveMediaLibraries") {
