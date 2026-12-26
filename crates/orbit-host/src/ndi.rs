@@ -11,7 +11,7 @@ use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
     mem,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -423,10 +423,17 @@ impl Drop for NdiRuntime {
 }
 
 pub(crate) fn shared_runtime() -> Result<Arc<NdiRuntime>, String> {
-    static RUNTIME: OnceLock<Result<Arc<NdiRuntime>, String>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| NdiRuntime::load().map(Arc::new))
-        .clone()
+    // Only a loaded runtime is kept, so one that is installed while the app runs is still found.
+    static RUNTIME: Mutex<Option<Arc<NdiRuntime>>> = Mutex::new(None);
+    let mut shared = RUNTIME
+        .lock()
+        .map_err(|_| "NDI runtime state is unavailable.".to_string())?;
+    if let Some(runtime) = shared.as_ref() {
+        return Ok(runtime.clone());
+    }
+    let runtime = Arc::new(NdiRuntime::load()?);
+    *shared = Some(runtime.clone());
+    Ok(runtime)
 }
 
 #[derive(Debug)]
@@ -713,6 +720,8 @@ pub struct NdiService {
     key_fill_pair_states: HashMap<String, NdiKeyFillState>,
     error: Option<String>,
     output_errors: HashMap<String, String>,
+    /// The last applied configuration, for starting its senders once the runtime is found.
+    screen_config: Value,
 }
 
 impl NdiService {
@@ -735,6 +744,26 @@ impl NdiService {
             key_fill_pair_states: HashMap::new(),
             error,
             output_errors: HashMap::new(),
+            screen_config: json!({}),
+        }
+    }
+
+    /// Looks for a missing runtime again and starts the configured senders. Returns the senders it started.
+    pub(crate) fn find_runtime(&mut self) -> Result<Vec<String>, String> {
+        if self.runtime.is_some() {
+            return Ok(Vec::new());
+        }
+        match shared_runtime() {
+            Ok(runtime) => {
+                self.runtime = Some(runtime);
+                self.error = None;
+                self.apply_screen_config(&self.screen_config.clone())?;
+                Ok(self.active_output_ids())
+            }
+            Err(error) => {
+                self.error = Some(error);
+                Ok(Vec::new())
+            }
         }
     }
 
@@ -779,6 +808,7 @@ impl NdiService {
         let object = config
             .as_object()
             .ok_or_else(|| "Screen configuration must be an object.".to_string())?;
+        self.screen_config = config.clone();
         let (pairs, pair_members, pair_errors) = configured_ndi_key_fill_pairs(object);
         let now = Instant::now();
         let mut previous_states = mem::take(&mut self.key_fill_pair_states);
@@ -1873,7 +1903,7 @@ impl Drop for NdiService {
 /// Keeping this separate from `std::env` makes candidate ordering testable on
 /// every host platform. `NDI_RUNTIME_PATH` and `NDI_LIB_PATH` are explicit
 /// library overrides (or lists of overrides); `NDI_RUNTIME_DIR` and `NDI_ROOT`
-/// are directory overrides. Overrides are tried first, then the conventional
+/// are directory overrides, and the NDI installers set `NDI_RUNTIME_DIR_V6` or `_V5`. Overrides are tried first, then the conventional
 /// installation locations for the current platform.
 #[derive(Debug, Clone, Default)]
 struct RuntimeEnvironment {
@@ -1893,7 +1923,14 @@ impl RuntimeEnvironment {
                 .into_iter()
                 .chain(read_env_path_list("NDI_LIB_PATH"))
                 .collect(),
-            runtime_dirs: read_env_path_list("NDI_RUNTIME_DIR"),
+            runtime_dirs: [
+                "NDI_RUNTIME_DIR",
+                "NDI_RUNTIME_DIR_V6",
+                "NDI_RUNTIME_DIR_V5",
+            ]
+            .into_iter()
+            .flat_map(read_env_path_list)
+            .collect(),
             roots: read_env_path_list("NDI_ROOT"),
             program_w6432: std::env::var_os("ProgramW6432").map(PathBuf::from),
             program_files: std::env::var_os("ProgramFiles").map(PathBuf::from),

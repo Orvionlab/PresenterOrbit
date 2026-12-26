@@ -2642,6 +2642,18 @@
   "@about.title": {
     "description": "Title of the application information dialog."
   },
+  "settings.ndiDownload": "Download NDI Runtime",
+  "@settings.ndiDownload": {
+    "description": "Button that opens the official NDI runtime download when the runtime is missing."
+  },
+  "settings.ndiCheckAgain": "Check again",
+  "@settings.ndiCheckAgain": {
+    "description": "Button that looks for the NDI runtime again after installing it."
+  },
+  "settings.ndiWebsite": "NDI® · ndi.video",
+  "@settings.ndiWebsite": {
+    "description": "Link to the official NDI website in input and output settings."
+  },
   "about.description": "Presentation control for live services and events.",
   "@about.description": {
     "description": "Short description displayed in the application information dialog."

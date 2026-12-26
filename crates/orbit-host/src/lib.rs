@@ -7146,6 +7146,23 @@ fn normalize_runtime_screen_config(value: &Value) -> Result<Value, String> {
 }
 
 fn get_ndi_status(state: &AppState) -> Result<Value, String> {
+    let _snapshot_guard = lock_output_snapshot_state(&state.output_snapshot)?;
+    let started = state
+        .ndi
+        .lock()
+        .map_err(|_| "NDI state is unavailable.".to_string())?
+        .find_runtime()?;
+    if !started.is_empty() {
+        feed_new_ndi_outputs(state)?;
+        for screen_id in &started {
+            state
+                .native_audio
+                .lock()
+                .map_err(|_| "Native audio state is unavailable.".to_string())?
+                .reset_ndi_audio(screen_id);
+            synchronize_native_audio_source_locked(state, screen_id)?;
+        }
+    }
     Ok(state
         .ndi
         .lock()

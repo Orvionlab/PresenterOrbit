@@ -2,14 +2,30 @@ use gpui::{
     div, prelude::*, AnyElement, Context, Div, Entity, IntoElement, Role, ScrollHandle,
     SharedString, Stateful, Subscription, Window,
 };
-use orbit_ui::controls::{EmptyState, InputState, Scrollbar, SegmentedControl, SegmentedOption};
+use orbit_ui::controls::{
+    ActionButton, ButtonVariant, EmptyState, InputState, Scrollbar, SegmentedControl,
+    SegmentedOption,
+};
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::Value;
 
-use crate::state::runtime::Runtime;
+use crate::state::runtime::{output_call, Runtime};
 
 use super::video::VideoSection;
 use super::{initial_panel, persist, PANELS};
+
+/// The official runtime installer. Linux has no separate one, so its link opens the SDK page.
+const NDI_DOWNLOAD: &str = if cfg!(windows) {
+    "https://ndi.link/NDIRedistV6"
+} else if cfg!(target_os = "macos") {
+    "https://ndi.link/NDIRedistV6Apple"
+} else {
+    "https://ndi.video/for-developers/ndi-sdk/download/"
+};
+
+fn shows_ndi(panel: &str) -> bool {
+    matches!(panel, "video" | "audio" | "inputs" | "capture")
+}
 
 /// The Settings window body: navigation on the left, the selected panel on the right. Panels are `impl` blocks
 /// in their own files, so each one sits next to the React file it ports.
@@ -55,6 +71,8 @@ pub struct SettingsView {
     pub(super) screen_options: super::screen_options::ScreenOptions,
     pub(super) input_tab: super::input_tab::InputTab,
     pub(super) search_input: Option<(Entity<InputState>, Subscription)>,
+    ndi_missing: bool,
+    ndi_checking: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +128,8 @@ impl SettingsView {
             screen_options: Default::default(),
             input_tab: Default::default(),
             search_input: None,
+            ndi_missing: false,
+            ndi_checking: false,
             _subscriptions: subscriptions,
         }
     }
@@ -119,6 +139,7 @@ impl SettingsView {
         let mut view = Self::new(runtime, cx);
         view.panel = "video";
         view.standalone = Some("video");
+        view.check_ndi(cx);
         view
     }
 
@@ -166,6 +187,9 @@ impl SettingsView {
             }
             self.page = None;
             self.status = None;
+            if shows_ndi(panel) {
+                self.check_ndi(cx);
+            }
             cx.notify();
         }
         if check_updates {
@@ -233,6 +257,97 @@ impl SettingsView {
     pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.status = Some(message.into());
         cx.notify();
+    }
+
+    /// Looks for the NDI runtime in this process, for inputs, and in the output process, for senders.
+    fn check_ndi(&mut self, cx: &mut Context<Self>) {
+        if self.ndi_checking {
+            return;
+        }
+        self.ndi_checking = true;
+        cx.notify();
+        let host = self.runtime.host.clone();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let status = host.invoke("getNdiStatus", Vec::new())?;
+                    if status["ndiRuntimeAvailable"] != true {
+                        return Ok(status);
+                    }
+                    output_call(&host, "getNdiStatus", Vec::new())
+                })
+                .await;
+            view.update(cx, |view, cx| {
+                view.ndi_checking = false;
+                match result {
+                    Ok(status) => view.ndi_missing = status["ndiRuntimeAvailable"] != true,
+                    Err(error) => view.fail(error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ndi_link(
+        &self,
+        id: &'static str,
+        label: &str,
+        url: &'static str,
+        cx: &mut Context<Self>,
+    ) -> ActionButton {
+        ActionButton::new(id, cx.global::<Translator>().t(label))
+            .variant(ButtonVariant::Secondary)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.host_call(
+                    "openExternalUrl",
+                    vec![Value::from(url)],
+                    cx,
+                    |view, result, cx| {
+                        if let Err(error) = result {
+                            view.fail(error, cx);
+                        }
+                    },
+                );
+            }))
+    }
+
+    fn ndi_section(&self, cx: &mut Context<Self>) -> Div {
+        let metrics = cx.theme().metrics;
+        let t = *cx.global::<Translator>();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(metrics.space_sm)
+            .when(self.ndi_missing, |section| {
+                section
+                    .child(
+                        div()
+                            .id("settings-ndi-missing")
+                            .text_size(metrics.font_sm)
+                            .child(t.t("screenSettings.ndiRuntimeMissing")),
+                    )
+                    .child(self.ndi_link(
+                        "settings-ndi-download",
+                        "settings.ndiDownload",
+                        NDI_DOWNLOAD,
+                        cx,
+                    ))
+                    .child(
+                        ActionButton::new("settings-ndi-check", t.t("settings.ndiCheckAgain"))
+                            .variant(ButtonVariant::Secondary)
+                            .disabled(self.ndi_checking)
+                            .on_click(cx.listener(|view, _, _, cx| view.check_ndi(cx))),
+                    )
+            })
+            .child(self.ndi_link(
+                "settings-ndi-website",
+                "settings.ndiWebsite",
+                "https://ndi.video/",
+                cx,
+            ))
     }
 
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -480,6 +595,7 @@ impl Render for SettingsView {
                         .p(theme.metrics.panel_padding)
                         .gap(theme.metrics.panel_gap)
                         .children(capture)
+                        .child(self.ndi_section(cx))
                         .into_any_element(),
                 ));
             return scroll_area("screens-scroll", content, window, cx)
@@ -545,7 +661,10 @@ impl Render for SettingsView {
                     .border_color(theme.colors.border_strong)
                     .bg(theme.colors.panel_bg_strong)
                     .child(div().flex_none().child(search))
-                    .child(nav),
+                    .child(nav)
+                    .when(!searching && shows_ndi(self.panel), |sidebar| {
+                        sidebar.child(self.ndi_section(cx))
+                    }),
             )
             .child(content)
             .into_any_element()
