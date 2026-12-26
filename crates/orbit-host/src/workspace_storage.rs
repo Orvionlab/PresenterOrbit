@@ -420,28 +420,39 @@ pub(super) fn write_media_index(
     before: &Value,
     after: &Value,
 ) -> Result<(), String> {
-    let records = |index: &Value, key: &str| {
+    fn records<'a>(index: &'a Value, key: &str) -> Result<&'a [Value], String> {
         index[key]
             .as_array()
-            .cloned()
+            .map(Vec::as_slice)
             .ok_or_else(|| format!("Workspace media index {key} must be an array."))
-    };
+    }
     let (media, libraries) = (records(after, "media")?, records(after, "libraries")?);
     let before_media = records(before, "media")?;
     write_table(
         tx,
         "media",
         "media",
-        &media,
+        media,
         Some(&Snapshot {
             before: before_media.iter().collect(),
             after: media.iter().collect(),
         }),
     )?;
-    let mut metadata = after
+    let index = after
         .as_object()
-        .cloned()
         .ok_or("Workspace media index must be an object.")?;
+    // Keep the slot for swap removal so the serialized key order stays unchanged.
+    let mut metadata: Map<_, _> = index
+        .iter()
+        .map(|(key, value)| {
+            let value = if key == "media" {
+                Value::Null
+            } else {
+                value.clone()
+            };
+            (key.clone(), value)
+        })
+        .collect();
     metadata.remove("media");
     tx.execute(
         "UPDATE workspace_metadata SET payload = json_set(payload, '$.mediaIndex', json(?1)) WHERE id = 1",
@@ -451,11 +462,11 @@ pub(super) fn write_media_index(
     if !ensure_record_index(tx)? {
         return Err("The workspace record index is missing.".into());
     }
-    index_field(tx, "media", &media, &Value::Null, true, &Value::Null, None)?;
+    index_field(tx, "media", media, &Value::Null, true, &Value::Null, None)?;
     index_field(
         tx,
         "mediaLibraries",
-        &libraries,
+        libraries,
         &Value::Null,
         true,
         &Value::Null,
