@@ -40,7 +40,11 @@ npm run check     # quick gate
 npm run verify    # check plus the focused end-to-end suite
 ```
 
-`npm run check` runs the toolchain, workflow-pin, color-literal, locale, version, and workspace-compatibility checks, Prettier on scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts`. The last runs `cargo clippy --workspace --all-targets -- -D warnings`. All workspace crates must be warning-free.
+`npm run check` runs the toolchain, workflow-pin, color-literal, locale, version, and workspace-compatibility checks, Prettier on scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts`. All workspace crates must be warning-free.
+
+Locally, the script runs `cargo clippy --profile lint --workspace --all-targets -- -D warnings`. The `lint` profile inherits `dev` and uses its own build directory so tests and development builds can hold the debug lock without blocking Clippy. The first run builds a separate dependency cache. In CI the gate runs sequentially and keeps the default profile to reuse build artifacts.
+
+Keep Cargo build directories separate between worktrees. Sharing a target directory across checkouts can queue builds of the same profile and reuse build scripts with paths from another checkout.
 
 The focused end-to-end suite exercises complete operator workflows through GPUI's test platform with real host services, temporary workspace files, and real output child processes. Internal unit/component/timing and Node unit suites were removed by product request. See [E2E testing](e2e-testing.md) for coverage, isolation, and hardware limitations. Prefer internal E2E automation; the user handles routine visual checks.
 

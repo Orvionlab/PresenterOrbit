@@ -10,6 +10,10 @@ dead_code = "deny"
 unused_imports = "deny"
 unused_variables = "deny"
 
+# Keep local Clippy off the debug build lock used by tests and the development app.
+[profile.lint]
+inherits = "dev"
+
 [profile.dev]
 incremental = true
 # Keep file/line backtraces without generating full debugger type information.
