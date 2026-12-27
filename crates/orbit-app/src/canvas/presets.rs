@@ -87,9 +87,11 @@ impl SlideCanvas {
                 .disabled(self.saving)
                 .on_click(move |_, window, cx| {
                     weak.update(cx, |view, cx| {
-                        view.editor.dialog =
-                            Some((format!("preset:{prefix}"), input_state("", window, cx)));
-                        cx.notify();
+                        view.open_dialog(
+                            &format!("preset:{prefix}"),
+                            input_state("", window, cx),
+                            cx,
+                        );
                     })
                     .ok();
                 }),

@@ -2930,8 +2930,8 @@ impl SlideCanvas {
             return;
         }
         match action {
-            "new-theme" | "rename-theme" | "new-slide" | "delete-theme" | "delete-slide"
-            | "delete-object" => {
+            "new-slide" => self.new_theme_slide(cx),
+            "new-theme" | "rename-theme" | "delete-theme" | "delete-slide" | "delete-object" => {
                 let initial = if action == "rename-theme" {
                     self.runtime
                         .content
@@ -2944,8 +2944,7 @@ impl SlideCanvas {
                 } else {
                     String::new()
                 };
-                self.editor.dialog = Some((action.into(), input_state(initial, window, cx)));
-                cx.notify();
+                self.open_dialog(action, input_state(initial, window, cx), cx);
             }
             "slide-up" | "slide-down" => {
                 let slides = self.layout_choices(cx);
@@ -3112,6 +3111,59 @@ impl SlideCanvas {
         );
     }
 
+    /// Adds a slide with a default name below the open one and opens it.
+    fn new_theme_slide(&mut self, cx: &mut Context<Self>) {
+        let id = editing::id("slide");
+        let after = self.slide_id.clone();
+        let base = cx.global::<Translator>().t("presentation.command.newSlide");
+        self.save_theme_change(
+            self.theme_id.clone(),
+            ThemeChange::Open(id.clone()),
+            move |current, _| {
+                let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                let width = theme["size"]["width"].as_u64().unwrap_or(1920);
+                let height = theme["size"]["height"].as_u64().unwrap_or(1080);
+                let slides = theme["slides"]
+                    .as_array_mut()
+                    .ok_or("The theme has no slide list.")?;
+                let index = slides
+                    .iter()
+                    .position(|slide| slide["id"] == after)
+                    .ok_or("The active theme slide was removed.")?
+                    + 1;
+                let name = std::iter::once(base.clone())
+                    .chain((2..).map(|suffix| format!("{base} {suffix}")))
+                    .find(|name| slides.iter().all(|slide| slide["name"] != *name))
+                    .ok_or("A unique slide name is unavailable.")?;
+                slides.insert(index, default_slide(&id, &name, width, height));
+                Ok(theme)
+            },
+            cx,
+        );
+    }
+
+    /// Opens an editor dialog whose field submits on Enter, like its Done button.
+    pub(super) fn open_dialog(
+        &mut self,
+        action: &str,
+        input: Entity<InputState>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(&input, |view, input, event: &InputEvent, cx| {
+            let open = view
+                .editor
+                .dialog
+                .as_ref()
+                .is_some_and(|(_, current)| *current == input);
+            if open && !view.saving && matches!(event, InputEvent::PressEnter { .. }) {
+                view.dialog_submit(cx);
+            }
+        })
+        .detach();
+        self.editor.dialog = Some((action.into(), input));
+        cx.notify();
+    }
+
     fn dialog_submit(&mut self, cx: &mut Context<Self>) {
         let Some((action, input)) = self.editor.dialog.as_ref() else {
             return;
@@ -3193,35 +3245,6 @@ impl SlideCanvas {
                     move |current, _| {
                         let mut theme = current.cloned().ok_or("The theme was removed.")?;
                         theme["title"] = json!(name);
-                        Ok(theme)
-                    },
-                    cx,
-                );
-            }
-            "new-slide" => {
-                let id = editing::id("slide");
-                let after = self.slide_id.clone();
-                self.save_theme_change(
-                    self.theme_id.clone(),
-                    ThemeChange::Open(id.clone()),
-                    move |current, _| {
-                        let mut theme = current.cloned().ok_or("The theme was removed.")?;
-                        let width = theme["size"]["width"].as_u64().unwrap_or(1920);
-                        let height = theme["size"]["height"].as_u64().unwrap_or(1080);
-                        let slide = default_slide(&id, &name, width, height);
-                        let slides = theme["slides"]
-                            .as_array_mut()
-                            .ok_or("The theme has no slide list.")?;
-                        let index = if after.is_empty() {
-                            slides.len()
-                        } else {
-                            slides
-                                .iter()
-                                .position(|slide| slide["id"] == after)
-                                .ok_or("The active theme slide was removed.")?
-                                + 1
-                        };
-                        slides.insert(index, slide);
                         Ok(theme)
                     },
                     cx,
@@ -3322,8 +3345,6 @@ impl SlideCanvas {
                 "transition.favoriteName"
             } else if action == "new-theme" {
                 "theme.collections.new"
-            } else if action == "new-slide" {
-                "presentation.command.newSlide"
             } else {
                 "theme.name"
             }),
@@ -3336,10 +3357,7 @@ impl SlideCanvas {
                 .ok();
             },
         );
-        if matches!(
-            action.as_str(),
-            "prop-auto-clear" | "new-slide" | "new-theme"
-        ) {
+        if matches!(action.as_str(), "prop-auto-clear" | "new-theme") {
             dialog = dialog.initial_focus(input.read(cx).focus_handle(cx));
         }
         if matches!(
@@ -3395,16 +3413,14 @@ impl SlideCanvas {
                 dialog = dialog.child(t.t("common.delete"));
             } else if action == "prop-auto-clear" {
                 let label = t.t("gpui.editor.autoClearSeconds");
-                dialog = dialog.child(Field::new(
+                dialog = dialog.close_on_enter(false).child(Field::new(
                     label.clone(),
                     NumberInput::new("prop-editor-custom-seconds", &input).label(label),
                 ));
             } else {
-                dialog = dialog.child(Field::new(
+                dialog = dialog.close_on_enter(false).child(Field::new(
                     t.t(if action.starts_with("preset:") {
                         "transition.favoriteName"
-                    } else if action == "new-slide" {
-                        "theme.slideName"
                     } else {
                         "theme.name"
                     }),

@@ -60,8 +60,7 @@ impl SlideCanvas {
                                 state.focus(window, cx);
                                 state.select_all(window, cx);
                             });
-                            view.editor.dialog = Some(("prop-auto-clear".into(), input));
-                            cx.notify();
+                            view.open_dialog("prop-auto-clear", input, cx);
                         }
                         "" => view.set_prop_auto_clear(None, cx),
                         seconds => {

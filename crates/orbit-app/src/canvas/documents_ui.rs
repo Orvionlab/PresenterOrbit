@@ -94,8 +94,7 @@ impl SlideCanvas {
             );
             return;
         }
-        self.editor.dialog = Some(("new-theme".into(), input_state("", window, cx)));
-        cx.notify();
+        self.open_dialog("new-theme", input_state("", window, cx), cx);
     }
     pub fn editor_label(&self) -> &'static str {
         self.kind.label()
