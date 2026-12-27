@@ -28,6 +28,8 @@ mod visibility;
 enum ThemeChange {
     Update,
     Open(String),
+    /// Opens the slide and starts renaming it in this window.
+    OpenAndRename(String, gpui::AnyWindowHandle),
     Reorder(Rc<ThemeSlideMove>),
 }
 
@@ -2931,7 +2933,7 @@ impl SlideCanvas {
             return;
         }
         match action {
-            "new-slide" => self.insert_theme_slide(&self.slide_id.clone(), None, cx),
+            "new-slide" => self.insert_theme_slide(&self.slide_id.clone(), None, window, cx),
             "new-theme" | "rename-theme" | "delete-theme" | "delete-object" => {
                 let initial = if action == "rename-theme" {
                     self.runtime
@@ -3027,7 +3029,10 @@ impl SlideCanvas {
         edit: impl FnOnce(Option<&Value>, &[Value]) -> Result<Value, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        if matches!(change, ThemeChange::Open(_)) {
+        if matches!(
+            change,
+            ThemeChange::Open(_) | ThemeChange::OpenAndRename(..)
+        ) {
             self.navigation_id += 1;
         }
         let navigation = self.navigation_id;
@@ -3062,10 +3067,13 @@ impl SlideCanvas {
                 match result {
                     Ok(()) => {
                         let open_slide = match change {
-                            ThemeChange::Open(slide) => Some(slide),
+                            ThemeChange::Open(slide) => Some((slide, None)),
+                            ThemeChange::OpenAndRename(slide, window) => {
+                                Some((slide, Some(window)))
+                            }
                             _ => None,
                         };
-                        if let Some(slide) = open_slide.filter(|_| {
+                        if let Some((slide, rename_in)) = open_slide.filter(|_| {
                             view.active
                                 && view.navigation_id == navigation
                                 && view.editor.dialog.is_none()
@@ -3074,6 +3082,16 @@ impl SlideCanvas {
                                 && matches!(view.gesture, Gesture::Idle)
                         }) {
                             view.open(&theme_id, &slide, cx);
+                            if let Some(window) = rename_in {
+                                let view = cx.weak_entity();
+                                cx.defer(move |cx| {
+                                    let _ = window.update(cx, |_, window, cx| {
+                                        view.update(cx, |view, cx| {
+                                            view.start_slide_rename(&slide, window, cx)
+                                        })
+                                    });
+                                });
+                            }
                         }
                     }
                     Err(error) => {
@@ -3159,10 +3177,10 @@ impl SlideCanvas {
             }
             "paste" => {
                 if let Some(copied) = self.theme_slide_clipboard(cx).cloned() {
-                    self.insert_theme_slide(id, Some(copied), cx);
+                    self.insert_theme_slide(id, Some(copied), window, cx);
                 }
             }
-            "duplicate" => self.insert_theme_slide(id, Some(slide), cx),
+            "duplicate" => self.insert_theme_slide(id, Some(slide), window, cx),
             // A theme without slides cannot be opened, so the last slide stays.
             "delete" if self.layout_choices(cx).len() > 1 => {
                 self.open_dialog(
@@ -3229,9 +3247,20 @@ impl SlideCanvas {
         );
     }
 
-    /// Adds a copy of `source`, or a new slide, below `after` and opens it.
-    fn insert_theme_slide(&mut self, after: &str, source: Option<Value>, cx: &mut Context<Self>) {
+    /// Adds a copy of `source`, or a new slide to name, below `after` and opens it.
+    fn insert_theme_slide(
+        &mut self,
+        after: &str,
+        source: Option<Value>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = editing::id("slide");
+        let change = if source.is_some() {
+            ThemeChange::Open(id.clone())
+        } else {
+            ThemeChange::OpenAndRename(id.clone(), window.window_handle())
+        };
         let after = after.to_owned();
         let base = source
             .as_ref()
@@ -3240,7 +3269,7 @@ impl SlideCanvas {
             .unwrap_or_else(|| cx.global::<Translator>().t("presentation.command.newSlide"));
         self.save_theme_change(
             self.theme_id.clone(),
-            ThemeChange::Open(id.clone()),
+            change,
             move |current, _| {
                 let mut theme = current.cloned().ok_or("The theme was removed.")?;
                 let width = theme["size"]["width"].as_u64().unwrap_or(1920);

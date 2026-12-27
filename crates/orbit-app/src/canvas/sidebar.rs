@@ -1226,7 +1226,12 @@ impl SlideCanvas {
         )
     }
 
-    fn start_slide_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_slide_rename(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving && !self.accepts_mask_list_changes() && self.kind != DocumentKind::Slide {
             return;
         }
