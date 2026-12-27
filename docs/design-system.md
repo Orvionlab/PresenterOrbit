@@ -47,7 +47,7 @@ Each state has exactly one color and is never reused for another meaning.
 | Output group on air | `colors.output_live` | Green icon and label when at least one screen in the group is enabled |
 | Live announcement | `colors.live_announcement` | Green frame around the active announcement cue |
 | Selected | `colors.selected` | background fill for rows, inset frame for thumbnails |
-| Drop target / insertion | `colors.accent` | 2px line, no glow |
+| Drop target / insertion | `colors.accent` | 2px line, no glow. In a tree the line starts at the level the rows land on, and a 2px frame marks the folder they land in |
 | Warning | `colors.warning` | real warnings only |
 | Clear / destructive / layer active | `colors.danger` | solid fill |
 | Success / connected | `colors.success` | indicators only |

@@ -4,6 +4,8 @@ use super::model::{
     is_after_folder_as_root_drop, last_visible_descendant_id, parent_id, root_ancestor_id,
     DropMode, Library, Playlist,
 };
+use gpui::{div, prelude::*, AnyElement, App, Pixels};
+use orbit_ui::theme::ActiveTheme;
 
 /// How long a drag rests on a collapsed folder before the folder opens.
 pub(crate) const FOLDER_OPEN_DELAY: std::time::Duration = std::time::Duration::from_millis(700);
@@ -39,6 +41,83 @@ pub fn tree_drop_mode(
         mode = DropMode::AfterRoot;
     }
     mode
+}
+
+/// What a tree shows for a drop: a line at the depth the rows land on, and a frame around the folder they land in.
+#[derive(Clone, Copy)]
+pub(crate) struct TreeDropMarker {
+    line_row: usize,
+    line_depth: usize,
+    below: bool,
+    folder: Option<usize>,
+}
+
+/// `depths` holds the depth of each visible row, `target` is the row the drop refers to.
+pub(crate) fn tree_drop_marker(depths: &[usize], target: usize, mode: DropMode) -> TreeDropMarker {
+    let enclosing = |depth: usize| (0..=target).rev().find(|row| depths[*row] == depth);
+    let line_depth = match mode {
+        DropMode::Before | DropMode::After => depths[target],
+        DropMode::Inside => depths[target] + 1,
+        DropMode::AfterRoot => 0,
+    };
+    let line_row = match mode {
+        DropMode::Before | DropMode::Inside => target,
+        // The rows land below everything inside an open folder.
+        DropMode::After | DropMode::AfterRoot => {
+            let first = enclosing(line_depth).unwrap_or(target);
+            let children = depths[first + 1..]
+                .iter()
+                .take_while(|depth| **depth > line_depth)
+                .count();
+            first + children
+        }
+    };
+    TreeDropMarker {
+        line_row,
+        line_depth,
+        below: mode != DropMode::Before,
+        folder: line_depth.checked_sub(1).and_then(enclosing),
+    }
+}
+
+impl TreeDropMarker {
+    /// The marks over one row. `base` is where a line at the root starts, `step` the indentation of one level.
+    pub(crate) fn render(
+        self,
+        row: usize,
+        base: Pixels,
+        step: Pixels,
+        cx: &App,
+    ) -> impl Iterator<Item = AnyElement> {
+        let theme = *cx.theme();
+        let frame = (self.folder == Some(row)).then(|| {
+            div()
+                .debug_selector(|| "tree-drop-folder".into())
+                .absolute()
+                .inset_0()
+                .border_2()
+                .border_color(theme.colors.accent)
+                .into_any_element()
+        });
+        let line = (self.line_row == row).then(|| {
+            div()
+                .debug_selector(|| "tree-drop-line".into())
+                .absolute()
+                .left(base + step * self.line_depth as f32)
+                .right_0()
+                .h(theme.metrics.space_2xs)
+                .bg(theme.colors.accent)
+                .map(|line| {
+                    if self.below {
+                        line.bottom_0()
+                    } else {
+                        line.top_0()
+                    }
+                })
+                .into_any_element()
+        });
+        frame.into_iter().chain(line)
+    }
 }
 
 /// Whether the target row is the last row of a nested subtree, so the root can be reached from its bottom edge.

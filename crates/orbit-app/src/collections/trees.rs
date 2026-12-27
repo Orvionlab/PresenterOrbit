@@ -14,8 +14,8 @@ use orbit_ui::controls::{
 use orbit_ui::{icon, ActiveTheme, Translator};
 
 use super::drag::{
-    after_folder_as_root, is_noop_library_drop, is_noop_playlist_drop, tree_drop_mode, TreeKind,
-    FOLDER_OPEN_DELAY,
+    after_folder_as_root, is_noop_library_drop, is_noop_playlist_drop, tree_drop_marker,
+    tree_drop_mode, TreeDropMarker, TreeKind, FOLDER_OPEN_DELAY,
 };
 use super::model::{parent_id, DropMode, Library, Playlist};
 use super::selection::{
@@ -109,6 +109,9 @@ pub fn playlist_rows(playlists: &[Playlist]) -> Vec<(usize, usize)> {
     visit(playlists, "", 0, &mut Vec::new(), &mut rows);
     rows
 }
+
+/// The indentation of one folder level in the playlist tree.
+const PLAYLIST_INDENT: gpui::Pixels = px(18.);
 
 impl TreesView {
     pub(crate) fn select_all(&self, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -413,10 +416,12 @@ impl TreesView {
         cx: &mut Context<Self>,
     ) {
         let drag = event.drag(cx).clone();
-        if drag.kind != kind
-            || drag.ids.iter().any(|dragged| dragged == id)
-            || !event.bounds.contains(&event.event.position)
-        {
+        if drag.kind != kind || !event.bounds.contains(&event.event.position) {
+            return;
+        }
+        if drag.ids.iter().any(|dragged| dragged == id) {
+            self.indicator = None;
+            cx.notify();
             return;
         }
         let offset = f32::from(event.event.position.y - event.bounds.origin.y);
@@ -510,50 +515,65 @@ impl TreesView {
         }
     }
 
-    /// A drop below the last playlist row moves the playlists to the root.
+    /// Below the last playlist row the playlists land at the end of the root.
+    fn on_drag_over_root(&mut self, event: &DragMoveEvent<TreeDrag>, cx: &mut Context<Self>) {
+        let drag = event.drag(cx).clone();
+        if drag.kind != TreeKind::Playlist || !event.bounds.contains(&event.event.position) {
+            return;
+        }
+        let playlists = &self.runtime.content.read(cx).playlists;
+        let last_root = playlist_rows(playlists)
+            .into_iter()
+            .rfind(|(_, depth)| *depth == 0)
+            .map(|(index, _)| playlists[index].id.clone())
+            .filter(|target| {
+                !drag.ids.contains(target)
+                    && !drag.ids.iter().all(|dragged| {
+                        is_noop_playlist_drop(playlists, dragged, target, DropMode::After)
+                    })
+            });
+        self.indicator = last_root.map(|target| Indicator {
+            kind: TreeKind::Playlist,
+            target,
+            mode: DropMode::After,
+        });
+        cx.notify();
+    }
+
     fn drop_on_root(&mut self, drag: &TreeDrag, cx: &mut Context<Self>) {
-        self.indicator = None;
+        let indicator = self.indicator.take();
         cx.notify();
         if drag.kind != TreeKind::Playlist {
             return;
         }
         let runtime = self.runtime.clone();
-        tree_actions::move_playlists_to_root(&runtime, cx, &drag.ids).detach();
+        match indicator {
+            Some(Indicator { target, mode, .. }) => {
+                tree_actions::reorder_playlists(&runtime, cx, &drag.ids, &target, mode)
+                    .detach_task();
+            }
+            None => tree_actions::move_playlists_to_root(&runtime, cx, &drag.ids).detach(),
+        }
     }
 
-    /// A row's insertion line, drawn over the row's edge.
-    fn insertion_line(
+    fn drop_marker<'a>(
         &self,
         kind: TreeKind,
-        id: &str,
-        indent: f32,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let indicator = self
-            .indicator
-            .as_ref()
-            .filter(|i| i.kind == kind && i.target == id)?;
-        let theme = cx.theme();
-        let line = div()
-            .debug_selector(|| "collection-tree-insertion-line".into())
-            .absolute()
-            .right(px(4.))
-            .left(px(indent))
-            .h(px(2.))
-            .rounded(theme.metrics.radius_xs)
-            .bg(theme.colors.accent);
-        Some(
-            match indicator.mode {
-                DropMode::Before => line.top(px(-1.)),
-                DropMode::After => line.bottom(px(-1.)),
-                DropMode::AfterRoot => line.left(px(18.)).bottom(px(-1.)),
-                DropMode::Inside => line.left(px(indent + 18.)).h(px(4.)).bottom(px(-2.)),
-            }
-            .into_any_element(),
-        )
+        rows: impl Iterator<Item = (&'a str, usize)>,
+    ) -> Option<TreeDropMarker> {
+        let indicator = self.indicator.as_ref().filter(|i| i.kind == kind)?;
+        let (ids, depths): (Vec<_>, Vec<_>) = rows.unzip();
+        let target = ids.iter().position(|id| *id == indicator.target)?;
+        Some(tree_drop_marker(&depths, target, indicator.mode))
     }
 
-    fn library_row(&self, index: usize, library: &Library, cx: &mut Context<Self>) -> AnyElement {
+    fn library_row(
+        &self,
+        index: usize,
+        library: &Library,
+        marks: impl Iterator<Item = AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (content, ui) = (self.runtime.content.read(cx), self.runtime.ui.read(cx));
         let selected =
             is_library_selected(content, ui, &library.id, ui.selected_playlist_id.is_empty());
@@ -570,7 +590,6 @@ impl TreesView {
             ids: vec![id.clone()],
             title: title.clone(),
         };
-        let line = self.insertion_line(TreeKind::Library, &id, 18., cx);
         let (selector_id, click_id, rename_id, menu_id, hover_id, drop_id) = (
             id.clone(),
             id.clone(),
@@ -629,7 +648,7 @@ impl TreesView {
             .on_drop::<TreeDrag>(cx.listener(move |this, drag: &TreeDrag, _, cx| {
                 this.drop_on(TreeKind::Library, &drop_id, drag, cx)
             }))
-            .children(line)
+            .children(marks)
             .into_any_element()
     }
 
@@ -639,9 +658,10 @@ impl TreesView {
         has_children: bool,
         playlist: &Playlist,
         selection: &[String],
-        t: Translator,
+        marks: impl Iterator<Item = AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let t = *cx.global::<Translator>();
         let (content, ui) = (self.runtime.content.read(cx), self.runtime.ui.read(cx));
         let selected = is_playlist_selected(content, ui, &playlist.id);
         let active = ui.selected_playlist_id == playlist.id && !selected;
@@ -653,7 +673,6 @@ impl TreesView {
         let id = playlist.id.clone();
         let title: SharedString = playlist.title.clone().into();
         let renaming = self.rename_field(&format!("playlist:{id}"), "playlist-rename");
-        let indent = 18. + depth as f32 * 18.;
         let drag = TreeDrag {
             kind: TreeKind::Playlist,
             title: if selected && selection.len() > 1 {
@@ -667,7 +686,6 @@ impl TreesView {
                 vec![id.clone()]
             },
         };
-        let line = self.insertion_line(TreeKind::Playlist, &id, indent + 14., cx);
         let collapse = (playlist.is_folder() && has_children).then(|| {
             let toggle_id = id.clone();
             div()
@@ -710,7 +728,7 @@ impl TreesView {
         );
         list_row(("playlist", index), selected, cx)
             .relative()
-            .pl(px(8.) + px(depth as f32 * 18.))
+            .pl(theme.metrics.space_sm + PLAYLIST_INDENT * depth as f32)
             .debug_selector(move || format!("playlist-{selector_id}"))
             .when(active, |row| {
                 row.border_2().border_color(theme.colors.accent)
@@ -775,7 +793,7 @@ impl TreesView {
             .on_drop::<TreeDrag>(cx.listener(move |this, drag: &TreeDrag, _, cx| {
                 this.drop_on(TreeKind::Playlist, &drop_id, drag, cx)
             }))
-            .children(line)
+            .children(marks)
             .into_any_element()
     }
 
@@ -973,12 +991,29 @@ impl Render for TreesView {
         let dismiss_playlist = dismiss_on_click_outside(cx, |this, cx| {
             this.dismiss_selection(TreeKind::Playlist, cx);
         });
+        // A line starts at the icon of the level it lands on.
+        let line_start = theme.metrics.space_sm + theme.metrics.space_lg + theme.metrics.space_xs;
+        let library_marker = self.drop_marker(
+            TreeKind::Library,
+            libraries.iter().map(|library| (library.id.as_str(), 0)),
+        );
         let library_rows: Vec<AnyElement> = libraries
             .iter()
             .enumerate()
-            .map(|(index, library)| self.library_row(index, library, cx))
+            .map(|(index, library)| {
+                let marks = library_marker
+                    .map(|marker| marker.render(index, line_start, px(0.), cx))
+                    .into_iter()
+                    .flatten();
+                self.library_row(index, library, marks, cx)
+            })
             .collect();
         let rows = playlist_rows(&playlists);
+        let playlist_marker = self.drop_marker(
+            TreeKind::Playlist,
+            rows.iter()
+                .map(|(index, depth)| (playlists[*index].id.as_str(), *depth)),
+        );
         let selection: Vec<String> = {
             let selected = &self.runtime.ui.read(cx).selected_playlist_ids;
             rows.iter()
@@ -989,12 +1024,17 @@ impl Render for TreesView {
         };
         let playlist_elements: Vec<AnyElement> = rows
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(position, row)| {
                 let playlist = &playlists[row.0];
                 let has_children = playlists
                     .iter()
                     .any(|child| parent_id(&playlists, child) == playlist.id);
-                self.playlist_row(*row, has_children, playlist, &selection, t, cx)
+                let marks = playlist_marker
+                    .map(|marker| marker.render(position, line_start, PLAYLIST_INDENT, cx))
+                    .into_iter()
+                    .flatten();
+                self.playlist_row(*row, has_children, playlist, &selection, marks, cx)
             })
             .collect();
         let section =
@@ -1128,6 +1168,9 @@ impl Render for TreesView {
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.navigate(TreeKind::Playlist, event, window, cx)
                         }))
+                        .on_drag_move::<TreeDrag>(
+                            cx.listener(|this, event, _, cx| this.on_drag_over_root(event, cx)),
+                        )
                         .on_drop::<TreeDrag>(root_drop)
                         .children(playlist_elements)
                         .into_any_element(),

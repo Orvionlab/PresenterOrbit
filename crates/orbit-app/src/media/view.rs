@@ -38,6 +38,7 @@ mod tree;
 #[path = "video_inputs_inspector.rs"]
 mod video_inputs_inspector;
 use super::model::{self, text, Playlist};
+use crate::collections::model::DropMode;
 use crate::state::runtime::Runtime;
 use crate::state::view_state::{MediaView, MotionDraft, NamedScroll};
 use gpui::{
@@ -131,7 +132,7 @@ pub struct MediaBin {
     library_menu: Option<(gpui::Point<gpui::Pixels>, bool)>,
     audio_create_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     library_menu_id: Option<String>,
-    library_drop: Option<(String, String)>,
+    library_drop: Option<(String, DropMode)>,
     folder_open: Option<(String, gpui::Task<()>)>,
     transport_rate_slider: Option<(Entity<orbit_ui::controls::SliderState>, Subscription)>,
     menu_position: Option<gpui::Point<gpui::Pixels>>,

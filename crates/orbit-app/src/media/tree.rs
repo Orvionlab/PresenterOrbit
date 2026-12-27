@@ -1,4 +1,5 @@
 use super::*;
+use crate::collections::drag::tree_drop_marker;
 use crate::collections::selection::{
     adjacent_row, dismiss_on_click_outside, vertical_direction, Modifiers, RowSelection,
 };
@@ -375,7 +376,7 @@ impl MediaBin {
                 let hovered = this
                     .library_drop
                     .as_ref()
-                    .is_some_and(|(target, mode)| *target == folder && mode == "inside");
+                    .is_some_and(|(target, mode)| *target == folder && *mode == DropMode::Inside);
                 let collapsed = this
                     .libraries
                     .iter()
@@ -640,7 +641,14 @@ impl MediaBin {
         let order = library_order(&self.libraries, audio);
         self.library_selection_mut(audio)
             .retain(|id| rows.iter().any(|(library, _)| library["id"] == id));
-        for (library, depth) in rows {
+        let marker = self.library_drop.as_ref().and_then(|(target, mode)| {
+            let target = rows.iter().position(|(row, _)| row["id"] == *target)?;
+            let depths: Vec<usize> = rows.iter().map(|(_, depth)| *depth).collect();
+            Some(tree_drop_marker(&depths, target, *mode))
+        });
+        // A line starts at the icon of the level it lands on.
+        let line_start = theme.metrics.space_xs * 2. + theme.metrics.space_lg;
+        for (index, (library, depth)) in rows.into_iter().enumerate() {
             let id = text(&library, "id").to_string();
             let title = text(&library, "title").to_string();
             let selection = self.library_selection(audio);
@@ -723,32 +731,11 @@ impl MediaBin {
             } else {
                 div().truncate().child(title).into_any_element()
             };
-            row = row.when(
-                self.library_drop
-                    .as_ref()
-                    .is_some_and(|(target, _)| target == &id),
-                |row| {
-                    let mode = self.library_drop.as_ref().map(|(_, mode)| mode.as_str());
-                    row.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .when(mode == Some("inside"), |line| {
-                                line.debug_selector(|| "media-library-drop-inside".to_string())
-                                    .inset_0()
-                                    .border_2()
-                                    .border_color(theme.colors.accent)
-                            })
-                            .when(mode != Some("inside"), |line| {
-                                line.debug_selector(|| "media-library-drop-line".to_string())
-                                    .h(theme.metrics.space_2xs)
-                                    .bg(theme.colors.accent)
-                                    .when(mode == Some("before"), |line| line.top_0())
-                                    .when(mode == Some("after"), |line| line.bottom_0())
-                            }),
-                    )
-                },
+            row = row.children(
+                marker
+                    .map(|marker| marker.render(index, line_start, theme.metrics.space_lg, cx))
+                    .into_iter()
+                    .flatten(),
             );
             row = row
                 .role(gpui::Role::Button)
@@ -851,14 +838,14 @@ impl MediaBin {
                         let offset = f32::from(event.event.position.y - event.bounds.origin.y);
                         let ratio = if height > 0. { offset / height } else { 0. };
                         let mode = if folder && ratio > 0.28 && ratio < 0.72 {
-                            "inside"
+                            DropMode::Inside
                         } else if ratio < 0.5 {
-                            "before"
+                            DropMode::Before
                         } else {
-                            "after"
+                            DropMode::After
                         };
-                        this.library_drop = Some((over.clone(), mode.into()));
-                        if collapsed && mode == "inside" {
+                        this.library_drop = Some((over.clone(), mode));
+                        if collapsed && mode == DropMode::Inside {
                             this.open_folder_after_delay(&over, audio, cx);
                         }
                         cx.notify();
@@ -877,7 +864,7 @@ impl MediaBin {
                         return;
                     };
                     cx.notify();
-                    this.move_library(&drag.ids, &target, &placement, audio, cx);
+                    this.move_library(&drag.ids, &target, placement.as_str(), audio, cx);
                 }))
                 .on_drop::<AssetDrag>(cx.listener(move |this, drag: &AssetDrag, _, cx| {
                     if drag.audio == audio && !folder {
@@ -904,10 +891,24 @@ impl MediaBin {
                 cx.notify();
             }
         }))
-        .on_drag_move::<LibraryDrag>(cx.listener(|this, _, _, cx| {
-            this.library_drop = None;
-            cx.notify();
-        }))
+        // Runs before the rows' listeners. Below the last row the libraries land at the end of the root.
+        .on_drag_move::<LibraryDrag>(cx.listener(
+            move |this, event: &gpui::DragMoveEvent<LibraryDrag>, _, cx| {
+                let drag = event.drag(cx);
+                if drag.audio != audio {
+                    return;
+                }
+                this.library_drop = event
+                    .bounds
+                    .contains(&event.event.position)
+                    .then(|| visible(&this.libraries, audio))
+                    .and_then(|rows| rows.into_iter().rfind(|(_, depth)| *depth == 0))
+                    .map(|(library, _)| text(&library, "id").to_string())
+                    .filter(|target| !drag.ids.contains(target))
+                    .map(|target| (target, DropMode::After));
+                cx.notify();
+            },
+        ))
         .on_mouse_up_out(
             gpui::MouseButton::Left,
             dismiss_on_click_outside(cx, move |this, cx| {
@@ -931,7 +932,11 @@ impl MediaBin {
             }),
         )
         .on_drop::<LibraryDrag>(cx.listener(|this, drag: &LibraryDrag, _, cx| {
-            this.move_library(&drag.ids, "", "root", drag.audio, cx)
+            let (target, placement) = match this.library_drop.take() {
+                Some((target, mode)) => (target, mode.as_str()),
+                None => (String::new(), "root"),
+            };
+            this.move_library(&drag.ids, &target, placement, drag.audio, cx)
         }))
         .into_any_element()
     }
