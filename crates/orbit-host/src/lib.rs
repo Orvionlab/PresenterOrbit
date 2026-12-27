@@ -5570,7 +5570,7 @@ pub(crate) fn select_remote_slide_in_output_snapshot(
     let timeline_started_at_ms = Utc::now().timestamp_millis();
     let (screen_config, screen_config_changed) =
         show_output_snapshot_look_layer(snapshot_object.get("screenConfig"), "slide")?;
-    let background_patch = slide_media_patch(snapshot, &raw_target, false);
+    let background_patch = slide_media_patch(snapshot, &raw_target);
 
     let mut next = snapshot.clone();
     let next_object = next.as_object_mut().expect("validated snapshot object");
@@ -5645,63 +5645,87 @@ pub(crate) fn select_remote_slide_in_output_snapshot(
     Ok(Some((next, patch)))
 }
 
-fn slide_media_patch(
-    snapshot: &Value,
-    target: &Value,
-    clear_removed_background: bool,
-) -> Option<Value> {
-    let media_catalog = snapshot["media"].as_array().map_or(&[][..], Vec::as_slice);
-    let media = target
-        .get("mediaBackgroundId")
-        .and_then(Value::as_str)
-        .and_then(|id| media_catalog.iter().find(|media| media["id"] == id));
-    let clear_media = (clear_removed_background || snapshot["backgroundBehavior"] == "foreground")
-        && snapshot["backgroundId"].as_str().is_some_and(|id| {
-            !id.is_empty()
-                && output_scene::slide_connects_media(&snapshot["liveSlide"], id, media_catalog)
-                && !output_scene::slide_connects_media(target, id, media_catalog)
-        });
-    let next_selection_id = || {
-        snapshot
-            .get("backgroundSelectionId")
-            .and_then(media_action_number_value)
-            .unwrap_or(0.0)
-            + 1.0
-    };
-    if let Some(media) = media {
-        let selection_id = next_selection_id();
-        let behavior = if target["mediaBackgroundOnly"] == true {
-            "background"
-        } else {
-            target["mediaBackgroundBehavior"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    if media["backgroundBehavior"] == "background" {
-                        "background"
-                    } else {
-                        "foreground"
-                    }
-                })
-        };
-        Some(json!({
-            "backgroundId": media["id"],
-            "backgroundSelectionId": selection_id,
-            "backgroundBehavior": behavior,
-            "backgroundEndBehavior": media.get("backgroundEndBehavior").filter(|value| !value.is_null()).cloned().unwrap_or(json!("hold")),
-            "backgroundPlayback": media.get("backgroundPlayback").filter(|value| !value.is_null()).cloned().unwrap_or(json!("stop")),
-            "backgroundPlaybackState": { "selectionId": selection_id, "status": "playing" },
-            "backgroundScale": media.get("backgroundScale").filter(|value| !value.is_null()).cloned().unwrap_or(json!("fit")),
-            "backgroundTransition": media.get("backgroundTransition").filter(|value| !value.is_null()).cloned().unwrap_or(json!("none"))
-        }))
-    } else if clear_media {
-        Some(json!({
-            "backgroundId": "",
-            "backgroundSelectionId": next_selection_id(),
-            "backgroundPlaybackState": null,
-        }))
-    } else {
-        None
+/// Takes the media that a saved `setSlideMedia` operation connected to the slide, if that slide is on air.
+pub fn show_live_slide_media(
+    live: &mut Value,
+    item_id: &str,
+    operation: &Value,
+) -> Result<(), String> {
+    if live["liveItemId"] != item_id || live["liveSlideId"] != operation["slideId"] {
+        return Ok(());
     }
+    let mut item = live["liveItem"].clone();
+    workspace::apply_presentation_media_edit(
+        live.as_object()
+            .ok_or("Output snapshot must be an object.")?,
+        &mut item,
+        operation
+            .as_object()
+            .ok_or("Slide media operation must be an object.")?,
+    )?;
+    let slide = item["slides"]
+        .as_array()
+        .and_then(|slides| {
+            slides
+                .iter()
+                .find(|slide| slide["id"] == operation["slideId"])
+        })
+        .cloned()
+        .ok_or("The live slide is unavailable.")?;
+    let media = slide_media_patch(live, &slide);
+    let live = live
+        .as_object_mut()
+        .ok_or("Output snapshot must be an object.")?;
+    live.insert("liveItem".into(), item);
+    live.insert("liveSlide".into(), slide);
+    if let Some(Value::Object(media)) = media {
+        live.extend(media);
+        resume_selected_output_layer(live, "media", &mut json!({}))?;
+    }
+    Ok(())
+}
+
+/// The media a slide puts on air. A slide without its own media keeps what is already there.
+fn slide_media_patch(snapshot: &Value, target: &Value) -> Option<Value> {
+    let id = target["mediaBackgroundId"].as_str()?;
+    let media = snapshot["media"]
+        .as_array()?
+        .iter()
+        .find(|media| media["id"] == id)?;
+    let selection_id = snapshot
+        .get("backgroundSelectionId")
+        .and_then(media_action_number_value)
+        .unwrap_or(0.0)
+        + 1.0;
+    let behavior = if target["mediaBackgroundOnly"] == true {
+        "background"
+    } else {
+        target["mediaBackgroundBehavior"]
+            .as_str()
+            .unwrap_or_else(|| {
+                if media["backgroundBehavior"] == "background" {
+                    "background"
+                } else {
+                    "foreground"
+                }
+            })
+    };
+    let mut patch = json!({
+        "backgroundId": media["id"],
+        "backgroundSelectionId": selection_id,
+        "backgroundBehavior": behavior,
+        "backgroundEndBehavior": media.get("backgroundEndBehavior").filter(|value| !value.is_null()).cloned().unwrap_or(json!("hold")),
+        "backgroundPlayback": media.get("backgroundPlayback").filter(|value| !value.is_null()).cloned().unwrap_or(json!("stop")),
+        "backgroundPlaybackState": { "selectionId": selection_id, "status": "playing" },
+        "backgroundScale": media.get("backgroundScale").filter(|value| !value.is_null()).cloned().unwrap_or(json!("fit")),
+        "backgroundTransition": media.get("backgroundTransition").filter(|value| !value.is_null()).cloned().unwrap_or(json!("none"))
+    });
+    // The slide's own scale must outlast the slide, because later slides can keep its media.
+    if let Some(scale) = target["mediaBackgroundScale"].as_str() {
+        patch["backgroundTransportOverride"] =
+            json!({ "selectionId": selection_id, "scale": scale });
+    }
+    Some(patch)
 }
 
 fn add_remote_build_step_clock(

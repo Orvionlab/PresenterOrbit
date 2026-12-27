@@ -802,13 +802,23 @@ pub fn set_selected_enabled(
 }
 
 pub fn drop_media(runtime: &Runtime, item_id: &str, operation: Value, cx: &mut App) {
-    runtime
-        .save_checked(
-            cx,
-            Kind::Library,
-            json!({"type":"mutateItem","itemId":item_id,"operation":operation}),
-        )
-        .detach();
+    let saved = save_context_edit(runtime, item_id, operation.clone(), cx);
+    if operation["type"] != "setSlideMedia" {
+        saved.detach();
+        return;
+    }
+    let runtime = runtime.clone();
+    let item = item_id.to_string();
+    cx.spawn(async move |cx| {
+        if saved.await {
+            cx.update(|cx| {
+                edit_live(&runtime, cx, false, move |live| {
+                    orbit_host::show_live_slide_media(live, &item, &operation)
+                });
+            });
+        }
+    })
+    .detach();
 }
 
 pub fn add_blank_slide(runtime: &Runtime, item_id: &str, after: Option<&str>, cx: &mut App) {
