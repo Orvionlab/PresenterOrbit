@@ -165,12 +165,14 @@ impl MediaBin {
                                     width: frame.width as u32,
                                     height: frame.height as u32,
                                 };
-                                let transparent = frame
-                                    .pixels
-                                    .as_chunks::<4>()
-                                    .0
-                                    .iter()
-                                    .any(|pixel| pixel[3] < 255);
+                                // A portrait or turned video is opaque but leaves part of its 16:9 box empty.
+                                let transparent = size.width * 9 != size.height * 16
+                                    || frame
+                                        .pixels
+                                        .as_chunks::<4>()
+                                        .0
+                                        .iter()
+                                        .any(|pixel| pixel[3] < 255);
                                 orbit_ui::bgra_image(size, frame.pixels)
                                     .map(|image| Some((image, transparent)))
                             })
