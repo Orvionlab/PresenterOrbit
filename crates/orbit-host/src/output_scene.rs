@@ -346,6 +346,9 @@ pub struct OutputSceneStateInput<'a> {
     pub backgrounds: Vec<Value>,
     #[serde(default)]
     pub media: Vec<Value>,
+    /// The media on air with the settings of its take, per layer: `{selectionId, asset}`.
+    #[serde(default)]
+    pub held_media: Value,
     #[serde(default)]
     pub ignore_background_colors: bool,
     #[serde(default)]
@@ -770,6 +773,7 @@ const OUTPUT_SCENE_PATCH_FIELDS: &[&str] = &[
     "backgroundId",
     "backgrounds",
     "media",
+    "heldMedia",
     "ignoreBackgroundColors",
     "backgroundScale",
     "backgroundBehavior",
@@ -908,8 +912,38 @@ fn scene_state_input(value: &Value) -> Result<OutputSceneStateInput<'_>, String>
             .map_err(|error| format!("Expanded output screen configuration is invalid: {error}"))?;
     }
     validate_build_step_clock(&input)?;
+    apply_held_media(&mut input);
 
     Ok(input)
+}
+
+/// Settings edited after a take stay off air: the held entry replaces the current one while its selection lasts.
+/// The music layer needs nothing here, because `selectedAudio` already carries its settings.
+fn apply_held_media(input: &mut OutputSceneStateInput) {
+    let held = &input.held_media["media"];
+    if Some(&held["selectionId"]) == input.background_selection_id.as_ref()
+        && held["asset"]["id"].as_str() == input.background_id.as_deref()
+    {
+        let asset = &held["asset"];
+        if let Some(current) = input.media.iter_mut().find(|m| m["id"] == asset["id"]) {
+            *current = asset.clone();
+        }
+    }
+    let held = &input.held_media["videoInput"];
+    if held["selectionId"].as_u64() == input.live_video_input_started_at_ms
+        && held["asset"]["id"].as_str() == input.live_video_input_media_id.as_deref()
+    {
+        let asset = &held["asset"];
+        if let Some(current) = input
+            .video_inputs
+            .iter_mut()
+            .filter_map(|video| video.get_mut("mediaItems")?.as_array_mut())
+            .flatten()
+            .find(|item| item["id"] == asset["id"])
+        {
+            *current = asset.clone();
+        }
+    }
 }
 
 fn validate_build_step_clock(input: &OutputSceneStateInput) -> Result<(), String> {

@@ -20,6 +20,7 @@ const NATIVE_KEYS: &[&str] = &[
     "audioId",
     "audioSelectionId",
     "countdownTimerRuns",
+    "heldMedia",
     "backgroundEndBehavior",
     "backgroundId",
     "backgroundPlayback",

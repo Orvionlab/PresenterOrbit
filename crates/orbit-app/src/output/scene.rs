@@ -272,6 +272,71 @@ struct SceneInput {
     audio_input_overrides: std::collections::HashMap<String, Value>,
 }
 
+/// What decides which file plays. Relinking or applying a motion design reaches media that is on air.
+const MEDIA_SOURCE_KEYS: [&str; 6] = [
+    "type",
+    "sourcePath",
+    "sourceUrl",
+    "libraryId",
+    "motionBackground",
+    "motionBackgroundLive",
+];
+
+/// The media on air with the settings it had when it was taken. Edits wait for the next take.
+fn held_media(scene: &Map<String, Value>, before: [Option<&Value>; 2]) -> Value {
+    let field = |key: &str| scene.get(key).unwrap_or(&Value::Null);
+    let find = |list: &Value, id: &Value| {
+        list.as_array()
+            .and_then(|entries| entries.iter().find(|entry| entry["id"] == *id))
+            .cloned()
+    };
+    let video_input = find(field("videoInputs"), field("liveVideoInputId"))
+        .and_then(|input| find(&input["mediaItems"], field("liveVideoInputMediaId")));
+    let mut held = Map::new();
+    for (layer, selection, current) in [
+        (
+            "media",
+            "backgroundSelectionId",
+            find(field("media"), field("backgroundId")),
+        ),
+        (
+            "music",
+            "audioSelectionId",
+            find(field("media"), field("audioId")),
+        ),
+        ("videoInput", "liveVideoInputStartedAtMs", video_input),
+    ] {
+        let Some(current) = current else { continue };
+        let selection = field(selection);
+        let taken = before
+            .into_iter()
+            .flatten()
+            .map(|before| &before[layer])
+            .find(|taken| {
+                taken["selectionId"] == *selection && taken["asset"]["id"] == current["id"]
+            })
+            .and_then(|taken| taken["asset"].as_object());
+        let asset = match taken {
+            Some(taken) => {
+                let mut asset = taken.clone();
+                for key in MEDIA_SOURCE_KEYS {
+                    match current.get(key) {
+                        Some(value) => asset.insert(key.into(), value.clone()),
+                        None => asset.remove(key),
+                    };
+                }
+                Value::Object(asset)
+            }
+            None => current,
+        };
+        held.insert(
+            layer.into(),
+            json!({ "selectionId": selection, "asset": asset }),
+        );
+    }
+    Value::Object(held)
+}
+
 fn assignment(value: &mut Value, theme: &ThemeAssignment) {
     match theme {
         ThemeAssignment::Inherit => {
@@ -340,6 +405,15 @@ impl SceneInput {
                 }
             }
         }
+        let held = held_media(
+            &scene,
+            [
+                self.live.get("heldMedia"),
+                self.previous
+                    .as_deref()
+                    .and_then(|previous| previous.get("heldMedia")),
+            ],
+        );
         scene.insert(
             "audioInputs".into(),
             orbit_host::effective_workspace_audio_inputs(&self.workspace, &self.settings),
@@ -380,19 +454,8 @@ impl SceneInput {
             "playbackWorkspacePath".into(),
             self.workspace["workspacePath"].clone(),
         );
-        let mut selected_audio = scene
-            .get("audioId")
-            .and_then(Value::as_str)
-            .and_then(|id| {
-                scene
-                    .get("media")
-                    .and_then(Value::as_array)
-                    .and_then(|media| {
-                        media
-                            .iter()
-                            .find(|asset| asset["id"] == id && asset["type"] == "audio")
-                    })
-            })
+        let mut selected_audio = Some(&held["music"]["asset"])
+            .filter(|asset| asset["type"] == "audio")
             .cloned()
             .unwrap_or(Value::Null);
         if self.live["selectedAudio"]["id"] == scene["audioId"]
@@ -404,6 +467,7 @@ impl SceneInput {
             }
         }
         scene.insert("selectedAudio".into(), selected_audio);
+        scene.insert("heldMedia".into(), held);
         // The host reads entry titles and arrangement names from `library` (the "Playlist Item" linked text
         // with its arrangement). React sends only id and title, so there the name never reaches the host.
         scene.insert(
@@ -666,6 +730,7 @@ pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
                 .get("remotePropDeadlines")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            live["heldMedia"] = held.snapshot["heldMedia"].clone();
             if live.get("stageScreenAssignments").is_some() {
                 live["stageScreenAssignments"] = held.snapshot["stageScreenAssignments"].clone();
             }

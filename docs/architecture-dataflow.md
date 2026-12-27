@@ -62,6 +62,9 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   The coordinator captures each live prop definition at take time and reuses
   it for scene rebuilds until the prop is cleared. Macro media settings are
   scoped to the current media selection.
+  The controller also keeps the settings that media, music and video input items had
+  at their take in `heldMedia`. Edits in the media bin reach the outputs at the next
+  take. Relinking a file and applying a motion design do reach media on air.
   Audience scenes composite active announcements over the main slide when
   the look enables announcements. A manual announcement also enables its
   layer on the previewed audience screen for that take. Clearing the player
