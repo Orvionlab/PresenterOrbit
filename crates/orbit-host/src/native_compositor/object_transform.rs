@@ -220,35 +220,89 @@ impl SourceRegion {
             self.x * slide.width / width as f64,
             self.y * slide.height / height as f64,
         );
-        let [x, y, w, h] = object_bounds(slide, layer);
-        let mut layer = layer.clone();
-        let bounds = json!({"x": x - dx, "y": y - dy, "width": w, "height": h});
-        layer.source.insert("bounds".into(), bounds);
-        if layer
-            .source
-            .get("pathCoordinateSpace")
-            .and_then(Value::as_str)
-            != Some("local")
-        {
-            if let Some(points) = layer
-                .source
-                .get_mut("pathPoints")
-                .and_then(Value::as_array_mut)
-            {
-                for point in points.iter_mut().filter_map(Value::as_object_mut) {
-                    shift_point(point, dx, dy);
-                    for handle in ["q0", "q1"] {
-                        if let Some(handle) = point.get_mut(handle).and_then(Value::as_object_mut) {
-                            shift_point(handle, dx, dy);
-                        }
-                    }
-                }
-            }
-        }
+        let layer = shift_layer(slide, layer, dx, dy);
         let mut slide = slide.clone();
         slide.width *= self.width as f64 / width as f64;
         slide.height *= self.height as f64 / height as f64;
         (slide, layer)
+    }
+}
+
+/// Moves the slide origin by `dx`, `dy` under a layer.
+fn shift_layer(slide: &SceneSlide, layer: &SceneLayer, dx: f64, dy: f64) -> SceneLayer {
+    let [x, y, w, h] = object_bounds(slide, layer);
+    let mut layer = layer.clone();
+    let bounds = json!({"x": x - dx, "y": y - dy, "width": w, "height": h});
+    layer.source.insert("bounds".into(), bounds);
+    if layer
+        .source
+        .get("pathCoordinateSpace")
+        .and_then(Value::as_str)
+        != Some("local")
+    {
+        if let Some(points) = layer
+            .source
+            .get_mut("pathPoints")
+            .and_then(Value::as_array_mut)
+        {
+            for point in points.iter_mut().filter_map(Value::as_object_mut) {
+                shift_point(point, dx, dy);
+                for handle in ["q0", "q1"] {
+                    if let Some(handle) = point.get_mut(handle).and_then(Value::as_object_mut) {
+                        shift_point(handle, dx, dy);
+                    }
+                }
+            }
+        }
+    }
+    layer
+}
+
+/// Letterboxes a slide on an output with other proportions: the canvas grows to the proportions of the
+/// output, with the authored slide in the middle.
+pub(super) fn fit_slide(mut slide: SceneSlide, width: usize, height: usize) -> SceneSlide {
+    let (output_width, output_height) = (width as f64, height as f64);
+    let scale = (output_width / slide.width).min(output_height / slide.height);
+    let bar_x = output_width - slide.width * scale;
+    let bar_y = output_height - slide.height * scale;
+    // Preview sizes are rounded to whole pixels, which is not a difference in proportions.
+    if bar_x.max(bar_y) < 2. {
+        return slide;
+    }
+    let (x, y) = (bar_x / scale / 2., bar_y / scale / 2.);
+    slide.layers = slide
+        .layers
+        .iter()
+        .map(|layer| shift_layer(&slide, layer, -x, -y))
+        .collect();
+    slide.picture = Some([x, y, slide.width, slide.height]);
+    slide.width = output_width / scale;
+    slide.height = output_height / scale;
+    slide
+}
+
+/// Puts back the pixels a layer drew beside a letterboxed slide.
+pub(super) fn clip_to_picture(output: &mut RenderTarget, slide: &SceneSlide, before: &[u8]) {
+    let Some([x, y, width, height]) = slide.picture else {
+        return;
+    };
+    let column = |x: f64| (x / slide.width * output.width as f64).round() as usize;
+    let row = |y: f64| (y / slide.height * output.height as f64).round() as usize;
+    let (left, right) = (column(x) * 4, column(x + width) * 4);
+    let (top, bottom) = (row(y), row(y + height));
+    let stride = output.width * 4;
+    for (index, (pixels, before)) in output
+        .pixels
+        .chunks_exact_mut(stride)
+        .zip(before.chunks_exact(stride))
+        .enumerate()
+    {
+        if (top..bottom).contains(&index) {
+            pixels[..left].copy_from_slice(&before[..left]);
+            pixels[right..].copy_from_slice(&before[right..]);
+        } else {
+            pixels.copy_from_slice(before);
+        }
     }
 }
 

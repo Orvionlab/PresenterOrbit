@@ -3393,16 +3393,14 @@ pub fn decode_template(bytes: &[u8], source: &Path, fallback_title: &str) -> Opt
             slide
         })
         .collect::<Vec<_>>();
-    if slides.is_empty() {
-        return None;
-    }
+    let first = slides.first()?;
     Some(json!({
         "title": fallback_title,
         "sourcePath": source.to_string_lossy(),
         "sourceType": "propresenter",
         "editable": false,
         "schemaVersion": 2,
-        "size": { "width": 1920, "height": 1080 },
+        "size": { "width": first["width"], "height": first["height"] },
         "slides": slides,
     }))
 }

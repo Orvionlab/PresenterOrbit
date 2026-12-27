@@ -797,11 +797,12 @@ impl SearchView {
         };
         let width = width - m.scrollbar_width() - m.space_xs - edge * 2.;
         let tile_width = (width - gap * (columns - 1) as f32) / columns as f32;
-        let ratio = item.value["slides"][0]["height"]
-            .as_f64()
-            .zip(item.value["slides"][0]["width"].as_f64())
-            .filter(|(h, w)| *h > 0. && *w > 0.)
-            .map_or(9. / 16., |(h, w)| (h / w) as f32);
+        let slide = &item.value["slides"][0];
+        let theme = layout
+            .as_ref()
+            .or_else(|| slide.get("presentationThemeSnapshot"));
+        let (slide_width, slide_height) = orbit_host::authoring::slide_size(slide, theme);
+        let ratio = (slide_height / slide_width) as f32;
         let row_height = tile_width * ratio + m.row_height + gap;
         let list = uniform_list(
             SharedString::from(format!("search-slides-{}-{columns}", item.id)),

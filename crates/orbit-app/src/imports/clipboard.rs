@@ -569,9 +569,12 @@ impl Imports {
                     let key = hasher.finish();
                     if slide.preview_key.get() != Some(key) {
                         let raw = json!({"content": content, "width": width, "height": height});
-                        if let Ok(composed) =
-                            orbit_host::authoring::compose(&raw, Some(layout.clone()))
-                        {
+                        let mut layout = layout.clone();
+                        orbit_host::authoring::fit_layout(
+                            &mut layout,
+                            (f64::from(width), f64::from(height)),
+                        );
+                        if let Ok(composed) = orbit_host::authoring::compose(&raw, Some(layout)) {
                             slide.preview_key.set(Some(key));
                             let source = Source::Still {
                                 key: format!("clipboard-import:{key:x}"),

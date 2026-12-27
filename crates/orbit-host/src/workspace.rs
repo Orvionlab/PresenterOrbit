@@ -4171,9 +4171,6 @@ fn prepare_presentation_document(
             }
         }
     }
-    for slide in &mut slides {
-        content_themes::assign_with(&workspace["themes"], slide, &theme_assignment)?;
-    }
     let mut item = Map::new();
     item.insert("id".to_string(), json!(&item_id));
     item.insert("title".to_string(), json!(&title));
@@ -4187,6 +4184,10 @@ fn prepare_presentation_document(
     let mut item = Value::Object(item);
     if let Some(size) = mutation.get("size") {
         crate::presentation_settings::patch(&mut item, "size", size)?;
+    }
+    // The theme fits the presentation size, so the size comes first.
+    for slide in item["slides"].as_array_mut().into_iter().flatten() {
+        content_themes::assign_with(&workspace["themes"], slide, &theme_assignment)?;
     }
     if let Some(destination) = mutation.get("destination") {
         set_presentation_destination(&mut item, destination)?;
@@ -5439,8 +5440,8 @@ pub(crate) fn apply_presentation_media_edit(
                 if let Some(group) = &group {
                     slide["groupId"] = json!(group);
                 }
-                content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
                 crate::presentation_settings::apply_defaults(item, &mut slide)?;
+                content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
                 slides.insert(insert_index + offset, slide);
                 created_slide_id.get_or_insert(new_id);
             }
@@ -5915,8 +5916,8 @@ pub(crate) fn insert_blank_slide(
         next_presentation_slide_id(&slides, "new-slide")?
     };
     let mut slide = json!({ "id": &new_id, "label": "", "groupName": "", "content": "" });
-    content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
     crate::presentation_settings::apply_defaults(item, &mut slide)?;
+    content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
     slides.insert(insert_index, slide);
     set_presentation_item_slides(item, slides)?;
     normalize_presentation_item_groups(item);

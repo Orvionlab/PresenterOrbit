@@ -267,7 +267,8 @@ impl SlideMedia {
         let Some(source) = self.asset["sourcePath"].as_str() else {
             return;
         };
-        let size = crate::canvas::slide_size(slide);
+        let (width, height) =
+            orbit_host::authoring::slide_size(slide, slide.get("presentationThemeSnapshot"));
         let media_scale = match self.scale(slide) {
             "fill" => "Scale to Fill",
             "stretch" => "Stretch to Fill",
@@ -278,7 +279,7 @@ impl SlideMedia {
             "type":"Shape", "shape":"rectangle", "fillType":"media", "fill":"Media",
             "mediaType":self.asset["type"], "mediaTitle":self.asset["title"],
             "sourcePath":source, "mediaUrl":self.asset["sourceUrl"], "mediaScale":media_scale,
-            "bounds":{"x":0,"y":0,"width":size.x,"height":size.y},
+            "bounds":{"x":0,"y":0,"width":width,"height":height},
         });
         if slide["layers"].is_null() {
             slide["layers"] = json!([]);

@@ -91,6 +91,8 @@ impl SceneLayer {
 pub struct SceneSlide {
     pub width: f64,
     pub height: f64,
+    /// Where the authored slide lies on a larger canvas (x, y, width, height); set when it is letterboxed.
+    pub picture: Option<[f64; 4]>,
     pub layers: Vec<SceneLayer>,
     /// The complete slide map is retained for background and future scene
     /// fields that are not yet part of the typed compositor IR.
@@ -135,6 +137,7 @@ pub fn parse_scene_slide_with_build_layers(
     Ok(SceneSlide {
         width,
         height,
+        picture: None,
         layers,
         source,
     })

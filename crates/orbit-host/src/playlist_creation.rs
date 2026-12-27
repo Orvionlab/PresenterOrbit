@@ -77,6 +77,13 @@ pub(super) fn build_entries(
                     "type":"presentation","itemId":item_id
                 });
                 set_arrangement(&mut entry, item, arrangement_id)?;
+                if let Some(size) = size {
+                    crate::presentation_settings::patch(
+                        Arc::make_mut(item),
+                        "size",
+                        &json!({"width":size.width,"height":size.height}),
+                    )?;
+                }
                 if let Some(assignment) = theme_layout_id {
                     if content_themes::layout_in(themes, &assignment).is_none() {
                         return Err("Choose an available theme layout.".into());
@@ -86,13 +93,6 @@ pub(super) fn build_entries(
                         content_themes::assign_with(themes, slide, &assignment)?;
                     }
                     set_presentation_item_slides(Arc::make_mut(item), slides)?;
-                }
-                if let Some(size) = size {
-                    crate::presentation_settings::patch(
-                        Arc::make_mut(item),
-                        "size",
-                        &json!({"width":size.width,"height":size.height}),
-                    )?;
                 }
                 entry
             }

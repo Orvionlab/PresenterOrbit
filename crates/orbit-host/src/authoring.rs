@@ -6,6 +6,7 @@ pub use crate::output_arrangement::{
     slide_group_id, NO_GROUP,
 };
 pub use crate::presentation_settings::slide_show_duration;
+pub use crate::workspace::content_themes::fit_layout;
 pub use crate::workspace::{reordered_slides, split_presentation_text};
 
 const COMPLETION_FIELDS: [&str; 6] = [
@@ -299,6 +300,12 @@ pub(crate) fn slide_theme_from_document<'a>(
         crate::workspace::content_themes::layout_in(themes, assignment)
     })
 }
+
+/// The canvas of a stored slide, which follows its theme layout until it has dimensions of its own.
+pub fn slide_size(slide: &Value, theme: Option<&Value>) -> (f64, f64) {
+    crate::workspace::content_themes::canvas_size(slide, theme).unwrap_or((1920.0, 1080.0))
+}
+
 pub fn compose(slide: &Value, theme: Option<Value>) -> Result<Value, String> {
     let mut result = crate::slide_composition::compose_slide(slide, theme);
     for (key, default) in [("width", 1920), ("height", 1080)] {

@@ -66,6 +66,132 @@ pub fn remember_recent(workspace: &mut Map<String, Value>, picked: &str) {
     workspace.insert("recentPresentationThemeIds".into(), json!(recents));
 }
 
+/// The canvas of a slide: its own dimensions, or those of the theme layout it follows.
+pub(crate) fn canvas_size(slide: &Value, theme: Option<&Value>) -> Option<(f64, f64)> {
+    let dimension = |key: &str| {
+        slide
+            .get(key)
+            .or_else(|| theme?.get(key))?
+            .as_f64()
+            .filter(|value| value.is_finite() && *value > 0.0)
+    };
+    Some((dimension("width")?, dimension("height")?))
+}
+
+/// Text and object measurements in slide pixels, which scale with the canvas.
+const LENGTHS: [&str; 22] = [
+    "backgroundBlurAmount",
+    "fontSize",
+    "letterSpacing",
+    "linesOnlyHeightOffset",
+    "linesOnlyHorizontalOffset",
+    "linesOnlyVerticalOffset",
+    "linesOnlyWidthOffset",
+    "shadowBlur",
+    "shadowOffset",
+    "strokeWidth",
+    "textFirstLineIndent",
+    "textLeftIndent",
+    "textLineSpacing",
+    "textMarginBottom",
+    "textMarginLeft",
+    "textMarginRight",
+    "textMarginTop",
+    "textMaximumLineHeight",
+    "textMinimumLineHeight",
+    "textParagraphSpacingAfter",
+    "textParagraphSpacingBefore",
+    "textRightIndent",
+];
+
+fn scale_number(value: &mut Value, scale: f64, offset: f64) {
+    if let Some(number) = value.as_f64() {
+        *value = json!(number * scale + offset);
+    }
+}
+
+fn scale_lengths(value: &mut Value, scale: f64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if LENGTHS.contains(&key.as_str()) {
+                    scale_number(value, scale, 0.0);
+                } else if matches!(key.as_str(), "textTabStops" | "textBarTabStops") {
+                    for stop in value.as_array_mut().into_iter().flatten() {
+                        if let Some(position) = stop.get_mut("position") {
+                            scale_number(position, scale, 0.0);
+                        }
+                    }
+                } else if key == "stroke" {
+                    // A stroke is stored as a CSS border, such as `4px solid #ffffff`.
+                    if let Some(width) = crate::native_compositor::leading_number(Some(value)) {
+                        let css = value.as_str().unwrap_or_default();
+                        let rest = css.trim_start_matches(|c: char| {
+                            c.is_ascii_digit() || matches!(c, '.' | '-')
+                        });
+                        *value = json!(format!("{}{rest}", width * scale));
+                    }
+                } else {
+                    scale_lengths(value, scale);
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                scale_lengths(value, scale);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Fits a theme layout in the middle of a canvas with other dimensions, with its proportions kept.
+pub fn fit_layout(layout: &mut Value, (width, height): (f64, f64)) {
+    let Some(source) = canvas_size(layout, None).filter(|source| *source != (width, height)) else {
+        return;
+    };
+    let scale = (width / source.0).min(height / source.1);
+    let offset = (
+        (width - source.0 * scale) / 2.0,
+        (height - source.1 * scale) / 2.0,
+    );
+    scale_lengths(layout, scale);
+    let place = |point: &mut Value, offset: (f64, f64)| {
+        for (key, offset) in [("x", offset.0), ("y", offset.1)] {
+            if let Some(value) = point.get_mut(key) {
+                scale_number(value, scale, offset);
+            }
+        }
+    };
+    let layers = layout.get_mut("layers").and_then(Value::as_array_mut);
+    for layer in layers.into_iter().flatten() {
+        if let Some(bounds) = layer.get_mut("bounds") {
+            place(bounds, offset);
+            for key in ["width", "height"] {
+                if let Some(value) = bounds.get_mut(key) {
+                    scale_number(value, scale, 0.0);
+                }
+            }
+        }
+        let offset = if layer["pathCoordinateSpace"] == "local" {
+            (0.0, 0.0)
+        } else {
+            offset
+        };
+        let points = layer.get_mut("pathPoints").and_then(Value::as_array_mut);
+        for point in points.into_iter().flatten() {
+            place(point, offset);
+            for handle in ["q0", "q1"] {
+                if let Some(handle) = point.get_mut(handle) {
+                    place(handle, offset);
+                }
+            }
+        }
+    }
+    layout["width"] = json!(width);
+    layout["height"] = json!(height);
+}
+
 pub fn assign(
     document: &Map<String, Value>,
     slide: &mut Value,
@@ -83,11 +209,14 @@ pub fn assign_with(
     slide: &mut Value,
     assignment: &str,
 ) -> Result<(), String> {
-    let snapshot = layout_in(themes, assignment).cloned().ok_or_else(|| {
+    let mut snapshot = layout_in(themes, assignment).cloned().ok_or_else(|| {
         format!(
             "Presentation theme '{assignment}' was not found. Choose an available theme layout."
         )
     })?;
+    if let Some(size) = canvas_size(slide, slide.get("presentationThemeSnapshot")) {
+        fit_layout(&mut snapshot, size);
+    }
     let theme_id = assignment.split_once("::").unwrap().0;
     let theme = themes
         .themes()

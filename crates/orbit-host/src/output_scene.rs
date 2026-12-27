@@ -1452,7 +1452,19 @@ fn build_screen_scene_base(
             resolve_look_theme_slide(&input.themes, &effective_theme_id)
         };
         if slide.get("primaryTextLayerId").is_some() || slide.get("presentationThemeId").is_some() {
+            // A Look theme brings its own canvas; a slide without objects of its own follows it.
+            let canvas = theme
+                .as_ref()
+                .filter(|_| {
+                    !raw_look_themes.presentation_theme_id.is_empty()
+                        && slide["layers"].as_array().is_none_or(Vec::is_empty)
+                })
+                .and_then(|theme| crate::workspace::content_themes::canvas_size(theme, None));
             let mut composed = crate::slide_composition::compose_slide(slide, theme);
+            if let Some((width, height)) = canvas {
+                composed["width"] = json!(width);
+                composed["height"] = json!(height);
+            }
             composed
                 .as_object_mut()
                 .expect("Composed slide is an object.")

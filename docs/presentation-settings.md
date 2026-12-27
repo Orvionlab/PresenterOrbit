@@ -5,6 +5,9 @@ Presentation tab and individual slide settings in the Slide tab.
 
 - Presentation `size` contains `width` and `height` in pixels. Changing it writes
   those dimensions to every existing slide; objects retain their coordinates.
+  Assigning a theme keeps the size of the slide: the theme layout is scaled to fit
+  in the middle of it, with its proportions kept. An output with other proportions
+  shows the whole slide with bars beside it. A Look theme brings its own size.
 - Presentation `background` and `backgroundEnabled` are applied to every existing
   slide. New blank and media slides receive the stored presentation settings.
   Individual slides can subsequently override their background and dimensions.

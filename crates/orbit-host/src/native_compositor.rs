@@ -1521,7 +1521,7 @@ impl NativeCompositor {
                     frame_started,
                     build_clock.as_ref(),
                 )?;
-                live_theme_slide = Some(slide);
+                live_theme_slide = Some(object_transform::fit_slide(slide, width, height));
                 Some(visuals)
             }
             _ => {
@@ -3681,6 +3681,7 @@ fn compose_layered_frame(
         content
             .get("presentationThemeSlide")
             .and_then(|value| parse_scene_slide(value).ok())
+            .map(|slide| object_transform::fit_slide(slide, width, height))
     } else {
         None
     };
@@ -4423,7 +4424,8 @@ fn compose_frame(
 
     let theme_slide = content
         .get("presentationThemeSlide")
-        .and_then(|value| parse_scene_slide(value).ok());
+        .and_then(|value| parse_scene_slide(value).ok())
+        .map(|slide| object_transform::fit_slide(slide, output.width, output.height));
 
     // A theme slide's background sits above a background media layer in the
     // renderer's layer order. Keep that ordering for native NDI frames too.
@@ -6102,7 +6104,8 @@ fn draw_scene_layer(
             text_reveal_visual,
         )
     };
-    if let Some(transform) = object_transform::Transform::new(output, slide, layer) {
+    let before = slide.picture.map(|_| output.pixels.to_vec());
+    let rendered = if let Some(transform) = object_transform::Transform::new(output, slide, layer) {
         let rendered = transform.draw(output, slide, layer, draw);
         if map_carets {
             transform.map_text_layout(
@@ -6114,7 +6117,11 @@ fn draw_scene_layer(
         rendered
     } else {
         draw(output, slide, layer)
+    };
+    if let Some(before) = before {
+        object_transform::clip_to_picture(output, slide, &before);
     }
+    rendered
 }
 
 #[allow(clippy::too_many_arguments)]

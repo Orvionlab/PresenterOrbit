@@ -1679,6 +1679,12 @@ impl CueView {
                 })
                 .into_any_element(),
         );
+        // Only a grid tile takes the proportions of its slide; the other views have fixed cells.
+        let ratio = if text_view || table {
+            16. / 9.
+        } else {
+            self.slide_ratio(&cue, cx)
+        };
         let base_font = if table {
             theme.metrics.font_md
         } else {
@@ -1752,7 +1758,7 @@ impl CueView {
                 .debug_selector(move || format!("cue-visual-{index}"))
                 .relative()
                 .w_full()
-                .aspect_ratio(16. / 9.)
+                .aspect_ratio(ratio)
                 .flex_none()
                 .overflow_hidden()
                 .when_some(preview, |el, preview| {
@@ -3882,6 +3888,13 @@ impl CueView {
         (name, color)
     }
 
+    fn slide_ratio(&self, slide: &Value, cx: &App) -> f32 {
+        let workspace = &self.runtime.content.read(cx).workspace;
+        let layout = orbit_host::authoring::slide_theme_ref(workspace, slide);
+        let (width, height) = orbit_host::authoring::slide_size(slide, layout);
+        (width / height) as f32
+    }
+
     fn reflow_columns(&self, cx: &App) -> usize {
         5 - self.reflow_zoom.read(cx).value().end() as usize
     }
@@ -4035,7 +4048,7 @@ impl CueView {
                             div()
                                 .relative()
                                 .w_full()
-                                .aspect_ratio(16. / 9.)
+                                .aspect_ratio(self.slide_ratio(slide, cx))
                                 .overflow_hidden()
                                 .when_some(picture, |preview, picture| {
                                     preview.child(

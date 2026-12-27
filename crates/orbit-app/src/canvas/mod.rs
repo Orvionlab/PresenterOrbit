@@ -28,5 +28,4 @@ mod surface;
 mod toolbar;
 mod view;
 pub use content_document::DocumentKind;
-pub(crate) use geometry::slide_size;
 pub use view::{CanvasEvent, SlideCanvas};
