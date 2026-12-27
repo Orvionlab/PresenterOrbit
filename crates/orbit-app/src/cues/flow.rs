@@ -357,6 +357,7 @@ impl Render for AutoAdvance {
                 },
             )
             .width(theme.metrics.control_height * 10.)
+            .close_on_enter(false)
             .child(Field::new(
                 t.t("cue.autoAdvance.seconds"),
                 NumberInput::new("cue-auto-advance-seconds", &self.seconds)

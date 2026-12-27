@@ -219,6 +219,8 @@ impl ScreenCanvas {
                         };
                         view.error.clear();
                         cx.notify();
+                    } else if matches!(event, InputEvent::PressEnter { .. }) {
+                        view.apply(cx);
                     }
                 },
             ));
@@ -372,7 +374,8 @@ impl Render for ScreenCanvas {
                 .ok();
             },
         )
-        .width(theme.metrics.control_height * 24.);
+        .width(theme.metrics.control_height * 24.)
+        .close_on_enter(false);
         let options = configs
             .as_object()
             .into_iter()

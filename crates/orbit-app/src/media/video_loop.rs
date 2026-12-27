@@ -2,8 +2,8 @@ use super::MediaBin;
 use gpui::{div, prelude::*, Context, Entity, Focusable, Window};
 use orbit_ui::{
     controls::{
-        input_state, ActionButton, Dialog, Field, InputState, MenuEntry, MenuItem, NumberInput,
-        Select, SelectOption,
+        input_state, ActionButton, Dialog, Field, InputEvent, InputState, MenuEntry, MenuItem,
+        NumberInput, Select, SelectOption,
     },
     ActiveTheme, Translator,
 };
@@ -198,7 +198,29 @@ impl MediaBin {
             .map_or_else(|| field.initial().to_string(), ToString::to_string);
         let input = input_state(initial, window, cx);
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_video_loop(cx);
+            }
+        })
+        .detach();
         self.loop_dialog = Some(LoopDialog { ids, field, input });
+        cx.notify();
+    }
+
+    fn submit_video_loop(&mut self, cx: &mut Context<Self>) {
+        if self.edits_blocked() {
+            return;
+        }
+        let Some(LoopDialog { ids, field, input }) = &self.loop_dialog else {
+            return;
+        };
+        let Some(value) = field.parse(input.read(cx).value().as_ref()) else {
+            return;
+        };
+        let (ids, field) = (ids.clone(), *field);
+        self.loop_dialog = None;
+        self.edit_video_loop(&ids, LoopEdit::Number(field, value), cx);
         cx.notify();
     }
 
@@ -378,9 +400,8 @@ impl MediaBin {
     }
 
     pub(super) fn render_video_loop_dialog(&self, cx: &Context<Self>) -> Option<Dialog> {
-        let LoopDialog { ids, field, input } = self.loop_dialog.as_ref()?;
+        let LoopDialog { field, input, .. } = self.loop_dialog.as_ref()?;
         let owner = cx.weak_entity();
-        let ids = ids.clone();
         let field = *field;
         let value = field.parse(input.read(cx).value().as_ref());
         let t = *cx.global::<Translator>();
@@ -397,6 +418,7 @@ impl MediaBin {
                 },
             )
             .initial_focus(input.read(cx).focus_handle(cx))
+            .close_on_enter(false)
             .child(Field::new(
                 t.t(field.label()),
                 NumberInput::new("media-loop-value", input).label(t.t(field.label())),
@@ -405,17 +427,7 @@ impl MediaBin {
                 div().mt(cx.theme().metrics.space_sm).child(
                     ActionButton::new("media-loop-save", t.t("automation.macros.save"))
                         .disabled(self.edits_blocked() || value.is_none())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(value) = &value {
-                                this.loop_dialog = None;
-                                this.edit_video_loop(
-                                    &ids,
-                                    LoopEdit::Number(field, value.clone()),
-                                    cx,
-                                );
-                                cx.notify();
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_video_loop(cx))),
                 ),
             ),
         )

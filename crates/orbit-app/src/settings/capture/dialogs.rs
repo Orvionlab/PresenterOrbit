@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{div, prelude::*, AnyElement, Context, Entity, Focusable, WeakEntity, Window};
 use orbit_ui::controls::{
-    input_state, ActionButton, ButtonVariant, ContextMenu, Dialog, InputState, MenuEntry, MenuItem,
-    NumberInput, Select, SelectOption, TextInput,
+    input_state, ActionButton, ButtonVariant, ContextMenu, Dialog, InputEvent, InputState,
+    MenuEntry, MenuItem, NumberInput, Select, SelectOption, TextInput,
 };
 use serde_json::{json, Value};
 
@@ -213,7 +213,38 @@ impl SettingsView {
     ) {
         let input = input_state(title.to_owned(), window, cx);
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&input, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.apply_capture_name(cx);
+            }
+        })
+        .detach();
         self.capture.dialog = Some(CaptureDialog::Name { input, rename });
+        cx.notify();
+    }
+
+    fn apply_capture_name(&mut self, cx: &mut Context<Self>) {
+        let Some(CaptureDialog::Name { input, rename }) = &self.capture.dialog else {
+            return;
+        };
+        let (title, rename) = (input.read(cx).value().trim().to_owned(), *rename);
+        if title.is_empty() {
+            return;
+        }
+        self.capture.dialog = None;
+        if rename {
+            let id = self.capture.selected.clone();
+            self.capture_write(
+                "renameCapturePreset",
+                json!({"id": id, "title": title}),
+                cx,
+                move |view, cx| view.capture_edit(|draft| draft["title"] = json!(title), cx),
+            );
+        } else if let Some(mut draft) = self.capture.draft.clone() {
+            draft["id"] = json!(format!("recording-{}", uuid::Uuid::new_v4()));
+            draft["title"] = json!(title);
+            self.capture_save(draft, false, cx);
+        }
         cx.notify();
     }
 
@@ -227,9 +258,19 @@ impl SettingsView {
                 .map(|value| value.to_string())
                 .unwrap_or_default()
         };
+        let width = input_state(dimension("width"), window, cx);
+        let height = input_state(dimension("height"), window, cx);
+        for input in [&width, &height] {
+            cx.subscribe(input, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    view.apply_capture_encoding(cx);
+                }
+            })
+            .detach();
+        }
         self.capture.dialog = Some(CaptureDialog::Encoding(EncodingEdit {
-            width: input_state(dimension("width"), window, cx),
-            height: input_state(dimension("height"), window, cx),
+            width,
+            height,
             fps: (
                 draft["fps"].as_u64().unwrap_or_default(),
                 draft["ntsc"] == true,
@@ -335,35 +376,7 @@ impl SettingsView {
                                 }),
                             )
                             .disabled(empty)
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    let title = input.read(cx).value().trim().to_owned();
-                                    if title.is_empty() {
-                                        return;
-                                    }
-                                    view.capture.dialog = None;
-                                    if rename {
-                                        let id = view.capture.selected.clone();
-                                        view.capture_write(
-                                            "renameCapturePreset",
-                                            json!({"id": id, "title": title}),
-                                            cx,
-                                            move |view, cx| {
-                                                view.capture_edit(
-                                                    |draft| draft["title"] = json!(title),
-                                                    cx,
-                                                )
-                                            },
-                                        );
-                                    } else if let Some(mut draft) = view.capture.draft.clone() {
-                                        draft["id"] =
-                                            json!(format!("recording-{}", uuid::Uuid::new_v4()));
-                                        draft["title"] = json!(title);
-                                        view.capture_save(draft, false, cx);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
+                            .on_click(cx.listener(|view, _, _, cx| view.apply_capture_name(cx))),
                         )
                 }
                 CaptureDialog::Delete { id, title } => dialog

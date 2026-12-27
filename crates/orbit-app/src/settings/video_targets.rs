@@ -730,7 +730,8 @@ impl SettingsView {
                 }
             },
         )
-        .width(theme.metrics.space_lg * 25.);
+        .width(theme.metrics.space_lg * 25.)
+        .close_on_enter(false);
         for (key, label, state, range, step) in [
             ("width", "capture.width", &draft.width, (16., 8192.), 1.),
             ("height", "capture.height", &draft.height, (16., 8192.), 1.),

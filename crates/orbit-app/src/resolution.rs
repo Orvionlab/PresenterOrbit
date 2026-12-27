@@ -6,8 +6,8 @@ use crate::{
 use gpui::{div, prelude::*, App, AppContext, Context, Entity, Focusable, Window};
 use orbit_ui::{
     controls::{
-        input_state, ActionButton, ButtonVariant, Dialog, Field, InputState, NumberInput, Select,
-        SelectOption,
+        input_state, ActionButton, ButtonVariant, Dialog, Field, InputEvent, InputState,
+        NumberInput, Select, SelectOption,
     },
     Translator,
 };
@@ -140,13 +140,25 @@ impl SizeDialog {
         invalid_key: &'static str,
         done: impl Fn(Option<Size>, &mut App) + 'static,
     ) -> Entity<Self> {
-        cx.new(|cx| Self {
-            width: input_state(size.0.to_string(), window, cx),
-            height: input_state(size.1.to_string(), window, cx),
-            invalid: false,
-            invalid_key,
-            supports,
-            done: std::rc::Rc::new(done),
+        cx.new(|cx| {
+            let input = |value: u32, window: &mut Window, cx: &mut Context<Self>| {
+                let input = input_state(value.to_string(), window, cx);
+                cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit(cx);
+                    }
+                })
+                .detach();
+                input
+            };
+            Self {
+                width: input(size.0, window, cx),
+                height: input(size.1, window, cx),
+                invalid: false,
+                invalid_key,
+                supports,
+                done: std::rc::Rc::new(done),
+            }
         })
     }
 

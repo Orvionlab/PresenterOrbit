@@ -2919,6 +2919,13 @@ impl CueView {
                 }
             }
         }
+        for (_, state) in &fields {
+            observers.push(cx.subscribe(state, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    view.save_form(cx);
+                }
+            }));
+        }
         self.nonce += 1;
         self.form = Some(Form {
             kind,
@@ -4303,7 +4310,8 @@ impl CueView {
                 cx.notify();
             })
             .ok();
-        });
+        })
+        .close_on_enter(false);
         if matches!(
             form.kind,
             FormKind::NewArrangement | FormKind::RenameArrangement(_)

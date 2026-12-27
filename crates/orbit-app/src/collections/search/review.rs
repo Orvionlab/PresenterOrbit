@@ -76,6 +76,12 @@ impl ArrangementSurface for SearchView {
             .map(|a| a.name.clone())
             .unwrap_or_default();
         let input = input_state(name, window, cx);
+        cx.subscribe(&input, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                view.submit_order_name(cx);
+            }
+        })
+        .detach();
         self.arr_ui.name = Some((id, input));
         cx.notify();
     }
@@ -228,6 +234,7 @@ impl SearchView {
             )
             .dim_backdrop(false)
             .initial_focus(input.read(cx).focus_handle(cx))
+            .close_on_enter(false)
             .child(TextInput::new("order-name", input).label(t.t("arrangements.name")))
             .footer(
                 ActionButton::new("order-cancel", t.t("common.cancel"))

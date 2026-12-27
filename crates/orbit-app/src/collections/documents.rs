@@ -1901,6 +1901,7 @@ impl DocumentsView {
             )
             .width(px(420.))
             .initial_focus(form.title.read(cx).focus_handle(cx))
+            .close_on_enter(false)
             .child(body)
             .children((!state.error.is_empty()).then(|| {
                 div()
