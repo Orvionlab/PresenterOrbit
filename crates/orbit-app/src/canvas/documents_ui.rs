@@ -1,10 +1,12 @@
 use super::{
     catalog::{Field as Spec, Kind, Target},
     content_document::{open_document, DocumentKind},
+    editing,
     sidebar::scrollable_document_list,
     view::{History, SlideCanvas},
 };
 use crate::collections::song_metadata;
+use crate::cues::actions::paste_operation;
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Window};
 use orbit_ui::{
     controls::{
@@ -277,7 +279,7 @@ impl SlideCanvas {
                     .disabled(self.saving || self.theme_id.is_empty())
                     .on_click(cx.listener(|view, _, _, cx| {
                         let slide = view.slide_id.clone();
-                        view.slide_structure("insert", &slide, cx)
+                        view.presentation_slide_action(&slide, "insert", cx)
                     })),
             );
         }
@@ -619,35 +621,171 @@ impl SlideCanvas {
             cx,
         );
     }
-    pub(super) fn slide_structure(&mut self, action: &str, slide: &str, cx: &mut Context<Self>) {
-        let Some(root) = self.root_document(cx) else {
+    /// The slides a menu or shortcut on `id` acts on, in presentation order.
+    fn slide_targets(&self, id: &str, cx: &App) -> Vec<String> {
+        let selection = &self.editor.rows.slide_selection;
+        let selected = selection.contains(id);
+        self.layout_choices(cx)
+            .into_iter()
+            .map(|slide| slide.value)
+            .filter(|slide| slide == id || (selected && selection.contains(slide)))
+            .collect()
+    }
+
+    /// The copied presentation slides, while the workspace they came from is open.
+    pub(super) fn slide_clipboard(&self, cx: &App) -> Option<&[Value]> {
+        self.editor
+            .slide_clipboard
+            .as_ref()
+            .filter(|(workspace, _)| workspace == &self.runtime.content.read(cx).workspace_path)
+            .map(|(_, slides)| slides.as_slice())
+    }
+
+    pub(super) fn presentation_slide_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(action, "copy" | "copy-style") && self.document_changes_pending() {
             return;
-        };
-        let index = root["slides"].as_array().and_then(|slides| {
-            slides
-                .iter()
-                .position(|slide_item| slide_item["id"] == slide)
-        });
-        let count = root["slides"].as_array().map_or(0, Vec::len);
-        let (operation, created) = match action {
+        }
+        let targets = self.slide_targets(id, cx);
+        match action {
             "insert" => {
                 let mut operation = json!({"type":"insertBlankSlide"});
-                if !slide.is_empty() {
-                    operation["afterSlideId"] = json!(slide);
+                if !id.is_empty() {
+                    operation["afterSlideId"] = json!(id);
                 }
-                (operation, Some("createdSlideId"))
+                self.mutate_slides(operation, Some("createdSlideId"), cx);
             }
-            "delete" => (json!({"type":"deleteSlide","slideId":slide}), None),
-            "up" if index.is_some_and(|index| index > 0) => (
-                json!({"type":"reorderSlide","slideId":slide,"targetIndex":index.unwrap()-1}),
-                None,
-            ),
-            "down" if index.is_some_and(|index| index + 1 < count) => (
-                json!({"type":"reorderSlide","slideId":slide,"targetIndex":index.unwrap()+1}),
-                None,
-            ),
-            _ => return,
-        };
+            "copy" | "duplicate" => {
+                self.flush_rich(cx);
+                let Some(root) = self.edited_root(cx) else {
+                    return;
+                };
+                let slides: Vec<Value> = root["slides"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|slide| targets.iter().any(|id| slide["id"] == *id))
+                    .cloned()
+                    .collect();
+                if slides.is_empty() {
+                    return;
+                }
+                if action == "duplicate" {
+                    let operation = paste_operation(&json!(targets.last()), &slides);
+                    self.mutate_slides(operation, Some("createdSlideId"), cx);
+                } else {
+                    let workspace = self.runtime.content.read(cx).workspace_path.clone();
+                    self.editor.slide_clipboard = Some((workspace, slides));
+                }
+            }
+            "paste" => {
+                if let Some(slides) = self.slide_clipboard(cx) {
+                    let operation = paste_operation(&json!(targets.last()), slides);
+                    self.mutate_slides(operation, Some("createdSlideId"), cx);
+                }
+            }
+            "delete" if !targets.is_empty() => {
+                self.mutate_slides(json!({"type":"deleteSlides","slideIds":targets}), None, cx);
+            }
+            "copy-style" => {
+                let slide = if self.slide_id == id {
+                    Some((*self.slide).clone())
+                } else {
+                    self.thumb_document(&self.theme_id, id, cx)
+                };
+                if let Some(slide) = slide.filter(Value::is_object) {
+                    self.editor.style_clipboard = Some(editing::slide_text_style(&slide));
+                }
+            }
+            "paste-style" => {
+                if let Some(style) = self.editor.style_clipboard.clone() {
+                    self.paste_slides_text_style(&targets, &style, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(super) fn assign_slide_theme(
+        &mut self,
+        id: &str,
+        assignment: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.slide_targets(id, cx);
+        if targets.is_empty() || self.document_changes_pending() {
+            return;
+        }
+        self.mutate_slides(
+            json!({"type":"setSlidesTheme","slideIds":targets,"assignment":assignment}),
+            None,
+            cx,
+        );
+        if targets.contains(&self.slide_id) {
+            // Earlier edits hold the layers of the previous theme.
+            self.undo.clear();
+            self.redo.clear();
+        }
+    }
+
+    pub(super) fn document_changes_pending(&self) -> bool {
+        self.saving || self.editor.pending_operation.is_some()
+    }
+
+    fn paste_slides_text_style(
+        &mut self,
+        targets: &[String],
+        style: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.slide_id.clone();
+        if targets.iter().any(|id| *id != open) {
+            // This edit expects the published slides, which a running save is about to replace.
+            if self.pending_saves > 0 {
+                return;
+            }
+            let workspace = self.runtime.content.read(cx).workspace.clone();
+            let mut failed = None;
+            crate::cues::edit_slides(&self.runtime, &self.theme_id, cx, |slides| {
+                for slide in slides.iter_mut().filter(|slide| {
+                    slide["id"] != open && targets.iter().any(|id| slide["id"] == *id)
+                }) {
+                    let theme = orbit_host::authoring::slide_theme(&workspace, slide);
+                    let changed = orbit_host::authoring::compose(slide, theme.clone()).and_then(
+                        |mut edited| {
+                            editing::paste_slide_text_style(&mut edited, style);
+                            orbit_host::authoring::store(slide, &edited, theme.as_ref())
+                        },
+                    );
+                    match changed {
+                        Ok(changed) => *slide = changed,
+                        Err(error) => failed = Some(error),
+                    }
+                }
+            });
+            if let Some(error) = failed {
+                self.status = error;
+            }
+        }
+        if targets.contains(&open) && self.document.is_some() {
+            let mut slide = (*self.slide).clone();
+            editing::paste_slide_text_style(&mut slide, style);
+            self.editor.scope.clear();
+            self.save_object_edit(slide, cx);
+        }
+    }
+
+    fn mutate_slides(
+        &mut self,
+        operation: Value,
+        created: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         self.run_document_operation(
             DocumentOperation {
                 method: "mutatePresentationLibrary",
@@ -657,6 +795,24 @@ impl SlideCanvas {
             cx,
         );
     }
+
+    /// The open document including the edits of the open slide that are not saved yet.
+    fn edited_root(&mut self, cx: &mut Context<Self>) -> Option<Value> {
+        let mut root = self.root_document(cx)?;
+        if self.editor.base.is_some() || self.pending_saves > 0 {
+            if let Err(error) = store_editor_slide(
+                &mut root,
+                &self.slide,
+                &self.runtime.content.read(cx).workspace,
+            ) {
+                self.status = error;
+                cx.notify();
+                return None;
+            }
+        }
+        Some(root)
+    }
+
     pub(super) fn root_document(&self, cx: &App) -> Option<Value> {
         let content = self.runtime.content.read(cx);
         if self.kind == DocumentKind::Slide {
@@ -1009,20 +1165,9 @@ impl SlideCanvas {
         }
     }
     fn save_chord_chart(&mut self, chart: &Value, cx: &mut Context<Self>) {
-        let Some(mut root) = self.root_document(cx) else {
+        let Some(root) = self.edited_root(cx) else {
             return;
         };
-        if self.editor.base.is_some() || self.pending_saves > 0 {
-            if let Err(error) = store_editor_slide(
-                &mut root,
-                &self.slide,
-                &self.runtime.content.read(cx).workspace,
-            ) {
-                self.status = error;
-                cx.notify();
-                return;
-            }
-        }
         match crate::charts::mutation(&root, &self.slide_id, chart) {
             Ok(mutation) => self.run_document_operation(
                 DocumentOperation {
@@ -1293,20 +1438,9 @@ impl SlideCanvas {
     }
     fn preview_document_operation(&mut self, operation: DocumentOperation, cx: &mut Context<Self>) {
         self.flush_rich(cx);
-        let Some(mut root) = self.root_document(cx) else {
+        let Some(mut root) = self.edited_root(cx) else {
             return;
         };
-        if self.editor.base.is_some() || self.pending_saves > 0 {
-            if let Err(error) = store_editor_slide(
-                &mut root,
-                &self.slide,
-                &self.runtime.content.read(cx).workspace,
-            ) {
-                self.status = error;
-                cx.notify();
-                return;
-            }
-        }
         let setting = &operation.mutation["operation"];
         if let Err(error) = preview_item_operation(&mut root, setting) {
             self.status = error;
@@ -1645,6 +1779,7 @@ impl SlideCanvas {
                 }
                 match result {
                     Ok((snapshot, created, selected_slide)) => {
+                        let previous_slides = view.layout_choices(cx);
                         runtime.content.update(cx, |content, cx| {
                             content.apply_document(snapshot);
                             cx.notify();
@@ -1683,14 +1818,24 @@ impl SlideCanvas {
                                 let slides = view.layout_choices(cx);
                                 if slides.iter().any(|slide| slide.value == current.1) {
                                     current.clone()
-                                } else if slides.is_empty() {
-                                    (current.0.clone(), String::new())
                                 } else {
-                                    view.status =
-                                        "The native slide operation returned no selected slide."
-                                            .into();
-                                    cx.notify();
-                                    return;
+                                    // The open slide was deleted: open the next one, or the one before it.
+                                    let index = previous_slides
+                                        .iter()
+                                        .position(|slide| slide.value == current.1)
+                                        .unwrap_or(0);
+                                    let (before, after) = previous_slides.split_at(index);
+                                    let next = after
+                                        .iter()
+                                        .chain(before.iter().rev())
+                                        .find(|old| {
+                                            slides.iter().any(|slide| slide.value == old.value)
+                                        })
+                                        .or(slides.first());
+                                    (
+                                        current.0.clone(),
+                                        next.map(|slide| slide.value.clone()).unwrap_or_default(),
+                                    )
                                 }
                             }
                         } else if let Some(id) = created.filter(|_| !previews_masks) {

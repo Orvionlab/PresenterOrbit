@@ -1368,7 +1368,7 @@ impl SlideCanvas {
                         super::sidebar::TEXT_STYLE_ACTIONS
                             .into_iter()
                             .find(|(_, _, keys)| {
-                                self.kind == DocumentKind::Theme && *keys == shortcut
+                                self.kind != DocumentKind::Mask && *keys == shortcut
                             })
                             .map(|(_, action, _)| action)
                     });
@@ -1537,20 +1537,25 @@ impl SlideCanvas {
             _ => {}
         }
     }
+    /// The focus of the document list, for the kinds whose list has shortcuts.
+    pub(super) fn document_list_focus(&self) -> Option<&FocusHandle> {
+        match self.kind {
+            DocumentKind::Slide => self.editor.rows.slide_focus.as_ref(),
+            DocumentKind::Mask | DocumentKind::Theme => self.editor.rows.list_focus.as_ref(),
+            _ => None,
+        }
+    }
     fn document_list_focused(&self, window: &Window) -> bool {
-        matches!(self.kind, DocumentKind::Mask | DocumentKind::Theme)
-            && self
-                .editor
-                .rows
-                .list_focus
-                .as_ref()
-                .is_some_and(|focus| focus.is_focused(window))
+        self.document_list_focus()
+            .is_some_and(|focus| focus.is_focused(window))
     }
     fn document_list_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kind == DocumentKind::Mask {
-            self.mask_action(&self.theme_id.clone(), action, cx);
-        } else {
-            self.theme_slide_action(&self.slide_id.clone(), action, window, cx);
+        match self.kind {
+            DocumentKind::Mask => self.mask_action(&self.theme_id.clone(), action, cx),
+            DocumentKind::Slide => {
+                self.presentation_slide_action(&self.slide_id.clone(), action, cx)
+            }
+            _ => self.theme_slide_action(&self.slide_id.clone(), action, window, cx),
         }
     }
     fn paste_layer(&mut self, mut layer: Value, cx: &mut Context<Self>) {

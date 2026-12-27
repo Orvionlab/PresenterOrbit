@@ -6153,14 +6153,6 @@
   "@arrangements.masterHint": {
     "description": "Shown in the arrangement order bar while the master order is selected, which cannot be edited."
   },
-  "arrangements.moveEarlier": "Move up",
-  "@arrangements.moveEarlier": {
-    "description": "Arrangement picker menu item that moves the arrangement earlier in the list."
-  },
-  "arrangements.moveLater": "Move down",
-  "@arrangements.moveLater": {
-    "description": "Arrangement picker menu item that moves the arrangement later in the list."
-  },
   "arrangements.sequence": "Arrangement order",
   "@arrangements.sequence": {
     "description": "Arrangement sequence heading."

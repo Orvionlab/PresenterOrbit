@@ -2020,8 +2020,6 @@
   "arrangements.groups": "Groepen",
   "arrangements.dragGroups": "Sleep een groep naar het arrangement. Klik om hem achteraan toe te voegen.",
   "arrangements.masterHint": "Master – kies een arrangement om de volgorde aan te passen.",
-  "arrangements.moveEarlier": "Omhoog",
-  "arrangements.moveLater": "Omlaag",
   "arrangements.sequence": "Volgorde van arrangement",
   "arrangements.removeSection": "Sectie verwijderen",
   "arrangements.moveUp": "Sectie omhoog verplaatsen",

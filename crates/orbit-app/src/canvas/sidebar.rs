@@ -29,7 +29,7 @@ pub(super) enum Lane {
     Objects,
 }
 
-/// Label, action, and fixed shortcut of the text style items in the theme slide menu.
+/// Label, action, and fixed shortcut of the text style items in the slide menus.
 pub(super) const TEXT_STYLE_ACTIONS: [(&str, &str, &str); 2] = [
     ("cue.menu.copyTextStyle", "copy-style", "Alt+Shift+C"),
     ("cue.menu.pasteTextStyle", "paste-style", "Alt+Shift+V"),
@@ -1119,22 +1119,65 @@ impl SlideCanvas {
             })
     }
 
-    /// The right-click menu of a slide thumbnail: the structure actions of the slide it was opened on.
+    /// The theme layouts a presentation slide can take, per theme.
+    fn slide_theme_menu(&self, id: &str, cx: &Context<Self>) -> MenuEntry {
+        let current = self.root_document(cx).and_then(|root| {
+            root["slides"]
+                .as_array()?
+                .iter()
+                .find(|slide| slide["id"] == id)?["presentationThemeId"]
+                .as_str()
+                .map(str::to_owned)
+        });
+        let themes = &self.runtime.content.read(cx).themes;
+        MenuEntry::Submenu {
+            label: cx.global::<Translator>().t("cue.menu.themes").into(),
+            disabled: themes.is_empty() || self.document_changes_pending(),
+            entries: themes
+                .iter()
+                .map(|theme| MenuEntry::Submenu {
+                    label: theme.title.clone().into(),
+                    disabled: theme.slides.is_empty(),
+                    entries: theme
+                        .slides
+                        .iter()
+                        .map(|(slide, name)| {
+                            let assignment = format!("{}::{slide}", theme.id);
+                            let (weak, id) = (cx.weak_entity(), id.to_owned());
+                            MenuItem::new(name.clone())
+                                .checked(current.as_deref() == Some(assignment.as_str()))
+                                .on_click(move |_, window, cx| {
+                                    weak.update(cx, |view, cx| {
+                                        if let Some(focus) = view.document_list_focus() {
+                                            window.focus(focus, cx);
+                                        }
+                                        view.assign_slide_theme(&id, &assignment, cx);
+                                    })
+                                    .ok();
+                                })
+                                .into()
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The right-click menu of a slide thumbnail: the actions of the slide it was opened on.
     pub(super) fn slide_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (position, id) = self.editor.rows.slide_menu.clone()?;
         let t = *cx.global::<Translator>();
         let mask = self.kind == DocumentKind::Mask;
         let theme_slide = self.kind == DocumentKind::Theme;
+        let presentation_slide = self.kind == DocumentKind::Slide;
         let item = |label: String, action: &'static str| {
             let (weak, id) = (cx.weak_entity(), id.clone());
             MenuItem::new(label).on_click(move |_, window, cx| {
                 weak.update(cx, |view, cx| {
                     view.editor.rows.slide_menu = None;
                     // The closed menu held the focus, and the list shortcuts need it back.
-                    if mask || theme_slide {
-                        if let Some(focus) = &view.editor.rows.list_focus {
-                            window.focus(focus, cx);
-                        }
+                    if let Some(focus) = view.document_list_focus() {
+                        window.focus(focus, cx);
                     }
                     if action == "rename" {
                         view.start_slide_rename(&id, window, cx);
@@ -1143,23 +1186,29 @@ impl SlideCanvas {
                     } else if theme_slide {
                         view.theme_slide_action(&id, action, window, cx);
                     } else {
-                        view.slide_structure(action, &id, cx);
+                        view.presentation_slide_action(&id, action, cx);
                     }
                     cx.notify();
                 })
                 .ok();
             })
         };
-        let entries: Vec<MenuEntry> = if mask || theme_slide {
+        let entries: Vec<MenuEntry> = if mask || theme_slide || presentation_slide {
             let can_paste = if mask {
                 self.mask_clipboard(cx).is_some()
+            } else if presentation_slide {
+                self.slide_clipboard(cx).is_some()
             } else {
                 self.theme_slide_clipboard(cx).is_some()
             };
             let last_slide = theme_slide && self.layout_choices(cx).len() < 2;
             let mappings =
                 crate::keys::KeyMappings::from_settings(&self.runtime.output.read(cx).settings);
-            let mut entries: Vec<MenuEntry> = [
+            let mut entries = Vec::new();
+            if presentation_slide {
+                entries.extend([self.slide_theme_menu(&id, cx), MenuEntry::Separator]);
+            }
+            let actions = [
                 ("common.copy", "copy"),
                 ("common.paste", "paste"),
                 ("common.duplicate", "duplicate"),
@@ -1167,10 +1216,12 @@ impl SlideCanvas {
                 ("common.rename", "rename"),
             ]
             .into_iter()
-            .map(|(label, action)| {
+            .filter(|(_, action)| !presentation_slide || *action != "rename");
+            entries.extend(actions.map(|(label, action)| {
                 let mut entry = item(t.t(label), action).disabled(
-                    (matches!(action, "duplicate" | "paste")
-                        && (self.saving || self.editor.pending_operation.is_some()))
+                    ((matches!(action, "duplicate" | "paste")
+                        || (presentation_slide && action == "delete"))
+                        && self.document_changes_pending())
                         || (action == "paste" && !can_paste)
                         || (action == "delete" && last_slide),
                 );
@@ -1178,9 +1229,8 @@ impl SlideCanvas {
                     entry = entry.meta(shortcut.to_string());
                 }
                 entry.into()
-            })
-            .collect();
-            if theme_slide {
+            }));
+            if !mask {
                 entries.push(MenuEntry::Separator);
                 entries.extend(TEXT_STYLE_ACTIONS.map(|(label, action, keys)| {
                     item(t.t(label), action)
@@ -1190,21 +1240,6 @@ impl SlideCanvas {
                 }));
             }
             entries
-        } else if self.kind == DocumentKind::Slide {
-            let slides = self.layout_choices(cx);
-            let index = slides.iter().position(|slide| slide.value == id)?;
-            vec![
-                item(t.t("common.add"), "insert").into(),
-                item(t.t("arrangements.moveEarlier"), "up")
-                    .disabled(index == 0)
-                    .into(),
-                item(t.t("arrangements.moveLater"), "down")
-                    .disabled(index + 1 >= slides.len())
-                    .into(),
-                MenuEntry::Separator,
-                item(t.t("common.rename"), "rename").into(),
-                item(t.t("common.delete"), "delete").into(),
-            ]
         } else {
             vec![item(t.t("common.rename"), "rename").into()]
         };
