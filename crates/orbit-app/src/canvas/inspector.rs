@@ -26,7 +26,7 @@ mod object;
 mod visibility;
 
 enum ThemeChange {
-    Rename,
+    Update,
     Open(String),
     Reorder(Rc<ThemeSlideMove>),
 }
@@ -95,6 +95,7 @@ pub struct Editor {
     loaded: bool,
     fonts: Vec<String>,
     style_clipboard: Option<Value>,
+    theme_slide_clipboard: Option<(String, Value)>,
     pub navigate: Option<(super::content_document::DocumentKind, String, String)>,
     pub close_after_save: bool,
     pub(super) after_slide_action: Option<String>,
@@ -2930,8 +2931,8 @@ impl SlideCanvas {
             return;
         }
         match action {
-            "new-slide" => self.new_theme_slide(cx),
-            "new-theme" | "rename-theme" | "delete-theme" | "delete-slide" | "delete-object" => {
+            "new-slide" => self.insert_theme_slide(&self.slide_id.clone(), None, cx),
+            "new-theme" | "rename-theme" | "delete-theme" | "delete-object" => {
                 let initial = if action == "rename-theme" {
                     self.runtime
                         .content
@@ -3087,35 +3088,156 @@ impl SlideCanvas {
         .detach();
     }
     pub(super) fn rename_theme_slide(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let name = name.to_owned();
+        self.edit_theme_slide(id, move |slide| slide["name"] = json!(name), cx);
+    }
+
+    fn edit_theme_slide(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&mut Value) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.slide_id == id {
             let mut slide = (*self.slide).clone();
-            slide["name"] = json!(name);
+            edit(&mut slide);
             self.save_object_edit(slide, cx);
             return;
         }
         let id = id.to_owned();
-        let name = name.to_owned();
         self.save_theme_change(
             self.theme_id.clone(),
-            ThemeChange::Rename,
+            ThemeChange::Update,
             move |current, _| {
                 let mut theme = current.cloned().ok_or("The theme was removed.")?;
                 let slide = theme["slides"]
                     .as_array_mut()
                     .and_then(|slides| slides.iter_mut().find(|slide| slide["id"] == id))
                     .ok_or("The theme slide was removed.")?;
-                slide["name"] = json!(name);
+                edit(slide);
                 Ok(theme)
             },
             cx,
         );
     }
 
-    /// Adds a slide with a default name below the open one and opens it.
-    fn new_theme_slide(&mut self, cx: &mut Context<Self>) {
+    /// The copied theme slide, while the workspace it came from is open.
+    pub(super) fn theme_slide_clipboard(&self, cx: &gpui::App) -> Option<&Value> {
+        self.editor
+            .theme_slide_clipboard
+            .as_ref()
+            .filter(|(workspace, _)| workspace == &self.runtime.content.read(cx).workspace_path)
+            .map(|(_, slide)| slide)
+    }
+
+    pub(super) fn can_paste_text_style(&self) -> bool {
+        self.editor.style_clipboard.is_some()
+    }
+
+    pub(super) fn theme_slide_action(
+        &mut self,
+        id: &str,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        let slide = if self.slide_id == id {
+            Some((*self.slide).clone())
+        } else {
+            self.thumb_document(&self.theme_id, id, cx)
+        };
+        let Some(slide) = slide else {
+            return;
+        };
+        match action {
+            "copy" => {
+                let workspace = self.runtime.content.read(cx).workspace_path.clone();
+                self.editor.theme_slide_clipboard = Some((workspace, slide));
+            }
+            "paste" => {
+                if let Some(copied) = self.theme_slide_clipboard(cx).cloned() {
+                    self.insert_theme_slide(id, Some(copied), cx);
+                }
+            }
+            "duplicate" => self.insert_theme_slide(id, Some(slide), cx),
+            // A theme without slides cannot be opened, so the last slide stays.
+            "delete" if self.layout_choices(cx).len() > 1 => {
+                self.open_dialog(
+                    &format!("delete-slide:{id}"),
+                    input_state("", window, cx),
+                    cx,
+                );
+            }
+            "copy-style" => {
+                self.editor.style_clipboard = Some(editing::slide_text_style(&slide));
+            }
+            "paste-style" => {
+                if let Some(style) = self.editor.style_clipboard.clone() {
+                    self.editor.scope.clear();
+                    self.edit_theme_slide(
+                        id,
+                        move |slide| editing::paste_slide_text_style(slide, &style),
+                        cx,
+                    );
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn delete_theme_slide(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.slide_id == id {
+            let slides = self.layout_choices(cx);
+            let Some(index) = slides.iter().position(|slide| slide.value == id) else {
+                return;
+            };
+            let next = if index + 1 < slides.len() {
+                index + 1
+            } else if index > 0 {
+                index - 1
+            } else {
+                return;
+            };
+            // Drops the unsaved edit, which would otherwise be saved to the removed slide.
+            self.editor.reset();
+            self.open(&self.theme_id.clone(), &slides[next].value, cx);
+        }
+        let id = id.to_owned();
+        self.save_theme_change(
+            self.theme_id.clone(),
+            ThemeChange::Update,
+            move |current, _| {
+                let mut theme = current.cloned().ok_or("The theme was removed.")?;
+                let slides = theme["slides"]
+                    .as_array_mut()
+                    .ok_or("The theme has no slide list.")?;
+                let index = slides
+                    .iter()
+                    .position(|slide| slide["id"] == id)
+                    .ok_or("The theme slide was removed.")?;
+                if slides.len() == 1 {
+                    return Err("The last theme slide cannot be deleted.".into());
+                }
+                slides.remove(index);
+                Ok(theme)
+            },
+            cx,
+        );
+    }
+
+    /// Adds a copy of `source`, or a new slide, below `after` and opens it.
+    fn insert_theme_slide(&mut self, after: &str, source: Option<Value>, cx: &mut Context<Self>) {
         let id = editing::id("slide");
-        let after = self.slide_id.clone();
-        let base = cx.global::<Translator>().t("presentation.command.newSlide");
+        let after = after.to_owned();
+        let base = source
+            .as_ref()
+            .and_then(|slide| slide["name"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| cx.global::<Translator>().t("presentation.command.newSlide"));
         self.save_theme_change(
             self.theme_id.clone(),
             ThemeChange::Open(id.clone()),
@@ -3129,13 +3251,21 @@ impl SlideCanvas {
                 let index = slides
                     .iter()
                     .position(|slide| slide["id"] == after)
-                    .ok_or("The active theme slide was removed.")?
+                    .ok_or("The theme slide was removed.")?
                     + 1;
                 let name = std::iter::once(base.clone())
                     .chain((2..).map(|suffix| format!("{base} {suffix}")))
                     .find(|name| slides.iter().all(|slide| slide["name"] != *name))
                     .ok_or("A unique slide name is unavailable.")?;
-                slides.insert(index, default_slide(&id, &name, width, height));
+                let slide = match source {
+                    Some(mut slide) => {
+                        slide["id"] = json!(id);
+                        slide["name"] = json!(name);
+                        slide
+                    }
+                    None => default_slide(&id, &name, width, height),
+                };
+                slides.insert(index, slide);
                 Ok(theme)
             },
             cx,
@@ -3206,9 +3336,14 @@ impl SlideCanvas {
             }
             return;
         }
+        if let Some(id) = action.strip_prefix("delete-slide:") {
+            self.editor.dialog = None;
+            self.delete_theme_slide(id, cx);
+            return;
+        }
         if action.starts_with("delete-") {
             self.editor.dialog = None;
-            self.delete_theme_document(self.theme_id.clone(), action == "delete-slide", cx);
+            self.delete_theme_document(self.theme_id.clone(), cx);
             return;
         }
         if name.is_empty() {
@@ -3241,7 +3376,7 @@ impl SlideCanvas {
             "rename-theme" => {
                 self.save_theme_change(
                     self.theme_id.clone(),
-                    ThemeChange::Rename,
+                    ThemeChange::Update,
                     move |current, _| {
                         let mut theme = current.cloned().ok_or("The theme was removed.")?;
                         theme["title"] = json!(name);
@@ -3254,20 +3389,15 @@ impl SlideCanvas {
         }
         cx.notify();
     }
-    fn delete_theme_document(&mut self, theme: String, layout: bool, cx: &mut Context<Self>) {
+    fn delete_theme_document(&mut self, theme: String, cx: &mut Context<Self>) {
         let path = self.runtime.content.read(cx).workspace_path.clone();
         let scope = path.clone();
         let host = self.runtime.host.clone();
         let active = theme == self.theme_id;
-        let slide = if layout {
-            json!(self.slide_id)
-        } else {
-            Value::Null
-        };
         let answer = self.runtime.lanes.workspace(&path, move |revision| {
             host.invoke(
                 "deleteTheme",
-                vec![json!(scope), json!(theme), slide, json!(revision)],
+                vec![json!(scope), json!(theme), Value::Null, json!(revision)],
             )
         });
         let runtime = self.runtime.clone();
@@ -3409,7 +3539,14 @@ impl SlideCanvas {
                     .child(Scrollbar::vertical("theme-media-picker-scrollbar", &scroll)),
             );
         } else {
-            if action.starts_with("delete-") {
+            if let Some(id) = action.strip_prefix("delete-slide:") {
+                let slides = self.layout_choices(cx);
+                let slide = slides.iter().find(|slide| slide.value == id)?;
+                dialog = dialog.child(t.format(
+                    "theme.confirmDeleteObject",
+                    &[("name", slide.label.as_ref())],
+                ));
+            } else if action.starts_with("delete-") {
                 dialog = dialog.child(t.t("common.delete"));
             } else if action == "prop-auto-clear" {
                 let label = t.t("gpui.editor.autoClearSeconds");
@@ -3949,6 +4086,12 @@ impl SlideCanvas {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .track_focus(
+                self.editor
+                    .rows
+                    .list_focus
+                    .get_or_insert_with(|| cx.focus_handle()),
+            )
             .child(PanelHeader::new(t.t("theme.slides")))
             .child(scrollable_document_list(
                 "theme-slides-scroll",
@@ -3992,7 +4135,7 @@ impl SlideCanvas {
                 }
                 self.save_theme_change(
                     id,
-                    ThemeChange::Rename,
+                    ThemeChange::Update,
                     move |current, _| {
                         let mut theme = current.cloned().ok_or("The theme was removed.")?;
                         theme["title"] = json!(title);
@@ -4043,7 +4186,7 @@ impl SlideCanvas {
                     cx,
                 );
             }
-            CollectionAction::Delete(id) => self.delete_theme_document(id, false, cx),
+            CollectionAction::Delete(id) => self.delete_theme_document(id, cx),
             CollectionAction::Reorder {
                 source,
                 target,

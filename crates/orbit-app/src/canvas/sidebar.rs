@@ -29,6 +29,12 @@ pub(super) enum Lane {
     Objects,
 }
 
+/// Label, action, and fixed shortcut of the text style items in the theme slide menu.
+pub(super) const TEXT_STYLE_ACTIONS: [(&str, &str, &str); 2] = [
+    ("cue.menu.copyTextStyle", "copy-style", "Alt+Shift+C"),
+    ("cue.menu.pasteTextStyle", "paste-style", "Alt+Shift+V"),
+];
+
 struct Drag {
     lane: Lane,
     source: usize,
@@ -68,7 +74,7 @@ pub struct Rows {
     slide_menu: Option<(Point<Pixels>, String)>,
     slide_rename: Option<SlideRename>,
     pub(super) mask_clipboard: Option<(String, Value)>,
-    pub(super) mask_focus: Option<FocusHandle>,
+    pub(super) list_focus: Option<FocusHandle>,
     collapsed: HashSet<String>,
     pub(super) slide_selection: HashSet<String>,
     pub(super) slide_anchor: String,
@@ -309,7 +315,12 @@ impl SlideCanvas {
             .child(tracking)
     }
 
-    fn thumb_document(&self, owner: &str, slide: &str, cx: &Context<Self>) -> Option<Value> {
+    pub(super) fn thumb_document(
+        &self,
+        owner: &str,
+        slide: &str,
+        cx: &Context<Self>,
+    ) -> Option<Value> {
         let content = self.runtime.content.read(cx);
         match self.kind {
             DocumentKind::Theme => content.workspace["themes"]
@@ -1088,8 +1099,8 @@ impl SlideCanvas {
                     if editing_name {
                         return;
                     }
-                    if mask {
-                        if let Some(focus) = &view.editor.rows.mask_focus {
+                    if mask || view.kind == DocumentKind::Theme {
+                        if let Some(focus) = &view.editor.rows.list_focus {
                             window.focus(focus, cx);
                         }
                     }
@@ -1113,15 +1124,24 @@ impl SlideCanvas {
         let (position, id) = self.editor.rows.slide_menu.clone()?;
         let t = *cx.global::<Translator>();
         let mask = self.kind == DocumentKind::Mask;
+        let theme_slide = self.kind == DocumentKind::Theme;
         let item = |label: String, action: &'static str| {
             let (weak, id) = (cx.weak_entity(), id.clone());
             MenuItem::new(label).on_click(move |_, window, cx| {
                 weak.update(cx, |view, cx| {
                     view.editor.rows.slide_menu = None;
+                    // The closed menu held the focus, and the list shortcuts need it back.
+                    if mask || theme_slide {
+                        if let Some(focus) = &view.editor.rows.list_focus {
+                            window.focus(focus, cx);
+                        }
+                    }
                     if action == "rename" {
                         view.start_slide_rename(&id, window, cx);
                     } else if mask {
                         view.mask_action(&id, action, cx);
+                    } else if theme_slide {
+                        view.theme_slide_action(&id, action, window, cx);
                     } else {
                         view.slide_structure(action, &id, cx);
                     }
@@ -1130,10 +1150,16 @@ impl SlideCanvas {
                 .ok();
             })
         };
-        let entries: Vec<MenuEntry> = if mask {
+        let entries: Vec<MenuEntry> = if mask || theme_slide {
+            let can_paste = if mask {
+                self.mask_clipboard(cx).is_some()
+            } else {
+                self.theme_slide_clipboard(cx).is_some()
+            };
+            let last_slide = theme_slide && self.layout_choices(cx).len() < 2;
             let mappings =
                 crate::keys::KeyMappings::from_settings(&self.runtime.output.read(cx).settings);
-            [
+            let mut entries: Vec<MenuEntry> = [
                 ("common.copy", "copy"),
                 ("common.paste", "paste"),
                 ("common.duplicate", "duplicate"),
@@ -1145,14 +1171,25 @@ impl SlideCanvas {
                 let mut entry = item(t.t(label), action).disabled(
                     (matches!(action, "duplicate" | "paste")
                         && (self.saving || self.editor.pending_operation.is_some()))
-                        || (action == "paste" && self.mask_clipboard(cx).is_none()),
+                        || (action == "paste" && !can_paste)
+                        || (action == "delete" && last_slide),
                 );
                 if let Some(shortcut) = mappings.shortcut(action) {
                     entry = entry.meta(shortcut.to_string());
                 }
                 entry.into()
             })
-            .collect()
+            .collect();
+            if theme_slide {
+                entries.push(MenuEntry::Separator);
+                entries.extend(TEXT_STYLE_ACTIONS.map(|(label, action, keys)| {
+                    item(t.t(label), action)
+                        .disabled(action == "paste-style" && !self.can_paste_text_style())
+                        .meta(keys)
+                        .into()
+                }));
+            }
+            entries
         } else if self.kind == DocumentKind::Slide {
             let slides = self.layout_choices(cx);
             let index = slides.iter().position(|slide| slide.value == id)?;

@@ -281,10 +281,10 @@ impl SlideCanvas {
                     })),
             );
         }
-        let mask_focus = (self.kind == DocumentKind::Mask).then(|| {
+        let list_focus = (self.kind == DocumentKind::Mask).then(|| {
             self.editor
                 .rows
-                .mask_focus
+                .list_focus
                 .get_or_insert_with(|| cx.focus_handle())
                 .clone()
         });
@@ -298,7 +298,7 @@ impl SlideCanvas {
             .bg(theme.colors.panel_bg)
             .border_r_1()
             .border_color(theme.colors.border)
-            .when_some(mask_focus, |sidebar, focus| sidebar.track_focus(&focus))
+            .when_some(list_focus, |sidebar, focus| sidebar.track_focus(&focus))
             .child(header);
         let upper = div().flex().flex_col().flex_1().min_h_0();
         let upper = if self.kind == DocumentKind::Slide {

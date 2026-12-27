@@ -1357,15 +1357,23 @@ impl SlideCanvas {
         if orbit_ui::controls::text_entry_focused(window) {
             return;
         }
-        if self.mask_list_focused(window) && self.editor.dialog.is_none() {
+        if self.document_list_focused(window) && self.editor.dialog.is_none() {
             if let Some(shortcut) = crate::keys::shortcut_from_keystroke(&event.keystroke) {
                 let mappings =
                     crate::keys::KeyMappings::from_settings(&self.runtime.output.read(cx).settings);
-                if let Some(action) = ["copy", "paste", "duplicate", "delete"]
+                let action = ["copy", "paste", "duplicate", "delete"]
                     .into_iter()
                     .find(|action| mappings.shortcut(action) == Some(shortcut.as_str()))
-                {
-                    self.mask_action(&self.theme_id.clone(), action, cx);
+                    .or_else(|| {
+                        super::sidebar::TEXT_STYLE_ACTIONS
+                            .into_iter()
+                            .find(|(_, _, keys)| {
+                                self.kind == DocumentKind::Theme && *keys == shortcut
+                            })
+                            .map(|(_, action, _)| action)
+                    });
+                if let Some(action) = action {
+                    self.document_list_action(action, window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1455,10 +1463,10 @@ impl SlideCanvas {
             && self.slide["layers"][index]["id"] == orbit_host::ccli_template::TEXT_ID
     }
     pub fn edit_command(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mask_list_focused(window)
+        if self.document_list_focused(window)
             && matches!(action, "copy" | "paste" | "duplicate" | "delete")
         {
-            self.mask_action(&self.theme_id.clone(), action, cx);
+            self.document_list_action(action, window, cx);
             return;
         }
         if !self.can_edit(action) {
@@ -1529,14 +1537,21 @@ impl SlideCanvas {
             _ => {}
         }
     }
-    fn mask_list_focused(&self, window: &Window) -> bool {
-        self.kind == DocumentKind::Mask
+    fn document_list_focused(&self, window: &Window) -> bool {
+        matches!(self.kind, DocumentKind::Mask | DocumentKind::Theme)
             && self
                 .editor
                 .rows
-                .mask_focus
+                .list_focus
                 .as_ref()
                 .is_some_and(|focus| focus.is_focused(window))
+    }
+    fn document_list_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == DocumentKind::Mask {
+            self.mask_action(&self.theme_id.clone(), action, cx);
+        } else {
+            self.theme_slide_action(&self.slide_id.clone(), action, window, cx);
+        }
     }
     fn paste_layer(&mut self, mut layer: Value, cx: &mut Context<Self>) {
         let mut slide = (*self.slide).clone();

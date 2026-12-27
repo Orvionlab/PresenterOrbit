@@ -799,16 +799,7 @@ impl CueView {
         else {
             return;
         };
-        let layer = slide["layers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|layer| crate::canvas::editing::is_text(layer));
-        let mut style = crate::canvas::editing::style(slide, layer);
-        if let Some(style) = style.as_object_mut() {
-            style.retain(|key, _| !key.starts_with("linkedText"));
-        }
-        self.text_style_clipboard = Some(style);
+        self.text_style_clipboard = Some(crate::canvas::editing::slide_text_style(slide));
     }
 
     pub(super) fn paste_slide_style(&self, item_id: &str, ids: &[String], cx: &mut App) {
@@ -820,23 +811,7 @@ impl CueView {
                 .iter_mut()
                 .filter(|slide| ids.iter().any(|id| slide["id"] == *id))
             {
-                let target = slide["layers"]
-                    .as_array()
-                    .and_then(|layers| layers.iter().position(crate::canvas::editing::is_text));
-                let text_style = match target {
-                    Some(index) => &mut slide["layers"][index]["textStyle"],
-                    None => &mut slide["textStyle"],
-                };
-                let mut updated = style.clone();
-                if let Some(existing) = text_style.as_object() {
-                    for (key, value) in existing
-                        .iter()
-                        .filter(|(key, _)| key.starts_with("linkedText"))
-                    {
-                        updated[key] = value.clone();
-                    }
-                }
-                *text_style = updated;
+                crate::canvas::editing::paste_slide_text_style(slide, style);
             }
         });
     }

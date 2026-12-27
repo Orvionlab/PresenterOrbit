@@ -61,6 +61,39 @@ pub fn style(slide: &Value, layer: Option<&Value>) -> Value {
     result
 }
 
+/// The style of the first text layer, or of the slide when it has none.
+pub fn slide_text_style(slide: &Value) -> Value {
+    let layer = slide["layers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|layer| is_text(layer));
+    style(slide, layer)
+}
+
+/// Replaces the style `slide_text_style` reads. The target keeps its own linked text.
+pub fn paste_slide_text_style(slide: &mut Value, source: &Value) {
+    let linked = |style: &Value, keep: bool| {
+        style
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("linkedText") == keep)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Map<_, _>>()
+    };
+    let target = slide["layers"]
+        .as_array()
+        .and_then(|layers| layers.iter().position(is_text));
+    let text_style = match target {
+        Some(index) => &mut slide["layers"][index]["textStyle"],
+        None => &mut slide["textStyle"],
+    };
+    let mut updated = linked(source, false);
+    updated.extend(linked(text_style, true));
+    *text_style = Value::Object(updated);
+}
+
 pub fn apply_text_style(slide: &mut Value, patch: &Map<String, Value>) {
     fn apply(owner: &mut Value, runs_key: &str, patch: &Map<String, Value>) {
         if !owner["textStyle"].is_object() {
