@@ -272,6 +272,11 @@ impl NativeOutputSurface {
         frame: &NativeLayeredFrame,
         delay_frames: usize,
     ) -> Result<(), String> {
+        // The window can resize or rotate while a frame renders. The resize handler presents a new frame.
+        let (width, height) = self.dimensions();
+        if (frame.width, frame.height) != (width as usize, height as usize) {
+            return Ok(());
+        }
         if self.delay_frames != delay_frames {
             self.video_delay.clear();
             self.delayed_pixels = None;
@@ -316,11 +321,6 @@ impl NativeOutputSurface {
         } else {
             frame
         };
-        let width = u32::try_from(frame.width)
-            .map_err(|_| "Native layered frame width exceeds the GPU limit.".to_string())?;
-        let height = u32::try_from(frame.height)
-            .map_err(|_| "Native layered frame height exceeds the GPU limit.".to_string())?;
-        validate_texture_dimensions(width, height, self.gpu.max_texture_dimension_2d)?;
         self.dynamic_media = frame.dynamic_media;
         if self.suspended {
             return Ok(());
@@ -494,6 +494,14 @@ impl NativeOutputSurface {
             });
             for layer in &self.layer_textures {
                 let bounds = layer.draw_bounds;
+                // A redraw after a resize still holds layers of the old size; wgpu panics on a scissor outside the target.
+                let visible_width = bounds.width.min(self.config.width.saturating_sub(bounds.x));
+                let visible_height = bounds
+                    .height
+                    .min(self.config.height.saturating_sub(bounds.y));
+                if visible_width == 0 || visible_height == 0 {
+                    continue;
+                }
                 // One texel per output pixel; the scissor hides the unused rest of the texture.
                 pass.set_viewport(
                     bounds.x as f32,
@@ -503,7 +511,7 @@ impl NativeOutputSurface {
                     0.0,
                     1.0,
                 );
-                pass.set_scissor_rect(bounds.x, bounds.y, bounds.width, bounds.height);
+                pass.set_scissor_rect(bounds.x, bounds.y, visible_width, visible_height);
                 pass.set_pipeline(if layer.replace {
                     &self.replace_layer_pipeline
                 } else {
