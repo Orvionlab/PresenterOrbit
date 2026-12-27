@@ -28,10 +28,7 @@ use crate::{
         song_metadata,
     },
     media::AssetDrag,
-    output::{
-        preview::{Preview, Source},
-        view::screen_size,
-    },
+    output::preview::{Preview, Source},
     state::{
         runtime::{Kind, Persist, Runtime},
         slices::Selected,
@@ -1616,10 +1613,12 @@ impl CueView {
         let thumbnail_color = options.use_thumbnail_color.then(|| {
             options
                 .thumbnail_color
-                .clone()
-                .unwrap_or_else(|| view_options::color_hex(theme.colors.preview_matte_bg))
+                .as_deref()
+                .and_then(parse_hex_color)
+                .unwrap_or(theme.colors.preview_matte_bg)
         });
         let show_preview = !text_view;
+        let slide_size = self.slide_size(&cue, cx);
         let snapshot = self.runtime.output.read(cx).snapshot.clone();
         let preview = snapshot.filter(|_| show_preview).map(|snapshot| {
             let host = self.runtime.host.clone();
@@ -1630,7 +1629,7 @@ impl CueView {
                 .or_insert_with(|| cx.new(|cx| Preview::new(host, frames, cx)))
                 .clone();
             let key = format!(
-                "{}:{}:{}:{}:{master}:{}:{thumbnail_color:?}",
+                "{}:{}:{}:{}:{master}:{}",
                 self.runtime.content.read(cx).workspace_path,
                 self.loaded_generation,
                 item.item.id,
@@ -1646,9 +1645,9 @@ impl CueView {
                         index: master,
                         edited_text: None,
                         playlist_id: item.playlist.clone(),
-                        background: thumbnail_color,
+                        transparent: true,
                     }),
-                    Some(screen_size(&cue)),
+                    Some(slide_size),
                     self.loaded_generation,
                     cx,
                 )
@@ -1774,7 +1773,28 @@ impl CueView {
                 .flex_none()
                 .overflow_hidden()
                 .when_some(preview, |el, preview| {
-                    el.child(
+                    el.child(crate::media::transparency_background(
+                        cue["id"].as_str().unwrap_or_default(),
+                        cx,
+                    ))
+                    .when_some(thumbnail_color, |el, color| {
+                        let slide_ratio = slide_size.width as f32 / slide_size.height as f32;
+                        let area = div().flex_none().aspect_ratio(slide_ratio).bg(color);
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(if slide_ratio >= ratio {
+                                    area.w_full()
+                                } else {
+                                    area.h_full()
+                                }),
+                        )
+                    })
+                    .child(
                         div()
                             .debug_selector(move || format!("cue-picture-{index}"))
                             .absolute()
@@ -3943,11 +3963,19 @@ impl CueView {
         (name, color)
     }
 
-    fn slide_ratio(&self, slide: &Value, cx: &App) -> f32 {
+    fn slide_size(&self, slide: &Value, cx: &App) -> orbit_ui::FrameSize {
         let workspace = &self.runtime.content.read(cx).workspace;
         let layout = orbit_host::authoring::slide_theme_ref(workspace, slide);
         let (width, height) = orbit_host::authoring::slide_size(slide, layout);
-        (width / height) as f32
+        orbit_ui::FrameSize {
+            width: width.round().max(1.) as u32,
+            height: height.round().max(1.) as u32,
+        }
+    }
+
+    fn slide_ratio(&self, slide: &Value, cx: &App) -> f32 {
+        let size = self.slide_size(slide, cx);
+        size.width as f32 / size.height as f32
     }
 
     fn reflow_columns(&self, cx: &App) -> usize {
@@ -3984,6 +4012,7 @@ impl CueView {
             let Some(id) = slide["id"].as_str() else {
                 continue;
             };
+            let slide_size = self.slide_size(slide, cx);
             let edited_text = slide["content"]
                 .as_str()
                 .filter(|text| original["content"].as_str() != Some(*text));
@@ -4011,9 +4040,9 @@ impl CueView {
                         index,
                         edited_text: edited_text.map(str::to_owned),
                         playlist_id: playlist_id.clone(),
-                        background: None,
+                        transparent: false,
                     }),
-                    Some(screen_size(slide)),
+                    Some(slide_size),
                     revision,
                     cx,
                 )

@@ -909,7 +909,7 @@ impl SearchView {
                 index: source_index,
                 edited_text: None,
                 playlist_id: String::new(),
-                background: None,
+                transparent: false,
             };
             let preview = self.previews.entry(index).or_insert_with(|| {
                 cx.new(|cx| {

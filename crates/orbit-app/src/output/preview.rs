@@ -65,7 +65,7 @@ pub enum Source {
         index: usize,
         edited_text: Option<String>,
         playlist_id: String,
-        background: Option<String>,
+        transparent: bool,
     },
 }
 
@@ -631,7 +631,7 @@ fn same_cue_image(current: Option<&Source>, next: Option<&Source>) -> bool {
             index,
             edited_text,
             playlist_id,
-            background,
+            transparent,
             ..
         }),
         Some(Source::Cue {
@@ -640,7 +640,7 @@ fn same_cue_image(current: Option<&Source>, next: Option<&Source>) -> bool {
             index: next_index,
             edited_text: next_text,
             playlist_id: next_playlist,
-            background: next_background,
+            transparent: next_transparent,
             ..
         }),
     ) = (current, next)
@@ -649,7 +649,7 @@ fn same_cue_image(current: Option<&Source>, next: Option<&Source>) -> bool {
     };
     index == next_index
         && playlist_id == next_playlist
-        && background == next_background
+        && transparent == next_transparent
         && edited_text == next_text
         && item.id == next_item.id
         && item.value == next_item.value
@@ -789,7 +789,7 @@ fn render(
             index,
             edited_text,
             playlist_id,
-            background,
+            transparent,
             ..
         } => {
             let slide = item.value["slides"]
@@ -806,7 +806,7 @@ fn render(
                 edited_slide.as_ref().unwrap_or(slide),
                 playlist_id,
                 (size.width, size.height),
-                background.as_deref(),
+                transparent.then_some("transparent"),
             )?
         }
     };
@@ -862,6 +862,10 @@ impl Render for Preview {
             Some(
                 Source::Mask { .. }
                     | Source::Still {
+                        transparent: true,
+                        ..
+                    }
+                    | Source::Cue {
                         transparent: true,
                         ..
                     }

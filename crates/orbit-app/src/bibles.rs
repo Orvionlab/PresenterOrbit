@@ -1542,7 +1542,7 @@ impl Bibles {
                         index,
                         edited_text: None,
                         playlist_id: String::new(),
-                        background: None,
+                        transparent: false,
                     }),
                     Some(size),
                     version,
