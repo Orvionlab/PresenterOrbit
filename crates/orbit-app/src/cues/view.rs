@@ -270,6 +270,7 @@ pub struct CueView {
     workspace: String,
     playlist_rows: Vec<PlaylistRow>,
     playlist_scroll: ListState,
+    estimated_for: (bool, Pixels),
     /// The saved position, until the slides it belongs to are loaded.
     restored_top: Option<ListOffset>,
     list_metrics: (Pixels, Pixels),
@@ -400,7 +401,13 @@ impl CueView {
                 return;
             };
             view.columns = columns_for(value.end());
-            view.playlist_scroll.reset(view.playlist_rows.len());
+            let height = view.estimated_row_height(cx);
+            let top = view.scroll.logical_scroll_top();
+            view.scroll
+                .reset_with_uniform_height(view.rows.len(), height);
+            view.scroll.scroll_to(top);
+            view.playlist_scroll
+                .reset_with_uniform_height(view.playlist_rows.len(), height);
             cx.notify();
         });
         let subscriptions = vec![
@@ -481,6 +488,7 @@ impl CueView {
             workspace: String::new(),
             playlist_rows: Vec::new(),
             playlist_scroll,
+            estimated_for: Default::default(),
             restored_top: None,
             list_metrics: (px(0.), px(0.)),
             _subscriptions: subscriptions,
@@ -696,7 +704,9 @@ impl CueView {
         }
         let restored = self.restored_top.take();
         let top = restored.unwrap_or_else(|| self.scroll.logical_scroll_top());
-        self.scroll.reset(self.rows.len());
+        let height = self.estimated_row_height(cx);
+        self.scroll
+            .reset_with_uniform_height(self.rows.len(), height);
         if top.item_ix < self.rows.len() {
             self.scroll.scroll_to(top);
         }
@@ -734,7 +744,8 @@ impl CueView {
         if !self.playlist_rows.is_empty() {
             self.playlist_rows.push(PlaylistRow::EndSpace);
         }
-        self.playlist_scroll.reset(self.playlist_rows.len());
+        self.playlist_scroll
+            .reset_with_uniform_height(self.playlist_rows.len(), height);
         if scroll.item_ix < self.playlist_rows.len() {
             self.playlist_scroll.scroll_to(scroll);
         }
@@ -891,7 +902,8 @@ impl CueView {
         }
         if self.mode != previous {
             self.visible.clear();
-            self.playlist_scroll.reset(self.playlist_rows.len());
+            self.playlist_scroll
+                .reset_with_uniform_height(self.playlist_rows.len(), self.estimated_row_height(cx));
         }
         cx.notify();
     }
@@ -1180,10 +1192,10 @@ impl CueView {
                         if let Some(index) = self.playlist_rows.iter().position(
                             |entry| matches!(entry, PlaylistRow::Cues(index) if *index == row),
                         ) {
-                            self.playlist_scroll.scroll_to_reveal_item(index);
+                            reveal_row(&self.playlist_scroll, index);
                         }
                     } else {
-                        self.reveal_cue_row(row);
+                        reveal_row(&self.scroll, row);
                     }
                 }
                 cx.notify();
@@ -2188,15 +2200,58 @@ impl CueView {
             })
             .into_any_element()
     }
-    fn reveal_cue_row(&self, row: usize) {
-        if self.scroll.bounds_for_item(row).is_some() {
-            self.scroll.scroll_to_reveal_item(row);
-        } else {
-            self.scroll.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(0.),
-            });
+    /// Rows outside the window are not measured, so the scrollbar needs a height for them.
+    fn estimated_row_height(&self, cx: &App) -> Pixels {
+        if self.mode == Mode::Table {
+            return table_height(self.columns);
         }
+        let m = cx.theme().metrics;
+        let first = self
+            .documents
+            .first()
+            .and_then(|document| document.cues.first())
+            .filter(|_| self.mode == Mode::Grid);
+        let ratio = first.map_or(16. / 9., |cue| self.slide_ratio(cue, cx));
+        let width = self
+            .viewport
+            .borrow()
+            .map_or(px(0.), |bounds| bounds.size.width)
+            - m.scrollbar_width()
+            - m.field_padding_x * 2.
+            - m.panel_padding * (self.columns as f32 - 1.);
+        width.max(px(0.)) / self.columns as f32 / ratio + m.row_height + m.panel_padding
+    }
+    /// Scrollbar drags bypass the list's scroll handler, which normally drops off-screen previews.
+    fn drop_hidden_previews(&mut self) {
+        let list = if self.continuous {
+            &self.playlist_scroll
+        } else {
+            &self.scroll
+        };
+        if !list.is_scrollbar_dragging() {
+            return;
+        }
+        let bottom = list.viewport_bounds().bottom();
+        let shown: Vec<_> = (list.logical_scroll_top().item_ix..list.item_count())
+            .take_while(|row| {
+                list.bounds_for_item(*row)
+                    .is_some_and(|bounds| bounds.top() < bottom)
+            })
+            .filter_map(|row| {
+                if !self.continuous {
+                    return self.rows.get(row).copied();
+                }
+                match self.playlist_rows.get(row) {
+                    Some(PlaylistRow::Cues(row)) => self.rows.get(*row).copied(),
+                    _ => None,
+                }
+            })
+            .collect();
+        self.visible.retain(|(document, index), _| {
+            shown
+                .iter()
+                .any(|(doc, start, end)| doc == document && (start..end).contains(&index))
+        });
     }
     fn cue_row(&mut self, row: usize, before_heading: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some((document, start, end)) = self.rows.get(row).copied() else {
@@ -4599,6 +4654,7 @@ impl Render for CueView {
             self.list_metrics = metrics;
             self.scroll.remeasure_items(0..self.rows.len());
             self.playlist_scroll.reset(self.playlist_rows.len());
+            self.estimated_for = Default::default();
         }
         let live = self.runtime.output.read(cx).live.clone();
         let live_key = (
@@ -4630,10 +4686,10 @@ impl Render for CueView {
                     if let Some(index) = self.playlist_rows.iter().position(
                         |entry| matches!(entry, PlaylistRow::Cues(index) if *index == row),
                     ) {
-                        self.playlist_scroll.scroll_to_reveal_item(index);
+                        reveal_row(&self.playlist_scroll, index);
                     }
                 } else {
-                    self.reveal_cue_row(row);
+                    reveal_row(&self.scroll, row);
                 }
             }
         }
@@ -4694,6 +4750,8 @@ impl Render for CueView {
             }
             header.into_any_element()
         };
+        self.drop_hidden_previews();
+        let gutter = theme.metrics.scrollbar_width();
         let body = if self.rows.is_empty() && (!self.continuous || self.playlist_rows.is_empty()) {
             self.visible.clear();
             div().flex_1().into_any_element()
@@ -4704,6 +4762,7 @@ impl Render for CueView {
             )
             .flex_1()
             .min_h_0()
+            .pr(gutter)
             .into_any_element()
         } else {
             gpui::list(
@@ -4712,6 +4771,7 @@ impl Render for CueView {
             )
             .flex_1()
             .min_h_0()
+            .pr(gutter)
             .into_any_element()
         };
         let viewport = self.viewport.clone();
@@ -4761,12 +4821,38 @@ impl Render for CueView {
                                 })
                                 .ok();
                         }
+                        // A list forgets its height estimates when its width changes.
+                        owner
+                            .update(cx, |view, cx| {
+                                let list = if view.continuous {
+                                    &view.playlist_scroll
+                                } else {
+                                    &view.scroll
+                                };
+                                let laid_out = (view.continuous, list.viewport_bounds().size.width);
+                                if view.estimated_for != laid_out {
+                                    list.clone()
+                                        .with_uniform_item_height(view.estimated_row_height(cx));
+                                    view.estimated_for = laid_out;
+                                }
+                            })
+                            .ok();
                     },
                     |_, _, _, _| {},
                 )
                 .absolute()
                 .size_full(),
-            );
+            )
+            .when(!self.rows.is_empty() || self.continuous, |body| {
+                body.child(Scrollbar::vertical(
+                    "cue-list-scroll",
+                    if self.continuous {
+                        &self.playlist_scroll
+                    } else {
+                        &self.scroll
+                    },
+                ))
+            });
         let weak = cx.weak_entity();
         let footer = div()
             .flex()
@@ -4934,7 +5020,7 @@ impl Render for CueView {
                                 .any(|cue| target.is_some_and(|target| cue["id"] == target["id"]))
                     });
                     if let Some(row) = row {
-                        view.reveal_cue_row((row + 1).min(view.rows.len() - 1));
+                        reveal_row(&view.scroll, (row + 1).min(view.rows.len() - 1));
                         cx.notify();
                     }
                 }
@@ -5027,6 +5113,26 @@ fn join_content(first: &str, second: &str) -> String {
         format!("{first}\n{second}")
     }
 }
+/// Scrolls only when the row is not fully in view.
+fn reveal_row(list: &ListState, row: usize) {
+    let before = list.logical_scroll_top();
+    let measured = list.bounds_for_item(row).is_some();
+    list.scroll_to_reveal_item(row);
+    let after = list.logical_scroll_top();
+    if row <= before.item_ix {
+        return;
+    }
+    if after.item_ix == before.item_ix && after.offset_in_item <= before.offset_in_item {
+        // GPUI scrolls back within the top row when the target is already in view.
+        list.scroll_to(before);
+    } else if !measured {
+        list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
+    }
+}
+
 // React's size slider runs from 2 to 8, opposite to the column count.
 fn table_height(columns: usize) -> Pixels {
     px(72. + ((8 - columns) as f32 * (128. / 6.)).round())
