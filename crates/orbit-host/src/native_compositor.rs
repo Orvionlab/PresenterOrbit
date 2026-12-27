@@ -1681,62 +1681,7 @@ fn apply_projector_correction(
         return Err("Projector correction frame buffer has an invalid size.".into());
     }
 
-    let inverse = correction.inverse_homography()?;
-    let mut pixels = vec![0_u8; expected_len];
-    let corners = correction.corners;
-    for y in 0..frame.height {
-        let normalized_y = (y as f64 + 0.5) / frame.height as f64;
-        for x in 0..frame.width {
-            let normalized_x = (x as f64 + 0.5) / frame.width as f64;
-            let output_point = crate::projector_correction::Point {
-                x: normalized_x,
-                y: normalized_y,
-            };
-            if !crate::projector_correction::contains_output_point(corners, output_point) {
-                continue;
-            }
-            let source_point = inverse.map(normalized_x, normalized_y)?;
-            if source_point.x < -1.0e-9
-                || source_point.x > 1.0 + 1.0e-9
-                || source_point.y < -1.0e-9
-                || source_point.y > 1.0 + 1.0e-9
-            {
-                return Err(
-                    "Projector correction perspective transform mapped an output pixel outside the source image.".into(),
-                );
-            }
-            let sampled = sample_straight_alpha_bgra(
-                &flattened.pixels,
-                frame.width,
-                frame.height,
-                source_point.x.clamp(0.0, 1.0),
-                source_point.y.clamp(0.0, 1.0),
-            );
-            if sampled[3] <= 0.0 {
-                continue;
-            }
-            let edge_weight = correction.edge_weight(
-                source_point.x.clamp(0.0, 1.0),
-                source_point.y.clamp(0.0, 1.0),
-            );
-            let offset = (y * frame.width + x) * 4;
-            // RGB values are straight-alpha encoded samples. Correction changes
-            // their encoded color while retaining the sampled alpha exactly once.
-            for (channel, gain) in [
-                (2, correction.gain.red),
-                (1, correction.gain.green),
-                (0, correction.gain.blue),
-            ] {
-                let encoded = correction.color.map_or(sampled[channel], |color| {
-                    color.apply(sampled[channel], channel)
-                });
-                let adjusted =
-                    ((encoded * gain + correction.black_level) * edge_weight).clamp(0.0, 1.0);
-                pixels[offset + channel] = (adjusted * 255.0).round() as u8;
-            }
-            pixels[offset + 3] = (sampled[3] * 255.0).round() as u8;
-        }
-    }
+    let pixels = correction.apply(&flattened.pixels, frame.width, frame.height)?;
 
     let mut hasher = DefaultHasher::new();
     frame.width.hash(&mut hasher);
@@ -1769,49 +1714,6 @@ fn apply_projector_correction(
             replace: true,
         }],
     })
-}
-
-fn sample_straight_alpha_bgra(
-    pixels: &[u8],
-    width: usize,
-    height: usize,
-    normalized_x: f64,
-    normalized_y: f64,
-) -> [f64; 4] {
-    let source_x = (normalized_x * width as f64 - 0.5).clamp(0.0, (width - 1) as f64);
-    let source_y = (normalized_y * height as f64 - 0.5).clamp(0.0, (height - 1) as f64);
-    let x0 = source_x.floor() as usize;
-    let y0 = source_y.floor() as usize;
-    let x1 = (x0 + 1).min(width - 1);
-    let y1 = (y0 + 1).min(height - 1);
-    let tx = source_x - x0 as f64;
-    let ty = source_y - y0 as f64;
-    let samples = [
-        (x0, y0, (1.0 - tx) * (1.0 - ty)),
-        (x1, y0, tx * (1.0 - ty)),
-        (x0, y1, (1.0 - tx) * ty),
-        (x1, y1, tx * ty),
-    ];
-    let mut alpha = 0.0;
-    let mut premultiplied = [0.0; 3];
-    for (x, y, weight) in samples {
-        let offset = (y * width + x) * 4;
-        let sample_alpha = f64::from(pixels[offset + 3]) / 255.0;
-        alpha += sample_alpha * weight;
-        for channel in 0..3 {
-            premultiplied[channel] +=
-                (f64::from(pixels[offset + channel]) / 255.0) * sample_alpha * weight;
-        }
-    }
-    if alpha <= f64::EPSILON {
-        return [0.0; 4];
-    }
-    [
-        premultiplied[0] / alpha,
-        premultiplied[1] / alpha,
-        premultiplied[2] / alpha,
-        alpha,
-    ]
 }
 
 fn crop_scale_layered_frame(

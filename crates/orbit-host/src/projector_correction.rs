@@ -9,8 +9,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::native_media_effects::for_each_row;
+
 const CONVEXITY_THRESHOLD: f64 = 1.0e-6;
 const NUMERICAL_EPSILON: f64 = 1.0e-12;
+/// Positions are computed in groups, so the compiler can use vector instructions.
+const POSITION_GROUP: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -134,27 +138,123 @@ impl ProjectorCorrection {
         self.corners.validate()
     }
 
-    pub fn edge_weight(&self, x: f64, y: f64) -> f64 {
-        let width = |distance: f64, edge: f64, index: usize| {
-            if edge == 0.0 {
-                1.0
-            } else if let Some(curve) = self.edge_curves.and_then(|curves| curves[index]) {
-                curve.weight(distance / edge)
-            } else {
-                self.blend_mode
-                    .curve((distance / edge).clamp(0.0, 1.0))
-                    .powf(1.0 / self.blend_gamma)
-            }
-        };
-        width(x, self.edges.left, 0)
-            * width(1.0 - x, self.edges.right, 1)
-            * width(y, self.edges.top, 2)
-            * width(1.0 - y, self.edges.bottom, 3)
+    fn edge_weight(&self, distance: f64, edge: f64, index: usize) -> f64 {
+        if edge == 0.0 {
+            1.0
+        } else if let Some(curve) = self.edge_curves.and_then(|curves| curves[index]) {
+            curve.weight(distance / edge)
+        } else {
+            self.blend_mode
+                .curve((distance / edge).clamp(0.0, 1.0))
+                .powf(1.0 / self.blend_gamma)
+        }
     }
 
-    pub fn inverse_homography(&self) -> Result<InverseHomography, String> {
+    fn edge_weight_x(&self, x: f64) -> f64 {
+        self.edge_weight(x, self.edges.left, 0) * self.edge_weight(1.0 - x, self.edges.right, 1)
+    }
+
+    fn edge_weight_y(&self, y: f64) -> f64 {
+        self.edge_weight(y, self.edges.top, 2) * self.edge_weight(1.0 - y, self.edges.bottom, 3)
+    }
+
+    /// Warps and recolors a straight-alpha BGRA picture. Pixels outside the corners stay transparent.
+    pub fn apply(&self, source: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> {
         self.validate()?;
-        InverseHomography::from_corners(self.corners)
+        if width == 0 || height == 0 || source.len() != width * height * 4 {
+            return Err("Projector correction frame buffer has an invalid size.".into());
+        }
+        let h = inverse_homography(self.corners)?;
+        let levels = self.levels();
+        let bytes = levels.map(|channel| channel.map(|level| (level + 0.5) as u8));
+        let edges = self.edges;
+        let weights = (edges.left + edges.right + edges.top + edges.bottom > 0.0).then(|| {
+            let centre = |index: usize, size: usize| (index as f64 + 0.5) / size as f64;
+            let horizontal: Vec<f32> = (0..width)
+                .map(|x| self.edge_weight_x(centre(x, width)) as f32)
+                .collect();
+            let vertical: Vec<f32> = (0..height)
+                .map(|y| self.edge_weight_y(centre(y, height)) as f32)
+                .collect();
+            (horizontal, vertical)
+        });
+        let source = source.as_chunks::<4>().0;
+        // Source positions count in 1/256 of a pixel.
+        let (right, bottom) = (((width - 1) * 256) as f32, ((height - 1) * 256) as f32);
+        let mut pixels = vec![0_u8; source.len() * 4];
+        for_each_row(&mut pixels, width * 4, |row, output| {
+            let y = (row as f64 + 0.5) / height as f64;
+            let columns = self.corners.columns(y, width);
+            let start = columns.start;
+            let Some(output) = output.as_chunks_mut::<4>().0.get_mut(columns) else {
+                return;
+            };
+            // Within a row every term of the map is a line: a step per column and a value at column zero.
+            let line = |x: f64, y_term: f64, constant: f64, scale: f64| {
+                (
+                    (x * scale / width as f64) as f32,
+                    ((y_term * y + constant) * scale) as f32,
+                )
+            };
+            let (u_step, u_start) = line(h[0], h[1], h[2], width as f64 * 256.0);
+            let (v_step, v_start) = line(h[3], h[4], h[5], height as f64 * 256.0);
+            let (depth_step, depth_start) = line(h[6], h[7], 1.0, 1.0);
+            for (group, output) in output.chunks_mut(POSITION_GROUP).enumerate() {
+                let first = (start + group * POSITION_GROUP) as f32 + 0.5;
+                let mut positions = [[0_i32; POSITION_GROUP]; 2];
+                let [lefts, tops] = &mut positions;
+                for (index, (left, top)) in lefts.iter_mut().zip(tops).enumerate() {
+                    let x = first + index as f32;
+                    let scale = 1.0 / (depth_step * x + depth_start);
+                    let u = (u_step * x + u_start) * scale - 128.0;
+                    let v = (v_step * x + v_start) * scale - 128.0;
+                    *left = (u.max(0.0).min(right) + 0.5) as i32;
+                    *top = (v.max(0.0).min(bottom) + 0.5) as i32;
+                }
+                for (index, pixel) in output.iter_mut().enumerate() {
+                    let (left, top) = (positions[0][index] as usize, positions[1][index] as usize);
+                    let (x0, y0) = (left >> 8, top >> 8);
+                    let (x1, y1) = ((x0 + 1).min(width - 1), (y0 + 1).min(height - 1));
+                    let at = |x: usize, y: usize| u32::from_le_bytes(source[y * width + x]);
+                    let sampled = blend_four(
+                        [at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)],
+                        (left & 255) as u32,
+                        (top & 255) as u32,
+                    );
+                    if sampled[3] == 0 {
+                        continue;
+                    }
+                    let [blue, green, red, alpha] = sampled;
+                    let color = [blue, green, red].map(usize::from);
+                    let [blue, green, red] = match &weights {
+                        None => std::array::from_fn(|channel| bytes[channel][color[channel]]),
+                        Some((horizontal, vertical)) => {
+                            let weight = horizontal[(left + 128) >> 8] * vertical[(top + 128) >> 8];
+                            // The cast limits the value to 255.
+                            std::array::from_fn(|channel| {
+                                (levels[channel][color[channel]] * weight + 0.5) as u8
+                            })
+                        }
+                    };
+                    *pixel = [blue, green, red, alpha];
+                }
+            }
+        });
+        Ok(pixels)
+    }
+
+    /// The corrected level, from 0 to 255 and beyond, of every encoded blue, green and red value.
+    fn levels(&self) -> [[f32; 256]; 3] {
+        let gains = [self.gain.blue, self.gain.green, self.gain.red];
+        std::array::from_fn(|channel| {
+            std::array::from_fn(|value| {
+                let value = value as f64 / 255.0;
+                let value = self
+                    .color
+                    .map_or(value, |color| color.apply(value, channel));
+                ((value * gains[channel] + self.black_level) * 255.0) as f32
+            })
+        })
     }
 }
 
@@ -166,6 +266,32 @@ impl ProjectorCorners {
             self.bottom_right,
             self.bottom_left,
         ]
+    }
+
+    /// The pixels of one output row whose centres lie inside the quadrilateral.
+    fn columns(self, y: f64, width: usize) -> std::ops::Range<usize> {
+        let points = self.points();
+        let (mut start, mut end) = (0, width);
+        for index in 0..4 {
+            let (a, b) = (points[index], points[(index + 1) % 4]);
+            let first = cross(
+                a,
+                b,
+                Point {
+                    x: 0.5 / width as f64,
+                    y,
+                },
+            ) + NUMERICAL_EPSILON;
+            let step = -(b.y - a.y) / width as f64;
+            if step > 0.0 {
+                start = start.max((-first / step).ceil().max(0.0) as usize);
+            } else if step < 0.0 {
+                end = end.min((-first / step + 1.0).floor().max(0.0) as usize);
+            } else if first < 0.0 {
+                return 0..0;
+            }
+        }
+        start..end
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -223,61 +349,58 @@ fn cross(a: Point, b: Point, c: Point) -> f64 {
     (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
 }
 
-/// Inverse perspective map from output coordinates to the source rectangle.
-#[derive(Debug, Clone, Copy)]
-pub struct InverseHomography {
-    coefficients: [f64; 8],
-}
-
-impl InverseHomography {
-    fn from_corners(corners: ProjectorCorners) -> Result<Self, String> {
-        let destinations = corners.points();
-        let sources = [
-            Point { x: 0.0, y: 0.0 },
-            Point { x: 1.0, y: 0.0 },
-            Point { x: 1.0, y: 1.0 },
-            Point { x: 0.0, y: 1.0 },
-        ];
-        let mut matrix = [[0.0; 9]; 8];
-        for index in 0..4 {
-            let Point { x, y } = destinations[index];
-            let Point { x: u, y: v } = sources[index];
-            let row = index * 2;
-            matrix[row] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
-            matrix[row + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
-        }
-        let coefficients = solve_8x8(matrix).ok_or_else(|| {
-            "Projector correction corners produce a degenerate perspective transform.".to_string()
-        })?;
-        Ok(Self { coefficients })
-    }
-
-    pub fn map(&self, x: f64, y: f64) -> Result<Point, String> {
-        let h = self.coefficients;
-        let denominator = h[6] * x + h[7] * y + 1.0;
-        if !denominator.is_finite() || denominator.abs() <= NUMERICAL_EPSILON {
-            return Err(
-                "Projector correction perspective transform is degenerate at an output pixel."
-                    .into(),
-            );
-        }
-        let point = Point {
-            x: (h[0] * x + h[1] * y + h[2]) / denominator,
-            y: (h[3] * x + h[4] * y + h[5]) / denominator,
+/// Mixes a square of straight-alpha pixels; `x` and `y` are the position in it, in 1/256.
+#[inline(always)]
+fn blend_four(square: [u32; 4], x: u32, y: u32) -> [u8; 4] {
+    let both = (x * y + 128) >> 8;
+    let weights = [256 + both - x - y, x - both, y - both, both];
+    if square[0] & square[1] & square[2] & square[3] >= 0xff00_0000 {
+        // Four 16-bit lanes hold one channel each. The weights sum to 256, so no lane overflows.
+        let weighted = |index: usize| {
+            let pixel = u64::from(square[index]);
+            ((pixel & 0x00ff_00ff) | ((pixel & 0xff00_ff00) << 24)) * u64::from(weights[index])
         };
-        if !point.x.is_finite() || !point.y.is_finite() {
-            return Err(
-                "Projector correction perspective transform produced a non-finite coordinate."
-                    .into(),
-            );
-        }
-        Ok(point)
+        let lanes = weighted(0) + weighted(1) + weighted(2) + weighted(3) + 0x0080_0080_0080_0080;
+        let lanes = (lanes >> 8) & 0x00ff_00ff_00ff_00ff;
+        return ((lanes | (lanes >> 24)) as u32).to_le_bytes();
     }
+    let square = square.map(|pixel| pixel.to_le_bytes().map(u32::from));
+    let coverage: [u32; 4] = std::array::from_fn(|index| square[index][3] * weights[index]);
+    let alpha: u32 = coverage.iter().sum();
+    if alpha == 0 {
+        return [0; 4];
+    }
+    std::array::from_fn(|channel| {
+        if channel == 3 {
+            return ((alpha + 128) >> 8) as u8;
+        }
+        let sum: u32 = (0..4)
+            .map(|index| square[index][channel] * coverage[index])
+            .sum();
+        ((sum + alpha / 2) / alpha) as u8
+    })
 }
 
-pub fn contains_output_point(corners: ProjectorCorners, point: Point) -> bool {
-    let points = corners.points();
-    (0..4).all(|index| cross(points[index], points[(index + 1) % 4], point) >= -NUMERICAL_EPSILON)
+/// Coefficients of the perspective map from output coordinates to the source rectangle.
+fn inverse_homography(corners: ProjectorCorners) -> Result<[f64; 8], String> {
+    let destinations = corners.points();
+    let sources = [
+        Point { x: 0.0, y: 0.0 },
+        Point { x: 1.0, y: 0.0 },
+        Point { x: 1.0, y: 1.0 },
+        Point { x: 0.0, y: 1.0 },
+    ];
+    let mut matrix = [[0.0; 9]; 8];
+    for index in 0..4 {
+        let Point { x, y } = destinations[index];
+        let Point { x: u, y: v } = sources[index];
+        let row = index * 2;
+        matrix[row] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
+        matrix[row + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
+    }
+    solve_8x8(matrix).ok_or_else(|| {
+        "Projector correction corners produce a degenerate perspective transform.".to_string()
+    })
 }
 
 fn solve_8x8(mut matrix: [[f64; 9]; 8]) -> Option<[f64; 8]> {
