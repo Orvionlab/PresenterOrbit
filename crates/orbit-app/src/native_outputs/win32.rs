@@ -79,7 +79,12 @@ impl NativeOutputs {
                             hCursor: cursor,
                             ..Default::default()
                         };
-                        if RegisterClassW(&class) == 0 {
+                        let bar = WNDCLASSW {
+                            lpfnWndProc: Some(chrome::bar_proc),
+                            lpszClassName: chrome::CLASS,
+                            ..class
+                        };
+                        if RegisterClassW(&class) == 0 || RegisterClassW(&bar) == 0 {
                             let _ = ready.send(Err(windows::core::Error::from_win32().to_string()));
                             return;
                         }
@@ -229,7 +234,8 @@ struct NativeWindow {
     size: Mutex<(PhysicalSize<u32>, PhysicalSize<u32>)>,
     handlers: Mutex<Vec<WindowEventHandler>>,
     control: Option<(WeakHost, String)>,
-    auto_chrome: bool,
+    /// The title bar of a windowed output.
+    bar: Option<isize>,
     host: Option<WeakHost>,
 }
 
@@ -318,8 +324,21 @@ impl WindowBackend for NativeWindow {
         self.label.clone()
     }
     fn show(&self) -> Result<(), String> {
-        self.command(|hwnd| unsafe {
+        let windowed = self.bar.is_some();
+        self.command(move |hwnd| unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // Showing without activation can leave the window behind the application that asked for it.
+            if windowed {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         })
     }
     fn hide(&self) -> Result<(), String> {
@@ -352,8 +371,11 @@ impl WindowBackend for NativeWindow {
     }
     fn set_title(&self, title: &str) -> Result<(), String> {
         let title = wide(title);
+        let bar = self.bar;
         self.command(move |hwnd| unsafe {
-            let _ = SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
+            for window in std::iter::once(hwnd).chain(bar.map(handle)) {
+                let _ = SetWindowTextW(window, PCWSTR(title.as_ptr()));
+            }
         })
     }
     fn set_position(&self, position: PhysicalPosition<i32>) -> Result<(), String> {
@@ -371,7 +393,7 @@ impl WindowBackend for NativeWindow {
     }
     fn set_size(&self, size: PhysicalSize<u32>) -> Result<(), String> {
         self.command(move |hwnd| unsafe {
-            let mut rect = RECT {
+            let client = RECT {
                 left: 0,
                 top: 0,
                 right: size.width as i32,
@@ -379,7 +401,9 @@ impl WindowBackend for NativeWindow {
             };
             let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
             let ex = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
-            let _ = AdjustWindowRectExForDpi(&mut rect, style, false, ex, GetDpiForWindow(hwnd));
+            let Ok(rect) = chrome::outer_rect(client, style, ex, GetDpiForWindow(hwnd)) else {
+                return;
+            };
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -448,7 +472,7 @@ fn create_window(
     let style = if borderless {
         WS_POPUP
     } else {
-        WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 & !WS_CAPTION.0)
+        WS_OVERLAPPEDWINDOW
     };
     let ex = if borderless {
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
@@ -463,6 +487,9 @@ fn create_window(
     };
     unsafe { AdjustWindowRectEx(&mut rect, style, false, ex) }
         .map_err(|error| error.to_string())?;
+    let instance = unsafe { GetModuleHandleW(None) }
+        .map_err(|error| error.to_string())?
+        .into();
     let hwnd = unsafe {
         CreateWindowExW(
             ex,
@@ -475,41 +502,42 @@ fn create_window(
             rect.bottom - rect.top,
             owner,
             None,
-            Some(
-                GetModuleHandleW(None)
-                    .map_err(|error| error.to_string())?
-                    .into(),
-            ),
+            Some(instance),
             None,
         )
     }
     .map_err(|error| error.to_string())?;
+    let mut bar = None;
     if !borderless {
-        let sized = unsafe {
-            let mut physical = RECT {
+        let prepared = unsafe {
+            let client = RECT {
                 left: 0,
                 top: 0,
                 right: bounds.width as i32,
                 bottom: bounds.height as i32,
             };
-            AdjustWindowRectExForDpi(&mut physical, style, false, ex, GetDpiForWindow(hwnd))
-                .and_then(|_| {
+            chrome::outer_rect(client, style, ex, GetDpiForWindow(hwnd))
+                .and_then(|outer| {
                     SetWindowPos(
                         hwnd,
                         None,
                         0,
                         0,
-                        physical.right - physical.left,
-                        physical.bottom - physical.top,
+                        outer.right - outer.left,
+                        outer.bottom - outer.top,
                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                     )
                 })
+                .and_then(|()| chrome::create(hwnd, PCWSTR(title.as_ptr()), instance))
         };
-        if let Err(error) = sized {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
+        match prepared {
+            Ok(window) => bar = Some(window.0 as isize),
+            Err(error) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(error.to_string());
             }
-            return Err(error.to_string());
         }
     }
     let backend = Arc::new(NativeWindow {
@@ -528,7 +556,7 @@ fn create_window(
         )),
         handlers: Mutex::new(Vec::new()),
         control: control.and_then(|(screen, _)| host.clone().map(|host| (host, screen))),
-        auto_chrome: !borderless,
+        bar,
         host,
     });
     OWNED.with(|owned| owned.borrow_mut().insert(hwnd.0 as isize, backend.clone()));
@@ -576,15 +604,22 @@ unsafe extern "system" fn window_proc(
 }
 
 unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_NCCALCSIZE && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 {
+        return chrome::calculate_client(hwnd, wparam, lparam);
+    }
     let window = OWNED.with(|owned| owned.borrow().get(&(hwnd.0 as isize)).cloned());
     if let Some(window) = window {
         match message {
-            WM_TIMER if window.auto_chrome && wparam.0 == chrome::TIMER_ID => {
-                chrome::refresh(hwnd);
+            WM_TIMER if wparam.0 == chrome::TIMER_ID => {
+                if let Some(bar) = window.bar {
+                    chrome::refresh(hwnd, handle(bar));
+                }
                 return LRESULT(0);
             }
-            WM_ACTIVATE | WM_MOUSEMOVE | WM_NCMOUSEMOVE if window.auto_chrome => {
-                chrome::refresh(hwnd)
+            WM_WINDOWPOSCHANGED => {
+                if let Some(bar) = window.bar {
+                    chrome::follow(hwnd, handle(bar));
+                }
             }
             WM_SHOWWINDOW => {
                 window.visible.store(wparam.0 != 0, Ordering::Release);

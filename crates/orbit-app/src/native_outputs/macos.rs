@@ -230,8 +230,9 @@ impl NativeOutputs {
             native.setTitle(&NSString::from_str(&title));
             if bounds.is_none() {
                 native.setFrame_display(rect, false);
-                native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-                native.setTitlebarAppearsTransparent(true);
+                native.setAppearance(
+                    NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
+                );
                 native.setMovableByWindowBackground(true);
                 window_controls(&native);
             }
@@ -411,12 +412,20 @@ impl Drop for Entry {
     }
 }
 
+/// The title bar lies over the picture (`FullSizeContentView`) and shows only while the pointer is on the output.
 fn window_controls(window: &NSWindow) {
     let pointer = window.mouseLocationOutsideOfEventStream();
     let size = window.frame().size;
-    let hovered =
+    let visible =
         pointer.x >= 0. && pointer.y >= 0. && pointer.x < size.width && pointer.y < size.height;
-    let visible = super::window_controls_visible(window.isKeyWindow(), hovered);
+    if window.titlebarAppearsTransparent() == visible {
+        window.setTitlebarAppearsTransparent(!visible);
+        window.setTitleVisibility(if visible {
+            NSWindowTitleVisibility::Visible
+        } else {
+            NSWindowTitleVisibility::Hidden
+        });
+    }
     for kind in [
         NSWindowButton::CloseButton,
         NSWindowButton::MiniaturizeButton,

@@ -1,10 +1,5 @@
 //! Native output windows run independently of the GPUI foreground.
 
-#[cfg(all(not(test), any(windows, target_os = "macos", target_os = "linux")))]
-fn window_controls_visible(active: bool, hovered: bool) -> bool {
-    active && hovered
-}
-
 #[cfg(all(not(test), windows))]
 mod logic;
 #[cfg(all(windows, not(test)))]

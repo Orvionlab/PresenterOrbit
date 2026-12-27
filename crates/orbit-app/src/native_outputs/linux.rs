@@ -273,7 +273,12 @@ impl WindowBackend for Backend {
     }
     fn show(&self) -> Result<(), String> {
         self.visible.store(true, Ordering::Release);
-        self.native(|window| window.set_visible(true))
+        self.native(|window| {
+            window.set_visible(true);
+            // Window managers ignore the level and stacking of a window that is not mapped yet.
+            window.set_window_level(WindowLevel::AlwaysOnTop);
+            raise(window);
+        })
     }
     fn hide(&self) -> Result<(), String> {
         self.visible.store(false, Ordering::Release);
@@ -351,9 +356,7 @@ impl Entry {
         if !self.auto_chrome {
             return Ok(());
         }
-        let active = self.native.has_focus();
-        let hovered = active && pointer_over(&self.native)?;
-        let visible = super::window_controls_visible(active, hovered);
+        let visible = self.native.has_focus() && pointer_over(&self.native)?;
         if self.native.is_decorated() != visible {
             self.native.set_decorations(visible);
         }
