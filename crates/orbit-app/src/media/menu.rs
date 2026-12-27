@@ -107,12 +107,20 @@ impl MediaBin {
                 media.push(copy);
             }
         }
+        let audio = self.audio;
+        let active = self.active_item(audio);
+        let copies: Vec<_> = media
+            .iter()
+            .map(|item| text(item, "id").to_owned())
+            .collect();
         let combined = (!media.is_empty()).then(|| {
             let mut combined = self.media.clone();
             combined.extend(media);
             combined
         });
         self.save_media_edit(combined, None, cx, move |this, cx| {
+            this.refresh(cx);
+            this.place_new_items(audio, &copies, active, cx);
             if !backgrounds.is_empty() {
                 let mut combined = this.backgrounds.clone();
                 combined.extend(backgrounds);
@@ -254,6 +262,10 @@ impl MediaBin {
                 ));
                 source["id"] = json!(uuid::Uuid::new_v4().to_string());
                 media.push(source);
+                if !self.edits_blocked() && !self.workspace.is_empty() {
+                    self.add_media(media, cx);
+                }
+                return;
             }
             "open-location" => {
                 let Some(path) =

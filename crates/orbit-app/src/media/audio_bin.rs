@@ -529,7 +529,7 @@ impl MediaBin {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 dismiss_on_click_outside(cx, |this, cx| {
-                    if this.audio_item_selection.clear() {
+                    if this.audio_item_selection.dismiss() {
                         cx.notify();
                     }
                 }),
@@ -620,7 +620,7 @@ impl MediaBin {
                                     item
                                 }),
                         );
-                        this.stage_media_edit(Some(media), None, cx);
+                        this.add_media(media, cx);
                     }
                     Err(error) => this.runtime.status.update(cx, |status, cx| {
                         status.message = error;

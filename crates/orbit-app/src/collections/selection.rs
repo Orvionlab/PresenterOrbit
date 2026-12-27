@@ -258,6 +258,11 @@ impl RowSelection {
         changed
     }
 
+    /// Drops the highlight but remembers the row, so an addition still goes below it.
+    pub fn dismiss(&mut self) -> bool {
+        !std::mem::take(&mut self.ids).is_empty()
+    }
+
     pub fn select_all(&mut self, ids: Vec<String>) {
         if self.anchor.as_ref().is_none_or(|id| !ids.contains(id)) {
             self.anchor = ids.first().cloned();

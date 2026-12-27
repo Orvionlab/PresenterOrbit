@@ -1083,6 +1083,11 @@ impl MediaBin {
                     .cancelled
                     .store(false, Ordering::Relaxed);
             }
+            let created = self
+                .motion_editor
+                .as_ref()
+                .is_some_and(|editor| editor.id.as_deref() != Some(id));
+            let active = self.active_item(false);
             if let Some(library) = self
                 .media
                 .iter()
@@ -1091,6 +1096,9 @@ impl MediaBin {
             {
                 self.library = library.to_owned();
                 self.rebuild();
+            }
+            if created {
+                self.place_new_items(false, &[id.to_owned()], active, cx);
             }
             self.select_asset(id, cx);
             if response["motionBackgroundStill"] == true {

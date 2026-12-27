@@ -29,6 +29,8 @@ pub struct Request {
 pub struct Destination {
     library_id: String,
     playlist_id: Option<String>,
+    /// The playlist entry the presentation goes below. `None` puts it at the end.
+    after_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,7 +89,7 @@ pub fn create(
         .ok_or("Library itemIds must be an array.")?
         .push(json!(item_id));
     let mut playlist = array(&current, "playlist")?;
-    let entry_id = append_to_playlist(&mut playlist, destination.playlist_id.as_deref(), &item_id)?;
+    let entry_id = add_to_playlist(&mut playlist, destination, &item_id)?;
     let saved = crate::workspace::save_with_records(
         path,
         current,
@@ -505,12 +507,12 @@ fn array(workspace: &impl crate::WorkspaceRead, field: &str) -> Result<Vec<Value
         .ok_or_else(|| format!("Workspace {field} must be an array."))
 }
 
-fn append_to_playlist(
+fn add_to_playlist(
     playlists: &mut [Value],
-    playlist_id: Option<&str>,
+    destination: &Destination,
     item_id: &str,
 ) -> Result<Option<String>, String> {
-    let Some(id) = playlist_id else {
+    let Some(id) = destination.playlist_id.as_deref() else {
         return Ok(None);
     };
     let playlist = playlists
@@ -518,13 +520,26 @@ fn append_to_playlist(
         .find(|entry| entry["id"].as_str() == Some(id) && entry["type"] != "folder")
         .ok_or("Choose an existing destination playlist, rather than a folder.")?;
     let entry_id = Uuid::new_v4().to_string();
-    playlist["items"]
+    let entries = playlist["items"]
         .as_array_mut()
-        .ok_or("Playlist entries must be an array.")?
-        .push(json!({"id":entry_id,"type":"presentation","itemId":item_id}));
-    playlist["itemIds"]
-        .as_array_mut()
-        .ok_or("Playlist itemIds must be an array.")?
-        .push(json!(item_id));
+        .ok_or("Playlist entries must be an array.")?;
+    let position = match &destination.after_id {
+        Some(after) => entries
+            .iter()
+            .position(|entry| entry["id"] == *after)
+            .map(|index| index + 1)
+            .ok_or("Playlist anchor no longer exists.")?,
+        None => entries.len(),
+    };
+    entries.insert(
+        position,
+        json!({"id":entry_id,"type":"presentation","itemId":item_id}),
+    );
+    let item_ids: Vec<Value> = entries
+        .iter()
+        .filter(|entry| entry["type"] == "presentation")
+        .map(|entry| entry["itemId"].clone())
+        .collect();
+    playlist["itemIds"] = json!(item_ids);
     Ok(Some(entry_id))
 }

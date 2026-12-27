@@ -398,6 +398,38 @@ impl MediaBin {
             }
         }
     }
+    /// The libraries with a new one below the active row, in the same folder.
+    pub(super) fn libraries_with(&self, mut library: Value, audio: bool) -> Vec<Value> {
+        let mut libraries = self.libraries.clone();
+        let active = self
+            .library_selection(audio)
+            .anchor()
+            .unwrap_or(self.library_for(audio));
+        let position = library_order(&libraries, audio)
+            .iter()
+            .any(|id| id == active)
+            .then(|| libraries.iter().position(|item| item["id"] == active))
+            .flatten();
+        if let Some(position) = position {
+            library["parentId"] = json!(text(&libraries[position], "parentId"));
+            libraries.insert(position + 1, library);
+        } else {
+            libraries.push(library);
+        }
+        libraries
+    }
+
+    /// Opens and selects a new library, so the next one goes below it.
+    pub(super) fn select_new_library(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        *self.library_for_mut(audio) = id.to_owned();
+        let order = library_order(&self.libraries, audio);
+        self.library_selection_mut(audio)
+            .select(&order, id, Default::default());
+        self.rebuild();
+        cx.notify();
+    }
+
     fn create_library(
         &mut self,
         kind: &str,
@@ -415,21 +447,20 @@ impl MediaBin {
             .collect();
         let title = crate::collections::model::unique_title(title, &titles);
         let id = format!("media-library-{}", uuid::Uuid::new_v4());
-        let mut libraries = self.libraries.clone();
-        libraries.push(json!({
-            "id": id, "title": title, "type": kind,
-            "mediaType": if self.audio { "audio" } else { "graphics" },
-            "parentId": "", "collapsed": false, "itemFiles": []
-        }));
         let audio = self.audio;
+        let library = json!({
+            "id": id, "title": title, "type": kind,
+            "mediaType": if audio { "audio" } else { "graphics" },
+            "parentId": "", "collapsed": false, "itemFiles": []
+        });
+        let libraries = self.libraries_with(library, audio);
         let before = self.library_for(audio).clone();
         let handle = window.window_handle();
         self.save_media_edit(None, Some(libraries), cx, move |this, cx| {
             if this.audio != audio || this.library_for(audio) != &before {
                 return;
             }
-            this.refresh(cx);
-            *this.library_for_mut(audio) = id.clone();
+            this.select_new_library(&id, audio, cx);
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
@@ -880,7 +911,7 @@ impl MediaBin {
         .on_mouse_up_out(
             gpui::MouseButton::Left,
             dismiss_on_click_outside(cx, move |this, cx| {
-                if this.library_selection_mut(audio).clear() {
+                if this.library_selection_mut(audio).dismiss() {
                     cx.notify();
                 }
             }),

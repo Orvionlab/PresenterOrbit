@@ -807,9 +807,9 @@ impl MediaBin {
     }
 
     fn clear_graphics_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.graphics_selected.is_empty() || self.graphics_anchor.is_some() {
+        // The anchor stays: a click on the import button also clears, and the import goes below the anchor.
+        if !self.graphics_selected.is_empty() {
             self.graphics_selected.clear();
-            self.graphics_anchor = None;
             cx.notify();
         }
     }
@@ -1318,6 +1318,9 @@ impl MediaBin {
         .detach();
     }
     fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        if self.edits_blocked() || self.workspace.is_empty() {
+            return;
+        }
         let mut media = self.media.clone();
         for path in &paths.0 {
             let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
@@ -1350,8 +1353,85 @@ impl MediaBin {
             media.push(item);
         }
         if media != self.media {
-            self.mutate("saveMediaSettings", vec![json!(media)], cx);
+            self.add_media(media, cx);
         }
+    }
+    /// Saves a media list with new items at the end, then moves those below the active item of their playlist.
+    pub(super) fn add_media(&mut self, media: Vec<Value>, cx: &mut Context<Self>) {
+        let ids = |audio: bool| -> Vec<String> {
+            media[self.media.len()..]
+                .iter()
+                .filter(|item| (item["type"] == "audio") == audio)
+                .map(|item| text(item, "id").to_owned())
+                .collect()
+        };
+        let added = [false, true].map(|audio| (audio, ids(audio), self.active_item(audio)));
+        self.save_media_edit(Some(media), None, cx, move |this, cx| {
+            this.refresh(cx);
+            for (audio, ids, active) in added {
+                this.place_new_items(audio, &ids, active, cx);
+            }
+        });
+    }
+    /// The last selected item of the open playlist, else the one clicked last.
+    pub(super) fn active_item(&self, audio: bool) -> Option<String> {
+        let (rows, visible, clicked) = if audio {
+            let clicked = self.audio_item_selection.anchor().unwrap_or(&self.selected);
+            (&self.audio_rows, &self.audio_visible, Some(clicked))
+        } else {
+            (&self.rows, &self.visible, self.graphics_anchor.as_deref())
+        };
+        let shown = || visible.iter().map(|&index| text(&rows[index], "id"));
+        shown()
+            .rfind(|id| {
+                if audio {
+                    self.audio_item_selection.contains(id)
+                } else {
+                    self.graphics_selected.contains(*id)
+                }
+            })
+            .or_else(|| shown().find(|id| clicked == Some(*id)))
+            .map(str::to_owned)
+    }
+    /// Moves items that were just saved below `active` and selects them, so the next addition goes below them.
+    pub(super) fn place_new_items(
+        &mut self,
+        audio: bool,
+        ids: &[String],
+        active: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = if audio { &self.audio_rows } else { &self.rows };
+        let library = self.library_for(audio);
+        let playlist = self
+            .libraries
+            .iter()
+            .any(|item| item["id"] == *library && item["type"] == "playlist");
+        let shown = |id: &String| rows.iter().any(|item| item["id"] == *id);
+        if ids.is_empty() || !playlist || !ids.iter().all(shown) {
+            return;
+        }
+        let moved = active.and_then(|active| {
+            model::reorder_media(
+                &self.media,
+                &self.libraries,
+                library,
+                audio,
+                rows,
+                ids,
+                (&active, true),
+            )
+        });
+        if audio {
+            self.audio_item_selection.select_all(ids.to_vec());
+        } else {
+            self.graphics_selected = ids.iter().cloned().collect();
+            self.graphics_anchor = ids.last().cloned();
+        }
+        if let Some((media, libraries)) = moved {
+            self.stage_media_edit(Some(media), Some(libraries), cx);
+        }
+        cx.notify();
     }
     fn can_add_media(&self) -> bool {
         !self.workspace.is_empty()
@@ -1420,11 +1500,11 @@ impl MediaBin {
                         }
                         let mut library = result["library"].clone();
                         library["mediaType"] = json!(if audio { "audio" } else { "graphics" });
-                        library["parentId"] = json!("");
-                        if let Some(id) = library["id"].as_str() {
-                            *this.library_for_mut(audio) = id.to_string();
-                        }
-                        this.mutate("saveMediaLibrary", vec![library], cx);
+                        let id = text(&library, "id").to_owned();
+                        let libraries = this.libraries_with(library, audio);
+                        this.save_media_edit(None, Some(libraries), cx, move |this, cx| {
+                            this.select_new_library(&id, audio, cx);
+                        });
                     }
                     Err(error) => this.runtime.status.update(cx, |status, cx| {
                         status.message = error;

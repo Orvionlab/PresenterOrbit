@@ -721,7 +721,12 @@ impl Bibles {
         self.busy = true;
         let path = self.runtime.content.read(cx).workspace_path.clone();
         let destination = json!({"libraryId": library,
-            "playlistId": (!playlist.is_empty()).then(|| playlist.clone())});
+        "playlistId": (!playlist.is_empty()).then(|| playlist.clone()),
+        "afterId": crate::collections::document_actions::active_entry_id(
+            self.runtime.content.read(cx),
+            self.runtime.ui.read(cx),
+            &playlist,
+        )});
         self.request(
             Lane::Catalog,
             "createBiblePresentation",

@@ -227,6 +227,7 @@ pub struct CueView {
     selection_entry: String,
     pub(crate) selection_tools: Rc<Cell<gpui::Bounds<Pixels>>>,
     pub(crate) selection_tool_open: Rc<Cell<bool>>,
+    new_slide_button: Rc<Cell<gpui::Bounds<Pixels>>>,
     anchor: Option<usize>,
     quick_edit: Option<quick_edit::Editor>,
     theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
@@ -447,6 +448,7 @@ impl CueView {
             selection_entry: String::new(),
             selection_tools: Rc::default(),
             selection_tool_open: Rc::default(),
+            new_slide_button: Rc::default(),
             anchor: None,
             menu: None,
             quick_edit: None,
@@ -770,10 +772,11 @@ impl CueView {
                 if let Some(document) =
                     model::seed(self.runtime.content.read(cx), self.runtime.ui.read(cx))
                 {
+                    let after = self.active_slide(&document, cx);
                     actions::add_blank_slide(
                         &self.runtime,
                         &document.item.id,
-                        self.selected.last().map(String::as_str),
+                        after.as_deref(),
                         cx,
                     );
                 }
@@ -972,6 +975,28 @@ impl CueView {
         self.pending_reflow = None;
         self.reflow_cursor = None;
         self.open_item_form(FormKind::Text(slide), &item, window, cx);
+    }
+    /// The slide a new one goes below: the highlighted selection, else the live slide, else the last clicked one.
+    fn active_slide(&self, document: &model::DocumentSeed, cx: &App) -> Option<String> {
+        let item = &document.item;
+        let selected = (self.selection_item == item.id && self.selection_entry == document.entry)
+            .then(|| self.selected.last().map(String::as_str))
+            .flatten();
+        let live = &self.runtime.output.read(cx).live;
+        let live = (live["liveItemId"] == item.id)
+            .then(|| live["liveSlideId"].as_str())
+            .flatten();
+        let order = if self.show_selection {
+            [selected, live]
+        } else {
+            [live, selected]
+        };
+        let slides = item.value["slides"].as_array()?;
+        order
+            .into_iter()
+            .flatten()
+            .find(|id| slides.iter().any(|slide| slide["id"] == *id))
+            .map(str::to_owned)
     }
     fn current(&self, cx: &App) -> Option<(usize, usize)> {
         self.documents
@@ -4891,6 +4916,7 @@ impl Render for CueView {
                 ))
             });
         let weak = cx.weak_entity();
+        let new_slide_button = self.new_slide_button.clone();
         let footer = div()
             .flex()
             .flex_wrap()
@@ -4901,19 +4927,25 @@ impl Render for CueView {
             .border_t_1()
             .border_color(theme.colors.border)
             .child(
-                IconButton::new(
-                    "cue-new-slide",
-                    "plus",
-                    t.t("presentation.command.newSlide"),
-                )
-                .disabled(active.is_none())
-                .on_click({
-                    let weak = cx.weak_entity();
-                    move |_, window, cx| {
-                        weak.update(cx, |view, cx| view.command("newSlide", window, cx))
-                            .ok();
-                    }
-                }),
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        new_slide_button.set(bounds.first().copied().unwrap_or_default());
+                    })
+                    .child(
+                        IconButton::new(
+                            "cue-new-slide",
+                            "plus",
+                            t.t("presentation.command.newSlide"),
+                        )
+                        .disabled(active.is_none())
+                        .on_click({
+                            let weak = cx.weak_entity();
+                            move |_, window, cx| {
+                                weak.update(cx, |view, cx| view.command("newSlide", window, cx))
+                                    .ok();
+                            }
+                        }),
+                    ),
             )
             .child(self.transitions.clone())
             .child(div().flex_1())
@@ -4969,7 +5001,8 @@ impl Render for CueView {
                     .borrow()
                     .values()
                     .any(|bounds| bounds.contains(&event.position));
-                if !on_slide && view.quick_edit.is_none() {
+                let adding = view.new_slide_button.get().contains(&event.position);
+                if !on_slide && !adding && view.quick_edit.is_none() {
                     view.clear_slide_selection(cx);
                 }
             }))

@@ -3926,7 +3926,13 @@ pub fn preview_presentation_creation(
             .ok_or("Missing presentation playlist.")?;
         let entry = match draft.get("placeholderId") {
             Some(id) => entries.iter().find(|entry| entry["id"] == *id),
-            None => entries.last(),
+            None => match draft.get("afterId") {
+                Some(after) => entries
+                    .iter()
+                    .skip_while(|entry| entry["id"] != *after)
+                    .nth(1),
+                None => entries.last(),
+            },
         }
         .ok_or("Missing created playlist entry.")?;
         Some(entry.clone())
@@ -3954,6 +3960,7 @@ fn prepare_presentation_document(
         "playlistTitle",
         "playlistId",
         "placeholderId",
+        "afterId",
         "presentationThemeId",
         "size",
         "slideGroups",
@@ -4055,6 +4062,11 @@ fn prepare_presentation_document(
     } else {
         None
     };
+    if mutation.contains_key("afterId") && (playlist_index.is_none() || placeholder_id.is_some()) {
+        return Err(
+            "Presentation creation anchor requires a playlist without a placeholder.".into(),
+        );
+    }
     let theme_assignment = mutation
         .get("presentationThemeId")
         .or_else(|| Some(&workspace["lastUsedPresentationThemeId"]))
@@ -4321,7 +4333,8 @@ fn prepare_presentation_document(
             if let Some(id) = &created_arrangement_id {
                 entry["arrangementId"] = json!(id);
             }
-            entries.push(entry);
+            let position = collection_insert_position(mutation, &entries)?;
+            entries.insert(position, entry);
         }
         set_playlist_entries(playlist, entries)?;
     }
@@ -7173,7 +7186,8 @@ pub fn mutate_presentation_playlist(
                 };
                 entry.insert("color".to_string(), json!(color));
             }
-            entries.push(Value::Object(entry));
+            let position = collection_insert_position(mutation, &entries)?;
+            entries.insert(position, Value::Object(entry));
             set_playlist_entries(playlist, entries)?;
             created_entry_ids.push(entry_id);
         }
@@ -7557,6 +7571,7 @@ pub fn mutate_presentation_playlist(
                         .map(str::to_string)
                 })
                 .collect::<HashSet<_>>();
+            let mut position = collection_insert_position(mutation, &entries)?;
             for item_id in item_ids {
                 if skip_existing && existing_item_ids.contains(&item_id) {
                     continue;
@@ -7574,7 +7589,8 @@ pub fn mutate_presentation_playlist(
                         entry["arrangementId"] = json!(id);
                     }
                 }
-                entries.push(entry);
+                entries.insert(position, entry);
+                position += 1;
                 added_entry_ids.push(entry_id);
             }
             set_playlist_entries(playlist, entries)?;

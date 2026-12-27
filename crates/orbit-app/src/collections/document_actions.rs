@@ -57,6 +57,42 @@ pub fn menu_documents(content: &Content, ui: &Ui) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// The entry that additions to a playlist go below: the last selected one, when that playlist is open.
+pub fn active_entry_id(content: &Content, ui: &Ui, playlist_id: &str) -> Option<String> {
+    if ui.selected_playlist_id != playlist_id {
+        return None;
+    }
+    let index = ui
+        .selected_documents
+        .iter()
+        .filter_map(|row| row.index)
+        .max()?;
+    let entry = content.playlist(playlist_id)?.entries.get(index)?;
+    Some(entry.id.clone())
+}
+
+/// Selects a new entry, so the next addition goes below it, unless the user selected something meanwhile.
+fn select_new_entry(
+    runtime: &Runtime,
+    playlist_id: &str,
+    entry_id: Option<String>,
+    before: &[Selected],
+    cx: &mut App,
+) {
+    let Some(entry_id) = entry_id else { return };
+    runtime.edit_ui(cx, |content, ui| {
+        if ui.selected_playlist_id != playlist_id || ui.selected_documents != before {
+            return;
+        }
+        let index = content
+            .playlist(playlist_id)
+            .and_then(|playlist| playlist.entries.iter().position(|e| e.id == entry_id));
+        if let Some(index) = index {
+            super::selection::click_entry_row(content, ui, &entry_id, index, Default::default());
+        }
+    });
+}
+
 /// `getDocumentContextPlaylistEntry`: the entry a playlist row menu was opened on.
 pub fn menu_entry(content: &Content, ui: &Ui) -> Option<(usize, Entry)> {
     let menu = ui.document_menu.as_ref()?;
@@ -329,14 +365,24 @@ pub fn add_entries(
 ) -> Task<()> {
     let use_selected = !matches!(mode, AddMode::Copy);
     let id = playlist_id.to_string();
-    let request = Persist::new(
-        Kind::Playlist,
-        json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": false, "useSelectedArrangement": use_selected }),
-        move |_: &Content, ui: &mut Ui| {
-            ui.selected_playlist_id = id;
-        },
-    );
-    spawn_persist(runtime, cx, request, |_, _, _| {})
+    let ui = runtime.ui.read(cx);
+    let before = ui.selected_documents.clone();
+    let after = active_entry_id(runtime.content.read(cx), ui, playlist_id);
+    let anchored = after.is_some();
+    let mut mutation = json!({ "type": "addEntry", "playlistId": playlist_id, "itemIds": item_ids, "skipExisting": false, "useSelectedArrangement": use_selected });
+    if let Some(after) = after {
+        mutation["afterId"] = json!(after);
+    }
+    let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, ui: &mut Ui| {
+        ui.selected_playlist_id = id;
+    });
+    let playlist_id = playlist_id.to_string();
+    spawn_persist(runtime, cx, request, move |runtime, response, cx| {
+        if anchored {
+            let added = string_ids(&response, "addedEntryIds").pop();
+            select_new_entry(runtime, &playlist_id, added, &before, cx);
+        }
+    })
 }
 
 /// `addDocumentItemsToPlaylist` for the documents of the open menu.
@@ -778,7 +824,7 @@ pub fn paste_documents(runtime: &Runtime, cx: &mut App, fallback_item: &str) -> 
 
 // ---- Playlist entries ----
 
-/// `createCollectionPlaylistEntry`: a header or placeholder at the end of the selected playlist.
+/// `createCollectionPlaylistEntry`: a header or placeholder below the active entry of the selected playlist.
 pub fn create_entry(runtime: &Runtime, cx: &mut App, kind: EntryKind) -> Option<Task<()>> {
     let t = translator(cx);
     let base_title = if kind == EntryKind::Header {
@@ -807,6 +853,10 @@ pub fn create_entry(runtime: &Runtime, cx: &mut App, kind: EntryKind) -> Option<
     if let Some(color) = color {
         mutation["color"] = json!(color);
     }
+    let after = active_entry_id(runtime.content.read(cx), runtime.ui.read(cx), &playlist.id);
+    if let Some(after) = after {
+        mutation["afterId"] = json!(after);
+    }
     let playlist_id = playlist.id.clone();
     let request = Persist::new(Kind::Playlist, mutation, move |_: &Content, ui: &mut Ui| {
         ui.selected_playlist_id = playlist_id.clone();
@@ -815,7 +865,15 @@ pub fn create_entry(runtime: &Runtime, cx: &mut App, kind: EntryKind) -> Option<
         ui.document_anchor = None;
         ui.create_menu = None;
     });
-    Some(spawn_persist(runtime, cx, request, |_, _, _| {}))
+    Some(spawn_persist(
+        runtime,
+        cx,
+        request,
+        move |runtime, response, cx| {
+            let created = string_ids(&response, "createdEntryIds").pop();
+            select_new_entry(runtime, &playlist.id, created, &[], cx);
+        },
+    ))
 }
 
 /// `commitPlaylistEntryTitle`: the rename carries the entry's index and current title as an occurrence anchor.
@@ -1341,6 +1399,11 @@ pub fn create_presentation(
     }
     if let Some(id) = &draft.placeholder_id {
         mutation["placeholderId"] = json!(id);
+    } else if !draft.playlist_id.is_empty() {
+        let (content, ui) = (runtime.content.read(cx), runtime.ui.read(cx));
+        if let Some(after) = active_entry_id(content, ui, &draft.playlist_id) {
+            mutation["afterId"] = json!(after);
+        }
     }
     let selection = |ui: &Ui| {
         (
