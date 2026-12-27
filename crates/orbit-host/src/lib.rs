@@ -1007,6 +1007,7 @@ fn save_settings_locked(
     merged["settingsRevision"] = json!(settings_revision.advance());
     general_settings_options::set(&merged["generalSettings"]);
     drop(settings_revision);
+    set_test_tones(state, &merged)?;
     if let Some(remote_settings) = merged.get("remoteSettings") {
         state
             .network_link
@@ -1031,6 +1032,17 @@ fn validate_hdr_settings(settings: &Value) -> Result<(), String> {
         native_hdr::configured_bit_depth(&settings["generalSettings"])?,
         native_hdr::Platform::current(),
     )
+}
+
+fn set_test_tones(state: &AppState, settings: &Value) -> Result<(), String> {
+    state
+        .test_tones
+        .lock()
+        .map_err(|_| "Test tone state is unavailable.")?
+        .set(&output_playback::normalize_audio_settings_value(
+            &settings["audioSettings"],
+        ));
+    Ok(())
 }
 
 fn normalize_native_settings(settings: &mut Value) -> Result<(), String> {
@@ -9307,6 +9319,7 @@ pub fn start_host(app: &Host) -> Result<Value, String> {
     network_link_commands::load(app, app.state::<AppState>())?;
     let startup_settings = read_settings(app)?;
     network_link_discovery::start(app);
+    set_test_tones(app.state::<AppState>(), &startup_settings)?;
     let general_settings =
         settings::normalize_general_settings_value(&startup_settings["generalSettings"]);
     general_settings_options::set(&general_settings);
@@ -9534,6 +9547,9 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                     })
                     .unwrap_or_default();
                 tick_timeline_soundtrack(ticker_app, state);
+                if let Ok(mut tones) = state.test_tones.lock() {
+                    tones.sync();
+                }
                 for event in due {
                     let event = apply_native_output_due_event(ticker_app, state, &event)
                         .ok()
@@ -9562,6 +9578,9 @@ pub fn stop_host(app: &Host) {
     let state = app.state::<AppState>();
     state.ndi_ticker_stop.store(true, Ordering::Release);
     camera_input::shutdown();
+    if let Ok(mut tones) = state.test_tones.lock() {
+        tones.stop();
+    }
     let _ = capture_commands::stop_capture(state);
     if let Err(error) = native_ticker::clear() {
         eprintln!("Ticker shutdown failed: {error}");

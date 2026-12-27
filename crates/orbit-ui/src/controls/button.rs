@@ -128,6 +128,7 @@ pub struct ActionButton {
     icon: Option<SharedString>,
     variant: ButtonVariant,
     compact: bool,
+    square: bool,
     wrapped: bool,
     menu_trigger: MenuTrigger,
     disabled: bool,
@@ -169,6 +170,7 @@ impl ActionButton {
             icon: None,
             variant: ButtonVariant::Primary,
             compact: false,
+            square: false,
             wrapped: false,
             menu_trigger: MenuTrigger::None,
             disabled: false,
@@ -189,6 +191,12 @@ impl ActionButton {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// A small square for a one-letter toggle in a dense grid.
+    pub fn square(mut self) -> Self {
+        self.square = true;
         self
     }
 
@@ -275,6 +283,14 @@ impl RenderOnce for ActionButton {
                 this.cursor_pointer()
                     .hover(|style| style.bg(colors.hover))
                     .focus_visible(|style| focus_ring(style, cx))
+            })
+            .when(self.square, |button| {
+                button
+                    .size(theme.metrics.control_height_compact - theme.metrics.space_xs)
+                    .px_0()
+                    .justify_center()
+                    .rounded(theme.metrics.radius_sm)
+                    .text_size(theme.metrics.font_sm)
             })
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))

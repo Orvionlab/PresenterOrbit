@@ -232,6 +232,9 @@ impl SettingsView {
             id: "capture-routing-matrix",
             cell_id: "capture-map",
             auto,
+            controls: Vec::new(),
+            source_controls: Vec::new(),
+            destination_controls: Vec::new(),
             destination_label: t.t("capture.audioMap.recordingChannel"),
             destinations: (0..channels.len())
                 .map(|index| match index {

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, App, SharedString, Window};
+use gpui::{div, prelude::*, AnyElement, App, SharedString, Window};
 use orbit_ui::controls::{ActionButton, ButtonVariant, CheckboxField};
 use orbit_ui::{ActiveTheme, Translator};
 
@@ -12,6 +12,12 @@ pub(crate) struct RoutingMatrix {
     pub sources: Vec<String>,
     pub selected: Vec<Vec<bool>>,
     pub auto: bool,
+    /// Fields beside the Auto button.
+    pub controls: Vec<AnyElement>,
+    /// Buttons between the label and the routes of each source, the same number for every source.
+    pub source_controls: Vec<Vec<AnyElement>>,
+    /// Rows of buttons under the destination headings, one button per destination.
+    pub destination_controls: Vec<Vec<AnyElement>>,
 }
 
 impl RoutingMatrix {
@@ -23,11 +29,25 @@ impl RoutingMatrix {
     ) -> impl IntoElement {
         let theme = *cx.theme();
         let cell = theme.metrics.control_height_compact;
-        let label_width = theme.metrics.control_height * 4.5;
+        let button = |width| {
+            move |control| {
+                div()
+                    .flex_none()
+                    .w(width)
+                    .flex()
+                    .justify_center()
+                    .child(control)
+            }
+        };
+        let source_button = cell - theme.metrics.space_xs;
+        let source_buttons = self.source_controls.first().map_or(0, Vec::len);
+        let spacers = move || (0..source_buttons).map(move |_| div().flex_none().w(source_button));
+        let label_width = theme.metrics.control_height * if source_buttons > 0 { 3.5 } else { 4.5 };
         let auto = cx.global::<Translator>().t("capture.routingAuto");
         let auto_id = SharedString::from(format!("{}-auto", self.id.trim_end_matches("-matrix")));
         let row = || div().flex().items_center().gap(theme.metrics.space_xs);
         let on_cell = Rc::new(on_cell);
+        let mut source_controls = self.source_controls.into_iter();
         let header = row()
             .child(
                 div()
@@ -35,6 +55,7 @@ impl RoutingMatrix {
                     .flex_none()
                     .child(self.destination_label.clone()),
             )
+            .children(spacers())
             .children(self.destinations.iter().map(|destination| {
                 div()
                     .flex_none()
@@ -42,10 +63,23 @@ impl RoutingMatrix {
                     .text_center()
                     .child(destination.clone())
             }));
+        let destination_controls = self.destination_controls.into_iter().map(|controls| {
+            row()
+                .child(div().flex_none().w(label_width))
+                .children(spacers())
+                .children(controls.into_iter().map(button(cell)))
+        });
         let rows = self.sources.into_iter().zip(self.selected).enumerate().map(
             |(source, (label, selected))| {
                 row()
                     .child(div().flex_none().w(label_width).child(label.clone()))
+                    .children(
+                        source_controls
+                            .next()
+                            .into_iter()
+                            .flatten()
+                            .map(button(source_button)),
+                    )
                     .children(self.destinations.iter().zip(selected).enumerate().map(
                         |(destination, (heading, checked))| {
                             let selector = format!("{}-{destination}-{}", self.cell_id, source + 1);
@@ -91,15 +125,20 @@ impl RoutingMatrix {
             .shadow(theme.shadow_soft())
             .text_size(theme.metrics.font_sm)
             .child(
-                row().child(
-                    ActionButton::new(auto_id, auto)
-                        .compact()
-                        .selected(self.auto)
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(move |_, _, cx| on_auto(cx)),
-                ),
+                row()
+                    .items_end()
+                    .gap(theme.metrics.control_gap)
+                    .children(self.controls)
+                    .child(
+                        ActionButton::new(auto_id, auto)
+                            .compact()
+                            .selected(self.auto)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(move |_, _, cx| on_auto(cx)),
+                    ),
             )
             .child(header)
+            .children(destination_controls)
             .children(rows)
     }
 }

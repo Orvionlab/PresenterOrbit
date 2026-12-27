@@ -39,6 +39,8 @@ mod input_capture;
 mod input_preview;
 #[path = "native_audio_inputs.rs"]
 pub(crate) mod inputs;
+#[path = "native_test_tone.rs"]
+pub(crate) mod test_tone;
 const NONE_DEVICE: &str = "none";
 const MAX_DRIFT_SECONDS: f64 = 0.25;
 const MAX_OUTPUT_CHANNELS: u16 = 16;
@@ -366,6 +368,8 @@ pub struct NativeAudioRegistry {
     program_owner: Option<String>,
     ndi_settings_keys: HashMap<String, String>,
     ndi_beep_next: HashMap<String, Instant>,
+    /// Sources with an NDI test tone, with the time of their next silent block.
+    ndi_tone_next: HashMap<String, Instant>,
     /// Latest canonical payloads are kept only so the NDI ticker can lazily
     /// start a decoder for a source that has no output sink. The map is
     /// cleared with the source and is bounded by active output sources.
@@ -769,6 +773,7 @@ impl NativeAudioRegistry {
         self.remove_ndi_decoder_source(source_id);
         self.ndi_content.remove(source_id);
         self.ndi_settings_keys.remove(source_id);
+        self.ndi_tone_next.remove(source_id);
         self.ndi_beep_next.remove(source_id);
         self.music_ended_reported.remove(source_id);
     }
@@ -830,6 +835,13 @@ impl NativeAudioRegistry {
             .is_some_and(|previous| previous == key)
         {
             return;
+        }
+        if ndi_audio_enabled(&settings) && tone_routing(&settings["sdiNdi"]).has_tone() {
+            self.ndi_tone_next
+                .entry(source_id.to_string())
+                .or_insert_with(Instant::now);
+        } else {
+            self.ndi_tone_next.remove(source_id);
         }
         self.reset_ndi_audio(source_id);
     }
@@ -1064,7 +1076,10 @@ impl NativeAudioRegistry {
         }
         self.put_ndi_pending(&media_key, media);
         self.put_ndi_pending(&music_key, music);
-        mixed
+        match self.ndi_tone_next.get_mut(source_id) {
+            Some(next) => carry_ndi_tone(next, now, mixed),
+            None => mixed,
+        }
     }
 
     fn fill_ndi_pending_for_layer(&mut self, source_id: &str, layer: PlaybackLayer, now: Instant) {
@@ -1497,9 +1512,15 @@ fn validate_native_main_seek(
 }
 
 /// The names of the audio output devices, as `[{id, label}]`. Opening a sink resolves a device by this name, so
-/// the name is both the id and the label. Nothing is opened here.
+/// the name is both the id and the label. `channels` is left out when the device does not report its format, and
+/// `default` marks the system default. No stream is opened here.
 pub(crate) fn list_output_devices() -> Result<Value, String> {
-    let devices = cpal::default_host()
+    let host = cpal::default_host();
+    let default = host
+        .default_output_device()
+        .and_then(|device| device.description().ok())
+        .map(|description| description.name().to_string());
+    let devices = host
         .output_devices()
         .map_err(|error| format!("Cannot enumerate audio output devices: {error}"))?
         .map(|device| {
@@ -1508,7 +1529,14 @@ pub(crate) fn list_output_devices() -> Result<Value, String> {
                 .map_err(|error| error.to_string())?
                 .name()
                 .to_string();
-            Ok(json!({"id": name, "label": name}))
+            let mut entry = json!({"id": name, "label": name});
+            if let Ok(config) = device.default_output_config() {
+                entry["channels"] = json!(config.channels());
+            }
+            if default.as_ref() == Some(&name) {
+                entry["default"] = json!(true);
+            }
+            Ok(entry)
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Value::Array(devices))
@@ -1955,9 +1983,17 @@ fn selected_device(main: &Value) -> String {
 pub(crate) struct AudioRouting {
     output_channels: u16,
     routes: Vec<AudioRoute>,
+    /// Mute and tone per output channel, applied after the routes are summed.
+    outputs: Vec<OutputModes>,
     /// Whether a route reads the last available channel when its source channel is absent,
     /// so mono sources reach both logical channels. Authored asset routes read silence instead.
     upmix_missing_sources: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct OutputModes {
+    mute: bool,
+    tone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1988,9 +2024,21 @@ fn compress_limit(sample: f32) -> f32 {
     sample.signum() * (LIMIT_THRESHOLD + headroom * ((level - LIMIT_THRESHOLD) / headroom).tanh())
 }
 
+fn tone_sample(channel: usize, sample_rate: f32, frame_position: u64) -> f32 {
+    let frequency = TONE_FREQUENCIES_HZ[channel.min(1)];
+    // f64 keeps a tone clean that runs for minutes.
+    let phase = std::f64::consts::TAU * f64::from(frequency) * frame_position as f64
+        / f64::from(sample_rate);
+    TONE_GAIN * phase.sin() as f32
+}
+
 impl AudioRouting {
     fn signature(&self) -> String {
         format!("{self:?}")
+    }
+
+    fn has_tone(&self) -> bool {
+        self.routes.iter().any(|route| route.tone) || self.outputs.iter().any(|output| output.tone)
     }
 
     fn has_solo(&self) -> bool {
@@ -2009,13 +2057,11 @@ impl AudioRouting {
                 None if self.upmix_missing_sources && route.source_index < 2 => {
                     input_frame[input_frame.len() - 1]
                 }
+                None if route.tone => 0.0,
                 None => continue,
             };
             let tone_sample = if route.tone {
-                let frequency = TONE_FREQUENCIES_HZ[route.source_index.min(1)];
-                let phase =
-                    2.0 * std::f32::consts::PI * frequency * frame_position as f32 / sample_rate;
-                TONE_GAIN * phase.sin()
+                tone_sample(route.source_index, sample_rate, frame_position)
             } else {
                 0.0
             };
@@ -2030,11 +2076,30 @@ impl AudioRouting {
                 }
             }
         }
+        for (index, (sample, modes)) in output.iter_mut().zip(&self.outputs).enumerate() {
+            if modes.mute {
+                *sample = 0.0;
+            } else if modes.tone {
+                *sample += tone_sample(index, sample_rate, frame_position);
+            }
+        }
         output
     }
 }
 
+/// The routing of playing audio. Its tones are left out because `test_tone` plays them on their own.
 pub(crate) fn audio_routing(main: &Value) -> AudioRouting {
+    let mut routing = tone_routing(main);
+    for route in &mut routing.routes {
+        route.tone = false;
+    }
+    for output in &mut routing.outputs {
+        output.tone = false;
+    }
+    routing
+}
+
+fn tone_routing(main: &Value) -> AudioRouting {
     let routing = main.get("routing").and_then(Value::as_object);
     let output_channels = number(routing.and_then(|value| value.get("deviceChannels")))
         .filter(|value| value.is_finite())
@@ -2087,9 +2152,27 @@ pub(crate) fn audio_routing(main: &Value) -> AudioRouting {
             }
         })
         .collect();
+    let outputs = (1..=output_channels)
+        .map(|channel| {
+            let modes = routing
+                .and_then(|value| value.get("deviceModes"))
+                .and_then(|value| value.get(channel.to_string()));
+            let on = |key: &str| {
+                modes
+                    .and_then(|value| value.get(key))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            };
+            OutputModes {
+                mute: on("mute"),
+                tone: on("tone"),
+            }
+        })
+        .collect();
     AudioRouting {
         output_channels,
         routes,
+        outputs,
         upmix_missing_sources: true,
     }
 }
@@ -2191,6 +2274,7 @@ fn asset_audio_routing(value: &Value) -> Result<(AudioRouting, f32), String> {
         AudioRouting {
             output_channels,
             routes,
+            outputs: Vec::new(),
             upmix_missing_sources: false,
         },
         gain,
@@ -2216,7 +2300,7 @@ pub(crate) fn route_interleaved_audio(
     if !samples.len().is_multiple_of(input_channels) {
         return Err("Native audio PCM block is not frame-aligned.".to_string());
     }
-    let routing = audio_routing(main);
+    let routing = tone_routing(main);
     let mut output =
         Vec::with_capacity(samples.len() / input_channels * routing.output_channels as usize);
     for (offset, frame) in samples.chunks_exact(input_channels).enumerate() {
@@ -2978,6 +3062,37 @@ fn ndi_audio_enabled(settings: &Value) -> bool {
         .and_then(|value| value.get("enabled"))
         .and_then(Value::as_bool)
         .unwrap_or(true)
+}
+
+/// The NDI routing adds the tone to the blocks it sends, so silent blocks stand in while no audio plays.
+fn carry_ndi_tone(
+    next: &mut Instant,
+    now: Instant,
+    mut mixed: Vec<NativePcmBlock>,
+) -> Vec<NativePcmBlock> {
+    const AUDIO_STOPPED: Duration = Duration::from_millis(100);
+    if !mixed.is_empty() {
+        *next = now + AUDIO_STOPPED;
+        return mixed;
+    }
+    let duration =
+        Duration::from_secs_f64(NDI_TAP_BLOCK_FRAMES as f64 / f64::from(NDI_MIX_SAMPLE_RATE));
+    if now.saturating_duration_since(*next) >= duration * NDI_MAX_BLOCKS_PER_DRAIN as u32 {
+        *next = now;
+    }
+    while *next <= now {
+        mixed.push(NativePcmBlock {
+            asset_routed: true,
+            preserve_channel_count: true,
+            samples: vec![0.0; NDI_TAP_BLOCK_FRAMES * NDI_MIX_CHANNELS],
+            sample_rate: NDI_MIX_SAMPLE_RATE,
+            channels: NDI_MIX_CHANNELS,
+            timestamp: *next,
+            offset_frames: 0,
+        });
+        *next += duration;
+    }
+    mixed
 }
 
 fn mix_ndi_pending(

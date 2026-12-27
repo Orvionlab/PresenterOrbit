@@ -507,6 +507,9 @@ impl AudioChannels {
                 id: "video-input-routing-matrix",
                 cell_id: "video-input-route",
                 auto: routing == &identity,
+                controls: Vec::new(),
+                source_controls: Vec::new(),
+                destination_controls: Vec::new(),
                 destination_label: t.t("settings.audio.internalBuses"),
                 destinations: (1..=buses).map(|bus| bus.to_string()).collect(),
                 sources: (1..=channels)

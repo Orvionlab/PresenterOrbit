@@ -135,7 +135,19 @@ pub fn get_audio_routing(settings: &Value) -> Value {
             Value::Object(merged)
         })
         .collect();
-    json!({"deviceChannels": number(device_channels), "proChannels": channels})
+    let modes: Map<String, Value> = (1..=device_channels as usize)
+        .map(|channel| {
+            let key = channel.to_string();
+            let on = |mode: &str| routing["deviceModes"][&key][mode] == json!(true);
+            let modes = json!({"mute": on("mute"), "tone": on("tone")});
+            (key, modes)
+        })
+        .collect();
+    json!({
+        "deviceChannels": number(device_channels),
+        "deviceModes": modes,
+        "proChannels": channels,
+    })
 }
 
 /// `resizeAudioRoutingBuses`: an invalid count returns the routing unchanged.
@@ -188,6 +200,24 @@ pub fn resize_destinations(routing: &Value, count: f64) -> Value {
     next
 }
 
+/// Routes every bus to the device channel with its own number and keeps the counts and modes.
+pub fn identity_routing(routing: &Value) -> Value {
+    let mut next = routing.clone();
+    let count = routing["deviceChannels"].as_u64().unwrap_or(2);
+    for (index, bus) in next["proChannels"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        bus["channels"] = (1..=count)
+            .map(|channel| (channel.to_string(), json!(channel == index as u64 + 1)))
+            .collect::<Map<_, _>>()
+            .into();
+    }
+    next
+}
+
 fn merge_section(value: &Value, defaults: &Value) -> Value {
     let mut merged = record(defaults);
     let section = record(value);
@@ -204,15 +234,34 @@ fn merge_section(value: &Value, defaults: &Value) -> Value {
     Value::Object(merged)
 }
 
-/// `getAudioSettings` of the saved settings object.
+/// Gives every group the same number of internal channels.
+pub fn set_channel_count(audio: &Value, count: f64) -> Value {
+    let mut next = audio.clone();
+    for group in ["main", "sdiNdi", "inspector"] {
+        next[group]["routing"] = resize_buses(&audio[group]["routing"], count);
+    }
+    next
+}
+
+pub fn channel_count(audio: &Value) -> usize {
+    ["main", "sdiNdi", "inspector"]
+        .iter()
+        .filter_map(|group| audio[*group]["routing"]["proChannels"].as_array())
+        .map(Vec::len)
+        .max()
+        .unwrap_or(2)
+}
+
+/// `getAudioSettings` of the saved settings object. The groups share the highest internal channel count.
 pub fn get_audio_settings(settings: &Value) -> Value {
     let defaults = default_audio_settings();
     let audio = &settings["audioSettings"];
-    json!({
+    let merged = json!({
         "main": merge_section(&audio["main"], &defaults["main"]),
         "sdiNdi": merge_section(&audio["sdiNdi"], &defaults["sdiNdi"]),
         "inspector": merge_section(&audio["inspector"], &defaults["inspector"]),
-    })
+    });
+    set_channel_count(&merged, channel_count(&merged) as f64)
 }
 
 pub type Device = (String, String);
@@ -339,6 +388,14 @@ pub fn toggle_channel(
         let current = channel["channels"][&key] == json!(true);
         channel["channels"][&key] = json!(!current);
     })
+}
+
+/// Toggles mute or tone of one device channel.
+pub fn toggle_device_mode(audio: &Value, group: &str, device_channel: usize, mode: &str) -> Value {
+    let mut next = audio.clone();
+    let on = &mut next[group]["routing"]["deviceModes"][device_channel.to_string()][mode];
+    *on = json!(*on != json!(true));
+    next
 }
 
 /// `updateAudioRoutingMode`: toggles mute, solo, or tone.

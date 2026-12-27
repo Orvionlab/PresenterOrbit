@@ -1,15 +1,17 @@
 //! `AudioSettingsPanel.tsx` and `AudioRoutingPanel.tsx`. Edits go through `applyAudioSettings`; the output
 //! process picks them up from the scene's `audioSettings`, so the routing reaches its sinks without a second call.
 
-use gpui::{div, prelude::*, AnyElement, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, Anchor, AnyElement, Context, Entity, SharedString, Window};
 use orbit_ui::controls::{
-    range_state, ActionButton, ButtonVariant, RangeInput, SelectOption, SliderEvent, SliderState,
+    range_state, ActionButton, ButtonVariant, Popover, RangeInput, SelectOption, SliderEvent,
+    SliderState,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
 use super::audio_logic::{self as logic, Device};
 use super::persist;
+use super::routing_matrix::RoutingMatrix;
 use super::rows::{column, group as group_rows, select_row, setting_row, toggle_row};
 use super::ui::{heading, stack};
 use super::view::SettingsView;
@@ -18,27 +20,47 @@ use super::view::SettingsView;
 pub struct Audio {
     /// The level sliders of `main` and `sdiNdi`.
     pub levels: std::collections::HashMap<&'static str, Entity<SliderState>>,
-    /// `main`, `sdiNdi`, or empty: which routing grid is open.
+    /// `inspector`, `main`, `sdiNdi`, or empty: which routing popover is open.
     pub routing_open: String,
     pub devices: Vec<Device>,
+    /// Channels of each output device that reports them; `system` is the default device.
+    pub device_channels: std::collections::HashMap<String, u64>,
     pub loaded: bool,
 }
 
 impl SettingsView {
-    /// Lists the audio output devices once, off the UI thread. Opening a sink is the output process' work; the
-    /// list only reads device names.
+    /// Lists the audio output devices once.
     #[cfg_attr(test, allow(dead_code))]
     pub(super) fn load_audio_devices(&mut self, cx: &mut Context<Self>) {
         if self.audio.loaded {
             return;
         }
         self.audio.loaded = true;
+        self.refresh_audio_devices(cx);
+    }
+
+    /// Reads the audio output devices off the UI thread. Opening a sink is the output process' work; the list only
+    /// reads device names and channel counts. An open routing popover follows the count of its device.
+    fn refresh_audio_devices(&mut self, cx: &mut Context<Self>) {
         self.host_call(
             "listAudioOutputDevices",
             Vec::new(),
             cx,
             |view, result, cx| match result {
                 Ok(list) => {
+                    view.audio.device_channels.clear();
+                    for device in list.as_array().into_iter().flatten() {
+                        if let (Some(id), Some(channels)) =
+                            (device["id"].as_str(), device["channels"].as_u64())
+                        {
+                            let known = &mut view.audio.device_channels;
+                            let channels = channels.min(logic::MAX_OUTPUT_CHANNELS as u64);
+                            known.entry(id.to_string()).or_insert(channels);
+                            if device["default"] == json!(true) {
+                                known.entry("system".to_string()).or_insert(channels);
+                            }
+                        }
+                    }
                     view.audio.devices = list
                         .as_array()
                         .into_iter()
@@ -50,11 +72,32 @@ impl SettingsView {
                             ))
                         })
                         .collect();
+                    view.adopt_device_channels(cx);
                     cx.notify();
                 }
                 Err(error) => view.fail(error, cx),
             },
         );
+    }
+
+    fn adopt_device_channels(&mut self, cx: &mut Context<Self>) {
+        let group = self.audio.routing_open.clone();
+        let section = self.audio_settings(cx)[group.as_str()].take();
+        let Some(channels) = self.reported_channels(&section) else {
+            return;
+        };
+        if section["routing"]["deviceChannels"] != json!(channels) {
+            let next = logic::resize_destinations(&section["routing"], channels as f64);
+            self.audio_update(&group, "routing", next, cx);
+        }
+    }
+
+    /// The channels the device of a group reports; `None` for NDI, no device, and a device that is gone.
+    fn reported_channels(&self, section: &Value) -> Option<u64> {
+        self.audio
+            .device_channels
+            .get(section["device"].as_str()?)
+            .copied()
     }
 
     pub(super) fn audio_settings(&self, cx: &gpui::App) -> Value {
@@ -73,13 +116,20 @@ impl SettingsView {
         value: Value,
         cx: &mut Context<Self>,
     ) {
-        let audio = logic::update_setting(
+        let device_channels = (field == "device")
+            .then(|| self.audio.device_channels.get(value.as_str()?).copied())
+            .flatten();
+        let mut audio = logic::update_setting(
             &self.audio_settings(cx),
             group,
             field,
             value,
             &self.audio.devices,
         );
+        if let Some(channels) = device_channels {
+            audio[group]["routing"] =
+                logic::resize_destinations(&audio[group]["routing"], channels as f64);
+        }
         self.apply_audio(audio, cx);
     }
 
@@ -105,13 +155,19 @@ impl SettingsView {
         self.apply_audio(audio, cx);
     }
 
-    /// The routing row of a group; the grid opens under it, as `AudioRoutingPanel` does in the group.
-    fn audio_routing_row(&mut self, group: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    /// The routing row of a group; the matrix opens in a popover on its button.
+    fn audio_routing_row(
+        &mut self,
+        group: &'static str,
+        section: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = *cx.global::<Translator>();
         let open = self.audio.routing_open == group;
-        setting_row(
-            t.t("settings.audio.routing"),
-            None,
+        let owner = cx.weak_entity();
+        let popover = Popover::new(
+            SharedString::from(format!("audio-{group}-routing-popover")),
             ActionButton::new(
                 SharedString::from(format!("audio-{group}-routing")),
                 t.t("settings.audio.routing"),
@@ -121,12 +177,27 @@ impl SettingsView {
                 view.audio.routing_open = if open {
                     String::new()
                 } else {
+                    view.refresh_audio_devices(cx);
                     group.to_string()
                 };
                 cx.notify();
             })),
-            cx,
         )
+        .anchor(Anchor::TopRight)
+        .on_dismiss(move |_, _, cx| {
+            owner
+                .update(cx, |view, cx| {
+                    view.audio.routing_open.clear();
+                    cx.notify();
+                })
+                .ok();
+        });
+        let control = if open {
+            popover.content(self.audio_routing_matrix(group, section, window, cx))
+        } else {
+            popover
+        };
+        setting_row(t.t("settings.audio.routing"), None, control, cx)
     }
 
     /// `AudioLevelRow`: the level slider and its `dB` output.
@@ -294,7 +365,7 @@ impl SettingsView {
                     },
                     cx,
                 ));
-                rows.push(self.audio_routing_row(group, cx));
+                rows.push(self.audio_routing_row(group, &section, window, cx));
             }
             "inspector" => {
                 rows.push(self.audio_device_row(group, &section, cx));
@@ -304,11 +375,11 @@ impl SettingsView {
                     t.t("settings.audio.inspector.level"),
                     cx,
                 ));
-                rows.push(self.audio_routing_row(group, cx));
+                rows.push(self.audio_routing_row(group, &section, window, cx));
             }
             _ => {
                 rows.push(self.audio_device_row(group, &section, cx));
-                rows.push(self.audio_routing_row(group, cx));
+                rows.push(self.audio_routing_row(group, &section, window, cx));
             }
         }
         if group != "inspector" {
@@ -326,8 +397,6 @@ impl SettingsView {
                 cx,
             ));
         }
-        let open = self.audio.routing_open == group;
-        let grid = open.then(|| self.routing_grid(group, &section["routing"], window, cx));
         stack(cx)
             .child(heading(
                 t.t(match group {
@@ -338,48 +407,32 @@ impl SettingsView {
                 cx,
             ))
             .child(group_rows(rows, cx))
-            .children(grid)
             .into_any_element()
     }
 
-    fn routing_grid(
+    fn audio_routing_matrix(
         &mut self,
         group: &'static str,
-        routing: &Value,
+        section: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *cx.global::<Translator>();
-        let theme = *cx.theme();
+        let routing = &section["routing"];
         let device_channels = routing["deviceChannels"].as_u64().unwrap_or(2) as usize;
         let buses = routing["proChannels"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let (bus_routing, destination_routing) = (routing.clone(), routing.clone());
-        let mut grid = stack(cx)
-            .id(SharedString::from(format!("audio-{group}-routing-grid")))
-            .child(div().child(t.t("settings.audio.deviceChannel")))
-            .child(self.number_field(
-                &format!("audio-{group}-buses"),
-                t.t("settings.audio.internalBuses"),
-                &buses.len().to_string(),
-                (2., 16.),
-                1.,
-                window,
-                cx,
-                move |view, text, cx| {
-                    if let Ok(count) = text.trim().parse::<f64>() {
-                        let next = logic::resize_buses(&bus_routing, count);
-                        view.audio_update(group, "routing", next, cx);
-                    }
-                },
-            ))
-            .child(self.number_field(
+        // A device reports its own count; only a group without one, such as NDI, has it entered here.
+        let mut controls = Vec::new();
+        if self.reported_channels(section).is_none() {
+            let destination_routing = routing.clone();
+            let channels = self.number_field(
                 &format!("audio-{group}-outputs"),
                 t.t("settings.audio.outputChannels"),
                 &device_channels.to_string(),
-                (1., 16.),
+                (1., logic::MAX_OUTPUT_CHANNELS as f64),
                 1.,
                 window,
                 cx,
@@ -389,59 +442,115 @@ impl SettingsView {
                         view.audio_update(group, "routing", next, cx);
                     }
                 },
-            ));
-        for bus in &buses {
-            let id = bus["id"].as_str().unwrap_or("").to_string();
-            let number = id.rsplit('-').next().unwrap_or("");
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(theme.metrics.control_gap)
-                .child(
-                    div()
-                        .w(gpui::px(130.))
-                        .child(format!("Orbit Channel {number}")),
-                );
-            for mode in ["mute", "solo", "tone"] {
-                let (bus_id, on) = (id.clone(), bus["modes"][mode] == json!(true));
-                row = row.child(
-                    ActionButton::new(
-                        SharedString::from(format!("audio-{group}-{id}-{mode}")),
-                        mode[..1].to_uppercase(),
-                    )
-                    .variant(if on {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.audio_toggle_mode(group, &bus_id, mode, cx)
-                    })),
-                );
-            }
-            for channel in 1..=device_channels {
-                let (bus_id, on) = (
-                    id.clone(),
-                    bus["channels"][channel.to_string()] == json!(true),
-                );
-                row = row.child(
-                    ActionButton::new(
-                        SharedString::from(format!("audio-{group}-{id}-cell-{channel}")),
-                        channel.to_string(),
-                    )
-                    .variant(if on {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.audio_toggle_channel(group, &bus_id, channel, cx)
-                    })),
-                );
-            }
-            grid = grid.child(row);
+            );
+            controls.push(div().w(gpui::px(110.)).child(channels).into_any_element());
         }
-        grid.into_any_element()
+        let selected: Vec<Vec<bool>> = buses
+            .iter()
+            .map(|bus| {
+                (1..=device_channels)
+                    .map(|channel| bus["channels"][channel.to_string()] == json!(true))
+                    .collect()
+            })
+            .collect();
+        let auto = selected.iter().enumerate().all(|(bus, channels)| {
+            channels
+                .iter()
+                .enumerate()
+                .all(|(channel, on)| *on == (bus == channel))
+        });
+        let label = |index: usize| format!("Orbit Channel {}", index + 1);
+        let mode_button = |id: String, label: String, mode: &str, on: bool| {
+            ActionButton::new(SharedString::from(id), mode[..1].to_uppercase())
+                .accessibility_label(format!("{label}: {mode}"))
+                .square()
+                .selected(on)
+                .variant(ButtonVariant::Secondary)
+        };
+        let source_controls = buses
+            .iter()
+            .enumerate()
+            .map(|(index, bus)| {
+                let id = bus["id"].as_str().unwrap_or("").to_string();
+                ["mute", "solo", "tone"]
+                    .map(|mode| {
+                        let bus_id = id.clone();
+                        mode_button(
+                            format!("audio-{group}-{id}-{mode}"),
+                            label(index),
+                            mode,
+                            bus["modes"][mode] == json!(true),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.audio_toggle_mode(group, &bus_id, mode, cx)
+                        }))
+                        .into_any_element()
+                    })
+                    .into()
+            })
+            .collect();
+        let destination_controls = ["mute", "tone"]
+            .map(|mode| {
+                (1..=device_channels)
+                    .map(|channel| {
+                        mode_button(
+                            format!("audio-{group}-device-{channel}-{mode}"),
+                            format!("{} {channel}", t.t("settings.audio.deviceChannel")),
+                            mode,
+                            routing["deviceModes"][channel.to_string()][mode] == json!(true),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let audio = logic::toggle_device_mode(
+                                &view.audio_settings(cx),
+                                group,
+                                channel,
+                                mode,
+                            );
+                            view.apply_audio(audio, cx);
+                        }))
+                        .into_any_element()
+                    })
+                    .collect()
+            })
+            .into();
+        let bus_ids: Vec<String> = buses
+            .iter()
+            .map(|bus| bus["id"].as_str().unwrap_or("").to_string())
+            .collect();
+        let reset = cx.weak_entity();
+        let edit = reset.clone();
+        let identity = logic::identity_routing(routing);
+        RoutingMatrix {
+            id: "audio-output-routing-matrix",
+            cell_id: "audio-output-route",
+            destination_label: t.t("settings.audio.deviceChannel"),
+            destinations: (1..=device_channels)
+                .map(|channel| channel.to_string())
+                .collect(),
+            sources: (0..buses.len()).map(label).collect(),
+            selected,
+            auto,
+            controls,
+            source_controls,
+            destination_controls,
+        }
+        .render(
+            move |cx| {
+                reset
+                    .update(cx, |view, cx| {
+                        view.audio_update(group, "routing", identity.clone(), cx)
+                    })
+                    .ok();
+            },
+            move |source, destination, cx| {
+                edit.update(cx, |view, cx| {
+                    view.audio_toggle_channel(group, &bus_ids[source], destination + 1, cx)
+                })
+                .ok();
+            },
+            cx,
+        )
+        .into_any_element()
     }
 
     pub(super) fn audio_panel(
@@ -453,18 +562,17 @@ impl SettingsView {
         self.load_audio_devices(cx);
         let t = *cx.global::<Translator>();
         let audio = self.audio_settings(cx);
-        let routing = audio["main"]["routing"].clone();
         let channels = self.number_control(
             "audio-channel-count",
-            &routing["deviceChannels"].as_u64().unwrap_or(2).to_string(),
-            (1., logic::MAX_OUTPUT_CHANNELS as f64),
+            &logic::channel_count(&audio).to_string(),
+            (2., logic::MAX_BUS_CHANNELS as f64),
             1.,
             window,
             cx,
             move |view, text, cx| {
                 if let Ok(count) = text.trim().parse::<f64>() {
-                    let next = logic::resize_destinations(&routing, count.round());
-                    view.audio_update("main", "routing", next, cx);
+                    let audio = logic::set_channel_count(&view.audio_settings(cx), count.round());
+                    view.apply_audio(audio, cx);
                 }
             },
         );

@@ -1055,7 +1055,7 @@
   "settings.audio.delayMilliseconds": "Audiovertraging in milliseconden",
   "settings.audio.deviceChannel": "Apparaatkanaal",
   "settings.audio.internalBuses": "Interne bussen",
-  "settings.audio.outputChannels": "Uitgangskanalen",
+  "settings.audio.outputChannels": "Apparaatkanalen",
   "settings.audio.routeChannel": "{source} naar apparaatkanaal {channel}",
   "toolbar.textStyle": "Tekst",
   "toolbar.textStyle.invalid": "Vul een getal binnen het toegestane bereik in.",

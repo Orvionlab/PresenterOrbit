@@ -1458,7 +1458,27 @@ fn normalize_audio_routing(value: Option<&Value>) -> Value {
             Value::Object(channel)
         })
         .collect::<Vec<_>>();
-    json!({ "deviceChannels": device_channels, "proChannels": channels })
+    let device_modes: Map<String, Value> = (1..=device_channels)
+        .map(|channel| {
+            let key = channel.to_string();
+            let modes = source
+                .and_then(|value| value.get("deviceModes"))
+                .and_then(|value| value.get(&key));
+            let on = |mode: &str| {
+                modes
+                    .and_then(|value| value.get(mode))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            };
+            let modes = json!({"mute": on("mute"), "tone": on("tone")});
+            (key, modes)
+        })
+        .collect();
+    json!({
+        "deviceChannels": device_channels,
+        "deviceModes": device_modes,
+        "proChannels": channels,
+    })
 }
 
 fn clamp_audio_level(value: Option<&Value>) -> f64 {

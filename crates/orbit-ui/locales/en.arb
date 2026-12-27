@@ -2506,7 +2506,7 @@
   "@settings.audio.internalBuses": {
     "description": "Number of internal audio buses in the output routing grid."
   },
-  "settings.audio.outputChannels": "Output channels",
+  "settings.audio.outputChannels": "Device Channels",
   "@settings.audio.outputChannels": {
     "description": "Number of physical audio output channels shown in the routing grid."
   },
