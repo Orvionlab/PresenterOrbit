@@ -92,7 +92,8 @@ pub fn screen_size_for_displays(config: &Value, displays: &Value) -> FrameSize {
     screen_size(config)
 }
 
-// Grouped screens have no single physical picture of the entire canvas.
+// Grouped screens have no single physical picture of the entire canvas. A corner-pinned output carries a
+// warped picture with black around it, so the preview renders the logical screen instead.
 fn monitor_target(id: &str, config: &Value) -> Option<String> {
     let layout = &config["outputLayout"];
     if layout.is_null() {
@@ -104,7 +105,7 @@ fn monitor_target(id: &str, config: &Value) -> Option<String> {
     let device = layout["outputs"]
         .as_array()?
         .iter()
-        .find(|item| item["target"]["kind"] != "placeholder")?;
+        .find(|item| item["target"]["kind"] != "placeholder" && item["cornerPin"].is_null())?;
     Some(orbit_host::output_layout::physical_id(
         id,
         device["id"].as_str()?,

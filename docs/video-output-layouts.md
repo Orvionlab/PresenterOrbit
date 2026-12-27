@@ -18,7 +18,7 @@ Supported arrangements are Single, Mirror, Grouped and horizontal Edge Blend, wi
 
 Edge width is measured in logical pixels and reduces the total canvas width. Each overlap is positive and smaller than half a tile. Independent edge curves use linear, quadratic or smooth cubic weights, scaled by radius, gamma, intensity and black level. These are Orbit's software curves; preserving ProPresenter's numeric settings does not establish identical projector appearance. Neutral devices skip projector correction entirely.
 
-Program preview sizing uses the total logical canvas. Completed static previews do not request another bitmap merely because a slow render exceeded the visibility interval; source and size changes still request new frames, and dynamic media keeps updating.
+Program preview sizing uses the total logical canvas. The preview of a corner-pinned output shows the logical picture, not the warped one. Completed static previews do not request another bitmap merely because a slow render exceeded the visibility interval; source and size changes still request new frames, and dynamic media keeps updating.
 
 Screen mutation acknowledgements explicitly adopt their latest canonical configuration into the active scene. They do not depend on the local host patch revision matching the output child's independently advancing scene revision.
 
