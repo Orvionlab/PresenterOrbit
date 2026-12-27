@@ -337,7 +337,7 @@ impl Runtime {
         runtime
     }
 
-    pub fn load_selection(&self, store: super::selection::Store) {
+    pub(crate) fn load_selection(&self, store: super::selection::Store) {
         *self.selection.borrow_mut() = store;
     }
 
