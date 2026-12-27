@@ -818,11 +818,21 @@ struct ProgramClocks {
 #[derive(Debug, Default)]
 pub struct PlaybackRegistry {
     sources: HashMap<String, SourcePlayback>,
+    /// The clocks on air when the output froze. Returning to that media continues them.
+    held: HashMap<String, SourcePlayback>,
 }
 
 impl PlaybackRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn hold(&mut self) {
+        self.held = self.sources.clone();
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.held.clear();
     }
 
     pub(crate) fn program_clocks(&self) -> Result<Value, String> {
@@ -926,10 +936,22 @@ impl PlaybackRegistry {
     pub fn sync_content(&mut self, source_id: &str, content: &Value, now: Instant) -> Value {
         {
             let source = self.sources.entry(source_id.to_string()).or_default();
-            sync_media_track(&mut source.media, content, now);
-            sync_music_track(source, content, now);
+            let held = self.held.get(source_id);
+            sync_media_track(
+                &mut source.media,
+                held.and_then(|held| held.media.as_ref()),
+                content,
+                now,
+            );
+            sync_music_track(
+                source,
+                held.and_then(|held| held.music.as_ref()),
+                content,
+                now,
+            );
             sync_media_track(
                 &mut source.announcement,
+                held.and_then(|held| held.announcement.as_ref()),
                 &content["announcementOverlay"],
                 now,
             );
@@ -1456,7 +1478,24 @@ fn normalize_audio_delay(value: Option<&Value>) -> i64 {
         .round() as i64
 }
 
-fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Instant) {
+/// Takes the held clock back when the media changes to the one that was on air when the output froze.
+fn continue_held(track: &mut Option<PlaybackTrack>, held: Option<&PlaybackTrack>, identity: &str) {
+    if track
+        .as_ref()
+        .is_none_or(|track| track.identity != identity)
+    {
+        if let Some(held) = held.filter(|held| held.identity == identity) {
+            *track = Some(held.clone());
+        }
+    }
+}
+
+fn sync_media_track(
+    media: &mut Option<PlaybackTrack>,
+    held: Option<&PlaybackTrack>,
+    content: &Value,
+    now: Instant,
+) {
     let media_type = content
         .get("backgroundMediaType")
         .and_then(Value::as_str)
@@ -1472,6 +1511,7 @@ fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Ins
     }
     let selection_id = content.get("backgroundSelectionId").cloned();
     let identity = track_identity(url, selection_id.as_ref());
+    continue_held(media, held, &identity);
     let looping = content
         .get("backgroundPlayback")
         .and_then(Value::as_str)
@@ -1609,7 +1649,12 @@ fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Ins
     *media = Some(track);
 }
 
-fn sync_music_track(source: &mut SourcePlayback, content: &Value, now: Instant) {
+fn sync_music_track(
+    source: &mut SourcePlayback,
+    held: Option<&PlaybackTrack>,
+    content: &Value,
+    now: Instant,
+) {
     let url = content
         .get("audioPath")
         .and_then(Value::as_str)
@@ -1622,6 +1667,7 @@ fn sync_music_track(source: &mut SourcePlayback, content: &Value, now: Instant) 
     }
     let selection = content.get("audioSelectionId").cloned();
     let identity = track_identity(url, selection.as_ref());
+    continue_held(&mut source.music, held, &identity);
     if source
         .music
         .as_ref()

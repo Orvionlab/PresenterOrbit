@@ -6010,6 +6010,7 @@
   "screenTargets.invalidSize": "Voer afmetingen van 16 tot 8192 pixels en een beeldsnelheid van 1 tot 120 in.",
   "output.freeze": "Freeze",
   "output.unfreeze": "Uitvoer hervatten",
+  "output.undoFrozen": "Wijzigingen sinds freeze ongedaan maken",
   "collections.menu.hideItem": "Item verbergen",
   "collections.menu.showInLibrary": "Toon in bibliotheek",
   "collections.menu.resize": "Formaat wijzigen",

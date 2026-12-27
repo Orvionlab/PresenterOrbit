@@ -13208,6 +13208,8 @@
   },
   "output.freeze": "Freeze",
   "output.unfreeze": "Resume output",
+  "output.undoFrozen": "Undo changes since freeze",
+  "@output.undoFrozen": { "description": "Return the preview to the held program picture. The output stays frozen." },
   "@output.freeze": { "description": "Hold the program picture while changes continue in the preview." },
   "@output.unfreeze": { "description": "Release the held picture and send the current preview to output." },
   "collections.menu.hideItem": "Hide item",

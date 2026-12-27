@@ -30,9 +30,18 @@ impl PreviewPreferences {
     }
 }
 
+/// The program at the moment Freeze was switched on. An interface that adopts a frozen output has none.
+#[derive(Clone)]
+pub struct Held {
+    live: Arc<Value>,
+    snapshot: Arc<Value>,
+    audience_look: Option<super::looks::LiveLook>,
+}
+
 pub struct Output {
     pub settings: Arc<Value>,
     pub live: Arc<Value>,
+    pub held: Option<Held>,
     pub(crate) announcement_clock_running: bool,
     pub audience_look: Option<super::looks::LiveLook>,
     pub snapshot: Option<Arc<Value>>,
@@ -88,6 +97,7 @@ impl Default for Output {
                 "activeMessageDefinition": null, "stageMessage": { "text": "", "state": "cleared" },
                 "countdownTimerRuns": {}, "transportPlaybackPaused": { "media": false, "music": false },
             })),
+            held: None,
             announcement_clock_running: false,
             snapshot: None,
             preview: PreviewPreferences::default(),
@@ -615,9 +625,73 @@ fn apply_launch_policy(runtime: &Runtime, cx: &mut App) {
 
 pub fn toggle_freeze(runtime: &Runtime, cx: &mut App) {
     runtime.output.update(cx, |output, cx| {
-        output.edit_live(|live| live["outputFrozen"] = json!(live["outputFrozen"] != true));
+        let freeze = output.live["outputFrozen"] != true;
+        output.held = output
+            .snapshot
+            .clone()
+            .filter(|_| freeze)
+            .map(|snapshot| Held {
+                live: output.live.clone(),
+                snapshot,
+                audience_look: output.audience_look.clone(),
+            });
+        output.edit_live(|live| live["outputFrozen"] = json!(freeze));
         cx.notify();
     });
+}
+
+/// Puts the held program back in the preview. The output stays frozen, so its picture does not change.
+// shortcut: pausing or seeking the same media while frozen is not undone, hold the transport too when that matters.
+pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
+    let output = runtime.output.read(cx);
+    let (Some(held), Some(current)) = (output.held.clone(), output.snapshot.clone()) else {
+        return;
+    };
+    runtime.lanes.cancel_pending_cues();
+    let initial = Output::default().live;
+    runtime.output.update(cx, |output, cx| {
+        output.audience_look = held.audience_look.clone();
+        output.edit_live(|live| {
+            for key in initial
+                .as_object()
+                .expect("the initial live state is an object")
+                .keys()
+                .filter(|key| key.as_str() != "outputFrozen")
+            {
+                live[key] = held.live[key].clone();
+            }
+            live["liveVideoInputStartedAtMs"] = held.live["liveVideoInputStartedAtMs"].clone();
+            live["remotePropDeadlines"] = held
+                .live
+                .get("remotePropDeadlines")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if live.get("stageScreenAssignments").is_some() {
+                live["stageScreenAssignments"] = held.snapshot["stageScreenAssignments"].clone();
+            }
+        });
+        cx.notify();
+    });
+    // Looks and layer switches are saved per screen; other screen settings keep their changes.
+    for (screen, config) in current["screenConfig"].as_object().into_iter().flatten() {
+        let Some(before) = held.snapshot["screenConfig"].get(screen) else {
+            continue;
+        };
+        if ["lookLayers", "lookThemes"]
+            .iter()
+            .any(|key| before[key] != config[key])
+        {
+            super::windows::mutate_config(
+                runtime,
+                json!({"type": "update", "screenId": screen, "patch": {
+                    "lookLayers": before["lookLayers"],
+                    "lookThemes": before["lookThemes"],
+                    "lookTransition": before["lookTransition"],
+                }}),
+                cx,
+            );
+        }
+    }
 }
 
 pub fn sync(runtime: &Runtime, cx: &mut App) {

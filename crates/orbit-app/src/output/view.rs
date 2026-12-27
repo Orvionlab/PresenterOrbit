@@ -286,6 +286,11 @@ impl Render for OutputView {
         let multiple = output.preview.multiple;
         let show_meters = !output.preview.hide_meters;
         let selected_id = ids.first().cloned();
+        // While frozen, the monitor only has the held picture; without it the preview renders the new scene.
+        let held_picture = output
+            .snapshot
+            .as_ref()
+            .is_some_and(|scene| scene["outputFrozen"] == true);
         let pictures = ids
             .iter()
             .filter_map(|id| {
@@ -294,7 +299,7 @@ impl Render for OutputView {
                     id.clone(),
                     config["label"].as_str().unwrap_or(id).to_owned(),
                     Source::output(id, output),
-                    monitor_target(id, config),
+                    monitor_target(id, config).filter(|_| !held_picture),
                     screen_size_for_displays(config, &output.displays),
                 ))
             })
@@ -307,6 +312,7 @@ impl Render for OutputView {
             .or_else(|| output.device_error.clone());
         let settings = output.settings.clone();
         let frozen = output.live["outputFrozen"] == true;
+        let undoable = output.held.is_some();
         let content = self.runtime.content.read(cx);
         let all = content.workspace["clearGroups"]
             .as_array()
@@ -698,6 +704,7 @@ impl Render for OutputView {
                             .min_w_0()
                             .border_l_1()
                             .border_color(theme.colors.border_soft)
+                            .flex()
                             .child(
                                 preview_action(
                                     "preview-freeze",
@@ -707,6 +714,8 @@ impl Render for OutputView {
                                     frozen,
                                     cx,
                                 )
+                                .when(frozen, |button| button.w(gpui::relative(0.8)))
+                                .child(div().min_w_0().truncate().child(t.t("output.freeze")))
                                 .tooltip(tooltip_text(t.t(if frozen {
                                     "output.unfreeze"
                                 } else {
@@ -717,7 +726,29 @@ impl Render for OutputView {
                                         super::scene::toggle_freeze(&this.runtime, cx);
                                     },
                                 )),
-                            ),
+                            )
+                            .when(frozen, |el| {
+                                el.child(
+                                    preview_action(
+                                        "preview-freeze-undo",
+                                        t.t("output.undoFrozen"),
+                                        "arrow-back-up",
+                                        ready && undoable,
+                                        false,
+                                        cx,
+                                    )
+                                    .w(gpui::relative(0.2))
+                                    .px_0()
+                                    .border_l_1()
+                                    .border_color(theme.colors.border_soft)
+                                    .tooltip(tooltip_text(t.t("output.undoFrozen")))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            super::scene::undo_frozen_changes(&this.runtime, cx);
+                                        },
+                                    )),
+                                )
+                            }),
                     ),
             )
             .when_some(menu, |el, menu| el.child(menu))
@@ -750,7 +781,7 @@ fn preview_action(
     let theme = cx.theme();
     Button::new(id)
         .debug_selector(move || id.into())
-        .accessibility_label(label.clone())
+        .accessibility_label(label)
         .disabled(!enabled)
         .selected(selected)
         .w_full()
@@ -776,6 +807,5 @@ fn preview_action(
             })
         })
         .focus_visible(|style| style.border_2().border_color(theme.colors.focus_ring))
-        .child(orbit_ui::icon(icon))
-        .child(div().min_w_0().truncate().child(label))
+        .child(orbit_ui::icon(icon).text_color(theme.colors.text))
 }

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::state::runtime::Runtime;
 
+#[derive(Clone)]
 pub struct LiveLook {
     pub current: Value,
     pub saved: Value,

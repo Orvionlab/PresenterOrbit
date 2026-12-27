@@ -6490,6 +6490,13 @@ fn commit_canonical_output_content(
                     .lock()
                     .map_err(|_| "NDI state is unavailable.")?
                     .set_frozen(frozen);
+                if frozen {
+                    state
+                        .output_playback
+                        .lock()
+                        .map_err(|_| "Output playback state is unavailable.")?
+                        .hold();
+                }
                 *current = frozen;
             }
         }
@@ -6500,7 +6507,7 @@ fn commit_canonical_output_content(
             .output_playback
             .lock()
             .map_err(|_| "Output playback state is unavailable.".to_string())?;
-        canonical_inputs
+        let outputs = canonical_inputs
             .iter()
             .map(|(screen_id, output)| {
                 (
@@ -6508,7 +6515,15 @@ fn commit_canonical_output_content(
                     playback.sync_content(screen_id, output, now),
                 )
             })
-            .collect::<serde_json::Map<_, _>>()
+            .collect::<serde_json::Map<_, _>>();
+        // After the sync, so an undo and a resume in one scene still continue the held clocks.
+        if canonical_inputs
+            .values()
+            .any(|content| content["outputFrozen"] == false)
+        {
+            playback.release();
+        }
+        outputs
     };
     let new_main_ids = canonical_outputs
         .iter()
