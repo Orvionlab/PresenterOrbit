@@ -185,8 +185,15 @@ impl Backend for AppBackend {
                 revision,
             )
         };
+        let settings = crate::read_settings(&self.app)?;
         let image = modern::thumbnail::slide_image(
-            &document, workspace, revision, cue, slide, quality, kind,
+            &document,
+            (workspace, revision),
+            &settings["generalSettings"],
+            cue,
+            slide,
+            quality,
+            kind,
         )?;
         let mut io = crate::lock_workspace_io(state)?;
         io.require_active(&path)?;

@@ -460,7 +460,7 @@ impl Host {
         )
     }
 
-    pub const CUE_PREVIEW_SCENE_FIELDS: [&'static str; 9] = [
+    pub const CUE_PREVIEW_SCENE_FIELDS: [&'static str; 13] = [
         "themes",
         "libraries",
         "playlist",
@@ -470,6 +470,10 @@ impl Host {
         "groupSettings",
         "countdownTimers",
         "countdownTimerRuns",
+        "ccliTemplate",
+        "ccliDisplayEnabled",
+        "ccliDisplayLocation",
+        "ccliLicenseNumber",
     ];
 
     pub fn render_cue_still_with_background(
@@ -481,7 +485,7 @@ impl Host {
         (width, height): (u32, u32),
         background: Option<&str>,
     ) -> Result<native_compositor::NativeFrame, String> {
-        let mut scene = Self::cue_preview_scene(snapshot, item, slide, playlist_id)?;
+        let mut scene = Self::cue_preview_scene(snapshot, &Value::Null, item, slide, playlist_id)?;
         if let Some(input) = native_compositor::preview_video_input_at(
             snapshot,
             slide,
@@ -497,8 +501,10 @@ impl Host {
         native_compositor::render_scene_still(&scene, width as usize, height as usize)
     }
 
+    /// `general` supplies the general settings that a workspace document, unlike an output snapshot, does not hold.
     pub(crate) fn cue_preview_scene(
         snapshot: &impl WorkspaceRead,
+        general: &Value,
         item: &Value,
         slide: &Value,
         playlist_id: &str,
@@ -514,7 +520,7 @@ impl Host {
             }}},
         });
         for key in Self::CUE_PREVIEW_SCENE_FIELDS {
-            if let Some(value) = snapshot.get(key) {
+            if let Some(value) = snapshot.get(key).or_else(|| general.get(key)) {
                 input[key] = value.clone();
             }
         }

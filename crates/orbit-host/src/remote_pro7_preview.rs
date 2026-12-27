@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 
 pub(super) fn render(
     document: &impl crate::WorkspaceRead,
+    general: &Value,
     cue: &Value,
     summary: &Value,
     quality: u32,
@@ -50,6 +51,7 @@ pub(super) fn render(
     let (width, height) = size(slide, quality)?;
     let scene = crate::Host::cue_preview_scene(
         document,
+        general,
         &item,
         slide,
         super::data::text(cue, "playlistId"),

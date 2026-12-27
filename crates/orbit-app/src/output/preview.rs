@@ -289,11 +289,24 @@ impl Preview {
 
     pub fn set_source(
         &mut self,
-        source: Option<Source>,
+        mut source: Option<Source>,
         resolution: Option<FrameSize>,
         revision: u64,
         cx: &mut Context<Self>,
     ) {
+        // Copyright settings change without a content revision, so they belong to the image key.
+        if let Some(Source::Cue { key, snapshot, .. }) = &mut source {
+            let mut digest = DefaultHasher::new();
+            for field in [
+                "ccliTemplate",
+                "ccliDisplayEnabled",
+                "ccliDisplayLocation",
+                "ccliLicenseNumber",
+            ] {
+                snapshot.get(field).hash(&mut digest);
+            }
+            key.push_str(&format!(":{:x}", digest.finish()));
+        }
         // The owner increments revision for content changes; unchanged views keep their image and request state.
         if self.source_size == resolution
             && ((self.revision == revision

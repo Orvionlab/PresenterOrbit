@@ -173,8 +173,8 @@ pub(super) fn handle(
 
 pub(in super::super) fn slide_image(
     document: &crate::workspace_document::WorkspaceDocument,
-    workspace: &str,
-    revision: u64,
+    (workspace, revision): (&str, u64),
+    general: &Value,
     cue: &Value,
     summary: &Value,
     quality: u32,
@@ -182,7 +182,7 @@ pub(in super::super) fn slide_image(
 ) -> Result<ThumbnailResponse, String> {
     let key = (
         Sha256::digest(
-            serde_json::to_vec(&(workspace, revision, cue, summary))
+            serde_json::to_vec(&(workspace, revision, general, cue, summary))
                 .map_err(|error| error.to_string())?,
         )
         .into(),
@@ -190,7 +190,7 @@ pub(in super::super) fn slide_image(
         kind,
     );
     cached_thumbnail(THUMBNAILS.get_or_init(Default::default), key, || {
-        let frame = super::super::preview::render(document, cue, summary, quality)?;
+        let frame = super::super::preview::render(document, general, cue, summary, quality)?;
         let mut pixels = frame.pixels;
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
