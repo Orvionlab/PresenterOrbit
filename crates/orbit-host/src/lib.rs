@@ -3373,29 +3373,11 @@ fn save_named_workspace_value(
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{field} id is required."))?;
-    let workspace = workspace::save_named_collection(&path, field, &value, id)?;
-    let values = workspace.get(field).cloned().unwrap_or_else(|| json!([]));
-    let saved = values
-        .as_array()
-        .and_then(|entries| {
-            entries
-                .iter()
-                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-        })
-        .cloned()
-        .ok_or_else(|| format!("Saved {field} is unavailable."))?;
-    let response_key = if field == "themes" { "theme" } else { "mask" };
-    let mut response = serde_json::Map::new();
-    response.insert(response_key.to_string(), saved);
-    response.insert(field.to_string(), values);
-    if field == "themes" {
-        response.insert("library".to_string(), workspace["library"].clone());
-    }
-    response.insert(
-        "revision".to_string(),
-        json!(workspace_io.advance_revision(&path)),
-    );
-    Ok(Value::Object(response))
+    let before = workspace::shared_workspace(&path)?;
+    let saved = workspace::save_named_collection(&path, field, &value, id)?;
+    let mut response = json!({ "revision": workspace_io.advance_revision(&path) });
+    answer_workspace(&mut response, Some(before), true, &saved);
+    Ok(response)
 }
 
 fn delete_workspace_theme(state: &AppState, args: &[Value]) -> Result<Value, String> {
