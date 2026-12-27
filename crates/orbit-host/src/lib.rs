@@ -7100,7 +7100,9 @@ fn apply_runtime_screen_config(app: &Host, state: &AppState, value: &Value) -> R
     // Populate the new screen's scene before its first frame is shown.
     if physical {
         feed_new_ndi_outputs(state)?;
-        synchronize_display_outputs_locked(app, state, &physical_config)?;
+        if let Some(message) = synchronize_display_outputs_locked(app, state, &physical_config)? {
+            let _ = app.emit("output:display-error", message);
+        }
     }
     drop(snapshot_state);
     schedule_output_rss_refreshes(app, pending_rss_urls);
@@ -7998,14 +8000,15 @@ fn find_target_monitor<'a>(
         // index form valid for workspaces saved by those builds.
         .or_else(|| monitor_index_from_target_id(target_id).and_then(|index| monitors.get(index)))
         // Previously persisted numeric IDs cannot be translated to a Tauri
-        // monitor name. Route those legacy IDs to the primary display instead
-        // of opening a 1920x1080 window at (0, 0).
+        // monitor name. Route those legacy IDs to the primary display. A named
+        // display that is disconnected must not cover the operator's screen.
         .or_else(|| {
+            target_id.parse::<u64>().ok()?;
             monitors
                 .iter()
                 .find(|monitor| monitor_is_primary(monitor, primary))
+                .or_else(|| monitors.first())
         })
-        .or_else(|| monitors.first())
 }
 
 fn display_window_label(screen_id: &str) -> String {
@@ -8033,17 +8036,11 @@ fn update_display_window(
     window: &Window,
     label: &str,
     bounds: DisplayBounds,
-    update_geometry: bool,
 ) -> Result<(), String> {
     window.set_title(label).map_err(|error| error.to_string())?;
-    if update_geometry {
-        window
-            .set_position(PhysicalPosition::new(bounds.x, bounds.y))
-            .map_err(|error| error.to_string())?;
-        window
-            .set_size(PhysicalSize::new(bounds.width, bounds.height))
-            .map_err(|error| error.to_string())?;
-    }
+    // The system moves windows itself when a display drops out, even if it returns with the same bounds.
+    window.set_position(PhysicalPosition::new(bounds.x, bounds.y))?;
+    window.set_size(PhysicalSize::new(bounds.width, bounds.height))?;
     keep_display_window_on_top(window)
 }
 
@@ -8199,14 +8196,63 @@ fn keep_display_control_on_top(window: &Window) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Applies an expanded screen configuration. Outputs of disconnected displays are parked until the display
+/// returns; the answer names those displays.
 fn synchronize_display_outputs_locked(
     app: &Host,
     state: &AppState,
     value: &Value,
-) -> Result<(), String> {
-    let mut setup = native_key_fill::DisplaySetup::begin(app, value)?;
-    synchronize_display_outputs_inner(app, state, value, &setup.members)?;
-    setup.finish(state)
+) -> Result<Option<String>, String> {
+    let mut value = value.clone();
+    let desired = display_screen_configs(&value)?;
+    let (monitors, primary) = if desired.is_empty() {
+        (Vec::new(), None)
+    } else {
+        (app.available_monitors()?, app.primary_monitor()?)
+    };
+    let missing = desired
+        .into_iter()
+        .filter(|(_, _, target)| find_target_monitor(&monitors, primary.as_ref(), target).is_none())
+        .collect::<Vec<_>>();
+    park_screens(&mut value, missing.iter().map(|(id, _, _)| id.clone()))?;
+    let mut setup = native_key_fill::DisplaySetup::begin(app, &value)?;
+    synchronize_display_outputs_inner(
+        app,
+        state,
+        &value,
+        &setup.members,
+        &monitors,
+        primary.as_ref(),
+    )?;
+    setup.finish(state)?;
+    Ok((!missing.is_empty()).then(|| {
+        let targets = missing
+            .iter()
+            .map(|(_, _, target)| display_label(target))
+            .collect::<Vec<_>>();
+        format!("Output display unavailable: {}.", targets.join(", "))
+    }))
+}
+
+/// Disables screens in a runtime configuration. A key/fill pair is only valid with both members.
+fn park_screens(value: &mut Value, ids: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut parked = ids.collect::<HashSet<_>>();
+    let screens = value
+        .as_object_mut()
+        .ok_or("Screen configuration must be an object.")?;
+    for (id, screen) in screens.iter() {
+        if let Some(pair) = key_fill::parse_optional(screen.get("keyFill"))? {
+            if parked.contains(id) || parked.contains(&pair.key_screen_id) {
+                parked.extend([id.clone(), pair.key_screen_id]);
+            }
+        }
+    }
+    for id in parked {
+        if let Some(screen) = screens.get_mut(&id) {
+            screen["enabled"] = json!(false);
+        }
+    }
+    Ok(())
 }
 
 fn synchronize_display_outputs_inner(
@@ -8214,6 +8260,8 @@ fn synchronize_display_outputs_inner(
     state: &AppState,
     value: &Value,
     paired: &HashSet<String>,
+    monitors: &[Monitor],
+    primary_monitor: Option<&Monitor>,
 ) -> Result<(), String> {
     let desired = display_screen_configs(value)?;
     let desired_ids = desired
@@ -8274,41 +8322,10 @@ fn synchronize_display_outputs_inner(
         clear_native_audio_source(state, &screen_id)?;
     }
 
-    if desired.is_empty() {
-        return Ok(());
-    }
-    let monitors = app
-        .available_monitors()
-        .map_err(|error| error.to_string())?;
-    let primary_monitor = app.primary_monitor().map_err(|error| error.to_string())?;
     for (screen_id, label, target_id) in desired {
-        let monitor = if paired.contains(&screen_id) {
-            monitors
-                .iter()
-                .find(|monitor| {
-                    monitor
-                        .name()
-                        .is_some_and(|name| monitor_identity_matches(&target_id, name))
-                })
-                .or_else(|| {
-                    monitor_index_from_target_id(&target_id).and_then(|index| monitors.get(index))
-                })
-        } else {
-            find_target_monitor(&monitors, primary_monitor.as_ref(), &target_id)
-        };
-        if paired.contains(&screen_id) && monitor.is_none() {
-            return Err(format!(
-                "Key/fill display target '{target_id}' is unavailable."
-            ));
-        }
-        let bounds = monitor
+        let bounds = find_target_monitor(monitors, primary_monitor, &target_id)
             .map(DisplayBounds::from_monitor)
-            .unwrap_or(DisplayBounds {
-                x: 0,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            });
+            .ok_or_else(|| format!("Display target '{target_id}' is unavailable."))?;
         let output_format = screen_output_format(value, &screen_id)?;
         let existing = state
             .display_outputs
@@ -8350,9 +8367,7 @@ fn synchronize_display_outputs_inner(
         }
         if let Some(existing) = existing {
             if let Some(window) = app.get_window(&existing.window_label) {
-                let geometry_changed = existing.bounds != Some(bounds)
-                    || existing.target_id.as_deref() != Some(target_id.as_str());
-                update_display_window(&window, &label, bounds, geometry_changed)?;
+                update_display_window(&window, &label, bounds)?;
                 if let Some(control) = app.get_window(&display_control_window_label(&screen_id)) {
                     if let Err(error) = update_display_control_window(&control, bounds) {
                         record_diagnostic(

@@ -426,15 +426,19 @@ impl Host {
             return self.emit("output:displays-changed", serde_json::json!({}));
         }
         let snapshot = lock_output_snapshot_state(&state.output_snapshot)?;
-        if let Some(cached) = snapshot.cache.as_ref() {
-            let config = cached
+        let unavailable = match snapshot.cache.as_ref() {
+            Some(cached) => cached
                 .snapshot
                 .get("screenConfig")
-                .ok_or("The output snapshot has no screen configuration.")?;
-            synchronize_display_outputs_locked(self, state, config)?;
-        }
+                .ok_or_else(|| "The output snapshot has no screen configuration.".to_string())
+                .and_then(output_layout::expand)
+                .and_then(|config| synchronize_display_outputs_locked(self, state, &config)),
+            None => Ok(None),
+        };
         drop(snapshot);
-        self.emit("output:displays-changed", serde_json::json!({}))
+        // The display list changed even when an output could not follow it; the caller reports the error after it.
+        self.emit("output:displays-changed", serde_json::json!({}))?;
+        unavailable?.map_or(Ok(()), Err)
     }
     /// A frozen cue preview, composed by the same theme/scene builder as program output.
     pub fn render_cue_still(

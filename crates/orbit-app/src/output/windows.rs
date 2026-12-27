@@ -86,6 +86,8 @@ pub fn toggle_group(runtime: &Runtime, stage: bool, cx: &mut App) {
 
 pub fn refresh_displays(runtime: &Runtime, cx: &mut App) {
     let request = runtime.output.update(cx, |output, _| {
+        // Clear here, not on the answer, so an error reported in the meantime stays visible.
+        output.device_error = None;
         output.display_request += 1;
         output.display_request
     });
@@ -108,10 +110,7 @@ pub fn refresh_displays(runtime: &Runtime, cx: &mut App) {
                     return;
                 }
                 match result {
-                    Ok(displays) => {
-                        output.set_displays(displays);
-                        output.device_error = None;
-                    }
+                    Ok(displays) => output.set_displays(displays),
                     Err(error) => output.device_error = Some(error),
                 }
                 cx.notify();
