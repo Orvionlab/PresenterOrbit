@@ -1,0 +1,34 @@
+name: Retry release without a runner
+
+# GitHub cancels a macOS job that waits 15 minutes for a hosted runner. Queue those jobs again.
+on:
+  workflow_run:
+    workflows: [Presenter Orbit release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26.5.1
+          package-manager-cache: false
+      - name: Queue the jobs that never got a runner again
+        run: node scripts/retry-release-runners.mts "$RUN_ID" "$ATTEMPT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+
+# Uses Node directly. Repository toolchain: npm@12.0.2.
