@@ -223,6 +223,10 @@ impl MediaBin {
         }
         if let Some(edit) = &mut self.macro_media {
             edit.patch(key, value, cx);
+        } else if let Some(edit) = &mut self.slide_media {
+            set_asset_field(&mut edit.asset, key, value);
+            edit.save(&self.runtime, cx);
+            cx.notify();
         } else {
             let mut media = self.media.clone();
             let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
@@ -616,7 +620,11 @@ impl MediaBin {
         let theme = *cx.theme();
         let m = theme.metrics;
         let label_width = m.space_lg * 6.;
-        let name = self.inspector_name(item, window, cx);
+        // The name belongs to the library, not to the slide.
+        let name = self
+            .slide_media
+            .is_none()
+            .then(|| self.inspector_name(item, window, cx));
         let details = self.details.get(&self.selected);
         let metadata = |key: &str| {
             details
@@ -648,7 +656,7 @@ impl MediaBin {
             .flex()
             .flex_col()
             .gap(m.space_sm)
-            .child(name)
+            .children(name)
             .child(row(
                 t.t("media.inspector.filePath"),
                 div()
@@ -680,7 +688,7 @@ impl MediaBin {
                             .object_fit(gpui::ObjectFit::Contain)
                     })),
             );
-            if self.macro_media.is_none() && item["type"] == "video" {
+            if self.inspects_library() && item["type"] == "video" {
                 let mut actions = div().flex().flex_wrap().gap(m.space_xs).child(
                     ActionButton::new("media.thumbnail.capture", t.t("media.thumbnail.capture"))
                         .compact()
@@ -856,8 +864,10 @@ impl MediaBin {
             return div().into_any_element();
         };
         let is_macro = self.macro_media.is_some();
+        let is_slide = self.slide_media.is_some();
         let offered = |tab| {
             inspector_tab_offered(&item, tab)
+                && !(is_slide && tab == 3)
                 && !(is_macro && (tab == 4 || (tab == 1 && item["type"] == "audio")))
         };
         let tab = if offered(self.inspector_tab) {
@@ -932,25 +942,26 @@ impl MediaBin {
                 body = body.child(self.inspector_info(&item, window, cx));
             }
         }
+        if tab == 1 && visual && (is_macro || is_slide) {
+            body = body.child(self.choice(
+                "backgroundBehavior",
+                "media.behavior",
+                item["backgroundBehavior"].as_str().unwrap_or("foreground"),
+                &[
+                    ("background", "media.behavior.background"),
+                    ("foreground", "media.behavior.foreground"),
+                ],
+                cx,
+            ));
+        }
         if tab == 1 && visual && is_macro {
-            body = body
-                .child(self.choice(
-                    "backgroundBehavior",
-                    "media.behavior",
-                    item["backgroundBehavior"].as_str().unwrap_or("foreground"),
-                    &[
-                        ("background", "media.behavior.background"),
-                        ("foreground", "media.behavior.foreground"),
-                    ],
-                    cx,
-                ))
-                .child(self.choice(
-                    "backgroundScale",
-                    "media.scaling",
-                    item["backgroundScale"].as_str().unwrap_or("fit"),
-                    &model::MEDIA_SCALES,
-                    cx,
-                ));
+            body = body.child(self.choice(
+                "backgroundScale",
+                "media.scaling",
+                item["backgroundScale"].as_str().unwrap_or("fit"),
+                &model::MEDIA_SCALES,
+                cx,
+            ));
         }
         if tab == 1 && self.video_action.is_some() {
             let choices = crate::settings::rows::Choices {
@@ -1160,7 +1171,7 @@ impl MediaBin {
                     cx,
                 ))
                 .child(self.playback_rate(rate, cx));
-            if !is_macro {
+            if !is_macro && !is_slide {
                 body = body.child(
                     self.choice(
                         "mediaHardwareDecoding",

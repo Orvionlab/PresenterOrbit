@@ -238,6 +238,12 @@ impl MediaBin {
             }
             return;
         }
+        if let Some(target) = &mut self.slide_media {
+            edit.apply(&mut target.asset);
+            target.save(&self.runtime, cx);
+            cx.notify();
+            return;
+        }
         let mut media = self.media.clone();
         for item in media
             .iter_mut()

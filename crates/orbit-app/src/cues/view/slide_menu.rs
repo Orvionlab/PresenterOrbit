@@ -9,6 +9,10 @@ pub enum SlideMenuRequest {
         selected: Vec<String>,
     },
     InspectMedia(String),
+    InspectSlideMedia {
+        item: String,
+        slide: String,
+    },
     Settings(&'static str),
 }
 
@@ -218,6 +222,7 @@ impl SlideMedia {
             slide.remove("mediaBackgroundOnly");
             slide.remove("mediaBackgroundBehavior");
             slide.remove("mediaBackgroundScale");
+            slide.remove("mediaBackgroundSettings");
         }
     }
 
@@ -983,12 +988,20 @@ impl CueView {
             )
         };
         let inspect = || {
-            let (owner, id) = (cx.weak_entity(), asset_id.clone());
+            let owner = cx.weak_entity();
+            let (item, slide, id) = (item.id.clone(), slide_id.to_owned(), asset_id.clone());
+            let is_action = media.action_id.is_some();
             MenuItem::new(t.t("media.action.inspector"))
                 .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |_, cx| {
-                        cx.emit(SlideMenuRequest::InspectMedia(id.clone()))
-                    });
+                    let request = if is_action {
+                        SlideMenuRequest::InspectMedia(id.clone())
+                    } else {
+                        SlideMenuRequest::InspectSlideMedia {
+                            item: item.clone(),
+                            slide: slide.clone(),
+                        }
+                    };
+                    let _ = owner.update(cx, |_, cx| cx.emit(request));
                 })
                 .into()
         };

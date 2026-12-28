@@ -337,7 +337,7 @@ impl MediaFiles {
                     .iter()
                     .find(|media| media["id"] == id)
             }) {
-                let mut media = media.clone();
+                let mut media = crate::slide_media_asset(slide, media).into_owned();
                 let source = media["sourceUrl"]
                     .as_str()
                     .ok_or("Slide media background has no source URL.")?

@@ -643,6 +643,12 @@ impl AppView {
                         .update(cx, |media, cx| media.open_inspector(id, cx));
                     cx.notify();
                 }
+                crate::cues::SlideMenuRequest::InspectSlideMedia { item, slide } => {
+                    view.media_visible = true;
+                    view.media
+                        .update(cx, |media, cx| media.open_slide_inspector(item, slide, cx));
+                    cx.notify();
+                }
                 crate::cues::SlideMenuRequest::Settings(panel) => {
                     request_auxiliary(
                         view.runtime.host.clone(),

@@ -104,6 +104,7 @@ pub struct MediaBin {
     selected_marker: Option<String>,
     marker_clipboard: Option<Value>,
     macro_media: Option<MacroMedia>,
+    slide_media: Option<macro_inspector::SlideMedia>,
     inspector_open: bool,
     inspector_video_input: bool,
     inspector_choice: crate::settings::rows::ChoiceMenu,
@@ -411,6 +412,7 @@ impl MediaBin {
             selected_marker: None,
             marker_clipboard: None,
             macro_media: None,
+            slide_media: None,
             inspector_open: false,
             inspector_video_input: false,
             inspector_choice: Default::default(),
@@ -2634,7 +2636,7 @@ impl Render for MediaBin {
                     .into_any_element()
             })
             .child(footer);
-        let inspector = (self.macro_media.is_some() || video_inputs == self.inspector_video_input)
+        let inspector = (!self.inspects_library() || video_inputs == self.inspector_video_input)
             .then(|| self.inspector(window, cx));
         let content = div()
             .flex()

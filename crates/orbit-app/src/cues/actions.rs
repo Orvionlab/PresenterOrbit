@@ -24,6 +24,11 @@ pub(super) fn prepare_cue_media(runtime: &Runtime, cue: &Value, cx: &mut App) {
         {
             continue;
         }
+        let own = match action {
+            Some(_) => std::borrow::Cow::Borrowed(asset),
+            None => orbit_host::slide_media_asset(cue, asset),
+        };
+        let asset = &*own;
         let mut item = json!({
             "sourcePath": asset["sourcePath"], "type": asset["type"],
             "mediaHardwareDecoding": orbit_host::motion_background::media_decoding_mode(asset),

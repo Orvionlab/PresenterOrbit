@@ -164,19 +164,12 @@ pub(crate) fn preview_asset(workspace: &impl crate::WorkspaceRead, slide: &Value
                 && asset["missing"] != true
         })
     };
-    let (asset, behavior, scale, details) = if let Some(id) = slide["mediaBackgroundId"]
+    let (asset, details) = if let Some(id) = slide["mediaBackgroundId"]
         .as_str()
         .filter(|id| !id.is_empty())
     {
-        let behavior = if slide["mediaBackgroundOnly"] == true {
-            Some("background")
-        } else {
-            slide["mediaBackgroundBehavior"].as_str()
-        };
         (
-            lookup(id)?,
-            behavior,
-            slide["mediaBackgroundScale"].as_str(),
+            crate::output_scene::slide_media_asset(slide, lookup(id)?),
             &Value::Null,
         )
     } else {
@@ -186,13 +179,11 @@ pub(crate) fn preview_asset(workspace: &impl crate::WorkspaceRead, slide: &Value
             .rev()
             .filter(|action| action["type"] == "media" && action["enabled"] != false)
             .find_map(|action| Some((lookup(action["targetId"].as_str()?)?, &action["details"])))?;
-        (
-            asset,
-            details["backgroundBehavior"].as_str(),
-            details["backgroundScale"].as_str(),
-            details,
-        )
+        (std::borrow::Cow::Borrowed(asset), details)
     };
+    let asset = &*asset;
+    let behavior = details["backgroundBehavior"].as_str();
+    let scale = details["backgroundScale"].as_str();
     let mut fields = json!({
         "backgroundMediaType":asset["type"],
         "backgroundMediaTransform":crate::output_scene::media_transform(asset),

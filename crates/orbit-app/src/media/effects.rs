@@ -204,7 +204,7 @@ impl MediaBin {
             )
         });
         let mut body = div().flex().flex_col().gap(theme.metrics.space_xs);
-        if self.macro_media.is_none() && self.video_action.is_none() {
+        if self.inspects_library() && self.video_action.is_none() {
             let control = match &self.effect_preset_rename {
                 Some(rename) => div()
                     .flex()

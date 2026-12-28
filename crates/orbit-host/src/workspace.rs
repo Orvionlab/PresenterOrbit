@@ -4847,6 +4847,7 @@ fn mutate_presentation_item(
             let mut ids = std::collections::HashSet::new();
             for slide in slides {
                 crate::native_automation::validate_slide_completion(slide)?;
+                validate_slide_media_settings(slide, workspace.collection("media"))?;
                 let id = slide
                     .get("id")
                     .and_then(Value::as_str)
@@ -5289,6 +5290,44 @@ fn mutate_presentation_item(
     })
 }
 
+fn find_visual_media<'a>(media: &'a [Value], id: &str) -> Result<&'a Value, String> {
+    media
+        .iter()
+        .find(|entry| {
+            entry["id"] == id && matches!(entry["type"].as_str(), Some("image" | "video"))
+        })
+        .ok_or_else(|| format!("Presentation media '{id}' was not found."))
+}
+
+fn validate_slide_media_settings(
+    slide: &Value,
+    media: &[std::sync::Arc<Value>],
+) -> Result<(), String> {
+    let Some(settings) = slide.get("mediaBackgroundSettings") else {
+        return Ok(());
+    };
+    let fields = settings
+        .as_object()
+        .ok_or("Slide media settings must be an object.")?;
+    if let Some(key) = fields
+        .keys()
+        .find(|key| !crate::output_scene::SLIDE_MEDIA_FIELDS.contains(&key.as_str()))
+    {
+        return Err(format!("Unsupported slide media setting '{key}'."));
+    }
+    // The library may no longer hold the media of a slide.
+    if let Some(asset) = media
+        .iter()
+        .find(|asset| asset["id"] == slide["mediaBackgroundId"])
+    {
+        let mut settings = settings.clone();
+        settings["type"] = asset["type"].clone();
+        validate_media_runtime_settings(&settings)?;
+    }
+    crate::media_action_playback(settings)?;
+    Ok(())
+}
+
 // The editor previews these edits with the same rules the workspace uses when saving.
 pub(crate) fn apply_presentation_media_edit(
     document: &Map<String, Value>,
@@ -5317,7 +5356,7 @@ pub(crate) fn apply_presentation_media_edit(
                     return Err("Presentation slide backgroundOnly must be a boolean.".into())
                 }
             };
-            let media_id = match operation.get("mediaId") {
+            let media = match operation.get("mediaId") {
                 Some(Value::Null) => None,
                 None => {
                     return Err(
@@ -5331,17 +5370,7 @@ pub(crate) fn apply_presentation_media_edit(
                         .get("media")
                         .and_then(Value::as_array)
                         .ok_or("Workspace media must be an array.")?;
-                    let valid_media = media.iter().any(|entry| {
-                        entry.get("id").and_then(Value::as_str) == Some(media_id)
-                            && matches!(
-                                entry.get("type").and_then(Value::as_str),
-                                Some("image" | "video")
-                            )
-                    });
-                    if !valid_media {
-                        return Err(format!("Presentation media '{media_id}' was not found."));
-                    }
-                    Some(media_id.to_string())
+                    Some(find_visual_media(media, media_id)?)
                 }
                 Some(_) => {
                     return Err(
@@ -5355,23 +5384,17 @@ pub(crate) fn apply_presentation_media_edit(
             let slide = slides
                 .get_mut(slide_index)
                 .ok_or_else(|| "Presentation slide was not found.".to_string())?;
+            if let Some(media) = media.filter(|media| slide["mediaBackgroundId"] != media["id"]) {
+                crate::output_scene::store_slide_media(slide, media);
+            }
             let slide_object = slide
                 .as_object_mut()
                 .ok_or_else(|| "Presentation slides must be objects.".to_string())?;
-            if let Some(media_id) = media_id {
-                if slide_object
-                    .get("mediaBackgroundId")
-                    .and_then(Value::as_str)
-                    != Some(media_id.as_str())
-                {
-                    slide_object.insert("mediaBackgroundId".to_string(), json!(media_id));
-                    slide_object.remove("mediaBackgroundBehavior");
-                    slide_object.remove("mediaBackgroundScale");
-                }
-            } else {
+            if media.is_none() {
                 slide_object.remove("mediaBackgroundId");
                 slide_object.remove("mediaBackgroundBehavior");
                 slide_object.remove("mediaBackgroundScale");
+                slide_object.remove("mediaBackgroundSettings");
             }
             if background_only && slide_object.contains_key("mediaBackgroundId") {
                 slide_object.insert("mediaBackgroundOnly".to_string(), json!(true));
@@ -5408,18 +5431,10 @@ pub(crate) fn apply_presentation_media_edit(
                 .get("media")
                 .and_then(Value::as_array)
                 .ok_or("Workspace media must be an array.")?;
-            for &media_id in &media_ids {
-                let valid_media = media.iter().any(|entry| {
-                    entry.get("id").and_then(Value::as_str) == Some(media_id)
-                        && matches!(
-                            entry.get("type").and_then(Value::as_str),
-                            Some("image" | "video")
-                        )
-                });
-                if !valid_media {
-                    return Err(format!("Presentation media '{media_id}' was not found."));
-                }
-            }
+            let assets = media_ids
+                .iter()
+                .map(|id| find_visual_media(media, id))
+                .collect::<Result<Vec<_>, _>>()?;
             let mut slides = presentation_item_slides(item)?;
             let (insert_index, group) = if batch {
                 let slide_id = required_mutation_string(
@@ -5460,18 +5475,19 @@ pub(crate) fn apply_presentation_media_edit(
             } else {
                 None
             };
-            for (offset, media_id) in media_ids.into_iter().enumerate() {
+            for (offset, asset) in assets.into_iter().enumerate() {
                 let new_id = match &new_ids {
                     Some(ids) => ids[offset].clone(),
                     None => next_presentation_slide_id(&slides, "media")?,
                 };
-                let mut slide =
-                    json!({ "id": &new_id, "content": "", "mediaBackgroundId": media_id });
+                let mut slide = json!({ "id": &new_id, "content": "" });
+                crate::output_scene::store_slide_media(&mut slide, asset);
                 if let Some(group) = &group {
                     slide["groupId"] = json!(group);
                 }
                 crate::presentation_settings::apply_defaults(item, &mut slide)?;
                 content_themes::apply_insertion_theme(document, &slides, insert_index, &mut slide)?;
+                content_themes::clear_visuals(&mut slide);
                 slides.insert(insert_index + offset, slide);
                 created_slide_id.get_or_insert(new_id);
             }

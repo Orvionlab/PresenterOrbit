@@ -15,7 +15,7 @@ pub(super) struct GainSlider {
 
 impl MediaBin {
     pub(super) fn route_field(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
-        let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspector_asset() else {
             return;
         };
         let mut route = asset_route(item);
@@ -383,7 +383,7 @@ impl MediaBin {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Vec<Value>) -> bool,
     ) {
-        let Some(item) = self.media.iter().find(|item| item["id"] == self.selected) else {
+        let Some(item) = self.inspector_asset() else {
             return;
         };
         let mut route = asset_route(item);

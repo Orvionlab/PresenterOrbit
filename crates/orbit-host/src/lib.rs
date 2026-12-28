@@ -166,7 +166,9 @@ pub use output_playback::{
     MediaLoop,
 };
 mod output_scene;
-pub use output_scene::{image_appearance, resolve_stage_layout};
+pub use output_scene::{
+    image_appearance, resolve_stage_layout, slide_media_asset, store_slide_media,
+};
 
 pub mod mcp_actions;
 pub mod mcp_endpoint;
@@ -5688,23 +5690,16 @@ fn slide_media_patch(snapshot: &Value, target: &Value) -> Option<Value> {
         .as_array()?
         .iter()
         .find(|media| media["id"] == id)?;
+    let media = slide_media_asset(target, media);
     let selection_id = snapshot
         .get("backgroundSelectionId")
         .and_then(media_action_number_value)
         .unwrap_or(0.0)
         + 1.0;
-    let behavior = if target["mediaBackgroundOnly"] == true {
+    let behavior = if media["backgroundBehavior"] == "background" {
         "background"
     } else {
-        target["mediaBackgroundBehavior"]
-            .as_str()
-            .unwrap_or_else(|| {
-                if media["backgroundBehavior"] == "background" {
-                    "background"
-                } else {
-                    "foreground"
-                }
-            })
+        "foreground"
     };
     let mut patch = json!({
         "backgroundId": media["id"],
@@ -5716,10 +5711,13 @@ fn slide_media_patch(snapshot: &Value, target: &Value) -> Option<Value> {
         "backgroundScale": media.get("backgroundScale").filter(|value| !value.is_null()).cloned().unwrap_or(json!("fit")),
         "backgroundTransition": media.get("backgroundTransition").filter(|value| !value.is_null()).cloned().unwrap_or(json!("none"))
     });
-    // The slide's own scale must outlast the slide, because later slides can keep its media.
+    // The slide's own settings must outlast the slide, because later slides can keep its media.
     if let Some(scale) = target["mediaBackgroundScale"].as_str() {
         patch["backgroundTransportOverride"] =
             json!({ "selectionId": selection_id, "scale": scale });
+        if let Some(settings) = target.get("mediaBackgroundSettings") {
+            patch["backgroundTransportOverride"]["mediaBackgroundSettings"] = settings.clone();
+        }
     }
     Some(patch)
 }

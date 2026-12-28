@@ -247,14 +247,42 @@ pub fn assign_with(
     Ok(())
 }
 
+/// Keeps the required theme assignment and text style, without the background and objects of the theme.
+pub(crate) fn clear_visuals(slide: &mut Value) {
+    if let Some(slide) = slide.as_object_mut() {
+        slide.remove("background");
+        slide.remove("backgroundEnabled");
+    }
+    if let Some(layout) = slide["presentationThemeSnapshot"].as_object_mut() {
+        layout.remove("background");
+        layout.remove("themeLayerOrder");
+        layout.insert("backgroundEnabled".into(), json!(false));
+        layout.insert("layers".into(), json!([]));
+    }
+}
+
+/// A slide made by [`clear_visuals`], which has no theme visuals to pass on to a new slide.
+fn is_media_slide(slide: &Value) -> bool {
+    slide["mediaBackgroundId"].is_string()
+        && slide["presentationThemeSnapshot"]["layers"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+}
+
 pub fn apply_insertion_theme(
     document: &Map<String, Value>,
     slides: &[Value],
     index: usize,
     slide: &mut Value,
 ) -> Result<(), String> {
-    let neighbor = slides
-        .get(index.saturating_sub(1))
+    let before = &slides[..index.min(slides.len())];
+    let after = &slides[before.len()..];
+    let neighbor = before
+        .iter()
+        .rev()
+        .chain(after)
+        .find(|slide| !is_media_slide(slide))
+        .or_else(|| before.last())
         .or_else(|| slides.first());
     if let Some(neighbor) = neighbor.filter(|slide| {
         slide["presentationThemeId"].is_string() && slide["presentationThemeSnapshot"].is_object()

@@ -1607,6 +1607,7 @@ fn build_screen_scene_base(
             ![
                 "selectionId",
                 "imageAppearance",
+                "mediaBackgroundSettings",
                 "transport",
                 "behavior",
                 "scale",
@@ -2048,6 +2049,79 @@ pub fn image_appearance(asset: &Value) -> Value {
     appearance
 }
 
+/// The media settings a slide owns, next to its own behavior and scale.
+pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 21] = [
+    "backgroundEndBehavior",
+    "backgroundPlayback",
+    "backgroundTransition",
+    "mediaTransport",
+    "audioRouting",
+    "mediaEffects",
+    "mediaEffectPresetId",
+    "mediaDesaturate",
+    "mediaBrightness",
+    "mediaContrast",
+    "mediaHue",
+    "mediaSaturation",
+    "mediaAlignment",
+    "mediaFlipX",
+    "mediaFlipY",
+    "mediaRotation",
+    "mediaCrop",
+    "mediaCropTop",
+    "mediaCropRight",
+    "mediaCropBottom",
+    "mediaCropLeft",
+];
+
+/// Connects the media to the slide with a copy of its settings, so later edits in the media bin leave the slide alone.
+pub fn store_slide_media(slide: &mut Value, asset: &Value) {
+    let settings: Map<String, Value> = SLIDE_MEDIA_FIELDS
+        .into_iter()
+        .filter_map(|key| {
+            let value = asset.get(key).filter(|value| !value.is_null())?;
+            Some((key.to_owned(), value.clone()))
+        })
+        .collect();
+    let background = asset["backgroundBehavior"] == "background";
+    slide["mediaBackgroundId"] = asset["id"].clone();
+    slide["mediaBackgroundSettings"] = Value::Object(settings);
+    slide["mediaBackgroundScale"] = json!(asset_scale(asset).unwrap_or("fit"));
+    slide["mediaBackgroundBehavior"] = json!(if background {
+        "background"
+    } else {
+        "foreground"
+    });
+    if let Some(slide) = slide.as_object_mut().filter(|_| !background) {
+        slide.remove("mediaBackgroundOnly");
+    }
+}
+
+/// The library asset with the settings the slide owns in place of its own.
+pub fn slide_media_asset<'a>(slide: &Value, asset: &'a Value) -> Cow<'a, Value> {
+    let mut asset = Cow::Borrowed(asset);
+    if let Some(settings) = slide["mediaBackgroundSettings"].as_object() {
+        if let Some(fields) = asset.to_mut().as_object_mut() {
+            fields.retain(|key, _| !SLIDE_MEDIA_FIELDS.contains(&key.as_str()));
+            fields.extend(settings.clone());
+        }
+    }
+    let behavior = if slide["mediaBackgroundOnly"] == true {
+        Some("background")
+    } else {
+        slide["mediaBackgroundBehavior"].as_str()
+    };
+    if let Some(behavior) = behavior {
+        asset.to_mut()["backgroundBehavior"] = json!(behavior);
+    }
+    if let Some(scale) = slide["mediaBackgroundScale"].as_str() {
+        let asset = asset.to_mut();
+        asset["backgroundScale"] = json!(scale);
+        asset["mediaScale"] = json!(crate::video_input::media_scale(scale));
+    }
+    asset
+}
+
 struct BackgroundOutput {
     transform: Option<Value>,
     visible: bool,
@@ -2238,6 +2312,28 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
                 && string_field(media, "sourceUrl").is_some_and(|source_url| !source_url.is_empty())
         })
     }) {
+        let transport_override = input
+            .background_transport_override
+            .as_ref()
+            .filter(|value| {
+                background_id == input.background_id
+                    && value.get("selectionId").and_then(Value::as_f64).is_some()
+                    && value.get("selectionId").and_then(Value::as_f64)
+                        == input
+                            .background_selection_id
+                            .as_ref()
+                            .and_then(Value::as_f64)
+            });
+        // Later slides without their own media keep what the slide that showed it chose.
+        let owner = input
+            .live_slide
+            .as_ref()
+            .filter(|_| slide_media_id(input).is_some())
+            .or(transport_override);
+        let own = owner.map_or(Cow::Borrowed(media), |slide| {
+            slide_media_asset(slide, media)
+        });
+        let media = &*own;
         behavior = if string_field(media, "backgroundBehavior").as_deref() == Some("background") {
             "background".to_string()
         } else {
@@ -2265,18 +2361,6 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             }
         }
         audio_routing = media.get("audioRouting").cloned();
-        let transport_override = input
-            .background_transport_override
-            .as_ref()
-            .filter(|value| {
-                background_id == input.background_id
-                    && value.get("selectionId").and_then(Value::as_f64).is_some()
-                    && value.get("selectionId").and_then(Value::as_f64)
-                        == input
-                            .background_selection_id
-                            .as_ref()
-                            .and_then(Value::as_f64)
-            });
         transport = transport_override
             .and_then(|value| value.get("transport"))
             .or_else(|| media.get("mediaTransport"))
