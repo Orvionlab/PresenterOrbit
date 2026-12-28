@@ -157,7 +157,9 @@ fn join(app: &Host, request: JoinRequest) -> Result<NetworkLinkSettings, String>
             "Authorization",
             &format!(
                 "Basic {}",
-                crate::remote::base64_basic(&format!("presenter-orbit:{}", request.password))
+                crate::workspace::base64(
+                    format!("presenter-orbit:{}", request.password).as_bytes()
+                )
             ),
         )
         .header("Content-Type", "application/json")

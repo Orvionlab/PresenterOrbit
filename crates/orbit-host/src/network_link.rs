@@ -592,7 +592,7 @@ fn send_to_peer(
     let url = peer_url(peer)?;
     let authorization = format!(
         "Basic {}",
-        crate::remote::base64_basic(&format!("presenter-orbit:{}", peer.password))
+        crate::workspace::base64(format!("presenter-orbit:{}", peer.password).as_bytes())
     );
     let mut response = agent
         .post(url.as_str())

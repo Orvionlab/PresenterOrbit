@@ -106,7 +106,7 @@ impl Request {
         let (path, query) = original.split_once('?').unwrap_or((original, ""));
         let parts = path
             .split('/')
-            .map(decode_segment)
+            .map(|segment| decode_segment(segment, "API"))
             .collect::<Result<Vec<_>, _>>()?;
         if parts
             .iter()
@@ -146,7 +146,7 @@ impl Request {
     }
 }
 
-fn decode_segment(value: &str) -> Result<String, String> {
+fn decode_segment(value: &str, subject: &str) -> Result<String, String> {
     let mut decoded = Vec::with_capacity(value.len());
     let mut bytes = value.bytes();
     while let Some(byte) = bytes.next() {
@@ -155,13 +155,13 @@ fn decode_segment(value: &str) -> Result<String, String> {
             let low = bytes.next().and_then(|byte| (byte as char).to_digit(16));
             decoded.push(match (high, low) {
                 (Some(high), Some(low)) => (high * 16 + low) as u8,
-                _ => return Err("Invalid API path encoding.".into()),
+                _ => return Err(format!("Invalid {subject} path encoding.")),
             });
         } else {
             decoded.push(byte);
         }
     }
-    String::from_utf8(decoded).map_err(|_| "The API path must be UTF-8.".into())
+    String::from_utf8(decoded).map_err(|_| format!("The {subject} path must be UTF-8."))
 }
 
 fn streamable(parts: &[String]) -> bool {
@@ -486,13 +486,13 @@ fn live_slide_index(status: &Value) -> Result<Value, String> {
     )
 }
 
-fn index(value: &str) -> Result<usize, String> {
+fn index(value: &str, subject: &str) -> Result<usize, String> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("A zero-based cue index is required.".into());
+        return Err(format!("A zero-based {subject} index is required."));
     }
     value
         .parse()
-        .map_err(|_| "The cue index is outside the supported range.".into())
+        .map_err(|_| format!("The {subject} index is outside the supported range."))
 }
 
 fn trigger(
@@ -603,7 +603,12 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
             }
             ["v1", "presentation", "active", position, "trigger"] => {
                 let status = backend.full()?;
-                return trigger(backend, &status, live_resolved(&status)?, index(position)?);
+                return trigger(
+                    backend,
+                    &status,
+                    live_resolved(&status)?,
+                    index(position, "cue")?,
+                );
             }
             ["v1", "presentation", "focused", position, "trigger"] => {
                 let status = backend.full()?;
@@ -611,7 +616,7 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
                     backend,
                     &status,
                     focused_resolved(&status)?,
-                    index(position)?,
+                    index(position, "cue")?,
                 );
             }
             ["v1", "presentation", id, position, "trigger"] => {
@@ -620,7 +625,7 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
                     backend,
                     &status,
                     catalog::resolve_presentation(&status, id)?,
-                    index(position)?,
+                    index(position, "cue")?,
                 );
             }
             ["v1", "library", library, presentation, position, "trigger"] => {
@@ -629,7 +634,7 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
                     backend,
                     &status,
                     catalog::resolve_in_library(&status, library, presentation)?,
-                    index(position)?,
+                    index(position, "cue")?,
                 );
             }
             ["v1", "playlist", playlist, entry, position, "trigger"] => {
@@ -637,8 +642,12 @@ fn dispatch(backend: &dyn Backend, request: &Request) -> Result<Value, String> {
                 return trigger(
                     backend,
                     &status,
-                    catalog::resolve_playlist_presentation(&status, playlist, index(entry)?)?,
-                    index(position)?,
+                    catalog::resolve_playlist_presentation(
+                        &status,
+                        playlist,
+                        index(entry, "cue")?,
+                    )?,
+                    index(position, "cue")?,
                 );
             }
             _ => {}

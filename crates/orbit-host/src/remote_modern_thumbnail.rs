@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::super::Backend;
-use super::{catalog, data};
+use super::{catalog, data, decode_segment, index as parse_index};
 
 const DEFAULT_QUALITY: u32 = 400;
 const MAX_QUALITY: u32 = 1920;
@@ -209,7 +209,7 @@ fn parse_target(target: &str, accept: Option<&str>) -> Result<ThumbnailRequest, 
     let path = path.strip_prefix('/').unwrap_or(path);
     let parts = path
         .split('/')
-        .map(decode_path_segment)
+        .map(|segment| decode_segment(segment, "thumbnail"))
         .collect::<Result<Vec<_>, _>>()?;
     if parts
         .iter()
@@ -220,13 +220,18 @@ fn parse_target(target: &str, accept: Option<&str>) -> Result<ThumbnailRequest, 
     let path = parts.iter().map(String::as_str).collect::<Vec<_>>();
     let image_target = match path.as_slice() {
         ["v1", "presentation", id, "thumbnail", index] => {
-            ImageTarget::Presentation((*id).into(), parse_index(index)?)
+            ImageTarget::Presentation((*id).into(), parse_index(index, "thumbnail cue")?)
         }
-        ["v1", "playlist", id, entry, "thumbnail", index] => {
-            ImageTarget::Playlist((*id).into(), parse_index(entry)?, parse_index(index)?)
-        }
+        ["v1", "playlist", id, entry, "thumbnail", index] => ImageTarget::Playlist(
+            (*id).into(),
+            parse_index(entry, "thumbnail cue")?,
+            parse_index(index, "thumbnail cue")?,
+        ),
         ["v1", "playlist", "active", "presentation", entry, "thumbnail", index] => {
-            ImageTarget::ActivePlaylist(parse_index(entry)?, parse_index(index)?)
+            ImageTarget::ActivePlaylist(
+                parse_index(entry, "thumbnail cue")?,
+                parse_index(index, "thumbnail cue")?,
+            )
         }
         ["v1", "prop", id, "thumbnail"] => ImageTarget::Asset("props", (*id).into()),
         ["v1", "media", id, "thumbnail"] => ImageTarget::Asset("media", (*id).into()),
@@ -388,33 +393,6 @@ fn negotiate_thumbnail_type(accept: Option<&str>) -> Result<ThumbnailType, Strin
     } else {
         ThumbnailType::Jpeg
     })
-}
-
-fn parse_index(value: &str) -> Result<usize, String> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("A zero-based thumbnail cue index is required.".into());
-    }
-    value
-        .parse()
-        .map_err(|_| "The thumbnail cue index is outside the supported range.".into())
-}
-
-fn decode_path_segment(value: &str) -> Result<String, String> {
-    let mut decoded = Vec::with_capacity(value.len());
-    let mut bytes = value.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let high = bytes.next().and_then(|byte| (byte as char).to_digit(16));
-            let low = bytes.next().and_then(|byte| (byte as char).to_digit(16));
-            decoded.push(match (high, low) {
-                (Some(high), Some(low)) => (high * 16 + low) as u8,
-                _ => return Err("Invalid thumbnail path encoding.".into()),
-            });
-        } else {
-            decoded.push(byte);
-        }
-    }
-    String::from_utf8(decoded).map_err(|_| "The thumbnail path must be UTF-8.".into())
 }
 
 fn encode_thumbnail(

@@ -39,7 +39,7 @@ pub fn validate(bytes: &[u8]) -> Result<Value, String> {
     reader
         .decode()
         .map_err(|error| format!("Macro image is corrupt or exceeds image bounds: {error}"))?;
-    Ok(json!({"imageData": encode(bytes), "imageType": "ImageTypeCustom"}))
+    Ok(json!({"imageData": crate::workspace::base64(bytes), "imageType": "ImageTypeCustom"}))
 }
 
 pub fn validate_data(data: &str) -> Result<(), String> {
@@ -78,33 +78,10 @@ pub fn decode_data(data: &str) -> Result<Vec<u8>, String> {
             decoded.push(value as u8);
         }
     }
-    if encode(&decoded) != data {
+    if crate::workspace::base64(&decoded) != data {
         return Err("Macro image base64 is not canonical.".into());
     }
     Ok(decoded)
-}
-
-fn encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::new();
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0];
-        let second = *chunk.get(1).unwrap_or(&0);
-        let third = *chunk.get(2).unwrap_or(&0);
-        output.push(TABLE[(first >> 2) as usize] as char);
-        output.push(TABLE[(((first & 3) << 4) | (second >> 4)) as usize] as char);
-        output.push(if chunk.len() > 1 {
-            TABLE[(((second & 15) << 2) | (third >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            TABLE[(third & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    output
 }
 
 pub(crate) fn custom_image(item: &Value) -> Result<DynamicImage, String> {

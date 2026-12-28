@@ -173,7 +173,7 @@ fn presentation_target(status: &Value, selector: &str) -> Result<Target, String>
 }
 
 fn playlist_target(status: &Value, selector: &str, index: &str) -> Result<Target, String> {
-    let index = parse_index(index)?;
+    let index = super::index(index, "playlist item")?;
     target_from_resolved(
         status,
         catalog::resolve_playlist_presentation(status, selector, index)?,
@@ -549,13 +549,4 @@ fn finite_position(value: Option<&Value>) -> Result<f64, String> {
         .and_then(Value::as_f64)
         .filter(|position| position.is_finite() && *position >= 0.0 && *position <= 86400.0)
         .ok_or_else(|| "Timeline playhead position is invalid.".into())
-}
-
-fn parse_index(value: &str) -> Result<usize, String> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("A zero-based playlist item index is required.".into());
-    }
-    value
-        .parse()
-        .map_err(|_| "Playlist item index is outside the supported range.".into())
 }

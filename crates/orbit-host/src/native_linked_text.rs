@@ -1,6 +1,8 @@
 use chrono::{Datelike, Local, Timelike};
 use serde_json::Value;
 
+use crate::native_timers::{json_i64, json_seconds, timer_initial_milliseconds};
+
 /// Returns whether a native scene contains linked text that needs refresh.
 ///
 /// The compositor uses this to request periodic refreshes for otherwise static
@@ -578,10 +580,8 @@ pub(super) fn timer_milliseconds(
         }
     } else if timer_type == "elapsed" {
         json_seconds(timer.get("elapsedStartSeconds"))
-    } else if timer_type == "countdown-to-time" {
-        countdown_to_time_milliseconds(timer, now)
     } else {
-        json_seconds(timer.get("durationSeconds"))
+        timer_initial_milliseconds(timer, now)
     };
 
     if timer_type == "elapsed" {
@@ -600,54 +600,6 @@ pub(super) fn timer_milliseconds(
     } else {
         value.max(0)
     }
-}
-
-fn countdown_to_time_milliseconds(timer: &Value, now: chrono::DateTime<Local>) -> i64 {
-    let Some(target_seconds) = timer
-        .get("targetTimeSeconds")
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
-    else {
-        return json_seconds(timer.get("durationSeconds"));
-    };
-    let midnight = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|value| value.and_local_timezone(Local).earliest());
-    let Some(midnight) = midnight else {
-        return json_seconds(timer.get("durationSeconds"));
-    };
-    let target = midnight + chrono::Duration::milliseconds((target_seconds * 1000.0) as i64);
-    let target = if target <= now {
-        target + chrono::Duration::days(1)
-    } else {
-        target
-    };
-    target
-        .timestamp_millis()
-        .saturating_sub(now.timestamp_millis())
-}
-
-fn json_seconds(value: Option<&Value>) -> i64 {
-    value
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
-        .map(|value| (value * 1000.0) as i64)
-        .unwrap_or(0)
-}
-
-fn json_i64(value: Option<&Value>) -> Option<i64> {
-    value.and_then(|value| {
-        value
-            .as_i64()
-            .or_else(|| value.as_u64().and_then(|value| i64::try_from(value).ok()))
-            .or_else(|| {
-                value
-                    .as_f64()
-                    .filter(|value| value.is_finite())
-                    .map(|value| value as i64)
-            })
-    })
 }
 
 fn format_timer_value(milliseconds: i64) -> String {

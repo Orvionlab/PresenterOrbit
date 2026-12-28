@@ -2831,6 +2831,17 @@ impl NativeRenderRuntime {
         font_size: f32,
         style: &Map<String, Value>,
     ) -> (Vec<TextBlock>, Vec<TextRun>) {
+        self.styled_text_blocks(text, Some(box_width as f32), font_size, style)
+    }
+
+    /// The font setup and layout for both measuring and wrapping, so a measured text fits when drawn.
+    fn styled_text_blocks(
+        &mut self,
+        text: &str,
+        width: Option<f32>,
+        font_size: f32,
+        style: &Map<String, Value>,
+    ) -> (Vec<TextBlock>, Vec<TextRun>) {
         self.refresh_fonts();
         let scale = text_scale(style, font_size);
         let family_name = style
@@ -2874,7 +2885,7 @@ impl NativeRenderRuntime {
             text,
             &TextLayoutSpec {
                 font_size,
-                width: Some(box_width as f32),
+                width,
                 attrs: &attrs,
                 align,
                 paragraph: ParagraphStyle::from_style(style, scale),
@@ -2890,58 +2901,9 @@ impl NativeRenderRuntime {
         font_size: f32,
         style: &Map<String, Value>,
     ) -> (usize, usize) {
-        self.refresh_fonts();
-        let scale = text_scale(style, font_size);
-        let paragraph = ParagraphStyle::from_style(style, scale);
-        let line_height = paragraph.line_height(font_size);
-        let family_name = style
-            .get("fontFamily")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("Arial");
-        let mut attrs = Attrs::new().family(Family::Name(family_name));
-        if style.get("bold").and_then(Value::as_bool) != Some(false) {
-            attrs = attrs.weight(Weight::BOLD);
-        }
-        if style.get("italic").and_then(Value::as_bool) == Some(true) {
-            attrs = attrs.style(Style::Italic);
-        }
-        if style.get("capitalization").and_then(Value::as_str) == Some("Small Caps") {
-            let mut features = FontFeatures::new();
-            features.enable(FeatureTag::SMALL_CAPS);
-            attrs = attrs.font_features(features);
-        }
-        if let Some(level) = style.get("superscript").and_then(Value::as_i64) {
-            attrs = with_superscript(attrs, level as i32);
-        }
-        if let Some(spacing) = style.get("letterSpacing").and_then(json_number) {
-            attrs = attrs.letter_spacing(spacing as f32 * scale / font_size.max(1.0));
-        }
-        let align = match style
-            .get("textHorizontalAlign")
-            .and_then(Value::as_str)
-            .unwrap_or("center")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "left" => Align::Left,
-            "right" => Align::Right,
-            "justify" | "justified" => Align::Justified,
-            _ => Align::Center,
-        };
-        let runs = text_runs(style, text, scale);
-        let blocks = layout_text(
-            &mut self.font_system,
-            text,
-            &TextLayoutSpec {
-                font_size,
-                width: None,
-                attrs: &attrs,
-                align,
-                paragraph,
-                runs: &runs,
-            },
-        );
+        let line_height =
+            ParagraphStyle::from_style(style, text_scale(style, font_size)).line_height(font_size);
+        let (blocks, _) = self.styled_text_blocks(text, None, font_size, style);
         let width = blocks
             .iter()
             .flat_map(|block| {

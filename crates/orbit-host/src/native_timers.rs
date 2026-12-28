@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Instant};
 
-use chrono::{Local, TimeZone};
+use chrono::{DateTime, Local, TimeZone};
 use serde_json::{json, Value};
 
 #[derive(Debug, Default, Clone)]
@@ -84,7 +84,7 @@ impl TimerRegistry {
             let initial = if timer.get("type").and_then(Value::as_str) == Some("elapsed") {
                 json_seconds(timer.get("elapsedStartSeconds"))
             } else {
-                timer_initial_milliseconds(timer)
+                timer_initial_milliseconds(timer, Local::now())
             };
             return Ok((initial, false));
         };
@@ -214,7 +214,7 @@ fn control_countdown_timer(
     if action == "stop" && existing.is_none() {
         return None;
     }
-    let initial = timer_initial_milliseconds(timer);
+    let initial = timer_initial_milliseconds(timer, Local::now());
     let current = existing
         .as_ref()
         .map(|run| run.current_value(now))
@@ -264,7 +264,7 @@ fn control_countdown_timer(
     }
 }
 
-fn timer_initial_milliseconds(timer: &Value) -> i64 {
+pub(super) fn timer_initial_milliseconds(timer: &Value, now: DateTime<Local>) -> i64 {
     if timer.get("type").and_then(Value::as_str) != Some("countdown-to-time") {
         return json_seconds(timer.get("durationSeconds"));
     }
@@ -275,7 +275,6 @@ fn timer_initial_milliseconds(timer: &Value) -> i64 {
     else {
         return json_seconds(timer.get("durationSeconds"));
     };
-    let now = Local::now();
     let Some(midnight) = now
         .date_naive()
         .and_hms_opt(0, 0, 0)
@@ -294,7 +293,7 @@ fn timer_initial_milliseconds(timer: &Value) -> i64 {
         .saturating_sub(now.timestamp_millis())
 }
 
-fn json_seconds(value: Option<&Value>) -> i64 {
+pub(super) fn json_seconds(value: Option<&Value>) -> i64 {
     value
         .and_then(Value::as_f64)
         .map(seconds_millis)
@@ -309,7 +308,7 @@ fn seconds_millis(value: f64) -> i64 {
     }
 }
 
-fn json_i64(value: Option<&Value>) -> Option<i64> {
+pub(super) fn json_i64(value: Option<&Value>) -> Option<i64> {
     value.and_then(|value| {
         value
             .as_i64()

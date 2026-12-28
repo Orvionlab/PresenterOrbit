@@ -1065,7 +1065,7 @@ fn handle_access_and_browser(
             .unwrap_or_default();
         format!(
             "Basic {}",
-            base64_basic(&format!("presenter-orbit:{password}"))
+            crate::workspace::base64(format!("presenter-orbit:{password}").as_bytes())
         )
     };
     if request.method == "OPTIONS" {
@@ -1695,24 +1695,4 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str, extra_headers
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());
-}
-
-pub(crate) fn base64_basic(value: &str) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = value.as_bytes();
-    let mut result = String::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        let first = bytes[index];
-        let second = bytes.get(index + 1).copied();
-        let third = bytes.get(index + 2).copied();
-        result.push(ALPHABET[(first >> 2) as usize] as char);
-        result.push(ALPHABET[((first & 0x03) << 4 | second.unwrap_or(0) >> 4) as usize] as char);
-        result.push(second.map_or('=', |value| {
-            ALPHABET[((value & 0x0f) << 2 | third.unwrap_or(0) >> 6) as usize] as char
-        }));
-        result.push(third.map_or('=', |value| ALPHABET[(value & 0x3f) as usize] as char));
-        index += 3;
-    }
-    result
 }
