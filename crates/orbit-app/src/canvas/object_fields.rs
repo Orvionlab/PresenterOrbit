@@ -1,6 +1,4 @@
-//! Object-level field patches shared with the renderer's `getEditableObjectFieldPatch`: conditional visibility,
-//! path closing and points, and timer color triggers. The fixtures in `tests/fixtures/gpui-theme-authoring.json`
-//! (kind `object`) pin both implementations to the same results.
+//! Object-level field patches: conditional visibility and path closing.
 use serde_json::{json, Map, Value};
 
 const TIMER_CRITERIA: [&str; 4] = [
@@ -32,16 +30,10 @@ pub fn patch(layer: &Value, field: &str, value: &Value) -> Result<Option<Value>,
     if field.starts_with("visibility") {
         return visibility(layer, field, value).map(Some);
     }
-    if let Some(rest) = field.strip_prefix("timerTrigger:") {
-        return trigger(layer, rest, value).map(Some);
-    }
     if field == "pathClosed" {
         let mut next = layer.clone();
         next["closedPath"] = json!(value == &json!(true));
         return Ok(Some(next));
-    }
-    if let Some(rest) = field.strip_prefix("pathPoint:") {
-        return path_point(layer, rest, value).map(Some);
     }
     Ok(None)
 }
@@ -51,62 +43,6 @@ fn map(value: Value) -> Map<String, Value> {
         Value::Object(fields) => fields,
         _ => Map::new(),
     }
-}
-
-fn index(text: &str) -> Result<usize, String> {
-    text.parse::<usize>()
-        .map_err(|_| "Unknown object field.".to_string())
-}
-
-fn trigger(layer: &Value, rest: &str, value: &Value) -> Result<Value, String> {
-    let (row, key) = rest
-        .split_once(':')
-        .filter(|(_, key)| matches!(*key, "time" | "color"))
-        .ok_or("Unknown object field.")?;
-    let row = index(row)?;
-    let mut next = layer.clone();
-    let trigger = next["textStyle"]["linkedTextTimerColorTriggers"]
-        .get_mut(row)
-        .ok_or("Timer color trigger does not exist.")?;
-    trigger[key] = if key == "time" {
-        let time = value
-            .as_f64()
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-            .filter(|time| time.is_finite())
-            .ok_or("Timer trigger time must be finite.")?;
-        super::editing::numeric(time)
-    } else {
-        json!(value.as_str().ok_or("A timer trigger color is required.")?)
-    };
-    Ok(next)
-}
-
-fn path_point(layer: &Value, rest: &str, value: &Value) -> Result<Value, String> {
-    let pieces = rest.split(':').collect::<Vec<_>>();
-    let [row, target, axis] = pieces[..] else {
-        return Err("Unknown object field.".into());
-    };
-    if !matches!(target, "anchor" | "q0" | "q1") || !matches!(axis, "x" | "y") {
-        return Err("Unknown object field.".into());
-    }
-    let coordinate = value
-        .as_f64()
-        .filter(|number| number.is_finite())
-        .ok_or("Path point coordinate is invalid.")?;
-    let mut next = layer.clone();
-    let point = next["pathPoints"]
-        .get_mut(index(row)?)
-        .ok_or("Path point coordinate is invalid.")?;
-    let owner = if target == "anchor" {
-        point
-    } else {
-        point
-            .get_mut(target)
-            .filter(|control| control.is_object())
-            .ok_or("Path control point does not exist.")?
-    };
-    owner[axis] = super::editing::numeric(coordinate);
-    Ok(next)
 }
 
 fn string<'a>(value: &'a Value, key: &str, message: &str) -> Result<&'a str, String> {

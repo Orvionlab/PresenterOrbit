@@ -314,13 +314,6 @@ pub(crate) fn execute(
             json!({"ok":false,"status":"invalid-target","changed":false,"error":"The remote command belongs to a different workspace."}),
         );
     }
-    if command == "audioInput" || payload["command"] == "audioInput" {
-        let mut workspace = workspace.clone();
-        let inputs =
-            crate::effective_workspace_audio_inputs(&workspace, &crate::read_settings(app)?);
-        workspace.set_key("audioInputs", inputs)?;
-        return execute_resolved(app, state, command, payload, Some(&workspace), None);
-    }
     execute_resolved(app, state, command, payload, Some(&workspace), None)
 }
 
