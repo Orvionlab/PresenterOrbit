@@ -24,6 +24,8 @@ use serde_json::{json, Value};
 pub const COLUMNS: usize = 3;
 const WIDTH: Pixels = px(396.);
 const MAX_HEIGHT: Pixels = px(460.);
+/// Every thumbnail frame has this shape; a theme slide with another ratio is fitted inside it.
+const THUMB_RATIO: f32 = 16. / 9.;
 
 /// The slide under the pointer: `offset` across a thumbnail `width` wide, in `count` equal bands.
 pub fn scrub_index(offset: f32, width: f32, count: usize) -> usize {
@@ -534,17 +536,33 @@ impl ThemePicker {
         cx.notify();
     }
 
-    fn preview(&self, theme: &Theme, slide: usize, cx: &mut App) -> Option<gpui::Img> {
+    fn preview(&self, theme: &Theme, slide: usize, cx: &mut App) -> Option<gpui::Div> {
         let (slide_id, _) = theme.slides.get(slide)?;
         let key = (theme.id.clone(), slide_id.clone());
         let image = self
             .runtime
             .theme_previews
             .update(cx, |previews, cx| previews.request(key, cx))?;
+        let pixels = image.size(0);
+        let ratio = pixels.width.0 as f32 / pixels.height.0 as f32 / THUMB_RATIO;
+        let transparency = format!("theme-{}-{slide_id}", theme.id);
         Some(
-            gpui::img(image)
+            div()
+                .debug_selector(|| "theme-still-ready".into())
+                .absolute()
                 .size_full()
-                .object_fit(gpui::ObjectFit::Contain),
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(relative(ratio.min(1.)))
+                        .h(relative(ratio.recip().min(1.)))
+                        .child(crate::media::transparency_background(&transparency, cx))
+                        .child(gpui::img(image).absolute().inset_0().size_full()),
+                ),
         )
     }
 
@@ -675,7 +693,7 @@ impl ThemePicker {
                 div()
                     .relative()
                     .w_full()
-                    .aspect_ratio(16. / 9.)
+                    .aspect_ratio(THUMB_RATIO)
                     .overflow_hidden()
                     .rounded(theme.metrics.radius_xs)
                     .border_1()
@@ -686,7 +704,6 @@ impl ThemePicker {
                     } else {
                         theme.colors.border_soft
                     })
-                    .bg(theme.colors.preview_matte_bg)
                     .child(
                         gpui::canvas(
                             move |area, _, _| {
@@ -698,17 +715,7 @@ impl ThemePicker {
                         .absolute()
                         .size_full(),
                     )
-                    .children(preview.map(|preview| {
-                        div()
-                            .debug_selector(|| "theme-still-ready".into())
-                            .absolute()
-                            .size_full()
-                            .bg(gpui::checkerboard(
-                                orbit_ui::theme::PROGRAM_PREVIEW_BG,
-                                f32::from(theme.metrics.space_sm),
-                            ))
-                            .child(preview)
-                    })),
+                    .children(preview),
             )
             .child(
                 div()
@@ -947,10 +954,12 @@ impl Render for ThemePicker {
                         } else {
                             theme.metrics.control_height * 3.
                         })
-                        .aspect_ratio(16. / 9.)
+                        .aspect_ratio(THUMB_RATIO)
                         .flex_none()
                         .overflow_hidden()
-                        .bg(theme.colors.preview_matte_bg)
+                        .when(needs_theme, |preview| {
+                            preview.bg(theme.colors.preview_matte_bg)
+                        })
                         .when(self.compact, |preview| {
                             preview
                                 .border_1()
@@ -962,17 +971,7 @@ impl Render for ThemePicker {
                                 orbit_ui::icon("polaroid").text_color(theme.colors.text_muted),
                             )
                         })
-                        .children(preview.map(|preview| {
-                            div()
-                                .debug_selector(|| "theme-still-ready".into())
-                                .absolute()
-                                .size_full()
-                                .bg(gpui::checkerboard(
-                                    orbit_ui::theme::PROGRAM_PREVIEW_BG,
-                                    f32::from(theme.metrics.space_sm),
-                                ))
-                                .child(preview)
-                        })),
+                        .children(preview),
                 )
                 .child(
                     orbit_ui::icon("chevron-down")
