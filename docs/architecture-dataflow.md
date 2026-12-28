@@ -169,7 +169,8 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   binding editor is learning an input, and emits
   note-on events that the UI dispatches through the binding runtime. OSC input
   (`remote_osc.rs`) is a UDP listener of the remote server; it emits
-  `osc-message` events that take the same route.
+  `osc-message` events that take the same route. Input that cannot run a binding
+  arrives as `trigger-input-ignored`, so the settings can show the last input.
   External-presentation actions start through `external_presentation.rs`,
   which drives PowerPoint (COM on a dedicated STA thread) or Keynote and
   PowerPoint (AppleScript on macOS); the UI routes next/previous slide

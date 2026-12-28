@@ -8900,6 +8900,34 @@
   "@automation.bindings.learnStop": {
     "description": "Button that stops waiting for a MIDI note or OSC message."
   },
+  "automation.bindings.received": "Last received: {input} at {time}. {outcome}",
+  "@automation.bindings.received": {
+    "description": "The last MIDI or OSC input that arrived, its time, and what happened with it."
+  },
+  "automation.bindings.outcome.learned": "Learned.",
+  "@automation.bindings.outcome.learned": {
+    "description": "Outcome of a received input that was assigned to the binding being edited."
+  },
+  "automation.bindings.outcome.bound": "Binding found.",
+  "@automation.bindings.outcome.bound": {
+    "description": "Outcome of a received input that has a trigger binding."
+  },
+  "automation.bindings.outcome.unbound": "No saved binding uses this input.",
+  "@automation.bindings.outcome.unbound": {
+    "description": "Outcome of a received input without a saved trigger binding."
+  },
+  "automation.bindings.outcome.released": "Ignored: value 0 counts as releasing a button.",
+  "@automation.bindings.outcome.released": {
+    "description": "Outcome of an OSC message whose value is zero or false."
+  },
+  "automation.bindings.outcome.malformed": "Ignored: this is not a valid OSC message.",
+  "@automation.bindings.outcome.malformed": {
+    "description": "Outcome of a network packet that is not OSC."
+  },
+  "automation.bindings.outcome.notNote": "Ignored: only MIDI notes can run a binding.",
+  "@automation.bindings.outcome.notNote": {
+    "description": "Outcome of a MIDI control change or program change."
+  },
   "automation.bindings.test": "Test binding",
   "@automation.bindings.test": {
     "description": "Parity authoring and output controls."

@@ -3454,6 +3454,34 @@
   "@automation.bindings.learnStop": {
     "description": "Button that stops waiting for a MIDI note or OSC message."
   },
+  "automation.bindings.received": "Laatst ontvangen: {input} om {time}. {outcome}",
+  "@automation.bindings.received": {
+    "description": "The last MIDI or OSC input that arrived, its time, and what happened with it."
+  },
+  "automation.bindings.outcome.learned": "Geleerd.",
+  "@automation.bindings.outcome.learned": {
+    "description": "Outcome of a received input that was assigned to the binding being edited."
+  },
+  "automation.bindings.outcome.bound": "Koppeling gevonden.",
+  "@automation.bindings.outcome.bound": {
+    "description": "Outcome of a received input that has a trigger binding."
+  },
+  "automation.bindings.outcome.unbound": "Geen opgeslagen koppeling gebruikt deze invoer.",
+  "@automation.bindings.outcome.unbound": {
+    "description": "Outcome of a received input without a saved trigger binding."
+  },
+  "automation.bindings.outcome.released": "Genegeerd: waarde 0 geldt als het loslaten van een knop.",
+  "@automation.bindings.outcome.released": {
+    "description": "Outcome of an OSC message whose value is zero or false."
+  },
+  "automation.bindings.outcome.malformed": "Genegeerd: dit is geen geldig OSC-bericht.",
+  "@automation.bindings.outcome.malformed": {
+    "description": "Outcome of a network packet that is not OSC."
+  },
+  "automation.bindings.outcome.notNote": "Genegeerd: alleen MIDI-noten kunnen een koppeling uitvoeren.",
+  "@automation.bindings.outcome.notNote": {
+    "description": "Outcome of a MIDI control change or program change."
+  },
   "automation.bindings.test": "Koppeling testen",
   "@automation.bindings.test": {
     "description": "Parity authoring and output controls."

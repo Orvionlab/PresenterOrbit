@@ -1,6 +1,6 @@
 //! OSC trigger input over UDP. Each press is emitted as `osc-message`; the UI resolves its trigger binding.
 
-use crate::Host;
+use crate::{diagnostics::LogLevel, record_diagnostic, Host};
 use serde_json::json;
 use std::{
     io::ErrorKind,
@@ -38,6 +38,12 @@ impl OscServer {
         }
         self.stop();
         self.error = port.and_then(|port| self.start(port, app.clone()).err());
+        if let Some(error) = &self.error {
+            record_diagnostic(app, "osc-input", LogLevel::Error, "remote", Some(error));
+        } else if let Some(port) = port {
+            let message = format!("OSC listens on UDP port {port}.");
+            record_diagnostic(app, "osc-input", LogLevel::Info, "remote", Some(&message));
+        }
     }
 
     fn start(&mut self, port: u16, app: Host) -> Result<(), String> {
@@ -70,15 +76,40 @@ impl Drop for OscServer {
 
 fn listen(socket: &UdpSocket, app: &Host, stop: &AtomicBool) {
     let mut buffer = vec![0; MAX_DATAGRAM];
+    let mut silent = true;
     while !stop.load(Ordering::Acquire) {
         match socket.recv_from(&mut buffer) {
-            Ok((length, _)) => {
-                let mut addresses = Vec::new();
+            Ok((length, sender)) => {
+                let from = sender.ip().to_string();
+                // Only the first packet: a fader sends hundreds of messages per second.
+                if std::mem::take(&mut silent) {
+                    let message = "The first OSC packet since the listener started has arrived.";
+                    record_diagnostic(app, "osc-input", LogLevel::Info, "remote", Some(message));
+                }
+                let mut messages = Vec::new();
                 // A malformed packet has no sender to answer; what precedes the damage is not run either.
-                if presses(&buffer[..length], 0, &mut addresses).is_some() {
-                    for address in addresses {
-                        let _ = app.emit_to("main", "osc-message", json!({ "address": address }));
-                    }
+                if read_packet(&buffer[..length], 0, &mut messages).is_none() {
+                    let _ = app.emit_to(
+                        "main",
+                        "trigger-input-ignored",
+                        json!({ "source": "osc", "input": "", "from": from, "reason": "malformed" }),
+                    );
+                    continue;
+                }
+                for (address, released) in messages {
+                    let _ = if released {
+                        app.emit_to(
+                            "main",
+                            "trigger-input-ignored",
+                            json!({ "source": "osc", "input": address, "from": from, "reason": "released" }),
+                        )
+                    } else {
+                        app.emit_to(
+                            "main",
+                            "osc-message",
+                            json!({ "address": address, "from": from }),
+                        )
+                    };
                 }
             }
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
@@ -87,10 +118,10 @@ fn listen(socket: &UdpSocket, app: &Host, stop: &AtomicBool) {
     }
 }
 
-/// Collects the addresses of a packet, or `None` when it is malformed. A first argument of zero or false is the
-/// release of a button and is left out.
+/// Collects the addresses of a packet, or `None` when it is malformed. A first argument of zero or false marks the
+/// release of a button.
 /// shortcut: bundle time tags are ignored and run at once, schedule them if a sender relies on future times.
-fn presses(packet: &[u8], depth: usize, addresses: &mut Vec<String>) -> Option<()> {
+fn read_packet(packet: &[u8], depth: usize, messages: &mut Vec<(String, bool)>) -> Option<()> {
     if let Some(elements) = packet.strip_prefix(b"#bundle\0") {
         if depth == MAX_BUNDLE_DEPTH {
             return None;
@@ -99,7 +130,7 @@ fn presses(packet: &[u8], depth: usize, addresses: &mut Vec<String>) -> Option<(
         while !rest.is_empty() {
             let (size, tail) = rest.split_first_chunk::<4>()?;
             let (element, tail) = tail.split_at_checked(u32::from_be_bytes(*size) as usize)?;
-            presses(element, depth + 1, addresses)?;
+            read_packet(element, depth + 1, messages)?;
             rest = tail;
         }
         return Some(());
@@ -122,9 +153,7 @@ fn presses(packet: &[u8], depth: usize, addresses: &mut Vec<String>) -> Option<(
             _ => false,
         }
     };
-    if !released {
-        addresses.push(address.to_string());
-    }
+    messages.push((address.to_string(), released));
     Some(())
 }
 

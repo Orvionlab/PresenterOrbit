@@ -634,7 +634,29 @@ impl Host {
             let sink: midi_input::MidiInputSink = Arc::new(move |event| {
                 let _ = match event {
                     midi_input::MidiInputEvent::Note(note) => event_host.emit("midi-note", note),
+                    midi_input::MidiInputEvent::Ignored(control) => event_host.emit(
+                        "trigger-input-ignored",
+                        json!({ "source": "midi", "input": control, "reason": "notNote" }),
+                    ),
                     midi_input::MidiInputEvent::Status(status) => {
+                        let level = if status.error.is_some() {
+                            diagnostics::LogLevel::Error
+                        } else {
+                            diagnostics::LogLevel::Info
+                        };
+                        let message = format!(
+                            "MIDI input enabled: {}, devices: {}. {}",
+                            status.enabled,
+                            status.devices.len(),
+                            status.error.as_deref().unwrap_or("")
+                        );
+                        record_diagnostic(
+                            &event_host,
+                            "midi-input",
+                            level,
+                            "remote",
+                            Some(&message),
+                        );
                         event_host.emit("midi-input-status", status)
                     }
                 };

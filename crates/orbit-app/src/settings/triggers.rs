@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::groups::normalize_group_settings;
 use super::ui::{action_row, heading, muted, stack};
 use super::view::SettingsView;
+use crate::automation::inputs::{Inputs, Received};
 use crate::keys::PRESENTATION_MENU_ITEMS;
 
 pub const TYPES: [&str; 7] = [
@@ -223,6 +224,17 @@ pub fn validation_error(
         }
     }
     None
+}
+
+/// What arrived last from a device, or nothing before the first input.
+fn received_line(
+    id: &'static str,
+    last: impl Fn(&Inputs) -> &Option<Received>,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    let received = last(cx.try_global::<Inputs>()?).as_ref()?;
+    let text = received.text(cx.global::<Translator>());
+    Some(div().id(id).child(text).into_any_element())
 }
 
 #[derive(Default)]
@@ -533,6 +545,7 @@ impl SettingsView {
                     .when(failed, |this| this.text_color(warning))
                     .child(format!("{}: {status}", t.t("automation.bindings.oscInput"))),
             )
+            .children(received_line("osc-received", |inputs| &inputs.last_osc, cx))
             .child(muted(t.t("settings.remote.osc.help"), cx))
             .into_any_element()
     }
@@ -748,6 +761,11 @@ impl SettingsView {
                     status["error"].as_str().unwrap_or("")
                 ))
             }))
+            .children(received_line(
+                "midi-received",
+                |inputs| &inputs.last_midi,
+                cx,
+            ))
             .child(self.text_field(
                 "trigger-filter",
                 t.t("automation.bindings.filter"),

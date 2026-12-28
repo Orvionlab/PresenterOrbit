@@ -40,8 +40,25 @@ pub fn note_on(message: &[u8]) -> Option<MidiNote> {
     }
 }
 
+/// A pressed control that is not a note, such as `CC 1 / 20`. Bindings only take notes.
+fn other_control(message: &[u8]) -> Option<String> {
+    let [status, number, rest @ ..] = message else {
+        return None;
+    };
+    let channel = (status & 0x0f) + 1;
+    match status & 0xf0 {
+        0xb0 if rest.first().is_some_and(|value| *value > 0) => {
+            Some(format!("CC {channel} / {number}"))
+        }
+        0xc0 => Some(format!("PC {channel} / {number}")),
+        _ => None,
+    }
+}
+
 pub enum MidiInputEvent {
     Note(MidiNote),
+    /// The label of a control that cannot run a binding.
+    Ignored(String),
     Status(MidiInputStatus),
 }
 
@@ -184,6 +201,8 @@ fn scan(
             move |_, message, _| {
                 if let Some(note) = note_on(message) {
                     note_sink(MidiInputEvent::Note(note));
+                } else if let Some(control) = other_control(message) {
+                    note_sink(MidiInputEvent::Ignored(control));
                 }
             },
             (),

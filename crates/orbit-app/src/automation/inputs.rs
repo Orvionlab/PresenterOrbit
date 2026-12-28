@@ -10,6 +10,31 @@ pub struct Inputs {
     /// The binding editor that takes the next MIDI note or OSC message instead of the bindings.
     learner: Option<WeakEntity<SettingsView>>,
     pub midi_status: Value,
+    pub last_osc: Option<Received>,
+    pub last_midi: Option<Received>,
+}
+/// The last input of one kind, shown in the settings so an operator sees whether a device gets through.
+pub struct Received {
+    input: String,
+    from: Option<String>,
+    at: String,
+    outcome: &'static str,
+}
+impl Received {
+    pub fn text(&self, t: &orbit_ui::Translator) -> String {
+        let input = match &self.from {
+            Some(from) => format!("{} ({from})", self.input),
+            None => self.input.clone(),
+        };
+        t.format(
+            "automation.bindings.received",
+            &[
+                ("input", input.trim()),
+                ("time", &self.at),
+                ("outcome", &t.t(self.outcome)),
+            ],
+        )
+    }
 }
 impl Global for Inputs {}
 pub struct Commands {
@@ -208,21 +233,66 @@ pub(super) fn run_binding(runtime: &Runtime, binding: &Value, cx: &mut App) -> R
     super::run(runtime, vec![action], 0, cx);
     Ok(())
 }
-pub fn dispatch_note(
-    workspace: &impl orbit_host::WorkspaceRead,
-    note: &Value,
-    mut run: impl FnMut(&Value) -> Result<(), String>,
-) -> Result<(), String> {
-    if let Some(binding) = workspace["triggerBindings"].as_array().and_then(|list| {
-        list.iter().find(|b| {
+/// The binding of a received MIDI note or OSC message.
+fn bound<'a>(
+    workspace: &'a impl orbit_host::WorkspaceRead,
+    name: &str,
+    payload: &Value,
+) -> Option<&'a Value> {
+    workspace["triggerBindings"].as_array()?.iter().find(|b| {
+        if name == "midi-note" {
             b["midi"].is_object()
-                && b["midi"]["channel"] == note["channel"]
-                && b["midi"]["pitch"] == note["pitch"]
-        })
-    }) {
-        run(binding)?;
+                && b["midi"]["channel"] == payload["channel"]
+                && b["midi"]["pitch"] == payload["pitch"]
+        } else {
+            b["osc"].is_string() && b["osc"] == payload["address"]
+        }
+    })
+}
+fn received(
+    runtime: &Runtime,
+    midi: bool,
+    input: &str,
+    from: Option<&str>,
+    outcome: &'static str,
+    cx: &mut App,
+) {
+    // An address comes from the network and can fill a whole datagram.
+    let input: String = input.chars().take(120).collect();
+    let state = cx.global_mut::<Inputs>();
+    let last = if midi {
+        &mut state.last_midi
+    } else {
+        &mut state.last_osc
+    };
+    // The release that follows a press must not hide what the press did.
+    if outcome == RELEASED
+        && last
+            .as_ref()
+            .is_some_and(|last| last.input == input && last.outcome != RELEASED)
+    {
+        return;
     }
-    Ok(())
+    *last = Some(Received {
+        input,
+        from: from.map(str::to_string),
+        at: chrono::Local::now().format("%H:%M:%S").to_string(),
+        outcome,
+    });
+    runtime.status.update(cx, |_, cx| cx.notify());
+}
+const RELEASED: &str = "automation.bindings.outcome.released";
+/// The label and sender of a note or OSC message.
+fn describe(name: &str, payload: &Value) -> (String, Option<String>) {
+    if name == "midi-note" {
+        let label = format!("MIDI {} / {}", payload["channel"], payload["pitch"]);
+        (label, None)
+    } else {
+        (
+            payload["address"].as_str().unwrap_or("").to_string(),
+            payload["from"].as_str().map(str::to_string),
+        )
+    }
 }
 pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
     let path = runtime.content.read(cx).workspace_path.clone();
@@ -231,24 +301,36 @@ pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
         runtime.output.update(cx, |_, cx| cx.notify());
         return;
     }
-    if matches!(name, "midi-note" | "osc-message") && learn(runtime, name, payload, cx) {
+    if name == "trigger-input-ignored" {
+        let outcome = match payload["reason"].as_str() {
+            Some("released") => RELEASED,
+            Some("notNote") => "automation.bindings.outcome.notNote",
+            _ => "automation.bindings.outcome.malformed",
+        };
+        let input = payload["input"].as_str().unwrap_or("");
+        let midi = payload["source"] == "midi";
+        received(runtime, midi, input, payload["from"].as_str(), outcome, cx);
         return;
     }
-    let result = match name {
-        "midi-note" => {
-            let workspace = runtime.content.read(cx).workspace.clone();
-            dispatch_note(&workspace, payload, |binding| {
-                run_binding(runtime, binding, cx)
-            })
+    if matches!(name, "midi-note" | "osc-message") {
+        let learned = learn(runtime, name, payload, cx);
+        let outcome = if learned {
+            "automation.bindings.outcome.learned"
+        } else if bound(&runtime.content.read(cx).workspace, name, payload).is_some() {
+            "automation.bindings.outcome.bound"
+        } else {
+            "automation.bindings.outcome.unbound"
+        };
+        let (input, from) = describe(name, payload);
+        let midi = name == "midi-note";
+        received(runtime, midi, &input, from.as_deref(), outcome, cx);
+        if learned {
+            return;
         }
-        "osc-message" => {
-            let binding = runtime.content.read(cx).workspace["triggerBindings"]
-                .as_array()
-                .and_then(|list| {
-                    list.iter()
-                        .find(|b| b["osc"].is_string() && b["osc"] == payload["address"])
-                })
-                .cloned();
+    }
+    let result = match name {
+        "midi-note" | "osc-message" => {
+            let binding = bound(&runtime.content.read(cx).workspace, name, payload).cloned();
             binding.map_or(Ok(()), |b| run_binding(runtime, &b, cx))
         }
         "trigger-binding-test" if payload["workspacePath"] == path => {
