@@ -8,6 +8,7 @@
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 
@@ -106,7 +107,41 @@ static int rotation(const AVStream *stream) {
     return isfinite(angle) ? ((int)lround(angle / 90) + 4) % 4 : 0;
 }
 
-static int convert(struct SwsContext **scale, AVFrame *rgb, const AVFrame *src,
+typedef struct {
+    struct SwsContext *context;
+    int src_w, src_h, src_format, w, h;
+} Scaler;
+
+// sws_getCachedContext cannot request threads, and one thread barely converts 4K at 60 fps.
+static int prepare_scaler(Scaler *scale, const AVFrame *src, int w, int h) {
+    if (scale->context && scale->src_w == src->width && scale->src_h == src->height &&
+        scale->src_format == src->format && scale->w == w && scale->h == h) return 0;
+    sws_freeContext(scale->context);
+    scale->context = sws_alloc_context();
+    if (!scale->context) return AVERROR(ENOMEM);
+    const struct { const char *name; int value; } options[] = {
+        {"srcw", src->width}, {"srch", src->height}, {"src_format", src->format},
+        {"dstw", w}, {"dsth", h}, {"dst_format", AV_PIX_FMT_RGB24},
+        {"sws_flags", SWS_BICUBIC}, {"threads", 4},
+    };
+    int ret = 0;
+    for (size_t i = 0; ret >= 0 && i < sizeof options / sizeof *options; ++i)
+        ret = av_opt_set_int(scale->context, options[i].name, options[i].value, 0);
+    if (ret >= 0) ret = sws_init_context(scale->context, NULL, NULL);
+    if (ret < 0) {
+        sws_freeContext(scale->context);
+        scale->context = NULL;
+        return ret;
+    }
+    scale->src_w = src->width;
+    scale->src_h = src->height;
+    scale->src_format = src->format;
+    scale->w = w;
+    scale->h = h;
+    return 0;
+}
+
+static int convert(Scaler *scale, AVFrame *rgb, const AVFrame *src,
                    int max_w, int max_h) {
     int w = src->width, h = src->height;
     if (w < 1 || h < 1 || w > 8192 || h > 8192) return AVERROR_INVALIDDATA;
@@ -125,17 +160,15 @@ static int convert(struct SwsContext **scale, AVFrame *rgb, const AVFrame *src,
         int ret = av_frame_get_buffer(rgb, 32);
         if (ret < 0) return ret;
     }
-    *scale = sws_getCachedContext(*scale, src->width, src->height, src->format,
-        w, h, AV_PIX_FMT_RGB24, SWS_BICUBIC, NULL, NULL, NULL);
-    if (!*scale) return AVERROR(ENOMEM);
+    int ret = prepare_scaler(scale, src, w, h);
+    if (ret < 0) return ret;
     const int *coeff = sws_getCoefficients(src->colorspace == AVCOL_SPC_UNSPECIFIED
         ? SWS_CS_DEFAULT : src->colorspace);
-    int ret = sws_setColorspaceDetails(*scale, coeff, src->color_range == AVCOL_RANGE_JPEG,
+    ret = sws_setColorspaceDetails(scale->context, coeff, src->color_range == AVCOL_RANGE_JPEG,
         coeff, 1, 0, 1 << 16, 1 << 16);
     if (ret < 0) return ret;
-    ret = sws_scale(*scale, (const uint8_t *const *)src->data, src->linesize, 0,
-        src->height, rgb->data, rgb->linesize);
-    return ret == h ? 0 : AVERROR_INVALIDDATA;
+    ret = sws_scale_frame(scale->context, rgb, src);
+    return ret < 0 ? ret : 0;
 }
 
 // Keeps FFmpeg's configure line in this binary, where packaging verifies the shipped build options.
@@ -234,7 +267,7 @@ EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int h
     AVPacket *packet = av_packet_alloc();
     AVFrame *frame = av_frame_alloc(), *cpu = av_frame_alloc(), *rgb = av_frame_alloc();
     AVFrame *held = av_frame_alloc();
-    struct SwsContext *scale = NULL;
+    Scaler scale = {0};
     Hardware hw = {0};
     int ret = AVERROR(ENOMEM), emitted = 0;
     if (!input || !packet || !frame || !cpu || !rgb || !held) goto done;
@@ -330,7 +363,7 @@ EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int h
 done:
     if (ret < 0) av_strerror(ret, error, capacity);
     if (ret < 0 && hardware && !emitted) forget_device(hw.device);
-    sws_freeContext(scale);
+    sws_freeContext(scale.context);
     av_frame_free(&held);
     av_frame_free(&rgb);
     av_frame_free(&cpu);

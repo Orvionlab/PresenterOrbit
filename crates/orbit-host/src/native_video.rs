@@ -264,7 +264,7 @@ unsafe extern "C" fn receive(
     }
 }
 
-/// `late` tells whether a frame ending at the given position may be skipped before its costly conversion.
+/// `late` tells whether a frame ending at the given position is too late or superseded, so its costly conversion can be skipped.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decode(
     path: &Path,

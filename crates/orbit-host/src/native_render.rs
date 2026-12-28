@@ -648,6 +648,8 @@ struct VideoDecoder {
     duration: Arc<AtomicU64>,
     /// The transport position in seconds as `f64` bits, from which the worker skips frames that come too late.
     target: Arc<AtomicU64>,
+    /// The source seconds that pass per output frame, as `f64` bits; zero sends every frame.
+    frame_step: Arc<AtomicU64>,
     ended: bool,
     latest: Option<Arc<DynamicImage>>,
     prepared_frame: bool,
@@ -798,6 +800,10 @@ const MAX_ACTIVE_VIDEO_DECODERS: usize = 4;
 const VIDEO_BUFFER_FRAMES: usize = 3;
 /// A worker that cannot keep up still shows a picture this often.
 const LATE_FRAME_INTERVAL: Duration = Duration::from_millis(100);
+/// The highest standard output rate. Fast playback sends no more frames than this can show.
+const MAX_OUTPUT_FRAME_RATE: f64 = 60.0;
+/// Absorbs 59.94 fps sources and rounded container timestamps when spacing frames.
+const FRAME_STEP_TOLERANCE: f64 = 1.1;
 const STANDBY_BUFFER_SECONDS: f64 = 1.0;
 const MAX_ACTIVE_IMAGE_ASSETS: usize = 64;
 pub(crate) const MAX_ANIMATED_IMAGE_FRAMES: usize = 512;
@@ -1667,6 +1673,9 @@ impl NativeRenderRuntime {
                 forward_target = target;
                 if let Some(target) = target {
                     decoder.target.store(target.to_bits(), Ordering::Release);
+                    decoder
+                        .frame_step
+                        .store((rate / MAX_OUTPUT_FRAME_RATE).to_bits(), Ordering::Release);
                 }
                 while decoder
                     .prepared
@@ -4594,6 +4603,8 @@ fn spawn_video_decoder(
     let decoder_duration = duration.clone();
     let target = Arc::new(AtomicU64::new(start_time.to_bits()));
     let decoder_target = target.clone();
+    let frame_step = Arc::new(AtomicU64::new(0));
+    let decoder_step = frame_step.clone();
 
     let cancellation = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::sync_channel(VIDEO_BUFFER_FRAMES - 1);
@@ -4606,7 +4617,7 @@ fn spawn_video_decoder(
     let worker = thread::Builder::new()
         .name("presenter-orbit-video-decoder".to_string())
         .spawn(move || {
-            let last_sent = Cell::new(None::<Instant>);
+            let last_sent = Cell::new(None::<(Instant, f64)>);
             let result = video::decode(
                 &path,
                 start_time,
@@ -4615,15 +4626,18 @@ fn spawn_video_decoder(
                 &thread_cancellation,
                 &decoder_duration,
                 |frame| {
+                    let position = frame.position;
                     let sent = sender.send(frame).is_ok();
-                    last_sent.set(Some(Instant::now()));
+                    last_sent.set(Some((Instant::now(), position)));
                     sent
                 },
                 |end| {
-                    end <= f64::from_bits(decoder_target.load(Ordering::Acquire))
-                        && last_sent
-                            .get()
-                            .is_some_and(|sent| sent.elapsed() < LATE_FRAME_INTERVAL)
+                    last_sent.get().is_some_and(|(sent, position)| {
+                        let target = f64::from_bits(decoder_target.load(Ordering::Acquire));
+                        let step = f64::from_bits(decoder_step.load(Ordering::Acquire));
+                        end <= target.max(position + step * FRAME_STEP_TOLERANCE)
+                            && sent.elapsed() < LATE_FRAME_INTERVAL
+                    })
                 },
             );
             if thread_cancellation.load(Ordering::Acquire) {
@@ -4650,6 +4664,7 @@ fn spawn_video_decoder(
         local_clock: None,
         duration,
         target,
+        frame_step,
         ended: false,
         latest: None,
         prepared_frame: false,
@@ -4722,6 +4737,7 @@ fn spawn_reverse_video_decoder(
         local_clock: None,
         duration,
         target: Arc::default(),
+        frame_step: Arc::default(),
         ended: false,
         latest: None,
         prepared_frame: false,
