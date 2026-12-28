@@ -74,16 +74,19 @@ pub fn validate_url(raw_url: &str) -> Result<Url, String> {
 fn parse_items(xml: &str) -> Vec<RssItem> {
     let mut items = Vec::new();
     let mut offset = 0;
-    while let Some((_, tag_end, tag_name)) = find_element(xml, offset, &["item", "entry"]) {
+    // ASCII lowercasing keeps every byte offset valid in the original text.
+    let lower = xml.to_ascii_lowercase();
+    while let Some((_, tag_end, tag_name)) = find_element(&lower, offset, &["item", "entry"]) {
         let close = format!("</{tag_name}");
-        let lower = xml.to_ascii_lowercase();
         let Some(end) = lower[tag_end..].find(&close).map(|index| tag_end + index) else {
             break;
         };
         let block = &xml[tag_end..end];
-        let title = decode_xml_field(read_xml_field(block, &["title"]));
+        let lower_block = &lower[tag_end..end];
+        let title = decode_xml_field(read_xml_field(block, lower_block, &["title"]));
         let description = decode_xml_field(read_xml_field(
             block,
+            lower_block,
             &["description", "summary", "content", "encoded"],
         ));
         if !title.is_empty() || !description.is_empty() {
@@ -94,8 +97,7 @@ fn parse_items(xml: &str) -> Vec<RssItem> {
     items
 }
 
-fn find_element(xml: &str, offset: usize, names: &[&str]) -> Option<(usize, usize, String)> {
-    let lower = xml.to_ascii_lowercase();
+fn find_element(lower: &str, offset: usize, names: &[&str]) -> Option<(usize, usize, String)> {
     let mut cursor = offset;
     while let Some(relative_start) = lower[cursor..].find('<') {
         let start = cursor + relative_start;
@@ -112,10 +114,9 @@ fn find_element(xml: &str, offset: usize, names: &[&str]) -> Option<(usize, usiz
     None
 }
 
-fn read_xml_field<'a>(block: &'a str, names: &[&str]) -> Option<&'a str> {
+fn read_xml_field<'a>(block: &'a str, lower: &str, names: &[&str]) -> Option<&'a str> {
     let mut cursor = 0;
-    while let Some((_, content_start, tag_name)) = find_element(block, cursor, names) {
-        let lower = block.to_ascii_lowercase();
+    while let Some((_, content_start, tag_name)) = find_element(lower, cursor, names) {
         let close = format!("</{tag_name}");
         if let Some(content_end) = lower[content_start..]
             .find(&close)

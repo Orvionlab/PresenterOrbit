@@ -4,6 +4,7 @@ use super::{
 };
 use crate::native_transitions::{bilinear, write_pixel};
 use serde_json::{json, Value};
+use std::ops::Range;
 
 pub(super) struct Transform {
     center: (f64, f64),
@@ -281,28 +282,44 @@ pub(super) fn fit_slide(mut slide: SceneSlide, width: usize, height: usize) -> S
     slide
 }
 
-/// Puts back the pixels a layer drew beside a letterboxed slide.
-pub(super) fn clip_to_picture(output: &mut RenderTarget, slide: &SceneSlide, before: &[u8]) {
-    let Some([x, y, width, height]) = slide.picture else {
-        return;
-    };
+/// The byte ranges beside a letterboxed slide's picture, row by row.
+fn beside_picture(output: &RenderTarget, slide: &SceneSlide) -> Option<Vec<Range<usize>>> {
+    let [x, y, width, height] = slide.picture?;
     let column = |x: f64| (x / slide.width * output.width as f64).round() as usize;
     let row = |y: f64| (y / slide.height * output.height as f64).round() as usize;
     let (left, right) = (column(x) * 4, column(x + width) * 4);
-    let (top, bottom) = (row(y), row(y + height));
+    let picture_rows = row(y)..row(y + height);
     let stride = output.width * 4;
-    for (index, (pixels, before)) in output
-        .pixels
-        .chunks_exact_mut(stride)
-        .zip(before.chunks_exact(stride))
-        .enumerate()
-    {
-        if (top..bottom).contains(&index) {
-            pixels[..left].copy_from_slice(&before[..left]);
-            pixels[right..].copy_from_slice(&before[right..]);
-        } else {
-            pixels.copy_from_slice(before);
-        }
+    Some(
+        (0..output.height)
+            .flat_map(|row| {
+                let (start, end) = (row * stride, (row + 1) * stride);
+                if picture_rows.contains(&row) {
+                    [start..start + left, start + right..end]
+                } else {
+                    [start..end, end..end]
+                }
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn save_beside_picture(output: &RenderTarget, slide: &SceneSlide) -> Option<Vec<u8>> {
+    let ranges = beside_picture(output, slide)?;
+    let mut saved = Vec::with_capacity(ranges.iter().map(Range::len).sum());
+    for range in ranges {
+        saved.extend_from_slice(&output.pixels[range]);
+    }
+    Some(saved)
+}
+
+/// Puts back the pixels a layer drew beside a letterboxed slide.
+pub(super) fn restore_beside_picture(output: &mut RenderTarget, slide: &SceneSlide, saved: &[u8]) {
+    let mut offset = 0;
+    for range in beside_picture(output, slide).into_iter().flatten() {
+        let length = range.len();
+        output.pixels[range].copy_from_slice(&saved[offset..offset + length]);
+        offset += length;
     }
 }
 

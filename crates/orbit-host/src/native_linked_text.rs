@@ -1263,16 +1263,15 @@ pub(crate) fn transform_text_runs(
     graphic: &str,
     delimiter: Option<&str>,
 ) -> Option<Vec<Value>> {
-    let mut chars = Vec::<(char, Value)>::new();
-    for run in runs {
+    // Each character carries the index of its run.
+    let mut chars = Vec::<(char, usize)>::new();
+    for (index, run) in runs.iter().enumerate() {
         let text = run.get("text")?.as_str()?;
-        for character in text.chars() {
-            chars.push((character, run.clone()));
-        }
+        chars.extend(text.chars().map(|character| (character, index)));
     }
-    fn line(chars: Vec<(char, Value)>, mode: &str, delimiter: &str) -> Vec<(char, Value)> {
+    fn line(chars: Vec<(char, usize)>, mode: &str, delimiter: &str) -> Vec<(char, usize)> {
         let mut result = Vec::new();
-        let mut pending: Option<Value> = None;
+        let mut pending: Option<usize> = None;
         for (character, run) in chars {
             match mode {
                 "Remove line returns" if matches!(character, '\r' | '\n' | '\u{2028}') => continue,
@@ -1297,15 +1296,15 @@ pub(crate) fn transform_text_runs(
                 } else {
                     delimiter
                 };
-                result.extend(separator.chars().map(|c| (c, format.clone())));
+                result.extend(separator.chars().map(|c| (c, format)));
             } else if mode == "One character per line" && !result.is_empty() {
-                result.push(('\n', run.clone()));
+                result.push(('\n', run));
             }
             result.push((character, run));
         }
         if mode == "Replace line returns" {
             if let Some(format) = pending {
-                result.extend(delimiter.chars().map(|c| (c, format.clone())));
+                result.extend(delimiter.chars().map(|c| (c, format)));
             }
         }
         result
@@ -1321,7 +1320,7 @@ pub(crate) fn transform_text_runs(
             .to_lowercase();
         let formats = chars
             .into_iter()
-            .flat_map(|(c, format)| c.to_lowercase().map(move |_| format.clone()))
+            .flat_map(|(c, format)| c.to_lowercase().map(move |_| format))
             .collect::<Vec<_>>();
         chars = lower.chars().zip(formats).collect();
     }
@@ -1330,7 +1329,7 @@ pub(crate) fn transform_text_runs(
             .into_iter()
             .flat_map(|(c, format)| {
                 let converted: Vec<char> = c.to_uppercase().collect();
-                converted.into_iter().map(move |c| (c, format.clone()))
+                converted.into_iter().map(move |c| (c, format))
             })
             .collect();
     }
@@ -1347,27 +1346,32 @@ pub(crate) fn transform_text_runs(
                 } else {
                     vec![c]
                 };
-                converted.into_iter().map(move |c| (c, format.clone()))
+                converted.into_iter().map(move |c| (c, format))
             })
             .collect();
     }
     chars = line(chars, graphic, delimiter.unwrap_or(" "));
-    let mut result: Vec<Value> = Vec::new();
-    for (character, mut run) in chars {
-        let object = run.as_object_mut()?;
-        object.insert("text".into(), Value::String(character.to_string()));
-        if let Some(last) = result
-            .last_mut()
-            .filter(|last| last.get("style") == run.get("style"))
-        {
-            last.get_mut("text")?.as_str()?;
-            let text = last.get_mut("text")?.as_str()?.to_string() + &character.to_string();
-            last["text"] = Value::String(text);
-        } else {
-            result.push(run);
+    let mut merged: Vec<(usize, String)> = Vec::new();
+    for (character, run) in chars {
+        match merged.last_mut() {
+            Some((last, text))
+                if *last == run || runs[*last].get("style") == runs[run].get("style") =>
+            {
+                text.push(character);
+            }
+            _ => merged.push((run, character.to_string())),
         }
     }
-    Some(result)
+    Some(
+        merged
+            .into_iter()
+            .map(|(run, text)| {
+                let mut run = runs[run].clone();
+                run["text"] = Value::String(text);
+                run
+            })
+            .collect(),
+    )
 }
 
 fn json_number(value: Option<&Value>) -> Option<f64> {

@@ -6156,7 +6156,7 @@ fn draw_scene_layer(
             text_reveal_visual,
         )
     };
-    let before = slide.picture.map(|_| output.pixels.to_vec());
+    let before = object_transform::save_beside_picture(output, slide);
     let rendered = if let Some(transform) = object_transform::Transform::new(output, slide, layer) {
         let rendered = transform.draw(output, slide, layer, draw);
         if map_carets {
@@ -6171,7 +6171,7 @@ fn draw_scene_layer(
         draw(output, slide, layer)
     };
     if let Some(before) = before {
-        object_transform::clip_to_picture(output, slide, &before);
+        object_transform::restore_beside_picture(output, slide, &before);
     }
     rendered
 }
@@ -7917,6 +7917,7 @@ fn paint_shape_outline(
     let start_y = (top - stroke_width / 2 - outset).max(0);
     let end_x = (right + stroke_width / 2 + outset).min(width as isize);
     let end_y = (bottom + stroke_width / 2 + outset).min(height as isize);
+    let color = parse_color(color).unwrap_or([255, 255, 255, 255]);
     for y in start_y..end_y {
         for x in start_x..end_x {
             let local_x = (x - left) as f32 / target_width;
@@ -7964,7 +7965,7 @@ fn paint_shape_outline(
                 width,
                 x as usize,
                 y as usize,
-                parse_color(color).unwrap_or([255, 255, 255, 255]),
+                color,
                 opacity
                     * shape_feather_alpha(
                         geometry,
