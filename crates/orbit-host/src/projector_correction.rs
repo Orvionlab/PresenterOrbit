@@ -6,6 +6,8 @@
 //! `1 / blendGamma`; this does not claim to model a projector's physical or
 //! optical response.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -159,12 +161,16 @@ impl ProjectorCorrection {
     }
 
     /// Warps and recolors a straight-alpha BGRA picture. Pixels outside the corners stay transparent.
-    pub fn apply(&self, source: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> {
+    pub fn apply(
+        &self,
+        source: Cow<'_, [u8]>,
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<u8>, String> {
         self.validate()?;
         if width == 0 || height == 0 || source.len() != width * height * 4 {
             return Err("Projector correction frame buffer has an invalid size.".into());
         }
-        let h = inverse_homography(self.corners)?;
         let levels = self.levels();
         let bytes = levels.map(|channel| channel.map(|level| (level + 0.5) as u8));
         let edges = self.edges;
@@ -178,6 +184,34 @@ impl ProjectorCorrection {
                 .collect();
             (horizontal, vertical)
         });
+        let recolor = |[blue, green, red, alpha]: [u8; 4], x: usize, y: usize| {
+            if alpha == 0 {
+                return [0; 4];
+            }
+            let color = [blue, green, red].map(usize::from);
+            let [blue, green, red] = match &weights {
+                None => std::array::from_fn(|channel| bytes[channel][color[channel]]),
+                Some((horizontal, vertical)) => {
+                    let weight = horizontal[x] * vertical[y];
+                    // The cast limits the value to 255.
+                    std::array::from_fn(|channel| {
+                        (levels[channel][color[channel]] * weight + 0.5) as u8
+                    })
+                }
+            };
+            [blue, green, red, alpha]
+        };
+        if self.corners == crate::output_layout::neutral_corners() {
+            // Every pixel stays in its place, so sampling would only return the same pixel.
+            let mut pixels = source.into_owned();
+            for_each_row(&mut pixels, width * 4, |y, row| {
+                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    *pixel = recolor(*pixel, x, y);
+                }
+            });
+            return Ok(pixels);
+        }
+        let h = inverse_homography(self.corners)?;
         let source = source.as_chunks::<4>().0;
         // Source positions count in 1/256 of a pixel.
         let (right, bottom) = (((width - 1) * 256) as f32, ((height - 1) * 256) as f32);
@@ -221,22 +255,7 @@ impl ProjectorCorrection {
                         (left & 255) as u32,
                         (top & 255) as u32,
                     );
-                    if sampled[3] == 0 {
-                        continue;
-                    }
-                    let [blue, green, red, alpha] = sampled;
-                    let color = [blue, green, red].map(usize::from);
-                    let [blue, green, red] = match &weights {
-                        None => std::array::from_fn(|channel| bytes[channel][color[channel]]),
-                        Some((horizontal, vertical)) => {
-                            let weight = horizontal[(left + 128) >> 8] * vertical[(top + 128) >> 8];
-                            // The cast limits the value to 255.
-                            std::array::from_fn(|channel| {
-                                (levels[channel][color[channel]] * weight + 0.5) as u8
-                            })
-                        }
-                    };
-                    *pixel = [blue, green, red, alpha];
+                    *pixel = recolor(sampled, (left + 128) >> 8, (top + 128) >> 8);
                 }
             }
         });

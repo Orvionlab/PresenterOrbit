@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -817,8 +818,17 @@ pub struct NativeCompositor {
     layer_transitions: HashMap<(String, TransitionLayer), LayerTransitionState>,
     media_selections: HashMap<String, (Value, bool)>,
     look_transitions: HashMap<String, LookTransitionState>,
+    corrected_frames: HashMap<String, CorrectedFrame>,
     fill_clocks: HashMap<String, native_fill_playback::FillClock>,
     object_build_transitions: native_object_builds::ObjectBuildTransitions,
+}
+
+/// The last corrected picture of one output and what it was made from.
+struct CorrectedFrame {
+    source: NativeLayeredFrame,
+    viewport: Option<crate::output_canvas::CanvasViewport>,
+    correction: crate::projector_correction::ProjectorCorrection,
+    frame: NativeLayeredFrame,
 }
 
 /// Per-output history of one layer, used to transition from what it showed before.
@@ -1067,6 +1077,7 @@ impl NativeCompositor {
             layer_transitions: HashMap::new(),
             media_selections: HashMap::new(),
             look_transitions: HashMap::new(),
+            corrected_frames: HashMap::new(),
             fill_clocks: HashMap::new(),
             object_build_transitions: native_object_builds::ObjectBuildTransitions::default(),
         }
@@ -1085,6 +1096,7 @@ impl NativeCompositor {
             layer_transitions: HashMap::new(),
             media_selections: HashMap::new(),
             look_transitions: HashMap::new(),
+            corrected_frames: HashMap::new(),
             fill_clocks: HashMap::new(),
             object_build_transitions: native_object_builds::ObjectBuildTransitions::default(),
         }
@@ -1309,7 +1321,8 @@ impl NativeCompositor {
         let correction =
             crate::projector_correction::parse_optional(content.get("projectorCorrection"))?;
         if let Some(correction) = correction {
-            let rendered = if content
+            let mut cropped = None;
+            let source = if content
                 .get("testPattern")
                 .is_some_and(|value| !value.is_null())
             {
@@ -1333,19 +1346,20 @@ impl NativeCompositor {
                         .ok_or_else(|| "Canvas output content must be an object.".to_string())?;
                     source.remove("canvasViewport");
                     source.remove("projectorCorrection");
-                    let source = self.try_render_layered_base_for(
+                    cropped = Some(viewport);
+                    self.try_render_layered_base_for(
                         namespace,
                         &source_content,
                         viewport.canvas_width,
                         viewport.canvas_height,
-                    )?;
-                    crop_scale_layered_frame(&source, viewport, width, height)?
+                    )?
                 }
             } else {
                 self.try_render_layered_base_for(namespace, content, width, height)?
             };
-            return apply_projector_correction(rendered, &correction);
+            return self.corrected_frame(namespace, source, cropped, correction, width, height);
         }
+        self.corrected_frames.remove(namespace);
 
         if content
             .get("testPattern")
@@ -1379,6 +1393,49 @@ impl NativeCompositor {
             viewport.canvas_height,
         )?;
         crop_scale_layered_frame(&source, viewport, width, height)
+    }
+
+    /// Corrects a frame, or returns the last result while the picture under it is the same. A video
+    /// has fewer pictures than its output has frames.
+    fn corrected_frame(
+        &mut self,
+        namespace: &str,
+        source: NativeLayeredFrame,
+        viewport: Option<crate::output_canvas::CanvasViewport>,
+        correction: crate::projector_correction::ProjectorCorrection,
+        width: usize,
+        height: usize,
+    ) -> Result<NativeLayeredFrame, String> {
+        if let Some(last) = self.corrected_frames.get(namespace).filter(|last| {
+            (last.frame.width, last.frame.height) == (width, height)
+                && last.viewport == viewport
+                && last.correction == correction
+                && last.source.shows_same_picture(&source)
+        }) {
+            let mut frame = last.frame.clone();
+            frame.dynamic_media = source.dynamic_media;
+            for layer in &mut frame.layers {
+                layer.dynamic_media = source.dynamic_media;
+            }
+            return Ok(frame);
+        }
+        let frame = match viewport {
+            Some(viewport) => apply_projector_correction(
+                &crop_scale_layered_frame(&source, viewport, width, height)?,
+                &correction,
+            )?,
+            None => apply_projector_correction(&source, &correction)?,
+        };
+        self.corrected_frames.insert(
+            namespace.to_string(),
+            CorrectedFrame {
+                source,
+                viewport,
+                correction,
+                frame: frame.clone(),
+            },
+        );
+        Ok(frame)
     }
 
     pub fn try_render_key_fill_pair_for(
@@ -1663,7 +1720,7 @@ fn apply_key_fill_signal(
 }
 
 fn apply_projector_correction(
-    frame: NativeLayeredFrame,
+    frame: &NativeLayeredFrame,
     correction: &crate::projector_correction::ProjectorCorrection,
 ) -> Result<NativeLayeredFrame, String> {
     crate::output_canvas::CanvasSize {
@@ -1676,12 +1733,16 @@ fn apply_projector_correction(
         .checked_mul(frame.height)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "Projector correction frame is too large.".to_string())?;
-    let flattened = frame.flatten();
-    if flattened.pixels.len() != expected_len {
+    // A layer that replaces everything below it already is the whole picture.
+    let source = match frame.layers.last() {
+        Some(layer) if layer.replace => Cow::Borrowed(layer.pixels.as_slice()),
+        _ => Cow::Owned(frame.flatten().pixels),
+    };
+    if source.len() != expected_len {
         return Err("Projector correction frame buffer has an invalid size.".into());
     }
 
-    let pixels = correction.apply(&flattened.pixels, frame.width, frame.height)?;
+    let pixels = correction.apply(source, frame.width, frame.height)?;
 
     let mut hasher = DefaultHasher::new();
     frame.width.hash(&mut hasher);
@@ -1695,7 +1756,7 @@ fn apply_projector_correction(
         .map_err(|error| format!("Projector correction could not be serialized: {error}"))?
         .hash(&mut hasher);
 
-    let dynamic_media = flattened.dynamic_media;
+    let dynamic_media = frame.dynamic_media;
     Ok(NativeLayeredFrame {
         width: frame.width,
         height: frame.height,
