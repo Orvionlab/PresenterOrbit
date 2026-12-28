@@ -563,6 +563,11 @@ upgrade. Requests use relative API URLs without a leading slash, for example
 `{"url":"v1/libraries","method":"GET"}`. Responses echo the complete `url` and
 contain either `data` or `error`. Optional JSON `body` carries timer/stage updates.
 
+The Windows installer adds the inbound firewall rule `Presenter Orbit network control`
+for private and domain networks. It adds the rule once, so updates keep a later change
+by the user, and an uninstall removes it. On a public network, and for the portable
+build, Windows asks for permission itself.
+
 On Windows, `npm start` normally runs `target/dev-run/orbit-app.exe` so that
 Windows Firewall can reuse the same application rule after a rebuild. If an
 earlier output process still holds the executable open, the launcher warns

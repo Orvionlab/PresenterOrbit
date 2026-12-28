@@ -21,6 +21,8 @@ SetCompressor /SOLID lzma
 !define BUNDLEID "com.presenterorbit.desktop"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUPRODUCTKEY "Software\${MANUFACTURER}\${PRODUCTNAME}"
+; Windows names the rules of its own prompt after the product, so this name must differ from it.
+!define FIREWALLRULE "Presenter Orbit network control"
 !define WEBVIEW2GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "${PRODUCTNAME}"
@@ -79,6 +81,8 @@ LangString deleteData ${LANG_ENGLISH} "Also delete the current user's applicatio
 LangString deleteData ${LANG_DUTCH} "Ook de instellingen en applicatiegegevens van de huidige gebruiker verwijderen? Werkruimtes blijven behouden."
 LangString webview2Failed ${LANG_ENGLISH} "The Microsoft Edge WebView2 runtime could not be installed. Web backgrounds need it; the rest of the application works without."
 LangString webview2Failed ${LANG_DUTCH} "De Microsoft Edge WebView2-runtime kon niet worden geinstalleerd. Webachtergronden hebben die nodig; de rest van de applicatie werkt zonder."
+LangString firewallFailed ${LANG_ENGLISH} "Windows Firewall could not be set up. Allow Presenter Orbit there to use OSC and remote control."
+LangString firewallFailed ${LANG_DUTCH} "Windows Firewall kon niet worden ingesteld. Sta Presenter Orbit daar toe om OSC en afstandsbediening te gebruiken."
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -207,6 +211,23 @@ SectionEnd
   DeleteRegKey SHCTX "Software\Classes\PresenterOrbit.${EXT}"
 !macroend
 
+; Lets OSC and remote control in on private and domain networks. Runs once, so a later choice of the user survives
+; updates. A dismissed Windows prompt leaves block rules, which win over an allow rule and are removed first.
+Function AllowThroughFirewall
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall show rule name="${FIREWALLRULE}"'
+  Pop $0
+  ${If} $0 == "0"
+    Return
+  ${EndIf}
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all dir=in program="$INSTDIR\${MAINBINARY}"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${FIREWALLRULE}" dir=in action=allow program="$INSTDIR\${MAINBINARY}" profile=private,domain'
+  Pop $0
+  ${If} $0 != "0"
+    DetailPrint "$(firewallFailed)"
+  ${EndIf}
+FunctionEnd
+
 Section "Install"
   Call CloseRunningApplication
   !insertmacro RetireMcpBridge
@@ -232,6 +253,7 @@ Section "Install"
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" $0
 
+  Call AllowThroughFirewall
   Call CreateStartMenuShortcut
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
@@ -302,6 +324,8 @@ Section "Uninstall"
   RMDir "$INSTDIR"
 
   ${If} $UpdateMode <> 1
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FIREWALLRULE}"'
+    Pop $0
     Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
