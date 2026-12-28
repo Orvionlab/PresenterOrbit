@@ -7180,9 +7180,35 @@ fn apply_runtime_screen_config(app: &Host, state: &AppState, value: &Value) -> R
         if let Some(message) = synchronize_display_outputs_locked(app, state, &physical_config)? {
             let _ = app.emit("output:display-error", message);
         }
+        rename_windowed_outputs(app, state, value)?;
     }
     drop(snapshot_state);
     schedule_output_rss_refreshes(app, pending_rss_urls);
+    Ok(())
+}
+
+fn rename_windowed_outputs(app: &Host, state: &AppState, screens: &Value) -> Result<(), String> {
+    let mut renamed = Vec::new();
+    for output in state
+        .windowed_outputs
+        .lock()
+        .map_err(|_| "Output state is unavailable.".to_string())?
+        .values_mut()
+    {
+        let Some(config) = screens.get(&output.source_screen_id) else {
+            continue;
+        };
+        let label = screen_label(&output.source_screen_id, config);
+        if output.label != label {
+            output.label = label.clone();
+            renamed.push((output.window_label.clone(), label));
+        }
+    }
+    for (window_label, label) in renamed {
+        if let Some(window) = app.get_window(&window_label) {
+            window.set_title(&label)?;
+        }
+    }
     Ok(())
 }
 
@@ -7455,6 +7481,12 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
 
 fn create_windowed_output(app: &Host, state: &AppState, args: &[Value]) -> Result<Value, String> {
     let source_screen_id = argument(args, 0)?.as_str().unwrap_or_default().to_string();
+    let label = lock_output_snapshot_state(&state.output_snapshot)?
+        .cache
+        .as_ref()
+        .and_then(|cached| cached.snapshot["screenConfig"].get(&source_screen_id))
+        .map(|config| screen_label(&source_screen_id, config))
+        .ok_or_else(|| format!("Screen '{source_screen_id}' is unavailable."))?;
     if let Some(content) = args.get(1) {
         let content = output_scene::build_output_scene(&source_screen_id, content)?;
         let mut snapshot_state = lock_output_snapshot_state(&state.output_snapshot)?;
@@ -7467,11 +7499,6 @@ fn create_windowed_output(app: &Host, state: &AppState, args: &[Value]) -> Resul
     }
     let id = format!("windowed-output-{}", uuid::Uuid::new_v4());
     let window_label = format!("output-{}", uuid::Uuid::new_v4());
-    let label = if source_screen_id.is_empty() {
-        "Window Output".to_string()
-    } else {
-        format!("{source_screen_id} Window Output")
-    };
     let (output_window, surface) = create_windowed_native_output_window(
         app,
         state,
@@ -7899,14 +7926,23 @@ fn screen_output_format(
         })
 }
 
+fn screen_label(screen_id: &str, config: &Value) -> String {
+    display_label(
+        config["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(screen_id),
+    )
+}
+
 fn display_screen_configs(value: &Value) -> Result<Vec<(String, String, String)>, String> {
     let configs = value
         .as_object()
         .ok_or_else(|| "Screen configuration must be an object.".to_string())?;
     Ok(configs
         .iter()
-        .filter_map(|(screen_id, config)| {
-            let config = config.as_object()?;
+        .filter_map(|(screen_id, screen)| {
+            let config = screen.as_object()?;
             let enabled = config
                 .get("enabled")
                 .and_then(Value::as_bool)
@@ -7918,13 +7954,7 @@ fn display_screen_configs(value: &Value) -> Result<Vec<(String, String, String)>
             if !enabled || target_type != "display" {
                 return None;
             }
-            let label = display_label(
-                config
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .filter(|label| !label.trim().is_empty())
-                    .unwrap_or(screen_id),
-            );
+            let label = screen_label(screen_id, screen);
             // An unassigned screen is a placeholder, including before its first layout edit.
             let target_id = config
                 .get("targetId")
