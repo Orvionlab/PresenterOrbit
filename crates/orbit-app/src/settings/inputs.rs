@@ -30,6 +30,13 @@ pub struct Inputs(
     pub bool,
 );
 
+impl Inputs {
+    /// Drops the typed text of a field, so it shows the saved value again.
+    pub(super) fn forget(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+}
+
 impl SettingsView {
     pub(super) fn field_state(
         &mut self,

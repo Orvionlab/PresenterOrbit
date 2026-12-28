@@ -116,6 +116,9 @@ pub struct Video {
     pub layout_error: Option<String>,
     pub calibration_sliders:
         std::collections::HashMap<String, Entity<orbit_ui::controls::SliderState>>,
+    /// The latest unsaved value of each moved slider; one is saved at a time.
+    pub(super) slider_edits: Vec<super::video_layout::SliderEdit>,
+    pub(super) slider_saving: bool,
     pub renaming: Option<Rename>,
     /// The screen whose delete awaits confirmation.
     pub confirm_delete: Option<String>,

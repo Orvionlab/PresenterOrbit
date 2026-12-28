@@ -13,8 +13,10 @@ use orbit_ui::controls::{
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
+use crate::output::windows::apply_config;
+
 use super::{
-    video::{group_entries, OUTPUT_FORMATS},
+    video::{group_entries, update_mutation, OUTPUT_FORMATS},
     view::SettingsView,
 };
 
@@ -24,6 +26,21 @@ struct Numeric {
     value: f64,
     range: (f64, f64),
     step: f64,
+}
+
+type LayoutChange = Rc<dyn Fn(&mut OutputLayout, f64)>;
+
+/// A slider value waiting for the save before it.
+pub(super) struct SliderEdit {
+    key: String,
+    screen: String,
+    value: f64,
+    change: LayoutChange,
+}
+
+/// Two decimals, without the noise of the slider's `f32` and without a negative zero.
+fn rounded(value: f64) -> f64 {
+    (value * 100.).round() / 100. + 0.
 }
 
 fn numeric(
@@ -49,21 +66,69 @@ impl SettingsView {
         change: impl FnOnce(&mut OutputLayout),
         cx: &mut Context<Self>,
     ) {
+        if let Some(patch) = self.layout_patch(id, change, cx) {
+            self.update_screen(id, patch, cx);
+        }
+    }
+
+    /// The screen patch of a layout change, or nothing when it is invalid or changes nothing.
+    fn layout_patch(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut OutputLayout),
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
         let result =
-            OutputLayout::from_screen(id, &self.screen_configs(cx)[id]).and_then(|mut layout| {
+            OutputLayout::from_screen(id, &self.screen_configs(cx)[id]).and_then(|saved| {
+                let mut layout = saved.clone();
                 change(&mut layout);
                 layout.validate()?;
-                serde_json::to_value(layout).map_err(|error| error.to_string())
+                if layout == saved {
+                    return Ok(None);
+                }
+                serde_json::to_value(layout)
+                    .map(|layout| Some(json!({"outputLayout": layout})))
+                    .map_err(|error| error.to_string())
             });
+        cx.notify();
         match result {
-            Ok(value) => {
+            Ok(patch) => {
                 self.video.layout_error = None;
-                self.update_screen(id, json!({"outputLayout": value}), cx);
+                patch
             }
             Err(error) => {
                 self.video.layout_error = Some(error);
-                cx.notify();
+                None
             }
+        }
+    }
+
+    /// Dragging sends more values than can be saved, so values passed during a save are skipped.
+    fn save_slider_edits(&mut self, cx: &mut Context<Self>) {
+        while !self.video.slider_saving && !self.video.slider_edits.is_empty() {
+            let edit = self.video.slider_edits.remove(0);
+            let Some(patch) =
+                self.layout_patch(&edit.screen, |layout| (edit.change)(layout, edit.value), cx)
+            else {
+                continue;
+            };
+            self.video.slider_saving = true;
+            let mutation = update_mutation(&edit.screen, &Value::Null, patch);
+            let save = apply_config(&self.runtime, mutation, cx);
+            let path = self.runtime.content.read(cx).workspace_path.clone();
+            let view = cx.entity();
+            cx.spawn(async move |_, cx| {
+                save.await;
+                view.update(cx, |view, cx| {
+                    view.video.slider_saving = false;
+                    if view.runtime.content.read(cx).workspace_path != path {
+                        view.video.slider_edits.clear();
+                    }
+                    view.save_slider_edits(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -86,6 +151,7 @@ impl SettingsView {
                 self.video.selected_blend = None;
                 self.video.output_tab = "hardware".into();
                 self.video.calibration_sliders.clear();
+                self.video.slider_edits.clear();
                 self.video.layout_error = None;
                 self.update_screen(id, json!({"outputLayout": value}), cx);
             }
@@ -106,12 +172,61 @@ impl SettingsView {
         change: impl Fn(&mut OutputLayout, f64) + 'static,
     ) -> AnyElement {
         let theme = *cx.theme();
-        let change = Rc::new(change);
+        let change: LayoutChange = Rc::new(change);
         let key = format!("output-{screen}-{}", spec.key);
+        let mut shown = spec.value;
+        let state = if slider {
+            let state = if let Some(state) = self.video.calibration_sliders.get(&key) {
+                state.clone()
+            } else {
+                let state = range_state(
+                    spec.range.0 as f32,
+                    spec.range.1 as f32,
+                    spec.step as f32,
+                    spec.value as f32,
+                    cx,
+                );
+                let (owner, edited, change) = (screen.to_string(), key.clone(), change.clone());
+                cx.subscribe(&state, move |view, _, event: &SliderEvent, cx| {
+                    let SliderEvent::Change(value) = event else {
+                        return;
+                    };
+                    let value = rounded(f64::from(value.end()));
+                    let edits = &mut view.video.slider_edits;
+                    if let Some(edit) = edits.iter_mut().find(|edit| edit.key == edited) {
+                        edit.value = value;
+                    } else {
+                        edits.push(SliderEdit {
+                            key: edited.clone(),
+                            screen: owner.clone(),
+                            value,
+                            change: change.clone(),
+                        });
+                    }
+                    view.save_slider_edits(cx);
+                })
+                .detach();
+                self.video
+                    .calibration_sliders
+                    .insert(key.clone(), state.clone());
+                state
+            };
+            // A save that is still running answers with an older value than the slider has.
+            if self.video.slider_saving {
+                shown = f64::from(state.read(cx).value().end());
+            } else if (f64::from(state.read(cx).value().end()) - spec.value).abs() > 1e-6 {
+                state.update(cx, |state, cx| {
+                    state.set_value(spec.value as f32, window, cx)
+                });
+            }
+            Some(state)
+        } else {
+            None
+        };
         let (owner, typed) = (screen.to_string(), change.clone());
         let control = self.number_control(
             &key,
-            &spec.value.to_string(),
+            &rounded(shown).to_string(),
             spec.range,
             spec.step,
             window,
@@ -136,38 +251,7 @@ impl SettingsView {
                     .child(spec.label.clone()),
             );
         let number_selector = format!("{key}-number");
-        if slider {
-            let state = if let Some(state) = self.video.calibration_sliders.get(&key) {
-                state.clone()
-            } else {
-                let state = range_state(
-                    spec.range.0 as f32,
-                    spec.range.1 as f32,
-                    spec.step as f32,
-                    spec.value as f32,
-                    cx,
-                );
-                let owner = screen.to_string();
-                cx.subscribe(&state, move |view, _, event: &SliderEvent, cx| {
-                    if let SliderEvent::Change(value) = event {
-                        view.edit_layout(
-                            &owner,
-                            |layout| change(layout, f64::from(value.end())),
-                            cx,
-                        );
-                    }
-                })
-                .detach();
-                self.video
-                    .calibration_sliders
-                    .insert(key.clone(), state.clone());
-                state
-            };
-            if (f64::from(state.read(cx).value().end()) - spec.value).abs() > spec.step * 0.5 {
-                state.update(cx, |state, cx| {
-                    state.set_value(spec.value as f32, window, cx)
-                });
-            }
+        if let Some(state) = state {
             row = row.child(
                 div()
                     .flex_1()
@@ -717,12 +801,8 @@ impl SettingsView {
                             format!("{index}-color-{name}"),
                             t.t(&format!("screenLayout.{name}")),
                             value,
-                            if name == "gamma" {
-                                (-2., 2.)
-                            } else {
-                                (-1., 1.)
-                            },
-                            0.01,
+                            (-1., 1.),
+                            0.1,
                         ),
                         true,
                         window,
@@ -792,15 +872,20 @@ impl SettingsView {
                                 };
                                 let key = format!("output-{id}-{index}-{name}-{axis}");
                                 let owner = id.to_string();
+                                let field = key.clone();
                                 let control = self.number_control(
                                     &key,
-                                    &value.to_string(),
+                                    &(value.round() as i64).to_string(),
                                     (-size, size),
                                     1.,
                                     window,
                                     cx,
                                     move |view, value, cx| {
-                                        if let Ok(value) = value.parse::<f64>() {
+                                        if let Ok(typed) = value.parse::<f64>() {
+                                            let value = typed.round();
+                                            if value != typed {
+                                                view.inputs.forget(&field);
+                                            }
                                             view.edit_layout(
                                                 &owner,
                                                 |layout| {
