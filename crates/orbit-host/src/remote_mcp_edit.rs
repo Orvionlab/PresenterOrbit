@@ -580,7 +580,11 @@ fn edit_media(
             .and_then(|value| value.to_str())
             .ok_or("Media file name must be text.")?;
         let id = json!(Uuid::new_v4().to_string());
-        media.push(json!({"id":id,"title":title,"type":kind,"sourcePath":source,"libraryId":input["libraryId"]}));
+        let mut item = json!({"id":id,"title":title,"type":kind,"sourcePath":source,"libraryId":input["libraryId"]});
+        if let Some(fields) = item.as_object_mut() {
+            crate::general_settings_options::apply(fields);
+        }
+        media.push(item);
         id
     };
     let answer = app.invoke(

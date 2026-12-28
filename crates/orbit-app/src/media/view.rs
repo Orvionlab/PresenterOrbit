@@ -1337,6 +1337,9 @@ impl MediaBin {
                 continue;
             };
             let mut item = json!({"id":uuid::Uuid::new_v4().to_string(),"title":title,"type":kind,"sourcePath":path});
+            if let Some(fields) = item.as_object_mut() {
+                orbit_host::apply_media_import_defaults(fields);
+            }
             // Media only land in the selected playlist: with none (or a folder or the root selected) the file is ignored.
             let target = if kind == "audio" {
                 &self.audio_library

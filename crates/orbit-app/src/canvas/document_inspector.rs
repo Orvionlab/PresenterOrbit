@@ -420,6 +420,9 @@ impl SlideCanvas {
             self.status = "Selected media has no ID.".into();
             return;
         };
+        if let Some(fields) = media.as_object_mut() {
+            orbit_host::apply_media_import_defaults(fields);
+        }
         let runtime = self.runtime.clone();
         let host = runtime.host.clone();
         let path = self.workspace.clone();

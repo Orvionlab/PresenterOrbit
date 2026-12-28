@@ -10285,6 +10285,38 @@ fn write_media(
         .filter_map(|library| library.get("id").and_then(Value::as_str))
         .map(str::to_string)
         .collect::<HashSet<_>>();
+    // A newly linked folder has no media records yet; its files keep the import defaults of this moment.
+    for library in media_libraries.iter().filter_map(Value::as_object) {
+        let (Some("smart"), Some(id), Some(root)) = (
+            library.get("type").and_then(Value::as_str),
+            library.get("id").and_then(Value::as_str),
+            library.get("sourcePath").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let known = existing["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|known| known["id"] == id && known["sourcePath"] == root);
+        if known {
+            continue;
+        }
+        let behavior = smart_library_behavior(library)?;
+        for media in scan_media_files(Path::new(root), id, behavior)? {
+            let path = media["sourcePath"]
+                .as_str()
+                .ok_or("Missing scanned media path.")?;
+            if !settings.contains_key(path) {
+                store_media_background_settings(
+                    &mut settings,
+                    &media,
+                    Some(Path::new(path)),
+                    true,
+                )?;
+            }
+        }
+    }
     let mut media_entries = Vec::new();
 
     let mut persisted_asset_files = HashMap::new();
@@ -10311,7 +10343,7 @@ fn write_media(
             .and_then(Value::as_str)
             .is_some_and(|library_id| smart_library_ids.contains(library_id))
         {
-            store_media_background_settings(&mut settings, &media, source_path.as_deref(), None)?;
+            store_media_background_settings(&mut settings, &media, source_path.as_deref(), true)?;
             continue;
         }
         let source = source_path
@@ -10330,7 +10362,7 @@ fn write_media(
                 let source = source_path
                     .as_deref()
                     .ok_or("External media requires a source path.")?;
-                store_media_background_settings(&mut settings, &media, Some(source), None)?;
+                store_media_background_settings(&mut settings, &media, Some(source), false)?;
                 let mut entry = media
                     .as_object()
                     .cloned()
@@ -10380,7 +10412,7 @@ fn write_media(
         let external = external && !workspace_asset;
         let mut file_name = String::new();
         if external {
-            store_media_background_settings(&mut settings, &media, Some(&source), None)?;
+            store_media_background_settings(&mut settings, &media, Some(&source), false)?;
         } else {
             let known = media["assetFile"].as_str().filter(|file| {
                 managed_files.contains(file)
@@ -10515,7 +10547,10 @@ fn write_media(
     }))
 }
 
-const MEDIA_ITEM_FIELDS: [&str; 11] = [
+const MEDIA_ITEM_FIELDS: [&str; 14] = [
+    "audioPlayback",
+    "audioLoopCount",
+    "audioLoopTime",
     "markers",
     "mediaScale",
     "mediaAlignment",
@@ -10533,9 +10568,9 @@ fn store_media_background_settings(
     settings: &mut Map<String, Value>,
     media: &Value,
     source_path: Option<&Path>,
-    asset_path: Option<&Path>,
+    smart: bool,
 ) -> Result<(), String> {
-    for path in [source_path, asset_path].into_iter().flatten() {
+    if let Some(path) = source_path {
         let key = path.to_string_lossy().to_string();
         if let Some(entry) = settings.get_mut(&key).and_then(Value::as_object_mut) {
             entry.remove("mediaEffectPresetId");
@@ -10544,41 +10579,43 @@ fn store_media_background_settings(
             || settings
                 .get(&key)
                 .is_some_and(|entry| entry.get("thumbnailFile").is_some());
-        if !has_thumbnail {
-            continue;
-        }
-        let entry = settings.entry(key).or_insert_with(|| json!({}));
-        let object = entry
-            .as_object_mut()
-            .ok_or("Media settings must be objects.")?;
-        for key in ["thumbnailFile", "thumbnailTimeSeconds"] {
-            object.remove(key);
-            if let Some(value) = media.get(key) {
-                object.insert(key.into(), value.clone());
+        if has_thumbnail {
+            let entry = settings.entry(key).or_insert_with(|| json!({}));
+            let object = entry
+                .as_object_mut()
+                .ok_or("Media settings must be objects.")?;
+            for key in ["thumbnailFile", "thumbnailTimeSeconds"] {
+                object.remove(key);
+                if let Some(value) = media.get(key) {
+                    object.insert(key.into(), value.clone());
+                }
             }
         }
     }
-    if ![
-        "mediaDesaturate",
-        "mediaEffects",
-        "mediaEffectPresetId",
-        "mediaHardwareDecoding",
-        "mediaBrightness",
-        "mediaContrast",
-        "mediaHue",
-        "mediaSaturation",
-        "mediaTransport",
-        "audioRouting",
-        "audioPreviewTrim",
-        "backgroundBehavior",
-        "backgroundEndBehavior",
-        "backgroundPlayback",
-        "backgroundScale",
-        "backgroundTransition",
-    ]
-    .iter()
-    .chain(&MEDIA_ITEM_FIELDS)
-    .any(|key| media.get(key).is_some())
+    // Smart folder files are read again on every load, so their built-in values are stored too. Otherwise
+    // later import defaults would change them.
+    if !smart
+        && ![
+            "mediaDesaturate",
+            "mediaEffects",
+            "mediaEffectPresetId",
+            "mediaHardwareDecoding",
+            "mediaBrightness",
+            "mediaContrast",
+            "mediaHue",
+            "mediaSaturation",
+            "mediaTransport",
+            "audioRouting",
+            "audioPreviewTrim",
+            "backgroundBehavior",
+            "backgroundEndBehavior",
+            "backgroundPlayback",
+            "backgroundScale",
+            "backgroundTransition",
+        ]
+        .iter()
+        .chain(&MEDIA_ITEM_FIELDS)
+        .any(|key| media.get(key).is_some())
     {
         return Ok(());
     }
@@ -10611,10 +10648,10 @@ fn store_media_background_settings(
             value[key] = field.clone();
         }
     }
-    if let Some(path) = source_path {
-        settings.insert(path.to_string_lossy().to_string(), value.clone());
+    if smart && media["type"] == "audio" && media.get("audioPlayback").is_none() {
+        value["audioPlayback"] = json!("stop");
     }
-    if let Some(path) = asset_path {
+    if let Some(path) = source_path {
         settings.insert(path.to_string_lossy().to_string(), value);
     }
     Ok(())
@@ -10992,17 +11029,8 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 .get("id")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            // The folder's import behavior applies unless a file has its own setting.
-            let behavior = match library.get("backgroundBehavior") {
-                None => None,
-                Some(value) => Some(
-                    value
-                        .as_str()
-                        .filter(|value| matches!(*value, "background" | "foreground"))
-                        .ok_or("Smart library behavior must be background or foreground.")?,
-                ),
-            };
-            let mut scanned = scan_media_files(Path::new(source_path), library_id)?;
+            let behavior = smart_library_behavior(library)?;
+            let mut scanned = scan_media_files(Path::new(source_path), library_id, behavior)?;
             for media in &mut scanned {
                 let Some(item) = media.as_object_mut() else {
                     continue;
@@ -11032,9 +11060,6 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 }
                 item.insert("id".to_string(), json!(&media_id));
                 media_ids.insert(media_id);
-                if let Some(behavior) = behavior {
-                    item.insert("backgroundBehavior".into(), json!(behavior));
-                }
                 let Some(path) = item
                     .get("sourcePath")
                     .and_then(Value::as_str)
@@ -11067,7 +11092,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                         path.display()
                     ));
                 }
-                let mut entry = smart_media_entry(&path, library_id, media_type)?;
+                let mut entry = smart_media_entry(&path, library_id, media_type, behavior)?;
                 let item = entry
                     .as_object_mut()
                     .ok_or("Smart media entry must be an object.")?;
@@ -11079,9 +11104,6 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                     continue;
                 }
                 item.insert("missing".into(), json!(true));
-                if let Some(behavior) = behavior {
-                    item.insert("backgroundBehavior".into(), json!(behavior));
-                }
                 apply_media_background_settings(item, &path, media_index);
                 apply_media_thumbnail_url(item, folder)?;
                 validate_media_runtime_settings(&entry)?;
@@ -11541,11 +11563,30 @@ pub fn scan_media_folder(folder: &Path) -> Result<Value, String> {
         .unwrap_or("Smart Playlist");
     Ok(json!({
         "library": { "id": id, "title": title, "type": "smart", "sourcePath": resolved },
-        "media": scan_media_files(&resolved, &id)?
+        "media": scan_media_files(&resolved, &id, None)?
     }))
 }
 
-fn scan_media_files(folder: &Path, library_id: &str) -> Result<Vec<Value>, String> {
+/// The import behavior of a smart folder applies unless a file has its own setting.
+fn smart_library_behavior(library: &Map<String, Value>) -> Result<Option<&str>, String> {
+    library
+        .get("backgroundBehavior")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|value| matches!(*value, "background" | "foreground"))
+                .ok_or_else(|| {
+                    "Smart library behavior must be background or foreground.".to_string()
+                })
+        })
+        .transpose()
+}
+
+fn scan_media_files(
+    folder: &Path,
+    library_id: &str,
+    behavior: Option<&str>,
+) -> Result<Vec<Value>, String> {
     let mut files = Vec::new();
     if !folder.is_dir() {
         return Ok(files);
@@ -11558,7 +11599,7 @@ fn scan_media_files(folder: &Path, library_id: &str) -> Result<Vec<Value>, Strin
             continue;
         }
         if path.is_dir() {
-            files.extend(scan_media_files(&path, library_id)?);
+            files.extend(scan_media_files(&path, library_id, behavior)?);
             continue;
         }
         if !path.is_file() {
@@ -11573,7 +11614,7 @@ fn scan_media_files(folder: &Path, library_id: &str) -> Result<Vec<Value>, Strin
         if media_type == "media" {
             continue;
         }
-        files.push(smart_media_entry(&path, library_id, media_type)?);
+        files.push(smart_media_entry(&path, library_id, media_type, behavior)?);
     }
     files.sort_by(|left, right| {
         left.get("title")
@@ -11604,7 +11645,7 @@ pub fn read_media_folder(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), Stri
         let before = media.len();
         for (path, media_type) in &files {
             if (*media_type == "audio") == (kind == "audio") {
-                let mut item = smart_media_entry(path, &id, media_type)?;
+                let mut item = smart_media_entry(path, &id, media_type, None)?;
                 item["id"] = json!(uuid::Uuid::new_v4().to_string());
                 media.push(item);
             }
@@ -11782,16 +11823,29 @@ fn smart_media_id(library_id: &str, path: &str) -> String {
 }
 
 /// A smart-folder media entry; its id derives from the library and the file path.
-fn smart_media_entry(path: &Path, library_id: &str, media_type: &str) -> Result<Value, String> {
-    let mut entry = json!({
+fn media_file_entry(path: &Path, library_id: &str, media_type: &str) -> Result<Value, String> {
+    Ok(json!({
         "id": smart_media_id(library_id, &path.to_string_lossy()),
         "title": path.file_stem().and_then(|value| value.to_str()).unwrap_or("Media"),
         "type": media_type,
         "libraryId": library_id,
         "sourcePath": path,
         "sourceUrl": file_url(path)?
-    });
+    }))
+}
+
+/// A media entry with the import defaults. The scale depends on the behavior, so the folder's own comes first.
+fn smart_media_entry(
+    path: &Path,
+    library_id: &str,
+    media_type: &str,
+    behavior: Option<&str>,
+) -> Result<Value, String> {
+    let mut entry = media_file_entry(path, library_id, media_type)?;
     if let Some(item) = entry.as_object_mut() {
+        if let Some(behavior) = behavior {
+            item.insert("backgroundBehavior".into(), json!(behavior));
+        }
         crate::general_settings_options::apply(item);
     }
     Ok(entry)
@@ -13971,7 +14025,6 @@ fn import_native_media(
                     ("externalSource".into(), json!(!exists)),
                 ]);
                 item.extend(cue.settings);
-                crate::general_settings_options::apply(&mut item);
                 media.push(Value::Object(item));
             }
         }
@@ -14080,11 +14133,22 @@ fn import_native_smart_folders(
                 );
                 continue;
             }
-            let mut entry = smart_media_entry(&path, &id, media_type)?;
+            let mut entry = media_file_entry(&path, &id, media_type)?;
             let object = entry
                 .as_object_mut()
                 .ok_or("Smart media entry must be an object.")?;
             object.insert("sourceId".into(), item["sourceId"].clone());
+            if let Some(visual) = item["visual"].as_object() {
+                object.extend(
+                    visual
+                        .iter()
+                        .filter(|(key, _)| {
+                            media_type == "video"
+                                || (media_type == "image" && *key == "backgroundScale")
+                        })
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+            }
             object.insert(
                 "backgroundBehavior".into(),
                 folder["backgroundBehavior"].clone(),
@@ -14106,7 +14170,7 @@ fn import_native_smart_folders(
                         .map(|(key, value)| (key.clone(), value.clone())),
                 );
             }
-            for warning in item["audioWarnings"]
+            for warning in item["warnings"]
                 .as_array()
                 .into_iter()
                 .flatten()

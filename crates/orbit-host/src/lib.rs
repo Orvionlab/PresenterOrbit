@@ -61,6 +61,7 @@ pub mod clear_groups;
 pub mod collaboration;
 pub mod computer_music;
 mod general_settings_options;
+pub use general_settings_options::apply as apply_media_import_defaults;
 pub mod ndi_find_options;
 mod os_trash;
 mod sample_content;

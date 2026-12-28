@@ -7034,6 +7034,40 @@ fn media_element_effects(element: &[Field]) -> Vec<Vec<Field>> {
         .unwrap_or_default()
 }
 
+/// The scale and playback settings of a media bin cue. Protobuf omits zero-valued enums, so an
+/// absent value is ProPresenter's own default and never the import default of Orbit.
+fn media_bin_visual_settings(
+    action: &[Field],
+    media: &[Field],
+    element: &[Field],
+    warnings: &mut Vec<String>,
+) -> Result<Map<String, Value>, String> {
+    let mut settings = Map::new();
+    let scale = [5, 6]
+        .iter()
+        .find_map(|number| nested_field(element, *number))
+        .and_then(|properties| nested_field(&properties, 1))
+        .and_then(|drawing| varint_field(&drawing, 1))
+        .unwrap_or(0);
+    match scale {
+        0 => {}
+        1 => {
+            settings.insert("backgroundScale".into(), json!("fill"));
+        }
+        2 => {
+            settings.insert("backgroundScale".into(), json!("stretch"));
+        }
+        _ => warnings.push("custom media scaling was imported as Scale to Fit".into()),
+    }
+    if media_action_type(element) != "audio" && varint_field(media, 10).unwrap_or(0) == 0 {
+        settings.insert("backgroundBehavior".into(), json!("background"));
+    }
+    if let Some(video) = decode_video_settings(action, media, element) {
+        settings.extend(video?);
+    }
+    Ok(settings)
+}
+
 /// Writes an Orbit media effect chain item as a ProPresenter `Effect`.
 fn encode_media_effect(item: &Value) -> Option<Vec<u8>> {
     use crate::native_media_effects::{catalog_entry, variable_value, VariableKind};
@@ -7281,7 +7315,10 @@ fn decode_media_smart_folder(playlist: &[Field], directory: &[Field], parent: &s
         let Some(cue) = nested_field(&entry, 5) else {
             continue;
         };
-        for media in nested_fields(&cue, 10).filter_map(|action| nested_field(&action, 20)) {
+        for action in nested_fields(&cue, 10) {
+            let Some(media) = nested_field(&action, 20) else {
+                continue;
+            };
             let Some(element) = nested_field(&media, 5) else {
                 continue;
             };
@@ -7298,13 +7335,19 @@ fn decode_media_smart_folder(playlist: &[Field], directory: &[Field], parent: &s
             let mut unsupported = Vec::new();
             let chain =
                 decode_media_effect_chain(effects.iter().map(Vec::as_slice), &mut unsupported);
-            let (audio, audio_warnings) = media_bin_audio(&element, &media);
+            let (audio, mut warnings) = media_bin_audio(&element, &media);
+            let visual = media_bin_visual_settings(&action, &media, &element, &mut warnings)
+                .unwrap_or_else(|error| {
+                    warnings.push(error);
+                    Map::new()
+                });
             let mut item = json!({
                 "sourceId": uuid(&cue, 1).unwrap_or_default(),
                 "title": string_field(&cue, 2).unwrap_or_default(),
                 "sourcePath": path,
                 "audio": audio,
-                "audioWarnings": audio_warnings,
+                "visual": visual,
+                "warnings": warnings,
             });
             if !chain.is_empty() {
                 item["mediaEffects"] = Value::Array(chain);
@@ -7454,14 +7497,13 @@ fn collect_media_bin_cue(
         {
             settings.insert("thumbnailTimeSeconds".into(), json!(seconds));
         }
-        if let Some(transport) = decode_video_settings(&action, &media, &element) {
-            settings.extend(transport.map_err(|error| {
-                format!(
-                    "Invalid ProPresenter media transport for {}: {error}",
-                    title.as_deref().unwrap_or("media cue")
-                )
-            })?);
-        }
+        let visual = media_bin_visual_settings(&action, &media, &element, &mut warnings);
+        settings.extend(visual.map_err(|error| {
+            format!(
+                "Invalid ProPresenter media transport for {}: {error}",
+                title.as_deref().unwrap_or("media cue")
+            )
+        })?);
         let markers = media_bin_markers(&media, &element, &settings, &mut warnings);
         if !markers.is_empty() {
             settings.insert("markers".into(), Value::Array(markers));
