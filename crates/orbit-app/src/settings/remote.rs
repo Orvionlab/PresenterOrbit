@@ -112,7 +112,7 @@ impl SettingsView {
         );
     }
 
-    fn remote_toggle(
+    pub(super) fn remote_toggle(
         &self,
         id: &'static str,
         label: String,

@@ -1,6 +1,6 @@
 //! `TriggerBindingsPanelBridge.tsx` and `trigger-binding-controller.ts`. Bindings are one `triggerBindings`
 //! workspace section. A shortcut conflicts with another binding or a key mapping; a MIDI note conflicts with another
-//! binding's channel and pitch.
+//! binding's channel and pitch, an OSC address with the same address.
 
 use super::ui::Field;
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
@@ -170,7 +170,10 @@ pub fn validation_error(
             return Some("automation.bindings.invalid");
         }
     }
-    if binding["shortcut"].as_str().is_none_or(str::is_empty) && binding["midi"].is_null() {
+    if binding["shortcut"].as_str().is_none_or(str::is_empty)
+        && binding["midi"].is_null()
+        && binding["osc"].is_null()
+    {
         return Some("automation.bindings.noInput");
     }
     let others: Vec<&Value> = workspace["triggerBindings"]
@@ -206,6 +209,17 @@ pub fn validation_error(
             return Some("automation.bindings.conflict");
         }
     }
+    if !binding["osc"].is_null() {
+        if !binding["osc"]
+            .as_str()
+            .is_some_and(orbit_host::trigger_bindings::valid_osc_address)
+        {
+            return Some("automation.bindings.oscInvalid");
+        }
+        if others.iter().any(|b| b["osc"] == binding["osc"]) {
+            return Some("automation.bindings.conflict");
+        }
+    }
     None
 }
 
@@ -216,6 +230,8 @@ pub struct Triggers {
     pub conflicts_only: bool,
     pub error: Option<String>,
     pub busy: bool,
+    /// The id of the draft that waits for a MIDI note or OSC message.
+    pub learning: Option<String>,
     pub midi_status: Option<Value>,
     #[cfg_attr(test, allow(dead_code))]
     pub midi_requested: bool,
@@ -237,6 +253,41 @@ impl SettingsView {
             change(draft);
             cx.notify();
         }
+    }
+
+    fn trigger_learn(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.triggers.learning = self
+            .triggers
+            .draft
+            .as_ref()
+            .filter(|_| on)
+            .and_then(|draft| draft["id"].as_str().map(str::to_string));
+        let learner = self.triggers.learning.is_some().then(|| cx.weak_entity());
+        crate::automation::inputs::set_learner(&self.runtime, learner, cx);
+        cx.notify();
+    }
+
+    /// Fills the draft with a received input. False when the draft that asked for it is no longer on screen.
+    pub(crate) fn trigger_learned(
+        &mut self,
+        event: &str,
+        payload: &Value,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let learning = self.triggers.learning.take();
+        cx.notify();
+        let visible = self.inputs_visible && self.panel == "remote" && self.show_triggers;
+        let Some(draft) = self.triggers.draft.as_mut().filter(|draft| {
+            visible && learning.is_some() && draft["id"].as_str() == learning.as_deref()
+        }) else {
+            return false;
+        };
+        if event == "midi-note" {
+            draft["midi"] = payload.clone();
+        } else {
+            draft["osc"] = payload["address"].clone();
+        }
+        true
     }
 
     pub(super) fn triggers_persist(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
@@ -281,6 +332,7 @@ impl SettingsView {
                             cx.notify();
                         });
                         view.triggers.draft = None;
+                        view.trigger_learn(false, cx);
                     }
                     Ok(_) => {}
                     Err(error) => view.triggers.error = Some(error),
@@ -362,11 +414,89 @@ impl SettingsView {
         );
     }
 
-    pub(super) fn triggers_section(
+    pub(super) fn triggers_panel(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let osc = self.osc_section(window, cx);
+        let bindings = self.triggers_section(window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(cx.theme().metrics.panel_gap)
+            .child(osc)
+            .child(bindings)
+            .into_any_element()
+    }
+
+    fn osc_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(not(test))]
+        self.load_remote_address(cx);
+        let t = *cx.global::<Translator>();
+        let settings = self.settings(cx);
+        let remote = &settings["remoteSettings"];
+        let network = remote["enabled"] == json!(true);
+        let osc = remote["oscEnabled"] == json!(true);
+        let status = if !network || !osc {
+            t.t("automation.bindings.oscOff")
+        } else if let Some(error) = settings["oscError"].as_str() {
+            error.to_string()
+        } else {
+            let address = match &self.remote.address {
+                Some(Ok(address)) => address.clone(),
+                Some(Err(_)) => t.t("settings.remote.addressUnavailable"),
+                None => t.t("settings.remote.addressLoading"),
+            };
+            format!("{address}, UDP {}", remote["oscPort"])
+        };
+        let failed = network && osc && settings["oscError"].is_string();
+        let warning = cx.theme().colors.warning;
+        stack(cx)
+            .id("settings-osc")
+            .child(heading(t.t("settings.remote.osc.title"), cx))
+            .child(self.remote_toggle(
+                "osc-network-enabled",
+                t.t("settings.remote.networkEnabled"),
+                network,
+                "enabled",
+                cx,
+            ))
+            .child(
+                self.remote_toggle(
+                    "osc-enabled",
+                    t.t("settings.remote.osc.enabled"),
+                    osc,
+                    "oscEnabled",
+                    cx,
+                )
+                .disabled(!network),
+            )
+            .child(self.number_field(
+                "osc-port",
+                t.t("settings.remote.port"),
+                &remote["oscPort"].to_string(),
+                (1024., 65535.),
+                1.,
+                window,
+                cx,
+                |view, text, cx| {
+                    if let Some(port) = super::remote::valid_port(&text) {
+                        view.patch_remote(json!({ "oscPort": port }), cx);
+                    }
+                },
+            ))
+            .child(
+                div()
+                    .id("osc-status")
+                    .when(failed, |this| this.text_color(warning))
+                    .child(format!("{}: {status}", t.t("automation.bindings.oscInput"))),
+            )
+            .child(muted(t.t("settings.remote.osc.help"), cx))
+            .into_any_element()
+    }
+
+    fn triggers_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         #[cfg(not(test))]
         self.load_midi_status(cx);
@@ -457,13 +587,14 @@ impl SettingsView {
                 .map(|(_, t)| t)
                 .unwrap_or_else(|| binding["targetId"].as_str().unwrap_or("").to_string());
             let line = format!(
-                "{}: {title}  {}  {}",
+                "{}: {title}  {}  {}  {}",
                 binding["type"].as_str().unwrap_or(""),
                 binding["shortcut"].as_str().unwrap_or(""),
                 binding["midi"]
                     .as_object()
                     .map(|m| format!("{} / {} / {}", m["channel"], m["pitch"], m["velocity"]))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                binding["osc"].as_str().unwrap_or("")
             );
             if (!query.is_empty() && !line.to_lowercase().contains(&query))
                 || (self.triggers.conflicts_only && error != Some("automation.bindings.conflict"))
@@ -575,6 +706,27 @@ impl SettingsView {
                     )
                 },
             ));
+            panel = panel.child(self.text_field(
+                &format!("trigger-osc-{id}"),
+                t.t("automation.bindings.osc"),
+                draft["osc"].as_str().unwrap_or(""),
+                window,
+                cx,
+                |v, s, cx| {
+                    v.trigger_edit(
+                        |d| {
+                            if s.trim().is_empty() {
+                                if let Some(o) = d.as_object_mut() {
+                                    o.remove("osc");
+                                }
+                            } else {
+                                d["osc"] = json!(s.trim());
+                            }
+                        },
+                        cx,
+                    )
+                },
+            ));
             for (key, label, min, max, default) in [
                 ("channel", "automation.bindings.channel", 1., 16., 1u64),
                 ("pitch", "automation.bindings.pitch", 0., 127., 60),
@@ -605,6 +757,21 @@ impl SettingsView {
                     },
                 ));
             }
+            let learning = self.triggers.learning.as_ref() == Some(&id);
+            panel = panel
+                .children(learning.then(|| muted(t.t("automation.bindings.learning"), cx)))
+                .child(
+                    ActionButton::new(
+                        "trigger-learn",
+                        t.t(if learning {
+                            "automation.bindings.learnStop"
+                        } else {
+                            "automation.bindings.learn"
+                        }),
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .on_click(cx.listener(move |v, _, _, cx| v.trigger_learn(!learning, cx))),
+                );
             panel = panel.child(
                 action_row(cx)
                     .child(
@@ -631,7 +798,7 @@ impl SettingsView {
                             .variant(ButtonVariant::Secondary)
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.triggers.draft = None;
-                                cx.notify();
+                                v.trigger_learn(false, cx);
                             })),
                     ),
             );

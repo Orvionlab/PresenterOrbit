@@ -198,7 +198,7 @@ mod timecode;
 mod timecode_display;
 pub mod timecode_input;
 mod timecode_ltc;
-mod trigger_bindings;
+pub mod trigger_bindings;
 mod video_input;
 pub use video_input::{
     media_scale as video_input_media_scale, VISUAL_FIELDS as VIDEO_INPUT_VISUAL_FIELDS,
@@ -915,12 +915,12 @@ fn get_settings(app: &Host, state: &AppState, workspace_override: bool) -> Resul
             .lock()
             .map_err(|_| "Network Link state is unavailable.")?
             .set_network_enabled(remote_settings["enabled"] == true);
-        let mcp_error = state
+        let mut remote = state
             .remote_server
             .lock()
-            .map_err(|_| "Remote server state is unavailable.".to_string())?
-            .update_settings(remote_settings, app)?;
-        settings["localMcpError"] = json!(mcp_error);
+            .map_err(|_| "Remote server state is unavailable.".to_string())?;
+        remote.update_settings(remote_settings, app)?;
+        remote.report_errors(&mut settings);
     }
 
     settings["settingsRevision"] = json!(revision);
@@ -994,6 +994,7 @@ fn save_settings_locked(
     if let Some(document) = merged.as_object_mut() {
         document.remove("settingsRevision");
         document.remove("localMcpError");
+        document.remove("oscError");
     }
     let serialized = serde_json::to_string_pretty(&merged).map_err(|error| error.to_string())?;
     app.desktop()
@@ -1018,8 +1019,8 @@ fn save_settings_locked(
             .remote_server
             .lock()
             .map_err(|_| "Remote server state is unavailable.".to_string())?;
-        let mcp_error = remote.update_settings(remote_settings, app)?;
-        merged["localMcpError"] = json!(mcp_error);
+        remote.update_settings(remote_settings, app)?;
+        remote.report_errors(&mut merged);
     }
     app.emit("settings-changed", merged.clone())
         .map_err(|error| error.to_string())?;
@@ -2439,11 +2440,11 @@ fn load_workspace(
         .native_props
         .lock()
         .map_err(|_| "Native prop state is unavailable.")? = native_props::PropRuntime::default();
-    settings["localMcpError"] = json!(state
+    state
         .remote_server
         .lock()
         .map_err(|_| "Remote server state is unavailable.")?
-        .local_mcp_error());
+        .report_errors(&mut settings);
     settings["settingsRevision"] = json!(
         state
             .settings_revision

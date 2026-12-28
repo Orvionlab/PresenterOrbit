@@ -1560,6 +1560,14 @@
   "@settings.nav.groups": {
     "description": "Settings navigation item for group settings."
   },
+  "settings.remote.network": "Network",
+  "@settings.remote.network": {
+    "description": "Remote control tab with the network settings."
+  },
+  "settings.remote.triggers": "MIDI & OSC",
+  "@settings.remote.triggers": {
+    "description": "Remote control tab with the MIDI and OSC triggers."
+  },
   "settings.nav.keys": "Key mappings",
   "@settings.nav.keys": {
     "description": "Settings navigation item for keyboard shortcut settings."
@@ -1695,6 +1703,18 @@
   "settings.remote.tcp.title": "TCP/IP",
   "@settings.remote.tcp.title": {
     "description": "Direct TCP/IP control section title."
+  },
+  "settings.remote.osc.enabled": "Enable OSC",
+  "@settings.remote.osc.enabled": {
+    "description": "OSC input toggle in the network settings panel."
+  },
+  "settings.remote.osc.help": "Receives OSC messages over UDP, by cable or Wi-Fi. Set the address of each macro under Trigger bindings. Anyone on the network can then run these bindings without a password.",
+  "@settings.remote.osc.help": {
+    "description": "Explains OSC input and that it has no authentication."
+  },
+  "settings.remote.osc.title": "OSC",
+  "@settings.remote.osc.title": {
+    "description": "OSC input section title."
   },
   "settings.remote.title": "Remote control",
   "@settings.remote.title": {
@@ -8816,7 +8836,7 @@
   "@automation.bindings.velocity": {
     "description": "Parity authoring and output controls."
   },
-  "automation.bindings.noInput": "Assign a shortcut or MIDI note.",
+  "automation.bindings.noInput": "Assign a shortcut, MIDI note or OSC address.",
   "@automation.bindings.noInput": {
     "description": "Parity authoring and output controls."
   },
@@ -8839,6 +8859,34 @@
   "automation.bindings.midiNoDevices": "No MIDI input devices connected.",
   "@automation.bindings.midiNoDevices": {
     "description": "MIDI trigger input device status."
+  },
+  "automation.bindings.osc": "OSC address",
+  "@automation.bindings.osc": {
+    "description": "OSC address field of a trigger binding."
+  },
+  "automation.bindings.oscInput": "OSC input",
+  "@automation.bindings.oscInput": {
+    "description": "OSC trigger input status label."
+  },
+  "automation.bindings.oscOff": "Off. Turn on Network and OSC.",
+  "@automation.bindings.oscOff": {
+    "description": "OSC trigger input status while the listener is off."
+  },
+  "automation.bindings.oscInvalid": "Enter an OSC address that starts with /, such as /macro/start, without spaces.",
+  "@automation.bindings.oscInvalid": {
+    "description": "Shown when the OSC address of a trigger binding is not valid."
+  },
+  "automation.bindings.learn": "Learn MIDI or OSC",
+  "@automation.bindings.learn": {
+    "description": "Button that assigns the next received MIDI note or OSC message to the binding."
+  },
+  "automation.bindings.learning": "Press a button on your MIDI or OSC device.",
+  "@automation.bindings.learning": {
+    "description": "Shown while a trigger binding waits for a MIDI note or OSC message."
+  },
+  "automation.bindings.learnStop": "Stop learning",
+  "@automation.bindings.learnStop": {
+    "description": "Button that stops waiting for a MIDI note or OSC message."
   },
   "automation.bindings.test": "Test binding",
   "@automation.bindings.test": {

@@ -55,6 +55,8 @@ pub struct SettingsView {
     pub(super) collaboration: super::collaboration::Collaboration,
     pub(super) clear_groups: super::clear_groups::ClearGroups,
     show_clear_groups: bool,
+    /// The MIDI and OSC tab of the Remote control panel.
+    pub(super) show_triggers: bool,
     pub(super) composition: super::composition::Composition,
     pub(super) capture: super::capture::Capture,
     pub(super) optional_capture_codecs: Option<Vec<orbit_host::CaptureCodec>>,
@@ -115,6 +117,7 @@ impl SettingsView {
             collaboration: Default::default(),
             clear_groups: Default::default(),
             show_clear_groups: false,
+            show_triggers: false,
             composition: Default::default(),
             capture: Default::default(),
             optional_capture_codecs: None,
@@ -167,10 +170,17 @@ impl SettingsView {
             self.show_clear_groups = clear;
             cx.notify();
         }
+        let triggers = panel == super::TRIGGERS_PANEL;
+        if (triggers || panel == "remote") && triggers != self.show_triggers {
+            self.show_triggers = triggers;
+            cx.notify();
+        }
         let panel = initial_panel(if looks || panel == super::PATTERNS_PANEL {
             "video"
         } else if clear {
             "groups"
+        } else if triggers {
+            "remote"
         } else if panel == super::VIDEO_INPUTS_PANEL {
             self.select_side("video", cx);
             self.close_page(cx);
@@ -359,7 +369,37 @@ impl SettingsView {
             "general" => self.general_panel(window, cx),
             "appearance" => self.appearance_panel(window, cx),
             "audio" => self.audio_panel(window, cx),
-            "remote" => self.remote_panel(window, cx),
+            "remote" => {
+                let weak = cx.weak_entity();
+                let sections = SegmentedControl::new(
+                    "remote-sections",
+                    t.t("settings.nav.remote"),
+                    vec![
+                        SegmentedOption::text(false, t.t("settings.remote.network")),
+                        SegmentedOption::text(true, t.t("settings.remote.triggers")),
+                    ],
+                    self.show_triggers,
+                )
+                .on_change(move |triggers, _, cx| {
+                    weak.update(cx, |view, cx| {
+                        view.show_triggers = triggers;
+                        cx.notify();
+                    })
+                    .ok();
+                });
+                let panel = if self.show_triggers {
+                    self.triggers_panel(window, cx)
+                } else {
+                    self.remote_panel(window, cx)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(cx.theme().metrics.panel_gap)
+                    .child(div().flex_none().self_start().child(sections))
+                    .child(panel)
+                    .into_any_element()
+            }
             "mcp" => self.mcp_panel(window, cx),
             "groups" => {
                 let weak = cx.weak_entity();
@@ -404,17 +444,7 @@ impl SettingsView {
                     .child(panel)
                     .into_any_element()
             }
-            "keys" => {
-                let keys = self.keys_panel(window, cx);
-                let triggers = self.triggers_section(window, cx);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(cx.theme().metrics.panel_gap)
-                    .child(keys)
-                    .child(triggers)
-                    .into_any_element()
-            }
+            "keys" => self.keys_panel(window, cx),
             "backup" => self.backup_panel(cx),
             "sync" => self.sync_panel(window, cx),
             "collaboration" => self.collaboration_panel(window, cx),

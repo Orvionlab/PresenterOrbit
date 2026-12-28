@@ -16,6 +16,7 @@ use crate::{
 };
 
 const DEFAULT_PORT: u16 = 49_321;
+const DEFAULT_OSC_PORT: u16 = 49_324;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_READ_CHUNK_BYTES: usize = 4096;
 const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
@@ -25,6 +26,8 @@ mod remote_events;
 use remote_events::EventHub;
 #[path = "remote_mcp.rs"]
 mod remote_mcp;
+#[path = "remote_osc.rs"]
+mod remote_osc;
 #[path = "remote_pro7.rs"]
 mod remote_pro7;
 use remote_pro7::Pro7Settings;
@@ -66,6 +69,8 @@ struct RemoteSettings {
     pro7: Pro7Settings,
     tcp_enabled: bool,
     tcp_port: u16,
+    osc_enabled: bool,
+    osc_port: u16,
 }
 
 impl Default for RemoteSettings {
@@ -78,6 +83,8 @@ impl Default for RemoteSettings {
             pro7: Pro7Settings::default(),
             tcp_enabled: false,
             tcp_port: 49323,
+            osc_enabled: false,
+            osc_port: DEFAULT_OSC_PORT,
         }
     }
 }
@@ -180,6 +187,7 @@ pub struct RemoteServer {
     mcp: remote_pro7::Pro7Server,
     local_mcp_error: Option<String>,
     tcp: remote_pro7::tcp::TcpServer,
+    osc: remote_osc::OscServer,
 }
 
 #[derive(Clone)]
@@ -663,6 +671,7 @@ impl RemoteServer {
             mcp: remote_pro7::Pro7Server::new(),
             local_mcp_error: None,
             tcp: remote_pro7::tcp::TcpServer::new(),
+            osc: remote_osc::OscServer::default(),
         }
     }
 
@@ -673,7 +682,7 @@ impl RemoteServer {
         }
     }
 
-    pub fn update_settings(&mut self, value: &Value, app: &Host) -> Result<Option<String>, String> {
+    pub fn update_settings(&mut self, value: &Value, app: &Host) -> Result<(), String> {
         validate_settings_value(value)?;
         let next = normalize_settings(value)?;
         let previous = self
@@ -707,6 +716,10 @@ impl RemoteServer {
                 .map_err(|_| "Remote server state is unavailable.")?;
             shared.settings = next.clone();
         }
+        self.osc.configure(
+            (next.enabled && next.osc_enabled).then_some(next.osc_port),
+            app,
+        );
         if restart_network {
             self.pro7.stop();
             self.tcp.stop();
@@ -745,8 +758,7 @@ impl RemoteServer {
                 None
             };
         }
-        network_result?;
-        Ok(self.local_mcp_error.clone())
+        network_result
     }
 
     pub(crate) fn mcp_status(&self, app: &Host) -> crate::mcp_setup::Status {
@@ -765,14 +777,17 @@ impl RemoteServer {
         Status::Ready(activity.snapshot(app))
     }
 
-    pub fn local_mcp_error(&self) -> Option<&str> {
-        self.local_mcp_error.as_deref()
+    /// Adds the listener errors that must not prevent the app from starting.
+    pub fn report_errors(&self, settings: &mut Value) {
+        settings["localMcpError"] = json!(self.local_mcp_error);
+        settings["oscError"] = json!(self.osc.error);
     }
 
     pub fn stop(&mut self) {
         self.pro7.stop();
         self.mcp.stop();
         self.tcp.stop();
+        self.osc.stop();
         self.hub.stop_streams();
     }
 }
@@ -850,6 +865,11 @@ fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         tcp_port: port_setting(object, "tcpPort", 49323),
+        osc_enabled: object
+            .and_then(|value| value.get("oscEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        osc_port: port_setting(object, "oscPort", DEFAULT_OSC_PORT),
     })
 }
 
@@ -885,7 +905,7 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
             );
         }
     }
-    for field in ["port", "tcpPort"] {
+    for field in ["port", "tcpPort", "oscPort"] {
         if object.contains_key(field) && port_setting(Some(object), field, 0) == 0 {
             return Err(format!("{field} must be a port between 1024 and 65535."));
         }
@@ -910,6 +930,8 @@ pub fn normalize_settings_value(value: &Value) -> Result<Value, String> {
         "stageEnabled": settings.pro7.stage_enabled,
         "tcpEnabled": settings.tcp_enabled,
         "tcpPort": settings.tcp_port,
+        "oscEnabled": settings.osc_enabled,
+        "oscPort": settings.osc_port,
         "proPresenterStagePassword": settings.pro7.stage_password,
     }))
 }

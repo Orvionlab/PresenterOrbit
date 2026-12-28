@@ -121,8 +121,15 @@ const SETTINGS: &[(&str, &[&str])] = &[
         &[
             "settings.keys.presentationShortcuts",
             "settings.keys.themeShortcuts",
+        ],
+    ),
+    (
+        super::TRIGGERS_PANEL,
+        &[
+            "settings.remote.osc.enabled",
             "automation.bindings.title",
             "automation.bindings.midiInputs",
+            "automation.bindings.osc",
         ],
     ),
     (
@@ -329,6 +336,7 @@ impl SettingsView {
                 SCREEN_OPTIONS => "settings.screenOptions.title",
                 LOOKS_PANEL => "audienceLooks.title",
                 super::PATTERNS_PANEL => "testPatterns.title",
+                super::TRIGGERS_PANEL => "settings.remote.triggers",
                 NDI_DISCOVERY => "settings.ndiDiscovery.title",
                 MEDIA_SEARCH_PATHS => "settings.media.searchPaths",
                 COLLABORATION_SHARE => "collab.share",

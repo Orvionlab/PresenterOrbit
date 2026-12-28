@@ -1,10 +1,14 @@
-//! MIDI trigger events are consumed by the controller. MIDI I/O stays in the host.
+//! MIDI and OSC trigger events are consumed by the controller. Their I/O stays in the host.
+use crate::settings::SettingsView;
 use crate::state::runtime::Runtime;
-use gpui::{App, AppContext, Global};
+use gpui::{App, AppContext, Global, WeakEntity};
 use serde_json::{json, Value};
 #[derive(Default)]
 pub struct Inputs {
     midi: bool,
+    synchronizing: bool,
+    /// The binding editor that takes the next MIDI note or OSC message instead of the bindings.
+    learner: Option<WeakEntity<SettingsView>>,
     pub midi_status: Value,
 }
 impl Global for Inputs {}
@@ -29,22 +33,51 @@ fn synchronize(runtime: &Runtime, cx: &mut App) {
                 .any(|b| b["midi"].is_object() && b["targetId"].is_string())
         });
     let state = cx.global_mut::<Inputs>();
+    let mut required = required || state.learner.is_some();
     if state.midi == required {
         return;
     }
     state.midi = required;
-    let (host, runtime) = (runtime.host.clone(), runtime.clone());
-    cx.spawn(async move |cx| {
+    // One call at a time, so a quick off and on cannot arrive in the wrong order.
+    if std::mem::replace(&mut state.synchronizing, true) {
+        return;
+    }
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| loop {
+        let host = runtime.host.clone();
         let result = cx
             .background_spawn(
                 async move { host.invoke("setMidiInputEnabled", vec![json!(required)]) },
             )
             .await;
-        if let Err(error) = result {
-            cx.update(|cx| crate::cues::actions::error(&runtime, cx, error));
+        let done = cx.update(|cx| {
+            if let Err(error) = result {
+                crate::cues::actions::error(&runtime, cx, error);
+            }
+            let state = cx.global_mut::<Inputs>();
+            state.synchronizing = state.midi != required;
+            required = state.midi;
+            !state.synchronizing
+        });
+        if done {
+            break;
         }
     })
     .detach();
+}
+pub fn set_learner(runtime: &Runtime, learner: Option<WeakEntity<SettingsView>>, cx: &mut App) {
+    cx.global_mut::<Inputs>().learner = learner;
+    synchronize(runtime, cx);
+}
+/// Whether the binding editor took the input. An editor that is no longer open leaves it to the bindings.
+fn learn(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) -> bool {
+    let Some(learner) = cx.global_mut::<Inputs>().learner.take() else {
+        return false;
+    };
+    synchronize(runtime, cx);
+    learner
+        .update(cx, |view, cx| view.trigger_learned(name, payload, cx))
+        .unwrap_or(false)
 }
 pub fn command(runtime: &Runtime, name: &str, cx: &mut App) -> Result<(), String> {
     match name {
@@ -198,12 +231,25 @@ pub fn event(runtime: &Runtime, name: &str, payload: &Value, cx: &mut App) {
         runtime.output.update(cx, |_, cx| cx.notify());
         return;
     }
+    if matches!(name, "midi-note" | "osc-message") && learn(runtime, name, payload, cx) {
+        return;
+    }
     let result = match name {
         "midi-note" => {
             let workspace = runtime.content.read(cx).workspace.clone();
             dispatch_note(&workspace, payload, |binding| {
                 run_binding(runtime, binding, cx)
             })
+        }
+        "osc-message" => {
+            let binding = runtime.content.read(cx).workspace["triggerBindings"]
+                .as_array()
+                .and_then(|list| {
+                    list.iter()
+                        .find(|b| b["osc"].is_string() && b["osc"] == payload["address"])
+                })
+                .cloned();
+            binding.map_or(Ok(()), |b| run_binding(runtime, &b, cx))
         }
         "trigger-binding-test" if payload["workspacePath"] == path => {
             let binding = runtime.content.read(cx).workspace["triggerBindings"]

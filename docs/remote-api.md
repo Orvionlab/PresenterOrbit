@@ -679,6 +679,16 @@ Requests and responses are single-line JSON terminated by CRLF, following [Renew
 
 Connections are limited to eight, messages to 64 KiB, partial frames to five seconds and subscriptions to 64 per connection. Disabling TCP/IP or Network closes existing TCP connections. Route execution uses the same native validation and command paths as the current Remote app.
 
+## OSC
+
+Enable OSC under Remote control > MIDI & OSC and choose its UDP port (default 49324). The master Network switch controls this listener too. It is opt-in and unauthenticated. A port that is in use is reported in the settings and does not prevent startup.
+
+OSC input runs the trigger bindings of the open workspace. A binding stores a literal address in `osc`, such as `/macro/start`, and can target a macro or any other trigger binding target. Other addresses are ignored.
+
+- Arguments are optional. A first argument of `0`, `0.0` or false is the release of a button and does nothing.
+- Bundles run at once; their time tags are ignored. Bundles can be nested eight levels deep.
+- Address patterns (`*`, `?`, `[]`, `{}`) are not supported, malformed packets are dropped, and there is no reply.
+
 ### Remaining phone acceptance
 
 Resume CTL-12 with saved-Look activation, five-second prop expiry and inactive

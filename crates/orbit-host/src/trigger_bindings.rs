@@ -44,7 +44,8 @@ pub fn validate_changed(
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty());
         let midi = binding.get("midi").filter(|value| !value.is_null());
-        if shortcut.is_none() && midi.is_none() {
+        let osc = binding.get("osc").filter(|value| !value.is_null());
+        if shortcut.is_none() && midi.is_none() && osc.is_none() {
             return Err("Trigger binding input is required.".into());
         }
         if let Some(shortcut) = shortcut {
@@ -84,8 +85,27 @@ pub fn validate_changed(
                 return Err("Trigger binding MIDI input is already assigned.".into());
             }
         }
+        if let Some(osc) = osc {
+            if !osc.as_str().is_some_and(valid_osc_address) {
+                return Err("Trigger binding OSC address is invalid.".into());
+            }
+            if bindings.iter().any(|entry| {
+                entry.get("id").and_then(Value::as_str) != Some(id) && entry.get("osc") == Some(osc)
+            }) {
+                return Err("Trigger binding OSC address is already assigned.".into());
+            }
+        }
     }
     Ok(())
+}
+
+/// A literal OSC address: the characters of OSC address patterns are reserved.
+pub fn valid_osc_address(address: &str) -> bool {
+    address.len() > 1
+        && address.starts_with('/')
+        && address
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"#*,?[]{}".contains(c))
 }
 
 fn canonical_shortcut(value: &str) -> Result<String, String> {

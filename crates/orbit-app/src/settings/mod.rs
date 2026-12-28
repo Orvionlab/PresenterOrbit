@@ -95,6 +95,7 @@ pub const PANELS: [(&str, &str, &str); 18] = [
 pub const PATTERNS_PANEL: &str = "video/patterns";
 pub const LOOKS_PANEL: &str = "video/looks";
 pub const CLEAR_GROUPS_PANEL: &str = "groups/clear";
+pub const TRIGGERS_PANEL: &str = "remote/triggers";
 pub const VIDEO_INPUTS_PANEL: &str = "inputs/video";
 pub const CHECK_UPDATES_PANEL: &str = "updates/check";
 
