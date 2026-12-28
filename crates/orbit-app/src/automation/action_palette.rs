@@ -284,6 +284,34 @@ const GROUPS: &[(&str, &[Tile])] = &[
     ),
 ];
 
+/// The layers a clear action clears: the layer, its label and its icon.
+pub fn clear_layers() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, tiles)| tiles.iter())
+        .filter_map(|&(_, label, icon, choice)| match choice {
+            Choice::Clear(layer) => Some((layer, label, icon)),
+            _ => None,
+        })
+}
+
+/// The icon of an action type in menus.
+pub fn icon(kind: &str) -> &'static str {
+    GROUPS
+        .iter()
+        .flat_map(|(_, tiles)| tiles.iter())
+        .find(|(id, ..)| *id == kind)
+        .map_or(
+            match kind {
+                "clear" => "circle-x",
+                "presentation" => "polaroid",
+                "playlist" => "list",
+                _ => "player-play",
+            },
+            |(_, _, icon, _)| icon,
+        )
+}
+
 pub fn render<T: 'static>(
     workspace: &str,
     window: &Window,

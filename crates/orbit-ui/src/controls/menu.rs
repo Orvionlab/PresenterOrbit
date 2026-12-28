@@ -1,9 +1,9 @@
-use std::{ops::Range, rc::Rc};
+use std::{cmp::Ordering, ops::Range, rc::Rc};
 
 use gpui::{
-    anchored, deferred, div, prelude::*, px, relative, Anchor, AnyElement, App, Bounds, ElementId,
-    Entity, FocusHandle, MouseButton, Pixels, Point, Role, ScrollHandle, SharedString,
-    Subscription, Window,
+    anchored, deferred, div, prelude::*, px, relative, Anchor, AnyElement, App, Bounds, Context,
+    ElementId, Entity, FocusHandle, MouseButton, Pixels, Point, Render, Role, ScrollHandle,
+    SharedString, Subscription, Window,
 };
 
 use gpui_base::{Align, Button, Placement, Positioner};
@@ -27,6 +27,56 @@ pub struct MenuItem {
     disabled: bool,
     on_click: Option<Handler<()>>,
     content: Option<AnyElement>,
+    reorder: Option<Reorder>,
+}
+
+/// The position of a row among the rows it can swap places with, and what moves the first position to the second.
+type Reorder = (usize, Rc<dyn Fn(usize, usize, &mut App)>);
+
+struct MenuDrag {
+    index: usize,
+    label: SharedString,
+}
+
+struct MenuDragPreview(SharedString);
+
+impl Render for MenuDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px(theme.metrics.space_sm)
+            .py(theme.metrics.space_2xs)
+            .bg(theme.colors.popover_bg)
+            .text_color(theme.colors.text)
+            .text_size(theme.metrics.font_sm)
+            .child(self.0.clone())
+    }
+}
+
+/// A dragged row takes the place of the row it is dropped on; a line shows the side it lands on.
+fn reorder_row(row: Button, label: SharedString, reorder: Option<Reorder>, cx: &App) -> Button {
+    let Some((index, move_to)) = reorder else {
+        return row;
+    };
+    let line = cx.theme().colors.accent;
+    row.on_drag(MenuDrag { index, label }, |drag, _, _, cx| {
+        let label = drag.label.clone();
+        cx.new(|_| MenuDragPreview(label))
+    })
+    .drag_over::<MenuDrag>(move |style, drag, _, _| {
+        let style = style.border_color(line);
+        match drag.index.cmp(&index) {
+            Ordering::Greater => style.border_t_2(),
+            Ordering::Less => style.border_b_2(),
+            Ordering::Equal => style,
+        }
+    })
+    .on_drop::<MenuDrag>(move |drag, _, cx| {
+        cx.stop_propagation();
+        if drag.index != index {
+            move_to(drag.index, index, cx);
+        }
+    })
 }
 
 impl MenuItem {
@@ -41,6 +91,7 @@ impl MenuItem {
             disabled: false,
             on_click: None,
             content: None,
+            reorder: None,
         }
     }
 
@@ -130,6 +181,20 @@ pub enum MenuEntry {
         entries: Vec<MenuEntry>,
     },
     Separator,
+}
+
+impl MenuEntry {
+    /// Let the row be dragged to the place of another row that has a position in the same menu.
+    pub fn reorder(
+        mut self,
+        index: usize,
+        move_to: impl Fn(usize, usize, &mut App) + 'static,
+    ) -> Self {
+        if let Self::Item(item) | Self::SelectableSubmenu { item, .. } = &mut self {
+            item.reorder = Some((index, Rc::new(move_to)));
+        }
+        self
+    }
 }
 
 impl From<MenuItem> for MenuEntry {
@@ -464,30 +529,35 @@ fn render_entries(
                             })
                             .into_any_element(),
                     };
-                    row_base(row_id, item.disabled, cx)
-                        .accessibility_label(label.clone())
-                        .debug_selector(move || format!("menu-item-{label}"))
-                        .on_hover(move |hovered, _, cx| {
-                            if *hovered {
-                                open_path.update(cx, |open, cx| {
-                                    if *open != parent {
-                                        *open = parent.clone();
-                                        cx.notify();
-                                    }
-                                });
+                    reorder_row(
+                        row_base(row_id, item.disabled, cx),
+                        label.clone(),
+                        item.reorder,
+                        cx,
+                    )
+                    .accessibility_label(label.clone())
+                    .debug_selector(move || format!("menu-item-{label}"))
+                    .on_hover(move |hovered, _, cx| {
+                        if *hovered {
+                            open_path.update(cx, |open, cx| {
+                                if *open != parent {
+                                    *open = parent.clone();
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .when(!item.disabled, |this| {
+                        let on_click = item.on_click;
+                        this.on_click(move |_, window, cx| {
+                            close((), window, cx);
+                            if let Some(handler) = &on_click {
+                                handler((), window, cx);
                             }
                         })
-                        .when(!item.disabled, |this| {
-                            let on_click = item.on_click;
-                            this.on_click(move |_, window, cx| {
-                                close((), window, cx);
-                                if let Some(handler) = &on_click {
-                                    handler((), window, cx);
-                                }
-                            })
-                        })
-                        .child(body)
-                        .into_any_element()
+                    })
+                    .child(body)
+                    .into_any_element()
                 }
                 entry @ (MenuEntry::Submenu { .. } | MenuEntry::SelectableSubmenu { .. }) => {
                     let (mut item, entries) = match entry {
@@ -509,6 +579,7 @@ fn render_entries(
                         label,
                         disabled,
                         on_click,
+                        reorder,
                         ..
                     } = item;
                     let opened = path_is_open(&open, &row_path);
@@ -574,7 +645,7 @@ fn render_entries(
                     let click_path = open_path.clone();
                     let click_target = target.clone();
                     let close = context.close.clone();
-                    row_base(row_id, disabled, cx)
+                    reorder_row(row_base(row_id, disabled, cx), label.clone(), reorder, cx)
                         .debug_selector({
                             let label = label.clone();
                             move || format!("menu-item-{label}")
@@ -592,7 +663,7 @@ fn render_entries(
                                 });
                             })
                             .on_hover(move |hovered, _, cx| {
-                                if *hovered {
+                                if *hovered && !cx.has_active_drag() {
                                     open_path.update(cx, |open, cx| {
                                         if !open.starts_with(&target) {
                                             *open = target.clone();

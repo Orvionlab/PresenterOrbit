@@ -20,6 +20,7 @@ pub struct Popover {
     on_dismiss: Option<Handler<()>>,
     outside_press: Option<Handler<()>>,
     anchor: gpui::Anchor,
+    pointer: bool,
 }
 
 impl Popover {
@@ -31,6 +32,7 @@ impl Popover {
             on_dismiss: None,
             outside_press: None,
             anchor: gpui::Anchor::TopLeft,
+            pointer: false,
         }
     }
 
@@ -43,6 +45,12 @@ impl Popover {
     /// Which corner of the panel meets the trigger: a top corner opens below it, a bottom corner above it.
     pub fn anchor(mut self, anchor: gpui::Anchor) -> Self {
         self.anchor = anchor;
+        self
+    }
+
+    /// Draw an arrow from the panel to its trigger.
+    pub fn pointer(mut self) -> Self {
+        self.pointer = true;
         self
     }
 
@@ -71,6 +79,12 @@ impl RenderOnce for Popover {
             .read(cx)
             .clone();
         let placed = trigger.clone();
+        let pointed = trigger.clone();
+        let above = matches!(
+            self.anchor,
+            gpui::Anchor::BottomLeft | gpui::Anchor::BottomCenter | gpui::Anchor::BottomRight
+        );
+        let arrow = self.pointer.then(|| pointer(pointed, above, &theme));
         let escape = self.on_dismiss.clone();
         let viewport = window.viewport_size();
         let consume = self.outside_press.is_some();
@@ -129,6 +143,14 @@ impl RenderOnce for Popover {
                                 dismiss((), window, cx);
                             }
                         })
+                        .when(self.pointer, |el| {
+                            el.flex().when_else(
+                                above,
+                                |el| el.flex_col_reverse(),
+                                |el| el.flex_col(),
+                            )
+                        })
+                        .children(arrow)
                         .child(content),
                 )
                 .priority(gpui_base::POPUP_PRIORITY),
@@ -136,4 +158,39 @@ impl RenderOnce for Popover {
         });
         div().child(popup).children(backdrop)
     }
+}
+
+fn pointer(
+    trigger: Rc<Cell<Bounds<Pixels>>>,
+    above: bool,
+    theme: &crate::Theme,
+) -> impl IntoElement {
+    let m = theme.metrics;
+    let color = theme.colors.popover_bg;
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let inset = m.space_md.min(bounds.size.width / 2.);
+            let x = trigger
+                .get()
+                .center()
+                .x
+                .clamp(bounds.left() + inset, bounds.right() - inset);
+            let (base, tip) = if above {
+                (bounds.top(), bounds.bottom())
+            } else {
+                (bounds.bottom(), bounds.top())
+            };
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(gpui::point(x - m.space_sm, base));
+            path.line_to(gpui::point(x, tip));
+            path.line_to(gpui::point(x + m.space_sm, base));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w_full()
+    .h(m.space_sm)
 }

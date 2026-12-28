@@ -6,7 +6,6 @@ use gpui::{App, AsyncApp, Context};
 use serde_json::{json, Value};
 
 use crate::state::runtime::Runtime;
-use gpui::AppContext;
 
 const STALE_REVISION: &str = "Workspace changed since revision";
 
@@ -45,39 +44,6 @@ pub fn save_content<T: 'static>(
 
 fn path_of(runtime: &Runtime, cx: &AsyncApp) -> String {
     cx.update(|cx| runtime.content.read(cx).workspace_path.clone())
-}
-
-/// Builds the patch of a save from the workspace as it is when the settings have arrived.
-pub type Build = Box<dyn FnOnce(&Runtime, &Value, &mut App) -> Result<Value, String>>;
-
-/// One authoring save: the settings are read first when `needs_settings` (shortcut conflicts), `build` makes the
-/// patch from the workspace at that moment, the patch is written, and `finished` hears the outcome.
-pub fn commit<T: 'static>(
-    runtime: &Runtime,
-    needs_settings: bool,
-    build: Build,
-    cx: &mut Context<T>,
-    finished: impl FnOnce(&mut T, Result<(), String>, &mut Context<T>) + 'static,
-) {
-    let runtime = runtime.clone();
-    cx.spawn(async move |this, cx| {
-        let settings = if needs_settings {
-            let host = runtime.host.clone();
-            cx.background_spawn(async move { host.invoke("getSettings", vec![]) })
-                .await
-        } else {
-            Ok(Value::Null)
-        };
-        let outcome = match settings {
-            Ok(settings) => match cx.update(|cx| build(&runtime, &settings, cx)) {
-                Ok(patch) => content(&runtime, cx, patch).await.map(|_| ()),
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        };
-        let _ = this.update(cx, |this, cx| finished(this, outcome, cx));
-    })
-    .detach();
 }
 
 /// Saves `patch` (`{"macros": [...]}` and the like) and shows the canonical workspace. `Ok(false)` means the

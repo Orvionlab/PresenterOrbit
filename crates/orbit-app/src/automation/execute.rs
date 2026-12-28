@@ -27,6 +27,8 @@ pub struct Report {
     pub audio_inputs: Vec<(String, Value)>,
     /// Layers that now have markers armed with the scheduler.
     pub armed: Vec<&'static str>,
+    /// The timer definitions after an action configured one of them.
+    pub timers: Option<Value>,
 }
 
 async fn serial<T: Send + 'static>(
@@ -172,7 +174,15 @@ fn perform(
             command,
             increment,
             configuration,
-        } => timer_step(context, path, timer, &command, increment, configuration),
+        } => timer_step(
+            context,
+            path,
+            timer,
+            &command,
+            increment,
+            configuration,
+            &mut report.timers,
+        ),
         Step::Capture { action } => capture(context, path, &action),
         Step::ExternalPresentation { url } => {
             match host.invoke("startExternalPresentation", vec![json!(url)]) {
@@ -243,9 +253,8 @@ fn schedule(
     Ok(())
 }
 
-/// The timer a `mutateCountdownTimers` answer carries: the host returns only the timers, under `workspace`.
-fn configured_timer(result: &Value, id: &str) -> Option<Value> {
-    result["workspace"]["countdownTimers"]
+fn find_timer(timers: &Value, id: &str) -> Option<Value> {
+    timers
         .as_array()?
         .iter()
         .find(|entry| entry["id"] == id)
@@ -259,8 +268,13 @@ fn timer_step(
     command: &str,
     increment: f64,
     configuration: Option<Value>,
+    timers: &mut Option<Value>,
 ) -> Result<(), String> {
     let id = timer["id"].as_str().unwrap_or_default().to_string();
+    // An earlier action of this run may have configured the timer after the workspace facts were read.
+    if let Some(current) = timers.as_ref().and_then(|timers| find_timer(timers, &id)) {
+        timer = current;
+    }
     if let Some(patch) = configuration {
         // ProPresenter's Set Configuration replaces the timer definition before the control runs.
         let revision = context.revisions.workspace(path);
@@ -273,8 +287,21 @@ fn timer_step(
             ],
         )?;
         context.revisions.remember(path, &result);
-        timer = configured_timer(&result, &id)
-            .ok_or("The configured timer is missing from the answer.")?;
+        let saved = &result["workspace"]["countdownTimers"];
+        timer = find_timer(saved, &id).ok_or("The configured timer is missing from the answer.")?;
+        if result["changed"] == true {
+            *timers = Some(saved.clone());
+            // The old run counts towards the old configuration.
+            context
+                .host
+                .invoke("controlTimer", vec![timer.clone(), json!("remove")])?;
+            context.host.edit_operator_output(path, |live| {
+                if let Some(runs) = live["countdownTimerRuns"].as_object_mut() {
+                    runs.remove(&id);
+                }
+                Ok(())
+            })?;
+        }
     }
     let mut current = Value::Null;
     context.host.edit_operator_output(path, |live| {

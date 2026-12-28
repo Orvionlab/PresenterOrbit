@@ -208,11 +208,6 @@ impl KeyMappings {
             .map(|(_, shortcut)| shortcut.as_str())
     }
 
-    /// Every assigned shortcut.
-    pub fn shortcuts(&self) -> impl Iterator<Item = String> + '_ {
-        self.0.iter().map(|(_, shortcut)| shortcut.clone())
-    }
-
     pub fn command_for(&self, shortcut: &str) -> Option<&str> {
         self.0
             .iter()

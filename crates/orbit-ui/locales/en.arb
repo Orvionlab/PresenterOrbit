@@ -10586,6 +10586,10 @@
   "@automation.macros.removeAction": {
     "description": "Macro collections and macro action menu."
   },
+  "automation.macros.removeActions": "Remove Actions",
+  "@automation.macros.removeActions": {"description": "Macro menu: submenu that lists the actions to remove."},
+  "automation.macros.removeAllActions": "Remove All",
+  "@automation.macros.removeAllActions": {"description": "Macro menu: removes every action of the macro."},
   "automation.macros.changeIcon": "Change icon",
   "@automation.macros.changeIcon": {
     "description": "Open the macro icon editor."

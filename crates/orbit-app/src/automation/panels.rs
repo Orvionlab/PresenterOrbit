@@ -67,8 +67,7 @@ mod message_details;
 mod message_menu;
 mod timer_panel;
 
-use super::save::Build;
-use macro_menu::{MacroEditor, MacroRename};
+use macro_menu::{MacroEdit, MacroPopup, MacroRename};
 use message_details::MessageRename;
 use timer_panel::{TimerEdit, TimerMutation};
 
@@ -78,10 +77,8 @@ pub struct Panels {
     form: Form,
     editor: Option<Editor>,
     status: String,
-    busy: bool,
     pub collection: String,
     clipboard: Option<Clipboard>,
-    hotkey_focus: FocusHandle,
     timer_edits: std::collections::HashMap<String, Entity<TimerEdit>>,
     timer_expanded: Option<String>,
     timer_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
@@ -92,7 +89,11 @@ pub struct Panels {
     macro_selection: crate::collections::selection::RowSelection,
     macro_focus: FocusHandle,
     macro_menu: Option<(Option<String>, gpui::Point<gpui::Pixels>)>,
-    macro_editor: Option<MacroEditor>,
+    macro_popup: Option<MacroPopup>,
+    macro_popup_focus: FocusHandle,
+    /// Edits that wait for the running save, because each edit starts from the saved macro.
+    macro_edits: std::collections::VecDeque<MacroEdit>,
+    macro_saves: usize,
     macro_rename: Option<MacroRename>,
     macro_scroll: gpui::ScrollHandle,
     macro_columns: u16,
@@ -164,6 +165,11 @@ impl Panels {
             if generation != current {
                 generation = current;
                 this.macro_selection = Default::default();
+                this.macro_edits.clear();
+                this.macro_saves = 0;
+                if this.macro_popup.is_some() {
+                    this.close_editor();
+                }
                 this.timer_mutations.clear();
                 this.timer_active = None;
                 this.timer_edits.clear();
@@ -228,10 +234,8 @@ impl Panels {
             form: Form::default(),
             editor: None,
             status: String::new(),
-            busy: false,
             collection: String::new(),
             clipboard: None,
-            hotkey_focus: cx.focus_handle(),
             timer_edits: std::collections::HashMap::new(),
             timer_expanded: None,
             timer_menu: None,
@@ -242,7 +246,10 @@ impl Panels {
             macro_selection: Default::default(),
             macro_focus: cx.focus_handle().tab_stop(true),
             macro_menu: None,
-            macro_editor: None,
+            macro_popup: None,
+            macro_popup_focus: cx.focus_handle(),
+            macro_edits: Default::default(),
+            macro_saves: 0,
             macro_rename: None,
             macro_scroll: gpui::ScrollHandle::new(),
             macro_columns: 1,
@@ -532,45 +539,11 @@ impl Panels {
         );
     }
 
-    /// Runs one save through [`super::save::commit`]; one save runs at a time.
-    fn commit(&mut self, needs_settings: bool, close: bool, build: Build, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.status.clear();
-        let submitted = self.form.draft.clone();
-        super::save::commit(
-            &self.runtime,
-            needs_settings,
-            build,
-            cx,
-            move |this, outcome, cx| this.finished(outcome, close, &submitted, cx),
-        );
-        cx.notify();
-    }
-
-    fn finished(
-        &mut self,
-        outcome: Result<(), String>,
-        close: bool,
-        submitted: &Value,
-        cx: &mut Context<Self>,
-    ) {
-        self.busy = false;
-        match outcome {
-            Ok(()) if close && &self.form.draft == submitted => self.close_editor(),
-            Ok(()) => {}
-            Err(error) => self.status = error,
-        }
-        cx.notify();
-    }
-
     fn close_editor(&mut self) {
         self.message_picker = None;
         self.message_timer_format = None;
         self.editor = None;
-        self.macro_editor = None;
+        self.macro_popup = None;
         self.message_token_input = None;
         self.message_token_menu = None;
         self.message_dismiss = None;
@@ -585,15 +558,16 @@ impl Panels {
         match change {
             Ok(change) => {
                 let patch = change.patch();
-                if let Err(error) =
-                    super::save::save_content(&self.runtime, patch, cx, |this, outcome, cx| {
-                        if let Err(error) = outcome {
-                            this.status = error;
-                        }
-                        cx.notify();
-                    })
-                {
-                    self.status = error;
+                match super::save::save_content(&self.runtime, patch, cx, |this, outcome, cx| {
+                    if let Err(error) = outcome {
+                        this.status = error;
+                    }
+                    this.macro_saves = this.macro_saves.saturating_sub(1);
+                    this.apply_macro_edits(cx);
+                    cx.notify();
+                }) {
+                    Ok(()) => self.macro_saves += 1,
+                    Err(error) => self.status = error,
                 }
                 cx.notify();
             }
@@ -611,7 +585,7 @@ impl Panels {
         self.status.clear();
         self.message_rename = None;
         self.message_autosave = None;
-        self.macro_editor = None;
+        self.macro_popup = None;
         self.message_token_input = None;
         self.message_token_menu = None;
         self.message_dismiss = None;
@@ -677,69 +651,6 @@ impl Panels {
             }
         }
         cx.notify();
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.as_ref() else {
-            return;
-        };
-        let (panel, original) = (editor.panel, editor.original.clone());
-        let mut draft = self.form.draft.clone();
-        match panel {
-            Panel::Macros => {
-                let new_id = uuid::Uuid::new_v4().to_string();
-                let selected = self.collection.clone();
-                let path = self.runtime.content.read(cx).workspace_path.clone();
-                self.commit(
-                    true,
-                    true,
-                    Box::new(move |runtime, settings, cx| {
-                        if runtime.content.read(cx).workspace_path != path {
-                            return Err("automation.macros.stale".into());
-                        }
-                        let facts = super::facts(runtime, cx);
-                        let current = Library::of(&facts.workspace)
-                            .macros
-                            .iter()
-                            .find(|entry| entry["id"] == draft["id"]);
-                        if current.unwrap_or(&Value::Null) != &original {
-                            return Err("automation.macros.stale".into());
-                        }
-                        let mut workspace = facts.workspace.clone();
-                        let ensured =
-                            macros::ensure_default(&Library::of(&workspace), true, &new_id);
-                        if let Some(change) = &ensured {
-                            workspace["macros"] = json!(change.macros);
-                            workspace["macroCollections"] = json!(change.collections);
-                        }
-                        let collections = Library::of(&workspace).collections.to_vec();
-                        if draft["collectionIds"].as_array().is_none_or(Vec::is_empty) {
-                            draft["collectionIds"] =
-                                json!([macros::active_collection(&collections, &selected)]);
-                        }
-                        let facts = super::runner::Facts {
-                            workspace: workspace.clone(),
-                            ..facts
-                        };
-                        if let Some(error) = validate::macro_error(&facts, settings, &draft) {
-                            return Err(error);
-                        }
-                        let mut change = macros::save(
-                            &Library::of(&workspace),
-                            &draft,
-                            validate::canonical_shortcut,
-                        );
-                        if ensured.is_some() && change.collections.is_none() {
-                            change.collections = Some(collections);
-                        }
-                        Ok(change.patch())
-                    }),
-                    cx,
-                );
-            }
-            Panel::Messages => self.autosave_message(cx),
-            Panel::Timers => {}
-        }
     }
 
     // ----- timers -----
@@ -944,7 +855,7 @@ impl Panels {
 
     fn ensure_default_collection(&mut self, cx: &mut Context<Self>) {
         let workspace = self.workspace(cx);
-        if self.busy || self.runtime.content.read(cx).workspace_path.is_empty() {
+        if self.runtime.content.read(cx).workspace_path.is_empty() {
             return;
         }
         if let Some(change) = macros::ensure_default(
@@ -1055,9 +966,7 @@ impl Panels {
                 .action(
                     IconButton::new("macro-create", "plus", t.t("automation.macros.new"))
                         .large_icon()
-                        .disabled(
-                            self.busy || self.runtime.content.read(cx).workspace_path.is_empty(),
-                        )
+                        .disabled(self.runtime.content.read(cx).workspace_path.is_empty())
                         .on_click(cx.listener(|this, _, window, cx| this.create_macro(window, cx))),
                 ),
         )
@@ -1565,109 +1474,6 @@ impl Panels {
             .into_any_element()
     }
 
-    fn editor_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = Runtime::translator(cx);
-        let workspace = self.workspace(cx);
-        let panel = self
-            .editor
-            .as_ref()
-            .map_or(Panel::Macros, |editor| editor.panel);
-        let gap = cx.theme().metrics.space_xs;
-        let draft = self.form.draft.clone();
-        let (specs, title) = match panel {
-            Panel::Macros => (
-                editors::macro_specs(&draft, Library::of(&workspace).collections, t),
-                "automation.macros.edit",
-            ),
-            Panel::Messages => (
-                vec![editors::message_text_spec(t)],
-                "automation.messages.edit",
-            ),
-            Panel::Timers => (Vec::new(), "automation.macros.edit"),
-        };
-        let mut body = div()
-            .id("automation-editor")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap(gap)
-            .p(gap)
-            .child(div().child(t.t(title)));
-        if let Some(mode) = self.macro_editor.clone() {
-            body = self.macro_editor_fields(mode, &draft, &workspace, window, cx);
-        } else {
-            let mut inserted_hotkey = false;
-            for spec in &specs {
-                body = body.child(self.form.field("editor", spec, draft_form, window, cx));
-                if panel == Panel::Macros && spec.path == "title" && !inserted_hotkey {
-                    inserted_hotkey = true;
-                    body = body.child(self.hotkey_row(&draft, t, cx));
-                }
-            }
-            if panel == Panel::Macros {
-                body = body.child(self.image_row(&draft, t, cx));
-                let id = draft["id"].as_str().unwrap_or("").to_string();
-                body = body.child(action_list::render(
-                    &mut self.form,
-                    "editor-actions",
-                    "actions",
-                    &workspace,
-                    &id,
-                    draft_form,
-                    window,
-                    cx,
-                ));
-            }
-        }
-        let save_label = t.t(if panel == Panel::Messages {
-            "automation.messages.save"
-        } else {
-            "automation.macros.save"
-        });
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .p(gap)
-                    .children(self.status_line(t))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(gap)
-                            .child(
-                                button(
-                                    "editor-save",
-                                    save_label,
-                                    ButtonVariant::Primary,
-                                    cx,
-                                    |this, cx| this.save(cx),
-                                )
-                                .disabled(self.busy),
-                            )
-                            .child(button(
-                                "editor-cancel",
-                                t.t("common.cancel"),
-                                ButtonVariant::Secondary,
-                                cx,
-                                |this, cx| {
-                                    this.close_editor();
-                                    cx.notify();
-                                },
-                            )),
-                    ),
-            )
-            .into_any_element()
-    }
-
     /// `selectMacroImage`: a picture replaces the built-in icon; removing it brings the icon back.
     fn image_row(
         &mut self,
@@ -1730,73 +1536,6 @@ impl Panels {
         }
         row.into_any_element()
     }
-
-    fn hotkey_row(
-        &mut self,
-        draft: &Value,
-        t: Translator,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = *cx.theme();
-        let hotkey = draft["hotkey"].as_str().unwrap_or("");
-        let shown = if hotkey.is_empty() {
-            t.t("settings.keys.none")
-        } else {
-            crate::keys::format_shortcut_label(hotkey)
-        };
-        let focus = self.hotkey_focus.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(theme.metrics.space_xs)
-            .child(
-                Field::new(
-                    t.t("automation.macros.hotkey"),
-                    div()
-                        .id("macro-hotkey")
-                        .track_focus(&focus)
-                        .tab_stop(true)
-                        .w(px(160.))
-                        .h(theme.metrics.control_height)
-                        .px(theme.metrics.field_padding_x)
-                        .flex()
-                        .items_center()
-                        .bg(theme.colors.field_bg)
-                        .border_1()
-                        .border_color(theme.colors.control_border)
-                        .rounded(theme.metrics.radius_sm)
-                        .child(shown)
-                        .on_click(cx.listener({
-                            let focus = focus.clone();
-                            move |_, _, window, cx| window.focus(&focus, cx)
-                        }))
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if event.is_held {
-                                return;
-                            }
-                            if let Some(shortcut) =
-                                crate::keys::shortcut_from_keystroke(&event.keystroke)
-                            {
-                                this.form.set("hotkey", json!(shortcut));
-                                cx.notify();
-                            }
-                        })),
-                )
-                .inline(),
-            )
-            .child(button(
-                "macro-hotkey-clear",
-                t.t("settings.general.clear"),
-                ButtonVariant::Secondary,
-                cx,
-                |this, cx| {
-                    this.form.set("hotkey", Value::Null);
-                    cx.notify();
-                },
-            ))
-            .into_any_element()
-    }
 }
 
 impl Render for Panels {
@@ -1814,6 +1553,9 @@ impl Render for Panels {
         }
         if self.panel != Panel::Macros {
             self.macro_menu = None;
+            if self.macro_popup.is_some() {
+                self.close_editor();
+            }
         }
         if self.panel != Panel::Macros || !cx.has_active_drag() {
             self.macro_drop = None;
@@ -1831,14 +1573,6 @@ impl Render for Panels {
         self.timer_drop = None;
         self.message_context = None;
         self.message_dismiss = None;
-        if self.panel == Panel::Macros
-            && self
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.panel == Panel::Macros)
-        {
-            return self.editor_view(window, cx);
-        }
         let (rows, _) = self.rows(cx);
         let column = div()
             .flex()
@@ -1851,6 +1585,12 @@ impl Render for Panels {
         let table = self.table;
         let footer = self.macro_footer(window, cx);
         let menu = self.render_macro_menu(&workspace, cx);
+        let popup_index = self
+            .macro_popup
+            .as_ref()
+            .and_then(|popup| rows.iter().position(|(id, _)| *id == popup.macro_id));
+        let mut popup = popup_index
+            .and_then(|index| self.macro_popup_view(index, table, &workspace, window, cx));
         let collection = self.active_collection(cx);
         let selection_order: std::sync::Arc<[String]> =
             rows.iter().map(|(id, _)| id.clone()).collect();
@@ -2187,6 +1927,7 @@ impl Render for Panels {
                                 self.macro_media_drop.as_ref(),
                                 cx,
                             ))
+                            .children(popup.take_if(|_| popup_index == Some(index)))
                     }));
                 let list = self.macro_reordering(list, &media_drops, cx);
                 media_drops.attach(

@@ -357,6 +357,7 @@ fn run_actions(
             Ok(json!({
                 "failures": report.failures.iter().map(|failure| failure.message.clone()).collect::<Vec<_>>(),
                 "armed": report.armed,
+                "timers": report.timers,
                 "external": report.external,
                 "externalError": report.external_error,
                 "audioInputs": report.audio_inputs.iter().map(|(id, over)| json!({"id": id, "overrides": over})).collect::<Vec<_>>(),
@@ -380,6 +381,12 @@ fn run_actions(
                 .and_then(|_| failure.clone().map_or(Ok(()), Err));
             match result {
                 Ok(report) => {
+                    if report["timers"].is_array() {
+                        runtime.set_workspace_keys(
+                            vec![("countdownTimers".into(), report["timers"].clone())],
+                            cx,
+                        );
+                    }
                     crate::external::publish(
                         &report["external"],
                         report["externalError"].as_str(),

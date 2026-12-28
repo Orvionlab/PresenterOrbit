@@ -4056,6 +4056,8 @@
   "@automation.macros.removeAction": {
     "description": "Macro collections and macro action menu."
   },
+  "automation.macros.removeActions": "Acties verwijderen",
+  "automation.macros.removeAllActions": "Alles verwijderen",
   "automation.macros.changeIcon": "Pictogram wijzigen",
   "automation.macros.slideDestination": "Diabestemming",
   "automation.macros.stageAndAudience": "Podium + publiek",

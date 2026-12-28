@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{DragMoveEvent, Focusable, Stateful, Subscription, WeakEntity};
-use orbit_ui::controls::{ColorPicker, ContextMenu, MenuEntry, MenuItem};
+use orbit_ui::controls::{CheckboxField, ColorPicker, ContextMenu, MenuEntry, MenuItem, Popover};
 
 #[path = "macro_media_menu.rs"]
 mod media_menu;
@@ -11,6 +11,19 @@ pub(super) enum MacroEditor {
     Action(Value, Option<action_palette::Choice>),
     MediaNumber(Value, crate::media::video_loop::LoopNumber),
 }
+
+/// The editor of one macro setting, in a popover at the macro. The panel's form holds the edited macro.
+pub(super) struct MacroPopup {
+    pub macro_id: String,
+    mode: MacroEditor,
+    /// The macro in the workspace, and the draft as it opened: they differ when the popover adds an action.
+    saved: Value,
+    opened: Value,
+    error: String,
+    focus: bool,
+}
+
+pub(super) type MacroEdit = (String, Box<dyn FnOnce(&mut Value)>);
 
 pub(super) struct MacroRename {
     pub id: String,
@@ -81,12 +94,12 @@ fn action_name(
             |(_, label)| label,
         );
     if kind == "clear" {
-        if let Some((_, layer)) = CLEAR_CHOICES
-            .iter()
-            .find(|(value, _)| action["targetLayer"] == *value)
+        if let Some((_, label, _)) =
+            action_palette::clear_layers().find(|(layer, ..)| action["targetLayer"] == *layer)
         {
-            return format!("{} / {}", t.t(label), t.t(layer));
+            return t.t(label);
         }
+        return t.t("presentation.command.clearAll");
     }
     t.t(label)
 }
@@ -102,15 +115,78 @@ pub(super) fn primary_shortcut(key: &str) -> String {
     )
 }
 
-const CLEAR_CHOICES: [(&str, &str); 7] = [
-    ("audio", "automation.macros.clearAudio"),
-    ("background", "automation.macros.addActionCategory.media"),
-    ("video-input", "clearGroups.layer.video-input"),
-    ("prop", "clearGroups.layer.prop"),
-    ("slide", "automation.macros.clearSlide"),
-    ("messages", "clearGroups.layer.messages"),
-    ("announcements", "clearGroups.layer.announcements"),
-];
+/// The icon of an action in the menu; a media action shows the kind of its file.
+fn action_icon(action: &Value, workspace: &impl orbit_host::WorkspaceRead) -> &'static str {
+    let kind = action["type"].as_str().unwrap_or("");
+    if kind == "clear" {
+        if let Some((.., icon)) =
+            action_palette::clear_layers().find(|(layer, ..)| action["targetLayer"] == *layer)
+        {
+            return icon;
+        }
+    }
+    let audio = kind == "media"
+        && workspace["media"].as_array().is_some_and(|media| {
+            media.iter().any(|asset| {
+                asset["type"] == "audio"
+                    && action["targetId"]
+                        .as_str()
+                        .is_some_and(|id| super::super::runner::source_matches(asset, id))
+            })
+        });
+    action_palette::icon(if audio { "audio" } else { kind })
+}
+
+/// What a clear action clears: a clear group or one layer, chosen from one list.
+fn clear_target_spec(
+    path: &str,
+    action: &Value,
+    workspace: &impl orbit_host::WorkspaceRead,
+    t: Translator,
+) -> super::super::form::Spec {
+    let current = if action["type"] == "clear" {
+        format!("layer:{}", action["targetLayer"].as_str().unwrap_or("all"))
+    } else {
+        format!("group:{}", action["targetId"].as_str().unwrap_or(""))
+    };
+    let mut options: Vec<_> = validate::target_options(workspace, "clear-group", "")
+        .iter()
+        .filter_map(|group| {
+            let id = group["id"].as_str()?;
+            Some((format!("group:{id}"), target_name(group).to_owned()))
+        })
+        .chain(
+            action_palette::clear_layers()
+                .map(|(layer, label, _)| (format!("layer:{layer}"), t.t(label))),
+        )
+        .collect();
+    if !options.iter().any(|(value, _)| *value == current) {
+        let label = match current.as_str() {
+            "layer:all" => "presentation.command.clearAll",
+            "group:" => "automation.macros.chooseTarget",
+            _ => "automation.macros.targetInvalid",
+        };
+        options.insert(0, (current.clone(), t.t(label)));
+    }
+    super::super::form::Spec::new(
+        path,
+        t.t("automation.macros.target"),
+        super::super::form::Kind::Hook(options, set_clear_target, current),
+    )
+}
+
+fn set_clear_target(form: &mut Form, path: &str, chosen: &str) {
+    let (kind, field, other, target) = match chosen.split_once(':') {
+        Some(("layer", layer)) => ("clear", "targetLayer", "targetId", layer),
+        Some(("group", group)) => ("clear-group", "targetId", "targetLayer", group),
+        _ => return,
+    };
+    form.set(&format!("{path}.type"), json!(kind));
+    form.set(&format!("{path}.{field}"), json!(target));
+    form.set(&format!("{path}.{other}"), Value::Null);
+    // An imported title names the old target.
+    form.set(&format!("{path}.title"), Value::Null);
+}
 
 fn action(kind: &str, fields: Value) -> Value {
     let mut entry = json!({
@@ -304,22 +380,39 @@ impl Panels {
         cx.notify();
     }
 
-    fn change_macro(&mut self, id: &str, cx: &mut Context<Self>, edit: impl FnOnce(&mut Value)) {
-        let workspace = self.workspace(cx);
-        let library = Library::of(&workspace);
-        let Some(mut entry) = library
-            .macros
-            .iter()
-            .find(|entry| entry["id"] == id)
-            .cloned()
-        else {
-            return;
-        };
-        edit(&mut entry);
-        self.save_change(
-            Ok(macros::save(&library, &entry, validate::canonical_shortcut)),
-            cx,
-        );
+    fn change_macro(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Value) + 'static,
+    ) {
+        self.macro_edits.push_back((id.to_owned(), Box::new(edit)));
+        self.apply_macro_edits(cx);
+    }
+
+    /// Applies the waiting edits one save at a time: a save replaces every macro, so an edit that started from
+    /// the macros before the previous save would undo it.
+    pub(super) fn apply_macro_edits(&mut self, cx: &mut Context<Self>) {
+        while self.macro_saves == 0 {
+            let Some((id, edit)) = self.macro_edits.pop_front() else {
+                return;
+            };
+            let workspace = self.workspace(cx);
+            let library = Library::of(&workspace);
+            let Some(mut entry) = library
+                .macros
+                .iter()
+                .find(|entry| entry["id"] == id)
+                .cloned()
+            else {
+                continue;
+            };
+            edit(&mut entry);
+            self.save_change(
+                Ok(macros::save(&library, &entry, validate::canonical_shortcut)),
+                cx,
+            );
+        }
     }
 
     pub(crate) fn update_media_action(
@@ -327,18 +420,20 @@ impl Panels {
         edit: &crate::media::MacroMedia,
         cx: &mut Context<Self>,
     ) {
-        self.change_macro(&edit.macro_id, cx, |entry| {
-            if let Some(index) = media_menu::action_index(entry, &edit.action["id"]) {
+        let edited = edit.action.clone();
+        self.change_macro(&edit.macro_id, cx, move |entry| {
+            if let Some(index) = media_menu::action_index(entry, &edited["id"]) {
                 let action = &mut entry["actions"][index];
-                if action["targetId"] == edit.action["targetId"] {
-                    *action = edit.action.clone();
+                if action["targetId"] == edited["targetId"] {
+                    *action = edited;
                 }
             }
         });
     }
 
     fn remove_macro_action(&mut self, id: &str, action_id: &str, cx: &mut Context<Self>) {
-        self.change_macro(id, cx, |entry| {
+        let action_id = action_id.to_owned();
+        self.change_macro(id, cx, move |entry| {
             if let Some(actions) = entry["actions"].as_array_mut() {
                 actions.retain(|action| action["id"] != action_id);
             }
@@ -371,7 +466,7 @@ impl Panels {
             cx.notify();
             return;
         }
-        self.change_macro(id, cx, |entry| {
+        self.change_macro(id, cx, move |entry| {
             let mut actions = entry["actions"].as_array().cloned().unwrap_or_default();
             macros::insert_action(&mut actions, action);
             entry["actions"] = json!(actions);
@@ -385,87 +480,305 @@ impl Panels {
         add: Option<Value>,
         cx: &mut Context<Self>,
     ) {
-        self.edit(id, cx);
-        if self.form.draft["id"] != id {
+        self.autosave_message(cx);
+        self.close_editor();
+        let workspace = self.workspace(cx);
+        let Some(saved) = Library::of(&workspace)
+            .macros
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .cloned()
+        else {
+            cx.notify();
             return;
-        }
+        };
+        let mut draft = saved.clone();
         if let Some(action) = add {
-            let mut actions = self.form.draft["actions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut actions = draft["actions"].as_array().cloned().unwrap_or_default();
             macros::insert_action(&mut actions, action);
-            self.form.set("actions", json!(actions));
+            draft["actions"] = json!(actions);
         }
-        self.macro_editor = Some(mode);
+        self.form.reset(draft.clone());
+        self.macro_popup = Some(MacroPopup {
+            macro_id: id.to_owned(),
+            mode,
+            saved,
+            opened: draft,
+            error: String::new(),
+            focus: true,
+        });
         cx.notify();
     }
 
-    pub(super) fn macro_editor_fields(
+    /// Saves what the popover edits and closes it. A new action that was left without its target is dropped;
+    /// any other invalid value keeps the popover open with the reason.
+    fn apply_macro_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = &self.macro_popup else {
+            return;
+        };
+        let (id, draft) = (popup.macro_id.clone(), self.form.draft.clone());
+        if draft == popup.saved {
+            self.dismiss_macro_popup(window, cx);
+            return;
+        }
+        let action_id = match &popup.mode {
+            MacroEditor::Icon => {
+                self.dismiss_macro_popup(window, cx);
+                self.change_macro(&id, cx, move |entry| {
+                    for key in ["imageType", "imageData"] {
+                        super::super::form::set(entry, key, draft[key].clone());
+                    }
+                });
+                return;
+            }
+            MacroEditor::Action(action_id, _) | MacroEditor::MediaNumber(action_id, _) => action_id,
+        };
+        let find = |entry: &Value| {
+            entry["actions"]
+                .as_array()
+                .and_then(|actions| actions.iter().find(|action| action["id"] == *action_id))
+                .cloned()
+        };
+        let Some(action) = find(&draft) else {
+            return;
+        };
+        let new = find(&popup.saved).is_none();
+        let untouched = draft == popup.opened;
+        let facts = super::super::facts(&self.runtime, cx);
+        if let Some(error) = validate::action_error(&action, &facts, &id) {
+            if untouched {
+                self.dismiss_macro_popup(window, cx);
+            } else if let Some(popup) = &mut self.macro_popup {
+                popup.error = error;
+                cx.notify();
+            }
+            return;
+        }
+        self.dismiss_macro_popup(window, cx);
+        self.change_macro(&id, cx, move |entry| {
+            let mut actions = entry["actions"].as_array().cloned().unwrap_or_default();
+            if new {
+                macros::insert_action(&mut actions, action);
+            } else if let Some(known) = actions.iter_mut().find(|known| known["id"] == action["id"])
+            {
+                *known = action;
+            }
+            entry["actions"] = json!(actions);
+        });
+    }
+
+    fn dismiss_macro_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_editor();
+        window.focus(&self.macro_focus, cx);
+        cx.notify();
+    }
+
+    /// The popover at the macro in row `index`, opening away from the nearest window edge.
+    pub(super) fn macro_popup_view(
         &mut self,
-        mode: MacroEditor,
-        draft: &Value,
+        index: usize,
+        table: bool,
         workspace: &impl orbit_host::WorkspaceRead,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> Option<gpui::Div> {
+        let popup = self.macro_popup.as_mut()?;
+        let (mode, error) = (popup.mode.clone(), popup.error.clone());
+        if std::mem::take(&mut popup.focus) {
+            window.focus(&self.macro_popup_focus, cx);
+        }
+        let above = self
+            .macro_scroll
+            .bounds_for_item(index)
+            .is_some_and(|bounds| {
+                bounds.center().y + self.macro_scroll.offset().y
+                    > window.viewport_size().height / 2.
+            });
+        let fields = self.macro_editor_fields(mode, workspace, window, cx);
+        let theme = *cx.theme();
+        let m = theme.metrics;
+        let panel = div()
+            .debug_selector(|| "macro-popover".into())
+            .track_focus(&self.macro_popup_focus)
+            .w(m.control_height * 11.)
+            .p(m.space_sm)
+            .bg(theme.colors.popover_bg)
+            .border_1()
+            .border_color(theme.colors.border)
+            .rounded(m.radius_md)
+            .child(fields)
+            .when(!error.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .pt(m.space_xs)
+                        .text_size(m.font_sm)
+                        .text_color(theme.colors.warning)
+                        .child(Runtime::translator(cx).t(&error)),
+                )
+            });
+        let popover = Popover::new("macro-popover", div().size_0())
+            .anchor(if above {
+                gpui::Anchor::BottomCenter
+            } else {
+                gpui::Anchor::TopCenter
+            })
+            .pointer()
+            .content(panel)
+            .on_outside_press(
+                cx.processor(|this, _, window, cx| this.apply_macro_popup(window, cx)),
+            )
+            .on_dismiss(cx.processor(|this, _, window, cx| this.dismiss_macro_popup(window, cx)));
+        Some(
+            div()
+                .absolute()
+                .when_else(above, |at| at.top_0(), |at| at.bottom_0())
+                .when_else(
+                    table,
+                    |at| at.left(m.control_height),
+                    |at| at.left(gpui::relative(0.5)),
+                )
+                .child(popover),
+        )
+    }
+
+    fn macro_editor_fields(
+        &mut self,
+        mode: MacroEditor,
+        workspace: &impl orbit_host::WorkspaceRead,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let t = Runtime::translator(cx);
-        let (title, specs) = match &mode {
-            MacroEditor::Icon => (
-                "automation.macros.changeIcon",
-                editors::macro_specs(draft, &[], t)
-                    .into_iter()
-                    .filter(|spec| spec.path == "imageType")
-                    .collect(),
-            ),
-            MacroEditor::Action(id, choice) => {
-                let specs = draft["actions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .find(|(_, action)| action["id"] == *id)
-                    .map_or_else(Vec::new, |(index, action)| {
-                        let path = format!("actions.{index}");
-                        let id = draft["id"].as_str().unwrap_or("");
-                        match choice {
-                            Some(choice) => choice.specs(&path, action, workspace, id, t),
-                            None => action_list::specs(&path, action, workspace, id, t),
-                        }
-                    });
-                ("automation.macros.action", specs)
+        let draft = self.form.draft.clone();
+        let mut body = div().flex().flex_col().gap(cx.theme().metrics.space_xs);
+        match &mode {
+            MacroEditor::Icon => {
+                let spec = editors::macro_icon_spec(&draft, t);
+                body.child(self.form.field("editor", &spec, draft_form, window, cx))
+                    .child(self.image_row(&draft, t, cx))
             }
-            MacroEditor::MediaNumber(id, field) => (
-                field.title(),
-                media_menu::action_index(draft, id).map_or_else(Vec::new, |index| {
-                    vec![super::super::form::Spec::new(
-                        format!(
-                            "actions.{index}.details.mediaTransport.loopOptions.{}",
-                            field.transport_key()
+            MacroEditor::Action(id, choice) => {
+                let Some((index, action)) = draft["actions"].as_array().and_then(|actions| {
+                    actions
+                        .iter()
+                        .enumerate()
+                        .find(|(_, action)| action["id"] == *id)
+                }) else {
+                    return body;
+                };
+                let path = format!("actions.{index}");
+                let macro_id = draft["id"].as_str().unwrap_or("");
+                let mut specs = match choice {
+                    Some(choice) => choice.specs(&path, action, workspace, macro_id, t),
+                    None => action_list::specs(&path, action, workspace, macro_id, t),
+                };
+                specs.retain(|spec| spec.path != format!("{path}.type"));
+                if matches!(action["type"].as_str(), Some("clear" | "clear-group")) {
+                    specs.retain(|spec| {
+                        !spec.path.ends_with(".targetId") && !spec.path.ends_with(".targetLayer")
+                    });
+                    specs.insert(0, clear_target_spec(&path, action, workspace, t));
+                }
+                for spec in &specs {
+                    if action["type"] == "timer" && spec.path == format!("{path}.delaySeconds") {
+                        body = body.child(
+                            self.timer_configuration_fields(&path, action, workspace, window, cx),
+                        );
+                    }
+                    body = body.child(self.form.field("editor", spec, draft_form, window, cx));
+                }
+                body
+            }
+            MacroEditor::MediaNumber(id, field) => {
+                let Some(index) = media_menu::action_index(&draft, id) else {
+                    return body;
+                };
+                let spec = super::super::form::Spec::new(
+                    format!(
+                        "actions.{index}.details.mediaTransport.loopOptions.{}",
+                        field.transport_key()
+                    ),
+                    t.t(field.label()),
+                    super::super::form::Kind::Number,
+                );
+                body.child(self.form.field("editor", &spec, draft_form, window, cx))
+            }
+        }
+    }
+
+    /// Whether the action configures the timer before it controls it, and that configuration.
+    fn timer_configuration_fields(
+        &mut self,
+        path: &str,
+        action: &Value,
+        workspace: &impl orbit_host::WorkspaceRead,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = *cx.theme();
+        let m = theme.metrics;
+        let t = Runtime::translator(cx);
+        let configuration = &action["details"]["configuration"];
+        let path = format!("{path}.details.configuration");
+        let definition = workspace["countdownTimers"]
+            .as_array()
+            .and_then(|timers| {
+                timers
+                    .iter()
+                    .find(|timer| timer["id"] == action["targetId"])
+            })
+            .map(editors::timer_action_configuration);
+        let mut section = div().flex().flex_col().gap(m.space_xs).child(
+            CheckboxField::new(
+                "macro-timer-configuration",
+                t.t("playlistHeader.setConfiguration"),
+                configuration.is_object(),
+            )
+            .disabled(definition.is_none())
+            .on_change({
+                let path = path.clone();
+                cx.processor(move |this, enabled, _, cx| {
+                    let value = definition.clone().filter(|_| enabled);
+                    this.form.set(&path, value.unwrap_or(Value::Null));
+                    this.form.refresh();
+                    cx.notify();
+                })
+            }),
+        );
+        if configuration.is_object() {
+            let mut fields = div()
+                .flex()
+                .flex_col()
+                .gap(m.space_xs)
+                .p(m.space_xs)
+                .border_1()
+                .border_color(theme.colors.border)
+                .rounded(m.radius_sm);
+            let mut specs =
+                editors::timer_specs_at(configuration, &format!("{path}."), t).into_iter();
+            while let Some(spec) = specs.next() {
+                let field = self.form.field("editor", &spec, draft_form, window, cx);
+                if !spec.path.ends_with(".targetTimeSeconds") {
+                    fields = fields.child(field);
+                    continue;
+                }
+                // The clock period follows its time on the same row.
+                let period = specs
+                    .next()
+                    .map(|period| self.form.field("editor", &period, draft_form, window, cx));
+                fields = fields.child(
+                    div()
+                        .flex()
+                        .gap(m.space_xs)
+                        .child(div().flex_1().min_w_0().child(field))
+                        .children(
+                            period.map(|period| div().w(m.control_height * 3.).child(period)),
                         ),
-                        t.t(field.label()),
-                        super::super::form::Kind::Number,
-                    )]
-                }),
-            ),
-        };
-        let mut body = div()
-            .id("automation-editor")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap(cx.theme().metrics.space_xs)
-            .p(cx.theme().metrics.space_xs)
-            .child(PanelHeader::new(t.t(title)));
-        for spec in &specs {
-            body = body.child(self.form.field("editor", spec, draft_form, window, cx));
+                );
+            }
+            section = section.child(fields);
         }
-        if matches!(mode, MacroEditor::Icon) {
-            body = body.child(self.image_row(draft, t, cx));
-        }
-        body
+        section
     }
 
     pub(super) fn render_macro_menu(
@@ -512,7 +825,8 @@ impl Panels {
                                 &owner,
                                 target_name(collection).to_owned(),
                                 move |this, cx| {
-                                    this.change_macro(&id, cx, |entry| {
+                                    let destination = destination.clone();
+                                    this.change_macro(&id, cx, move |entry| {
                                         let mut memberships = if move_to {
                                             Vec::new()
                                         } else {
@@ -544,7 +858,7 @@ impl Panels {
             .close_on_selection()
             .on_change(move |color, _, cx| {
                 let _ = color_owner.update(cx, |this, cx| {
-                    this.change_macro(&color_id, cx, |entry| entry["color"] = json!(color));
+                    this.change_macro(&color_id, cx, move |entry| entry["color"] = json!(color));
                 });
             });
             let startup = entry["triggerOnStartup"] == true;
@@ -582,44 +896,73 @@ impl Panels {
                 MenuEntry::Separator,
             ];
             entries.extend(self.macro_action_entries(id, workspace, cx));
-            for action in entry["actions"].as_array().into_iter().flatten() {
-                if action["type"] == "media" {
-                    entries.extend(
-                        media_menu::entries(id, action, workspace, cx)
-                            .into_iter()
-                            .flatten(),
-                    );
-                    continue;
-                }
+            let mut edits = Vec::new();
+            let mut removals = Vec::new();
+            let actions = entry["actions"].as_array().map_or(&[][..], Vec::as_slice);
+            for (index, action) in actions.iter().enumerate() {
                 let Some(action_id) = action["id"].as_str() else {
                     continue;
                 };
                 let name = action_name(action, workspace, t);
+                let icon = action_icon(action, workspace);
+                if action["type"] == "media" {
+                    edits.extend(
+                        media_menu::entry(id, action, icon, workspace, cx)
+                            .map(|edit| (index, edit)),
+                    );
+                } else {
+                    let (edit_id, edit_action) = (id.clone(), json!(action_id));
+                    edits.push((
+                        index,
+                        command(
+                            &owner,
+                            t.format("cue.menu.editAction", &[("name", &name)]),
+                            move |this, cx| {
+                                this.macro_editor(
+                                    &edit_id,
+                                    MacroEditor::Action(edit_action.clone(), None),
+                                    None,
+                                    cx,
+                                );
+                            },
+                        )
+                        .icon(icon)
+                        .into(),
+                    ));
+                }
                 let (id, action_id) = (id.clone(), action_id.to_owned());
-                let (edit_id, edit_action) = (id.clone(), json!(action_id));
-                entries.push(
-                    command(
-                        &owner,
-                        t.format("cue.menu.editAction", &[("name", &name)]),
-                        move |this, cx| {
-                            this.macro_editor(
-                                &edit_id,
-                                MacroEditor::Action(edit_action.clone(), None),
-                                None,
-                                cx,
-                            );
-                        },
-                    )
+                removals.push(
+                    command(&owner, name, move |this, cx| {
+                        this.remove_macro_action(&id, &action_id, cx)
+                    })
+                    .icon(icon)
                     .into(),
                 );
-                entries.push(
-                    command(
-                        &owner,
-                        t.format("cue.menu.removeAction", &[("name", &name)]),
-                        move |this, cx| this.remove_macro_action(&id, &action_id, cx),
-                    )
+            }
+            if !removals.is_empty() {
+                removals.push(MenuEntry::Separator);
+                removals.push(
+                    item(t.t("automation.macros.removeAllActions"), |this, id, cx| {
+                        this.change_macro(id, cx, |entry| entry["actions"] = json!([]))
+                    })
                     .into(),
                 );
+                entries.push(MenuEntry::Separator);
+                let ids: std::rc::Rc<[Value]> =
+                    actions.iter().map(|action| action["id"].clone()).collect();
+                entries.extend(edits.into_iter().map(|(index, edit): (usize, MenuEntry)| {
+                    let (owner, id, ids) = (owner.clone(), id.clone(), ids.clone());
+                    edit.reorder(index, move |from, to, cx| {
+                        let (moved, target) = (ids[from].clone(), ids[to].clone());
+                        let _ = owner.update(cx, |this, cx| {
+                            this.change_macro(&id, cx, move |entry| {
+                                macros::move_action(entry, &moved, &target)
+                            })
+                        });
+                    })
+                }));
+                entries.push(MenuEntry::Separator);
+                entries.push(submenu(t.t("automation.macros.removeActions"), removals));
             }
             entries
         } else {
@@ -781,7 +1124,8 @@ impl Panels {
                         t.t("clearGroups.title"),
                         targets("clear-group", false),
                     )];
-                    entries.extend(CLEAR_CHOICES.into_iter().map(|(layer, label)| {
+                    entries.push(MenuEntry::Separator);
+                    entries.extend(action_palette::clear_layers().map(|(layer, label, _)| {
                         add(t.t(label), "clear", json!({"targetLayer": layer}), false)
                     }));
                     entries

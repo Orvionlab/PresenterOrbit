@@ -22,12 +22,14 @@ pub(super) fn action_index(entry: &Value, id: &Value) -> Option<usize> {
         .position(|action| action["id"] == *id && action["type"] == "media")
 }
 
-pub(super) fn entries(
+/// The submenu that edits a media action.
+pub(super) fn entry(
     id: &str,
     action: &Value,
+    icon: &'static str,
     workspace: &impl orbit_host::WorkspaceRead,
     cx: &Context<Panels>,
-) -> Option<[MenuEntry; 2]> {
+) -> Option<MenuEntry> {
     let action_id = action["id"].as_str()?.to_owned();
     let t = Runtime::translator(cx);
     let owner = cx.weak_entity();
@@ -61,19 +63,6 @@ pub(super) fn entries(
             })
             .child(media_layer_icon(!background, &theme))
     };
-    let remove = || {
-        let (id, action_id) = (id.clone(), action_id.clone());
-        let item = command(
-            &owner,
-            t.format("cue.menu.removeAction", &[("name", &name)]),
-            move |this, cx| this.remove_macro_action(&id, &action_id, cx),
-        );
-        if is_visual {
-            item.icon_element(glyph())
-        } else {
-            item
-        }
-    };
     let request = crate::media::MacroMedia {
         macro_id: id.clone(),
         action: action.clone(),
@@ -91,14 +80,15 @@ pub(super) fn entries(
     let change = |field: &'static str, value: Value, label: &'static str| {
         let (id, action_id) = (id.clone(), action["id"].clone());
         command(&owner, t.t(label), move |this, cx| {
-            this.change_macro(&id, cx, |entry| {
+            let (action_id, value) = (action_id.clone(), value.clone());
+            this.change_macro(&id, cx, move |entry| {
                 if let Some(index) = action_index(entry, &action_id) {
                     let details = &mut entry["actions"][index]["details"];
                     if details.is_null() {
                         *details = json!({});
                     }
                     if let Some(details) = details.as_object_mut() {
-                        details.insert(field.into(), value.clone());
+                        details.insert(field.into(), value);
                     }
                 }
             });
@@ -148,9 +138,10 @@ pub(super) fn entries(
         let change_loop = |edit: LoopEdit, label| {
             let (id, action_id) = (id.clone(), action["id"].clone());
             command(&owner, t.t(label), move |this, cx| {
-                this.change_macro(&id, cx, |entry| {
+                let (action_id, edit) = (action_id.clone(), edit.clone());
+                this.change_macro(&id, cx, move |entry| {
                     if let Some(index) = action_index(entry, &action_id) {
-                        edit.clone().apply(&mut entry["actions"][index]["details"]);
+                        edit.apply(&mut entry["actions"][index]["details"]);
                     }
                 });
             })
@@ -224,15 +215,18 @@ pub(super) fn entries(
             .into(),
         );
     }
-    entries.push(remove().into());
+    entries.push(
+        command(&owner, t.t("automation.macros.removeAction"), {
+            let (id, action_id) = (id.clone(), action_id.clone());
+            move |this, cx| this.remove_macro_action(&id, &action_id, cx)
+        })
+        .into(),
+    );
     let edit = MenuItem::new(t.format("cue.menu.editAction", &[("name", &name)]));
     let item = if is_visual {
         edit.icon_element(glyph())
     } else {
-        edit
+        edit.icon(icon)
     };
-    Some([
-        MenuEntry::SelectableSubmenu { item, entries },
-        remove().into(),
-    ])
+    Some(MenuEntry::SelectableSubmenu { item, entries })
 }

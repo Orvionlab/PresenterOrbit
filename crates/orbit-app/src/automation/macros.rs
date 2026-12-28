@@ -179,6 +179,18 @@ pub(super) fn insert_action(actions: &mut Vec<Value>, action: Value) {
     actions.insert(index, action);
 }
 
+/// Puts one action in the place of another; the actions between them shift.
+pub(super) fn move_action(entry: &mut Value, moved: &Value, target: &Value) {
+    let Some(actions) = entry["actions"].as_array_mut() else {
+        return;
+    };
+    let position = |id: &Value| actions.iter().position(|action| action["id"] == *id);
+    if let (Some(from), Some(to)) = (position(moved), position(target)) {
+        let action = actions.remove(from);
+        actions.insert(to, action);
+    }
+}
+
 pub(super) fn new_macro(title: String, collection: &str, actions: Vec<Value>) -> (String, Value) {
     let uuid = uuid::Uuid::new_v4();
     let hue = (uuid.as_u128() % 360) as f64;

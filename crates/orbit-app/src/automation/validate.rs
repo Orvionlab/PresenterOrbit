@@ -5,7 +5,6 @@
 use serde_json::Value;
 
 use super::runner::Facts;
-use crate::keys::{normalize_shortcut_key, KeyMappings};
 
 const TIMER_COMMANDS: [&str; 6] = [
     "start",
@@ -259,6 +258,15 @@ pub fn action_error(action: &Value, facts: &Facts, excluded_macro: &str) -> Opti
             if !TIMER_COMMANDS.contains(&command) {
                 return invalid();
             }
+            let configuration = &details["configuration"];
+            let required = match configuration["type"].as_str() {
+                Some("countdown-to-time") => "targetTimeSeconds",
+                Some("elapsed") => "elapsedStartSeconds",
+                _ => "durationSeconds",
+            };
+            if configuration.is_object() && !configuration[required].is_number() {
+                return Some("playlistHeader.invalidTimerTime".into());
+            }
             (command == "increment"
                 && details["incrementSeconds"]
                     .as_f64()
@@ -316,111 +324,6 @@ pub fn canonical_shortcut(value: &str) -> String {
         .chain([key])
         .collect::<Vec<_>>()
         .join("+")
-}
-
-/// `macroShortcutValidationError`. `settings` supplies the key mappings; the group keys and trigger bindings
-/// come from the workspace, with the group settings of the settings as the fallback the settings panel uses.
-pub fn shortcut_error(
-    workspace: &impl orbit_host::WorkspaceRead,
-    settings: &Value,
-    entry: &Value,
-) -> Option<String> {
-    let hotkey = text(entry, "hotkey");
-    if hotkey.is_empty() {
-        return None;
-    }
-    let shortcut = canonical_shortcut(hotkey);
-    if shortcut.is_empty() {
-        return Some("automation.macros.hotkeyInvalid".into());
-    }
-    let id = text(entry, "id");
-    let mut assigned: Vec<String> = [
-        "Ctrl+N",
-        "Meta+N",
-        "ArrowUp",
-        "ArrowDown",
-        "Shift+ArrowUp",
-        "Shift+ArrowDown",
-    ]
-    .iter()
-    .map(|key| key.to_string())
-    .collect();
-    assigned.extend(KeyMappings::from_settings(settings).shortcuts());
-    let groups = &workspace["groupSettings"];
-    for group in groups
-        .as_object()
-        .into_iter()
-        .flat_map(|groups| groups.values())
-    {
-        let key = normalize_shortcut_key(text(group, "key"));
-        if !key.is_empty() {
-            assigned.push(format!("Shift+{key}"));
-            assigned.push(key);
-        }
-    }
-    for binding in workspace["triggerBindings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        if binding["type"] != "macro" || binding["targetId"] != id {
-            assigned.push(text(binding, "shortcut").to_string());
-        }
-    }
-    for other in workspace["macros"].as_array().into_iter().flatten() {
-        if other["id"] != id {
-            assigned.push(text(other, "hotkey").to_string());
-        }
-    }
-    assigned
-        .iter()
-        .any(|key| canonical_shortcut(key) == shortcut)
-        .then(|| "automation.macros.hotkeyConflict".into())
-}
-
-/// `macroAuthoringValidationError`.
-pub fn macro_error(facts: &Facts, settings: &Value, entry: &Value) -> Option<String> {
-    if text(entry, "title").trim().is_empty() {
-        return Some("automation.macros.nameRequired".into());
-    }
-    let workspace = &facts.workspace;
-    let mut known: Vec<&Value> = workspace["macroCollections"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|collection| &collection["id"])
-        .collect();
-    known.extend(
-        workspace["macros"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|other| other["collectionIds"].as_array().into_iter().flatten()),
-    );
-    let memberships = entry["collectionIds"].as_array();
-    if let Some(ids) = memberships {
-        let unique: std::collections::HashSet<_> = ids.iter().map(Value::to_string).collect();
-        if unique.len() != ids.len() || ids.iter().any(|id| !known.contains(&id)) {
-            return Some("automation.macros.collections.targetInvalid".into());
-        }
-    }
-    let actions = entry["actions"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let ids: std::collections::HashSet<_> = actions
-        .iter()
-        .map(|action| action["id"].to_string())
-        .collect();
-    if ids.len() != actions.len() {
-        return Some("automation.macros.actionsInvalid".into());
-    }
-    if let Some(error) = shortcut_error(workspace, settings, entry) {
-        return Some(error);
-    }
-    actions
-        .iter()
-        .find_map(|action| action_error(action, facts, text(entry, "id")))
 }
 
 /// `messageValidationError`.

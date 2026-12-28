@@ -31,24 +31,7 @@ fn choose_icon(form: &mut Form, _path: &str, id: &str) {
     form.set("imageData", Value::Null);
 }
 
-pub fn macro_specs(draft: &Value, collections: &[Value], t: Translator) -> Vec<Spec> {
-    let mut specs = vec![
-        Spec::new("title", t.t("automation.macros.name"), Kind::Text),
-        Spec::new(
-            "triggerOnStartup",
-            t.t("automation.macros.startup"),
-            Kind::Check,
-        ),
-    ];
-    for collection in collections {
-        if let Some(id) = collection["id"].as_str() {
-            specs.push(Spec::new(
-                "collectionIds",
-                collection["title"].as_str().unwrap_or(id),
-                Kind::Member(id.to_string()),
-            ));
-        }
-    }
+pub fn macro_icon_spec(draft: &Value, t: Translator) -> Spec {
     let current = if draft["imageData"].is_string() {
         String::new()
     } else {
@@ -57,12 +40,11 @@ pub fn macro_specs(draft: &Value, collections: &[Value], t: Translator) -> Vec<S
             .unwrap_or("ImageTypeDefault")
             .to_string()
     };
-    specs.push(Spec::new(
+    Spec::new(
         "imageType",
         t.t("automation.macros.builtInIcon"),
         Kind::Hook(icon_catalogue(t), choose_icon, current),
-    ));
-    specs
+    )
 }
 
 pub fn choose_message_theme(form: &mut Form, assignment: &str) {
@@ -349,11 +331,35 @@ fn set_timer_period(form: &mut Form, path: &str, value: &str) {
     }
 }
 
+/// A timer definition as the start of a configuration: with a type, and without a clock period its target time
+/// falls outside of.
+pub fn configurable_timer(definition: &Value) -> Value {
+    let mut definition = definition.clone();
+    if definition["type"].is_null() {
+        definition["type"] = json!("countdown");
+    }
+    if let Some(target) = definition["targetTimeSeconds"].as_f64() {
+        if ClockPeriod::from_timer(&definition).retarget(target) != target {
+            super::form::set(&mut definition, "format.targetTimePeriod", Value::Null);
+        }
+    }
+    definition
+}
+
+/// The configuration a timer action carries when its target is `definition`.
+pub fn timer_action_configuration(definition: &Value) -> Value {
+    let mut configuration = configurable_timer(definition);
+    if let Some(fields) = configuration.as_object_mut() {
+        fields.retain(|key, _| key != "name" && TIMER_FIELDS.contains(&key.as_str()));
+    }
+    configuration
+}
+
 pub fn timer_configuration_specs(draft: &Value, t: Translator) -> Vec<Spec> {
     timer_specs_at(draft, "", t)
 }
 
-fn timer_specs_at(draft: &Value, prefix: &str, t: Translator) -> Vec<Spec> {
+pub(super) fn timer_specs_at(draft: &Value, prefix: &str, t: Translator) -> Vec<Spec> {
     let at = |field: &str| format!("{prefix}{field}");
     let kind = draft["type"].as_str().unwrap_or("countdown");
     let mut specs = vec![Spec::new(

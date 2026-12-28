@@ -475,29 +475,10 @@ pub(crate) trait SlideEditor:
                     }
                 })),
             );
-        let anchor = editor.anchor;
-        let pointer = gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let inset = m.space_md.min(bounds.size.width / 2.);
-                let x = anchor
-                    .x
-                    .clamp(bounds.left() + inset, bounds.right() - inset);
-                let mut path = gpui::PathBuilder::fill();
-                path.move_to(gpui::point(x - m.space_sm, bounds.bottom()));
-                path.line_to(gpui::point(x, bounds.top()));
-                path.line_to(gpui::point(x + m.space_sm, bounds.bottom()));
-                path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, theme.colors.popover_bg);
-                }
-            },
-        )
-        .w_full()
-        .h(m.space_sm);
         let popup = Popover::new("cue-quick-edit", div().size_0())
             .anchor(gpui::Anchor::TopCenter)
-            .content(div().flex().flex_col().child(pointer).child(panel))
+            .pointer()
+            .content(panel)
             .on_outside_press(
                 cx.processor(|view, _, window, cx| view.apply_quick_edit(false, window, cx)),
             )

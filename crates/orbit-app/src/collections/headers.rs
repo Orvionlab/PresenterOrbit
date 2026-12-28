@@ -161,20 +161,8 @@ impl Editor {
                 .flatten()
                 .find(|timer| timer["id"] == self.timer);
             if let Some(definition) = definition {
-                let mut definition = definition.clone();
-                if definition["type"].is_null() {
-                    definition["type"] = json!("countdown");
-                }
-                if let Some(target) = definition["targetTimeSeconds"].as_f64() {
-                    if ClockPeriod::from_timer(&definition).retarget(target) != target {
-                        crate::automation::form::set(
-                            &mut definition,
-                            "format.targetTimePeriod",
-                            Value::Null,
-                        );
-                    }
-                }
-                self.configuration.reset(definition);
+                self.configuration
+                    .reset(crate::automation::editors::configurable_timer(definition));
             }
         }
         cx.notify();
