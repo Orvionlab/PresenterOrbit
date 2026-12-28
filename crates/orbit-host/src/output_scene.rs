@@ -451,6 +451,8 @@ pub fn build_next_output_scene_state(value: &Value) -> Result<Option<Map<String,
         .and_then(Value::as_str)
         .map(str::to_string);
     input.live_slide = Some(next_slide);
+    // Taking the next slide shows its own media again after a clear.
+    input.background_id = input.background_id.filter(|id| !id.is_empty());
     input.live_build_step = 0.0;
     input.live_build_step_started_at_ms_by_step.clear();
     input._timeline_started_at_ms = None;
@@ -2207,6 +2209,8 @@ fn slide_media_id(input: &OutputSceneStateInput) -> Option<String> {
     input
         .live_slide
         .as_ref()
+        // Clearing the media layer empties the id, also while the slide that brought its media stays on air.
+        .filter(|_| input.background_id.as_deref() != Some(""))
         .and_then(|slide| string_field(slide, "mediaBackgroundId"))
         .filter(|id| !id.is_empty())
 }

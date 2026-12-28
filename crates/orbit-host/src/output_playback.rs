@@ -334,6 +334,7 @@ pub struct PlaybackSnapshot {
     pub seek_start: Option<f64>,
     pub out_seconds: Option<f64>,
     pub error: Option<String>,
+    ended_seconds: Option<f64>,
     soft_loop: Option<Value>,
     will_loop: bool,
     loop_limit_reached: bool,
@@ -371,6 +372,9 @@ impl PlaybackSnapshot {
         value.insert("error".to_string(), json!(self.error));
         if let Some(soft_loop) = &self.soft_loop {
             value.insert("softLoop".into(), soft_loop.clone());
+        }
+        if let Some(seconds) = self.ended_seconds {
+            value.insert("endedSeconds".into(), json!(seconds));
         }
         if self.will_loop {
             value.insert("willLoop".into(), json!(true));
@@ -419,6 +423,7 @@ pub(crate) struct PlaybackTrack {
     error: Option<String>,
     loop_options: Option<MediaLoop>,
     loop_time_remaining: Option<f64>,
+    ended_at: Option<Instant>,
 }
 
 impl PlaybackTrack {
@@ -502,11 +507,20 @@ impl PlaybackTrack {
             error: None,
             loop_options: None,
             loop_time_remaining: None,
+            ended_at: None,
         }
     }
 
     fn snapshot_at(&mut self, now: Instant) -> PlaybackSnapshot {
         self.advance_to(now);
+        // Seeking back from the end keeps the ended status but shows the picture at that position.
+        let at_end = self.status == PlaybackStatus::Ended
+            && (self.loop_time_remaining == Some(0.0)
+                || self
+                    .out_seconds
+                    .or(self.duration)
+                    .is_some_and(|end| self.position >= end));
+        self.ended_at = at_end.then(|| self.ended_at.unwrap_or(now));
         PlaybackSnapshot {
             selection_id: self.selection_id.clone(),
             status: self.status,
@@ -524,6 +538,9 @@ impl PlaybackTrack {
             seek_start: self.seek_start,
             out_seconds: self.out_seconds,
             error: self.error.clone(),
+            ended_seconds: self
+                .ended_at
+                .map(|ended| now.saturating_duration_since(ended).as_secs_f64()),
             soft_loop: self.soft_loop_frame(),
             will_loop: self.video && self.can_repeat(),
             loop_limit_reached: self.loop_time_remaining == Some(0.0),
@@ -710,7 +727,9 @@ impl PlaybackTrack {
             }
             PlaybackAction::Pause => {
                 self.deck_stopped = false;
-                self.status = PlaybackStatus::Paused;
+                if self.status != PlaybackStatus::Ended {
+                    self.status = PlaybackStatus::Paused;
+                }
             }
             PlaybackAction::Seek => {
                 self.prepared_start = false;
@@ -1193,6 +1212,12 @@ impl PlaybackRegistry {
             .map(|track| track.snapshot_at(now).status != PlaybackStatus::Playing)
     }
 
+    /// How long ago the media layer of this source reached its end.
+    pub(crate) fn media_ended_seconds(&mut self, source_id: &str, now: Instant) -> Option<f64> {
+        let track = self.sources.get_mut(source_id)?.media.as_mut()?;
+        track.snapshot_at(now).ended_seconds
+    }
+
     /// Attach a duration discovered by the native decoder to an existing
     /// clock track. Music payloads intentionally do not carry browser
     /// metadata, so this is filled in after Rust opens the local file.
@@ -1243,9 +1268,9 @@ fn set_track_duration(track: &mut PlaybackTrack, duration: f64, now: Instant) {
 }
 
 fn sync_decoded_video_duration(track: Option<&mut PlaybackTrack>, scene: &Value, now: Instant) {
-    let Some(track) =
-        track.filter(|track| track.duration.is_none() && track.loop_options.is_some())
-    else {
+    let Some(track) = track.filter(|track| {
+        track.duration.is_none() && (!track.looping || track.loop_options.is_some())
+    }) else {
         return;
     };
     let Some(path) = scene
@@ -1571,12 +1596,13 @@ fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Ins
             track.looping = looping;
             track.restart_decoder(track.position == 0.0);
         }
-        let next_status = if paused {
+        // Canonical content reports an ended video as paused.
+        let next_status = if track.status == PlaybackStatus::Ended {
+            PlaybackStatus::Ended
+        } else if paused {
             PlaybackStatus::Paused
-        } else if track.status == PlaybackStatus::Paused {
-            PlaybackStatus::Playing
         } else {
-            track.status
+            PlaybackStatus::Playing
         };
         if next_status != track.status {
             track.status = next_status;

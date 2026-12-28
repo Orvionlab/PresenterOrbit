@@ -828,6 +828,15 @@ impl NativeAutomationScheduler {
         Ok(json!({ "cancelled": cancelled }))
     }
 
+    /// Whether the slide on air still has to advance on the end of this media selection.
+    pub(crate) fn waits_for_media_end(&self, selection_id: &Value) -> bool {
+        !self.completion_emitted
+            && self
+                .completion_media
+                .as_ref()
+                .is_some_and(|media| media.selection_id == *selection_id)
+    }
+
     pub fn tick_now(&mut self) -> Vec<Value> {
         self.tick_at(
             Utc::now().timestamp_millis(),

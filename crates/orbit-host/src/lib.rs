@@ -9358,6 +9358,69 @@ fn tick_audio_playlist_events(app: &Host, state: &AppState) -> Result<(), String
     Ok(())
 }
 
+/// Clears the media layer once a video with a clearing end behavior has ended.
+fn tick_media_end_clear(app: &Host, state: &AppState) -> Result<(), String> {
+    // The output process keeps its own clock, so leave it time to finish the video and its fade.
+    const MARGIN_SECONDS: f64 = 0.5;
+    let candidates = state
+        .output_content
+        .lock()
+        .map_err(|_| "Output state is unavailable.")?
+        .iter()
+        .filter(|(_, scene)| {
+            scene["backgroundMediaType"] == "video"
+                && (scene["backgroundEndBehavior"] == "clear"
+                    || scene["backgroundEndBehavior"] == "fade-clear")
+                && is_main_transport_content(scene)
+        })
+        .map(|(id, scene)| (id.clone(), scene["backgroundSelectionId"].clone()))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let ended = {
+        let now = std::time::Instant::now();
+        let mut playback = state
+            .output_playback
+            .lock()
+            .map_err(|_| "Output playback state is unavailable.")?;
+        candidates.into_iter().find_map(|(id, selection)| {
+            playback
+                .media_ended_seconds(&id, now)
+                .is_some_and(|seconds| seconds >= MARGIN_SECONDS)
+                .then_some(selection)
+        })
+    };
+    let Some(selection) = ended else {
+        return Ok(());
+    };
+    if state
+        .native_automation
+        .lock()
+        .map_err(|_| "Native automation state is unavailable.")?
+        .waits_for_media_end(&selection)
+    {
+        return Ok(());
+    }
+    let clears = |live: &Value| live["backgroundSelectionId"] == selection;
+    let workspace = lock_output_snapshot_state(&state.output_snapshot)?
+        .cache
+        .as_ref()
+        .filter(|cache| clears(&cache.snapshot))
+        .and_then(|cache| cache.snapshot["playbackWorkspacePath"].as_str())
+        .map(str::to_owned);
+    let Some(workspace) = workspace else {
+        return Ok(());
+    };
+    app.edit_operator_output_before_save(&workspace, |live| {
+        if clears(live) {
+            clear_groups::clear_patch(live, "media");
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 /// The program media fields that decide when a media-end completion is due.
 fn completion_program_scene(state: &AppState) -> Result<Value, String> {
     let source_id = state
@@ -9562,6 +9625,7 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
     let mut completion_scene_error = None;
     let mut message_tick_error = None;
     let mut audio_marker_tick_error = None;
+    let mut media_clear_error = None;
     let mut next_cache_keepalive = std::time::Instant::now();
     let pass = move |ticker_app: &Host| {
         if let Some(state) = ticker_app.try_state::<AppState>() {
@@ -9643,6 +9707,15 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
                     let _ = ticker_app.emit("automation-due", event);
                 }
                 let _ = tick_audio_playlist_events(ticker_app, state);
+                match tick_media_end_clear(ticker_app, state) {
+                    Ok(()) => media_clear_error = None,
+                    Err(error) => {
+                        if media_clear_error.as_ref() != Some(&error) {
+                            eprintln!("Clearing the ended media failed: {error}");
+                            media_clear_error = Some(error);
+                        }
+                    }
+                }
                 next_automation_tick = now + std::time::Duration::from_millis(25);
             }
             let mut due = next_native_output_frame;

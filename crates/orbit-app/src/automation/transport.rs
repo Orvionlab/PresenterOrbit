@@ -47,7 +47,7 @@ fn on_air<'a>(live: &Value, media: &'a Value, layer: &str) -> Option<&'a Value> 
         "announcements" => live["announcements"]["slide"]["mediaBackgroundId"].as_str(),
         _ => live["liveSlide"]["mediaBackgroundId"]
             .as_str()
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.is_empty() && live["backgroundId"] != "")
             .or_else(|| live["backgroundId"].as_str()),
     };
     let id = id.filter(|id| !id.is_empty())?;

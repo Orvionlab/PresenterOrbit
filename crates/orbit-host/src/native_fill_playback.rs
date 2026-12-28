@@ -137,31 +137,45 @@ pub(super) fn prop_video(
     let Some(elapsed) = frame.ended_for else {
         return Ok((frame.image, 1.));
     };
-    let fade = (1. - elapsed.as_secs_f64() / 0.3).max(0.);
-    match settings["endBehavior"].as_str() {
-        Some("END_BEHAVIOR_STOP_ON_CLEAR") => Ok((frame.image, 0.)),
-        Some("END_BEHAVIOR_FADE_TO_CLEAR") => Ok((frame.image, fade)),
-        Some("END_BEHAVIOR_STOP_ON_BLACK" | "END_BEHAVIOR_FADE_TO_BLACK") => {
-            let brightness = if settings["endBehavior"] == "END_BEHAVIOR_FADE_TO_BLACK" {
-                fade
-            } else {
-                0.
-            };
-            let image = frame.image.map(|image| {
-                if brightness == 1. {
-                    return image;
-                }
-                let mut pixels = image.to_rgba8();
-                for pixel in pixels.pixels_mut() {
-                    for channel in &mut pixel.0[..3] {
-                        *channel = (f64::from(*channel) * brightness).round() as u8;
-                    }
-                }
-                Arc::new(DynamicImage::ImageRgba8(pixels))
-            });
-            Ok((image, 1.))
+    let (brightness, opacity) = end_look(
+        settings["endBehavior"].as_str().unwrap_or_default(),
+        elapsed.as_secs_f64(),
+    );
+    let image = frame.image.map(|image| {
+        if brightness == 1. {
+            return image;
         }
-        _ => Ok((frame.image, 1.)),
+        let mut pixels = image.to_rgba8();
+        darken(&mut pixels, brightness);
+        Arc::new(DynamicImage::ImageRgba8(pixels))
+    });
+    Ok((image, opacity))
+}
+
+/// The brightness and opacity of a video this long after its end.
+fn end_look(behavior: &str, elapsed_seconds: f64) -> (f64, f64) {
+    let fade = (1. - elapsed_seconds / 0.3).max(0.);
+    match behavior {
+        "black" | "END_BEHAVIOR_STOP_ON_BLACK" => (0., 1.),
+        "clear" | "END_BEHAVIOR_STOP_ON_CLEAR" => (1., 0.),
+        "fade-black" | "END_BEHAVIOR_FADE_TO_BLACK" => (fade, 1.),
+        "fade-clear" | "END_BEHAVIOR_FADE_TO_CLEAR" => (1., fade),
+        _ => (1., 1.),
+    }
+}
+
+/// The brightness and opacity of an ended media layer, or `None` while it shows its own picture.
+pub(super) fn background_end_look(content: &Value) -> Option<(f64, f64)> {
+    let elapsed = content["backgroundPlaybackState"]["endedSeconds"].as_f64()?;
+    let look = end_look(content["backgroundEndBehavior"].as_str()?, elapsed);
+    (look != (1., 1.)).then_some(look)
+}
+
+pub(super) fn darken(pixels: &mut [u8], brightness: f64) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        for channel in &mut pixel[..3] {
+            *channel = (f64::from(*channel) * brightness).round() as u8;
+        }
     }
 }
 

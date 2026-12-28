@@ -4142,6 +4142,7 @@ fn push_background_media_layer(
             "backgroundMediaPath",
             "backgroundMediaUrl",
             "backgroundPlaybackState",
+            "backgroundEndBehavior",
             "backgroundScale",
             "backgroundMediaTransform",
             "backgroundDesaturate",
@@ -4176,7 +4177,7 @@ fn push_background_media_layer(
     };
     if let Some(picture) = background_video_picture(content, renderer) {
         let mut look = key_source.clone();
-        look["backgroundPlaybackState"] = Value::Null;
+        look["backgroundPlaybackState"] = json!(native_fill_playback::background_end_look(content));
         let cache_key = (
             namespace.to_string(),
             id.to_string(),
@@ -4883,6 +4884,56 @@ const BACKGROUND_VIDEO_FIELDS: &[&str] = &[
 ];
 
 fn paint_background_media(
+    output: &mut RenderTarget,
+    content: &Value,
+    renderer: &mut NativeRenderRuntime,
+    background_image_cache: &mut VecDeque<CachedBackgroundImage>,
+    outgoing_elapsed: Option<f64>,
+    video_picture: Option<Arc<DynamicImage>>,
+) {
+    let Some((brightness, opacity)) = native_fill_playback::background_end_look(content) else {
+        return paint_background_picture(
+            output,
+            content,
+            renderer,
+            background_image_cache,
+            outgoing_elapsed,
+            video_picture,
+        );
+    };
+    let mut pixels = vec![0; output.pixels.len()];
+    let mut target = RenderTarget {
+        pixels: &mut pixels,
+        width: output.width,
+        height: output.height,
+        dynamic_media: false,
+        scroll_elapsed_seconds: output.scroll_elapsed_seconds,
+    };
+    paint_background_picture(
+        &mut target,
+        content,
+        renderer,
+        background_image_cache,
+        outgoing_elapsed,
+        video_picture,
+    );
+    output.dynamic_media |= target.dynamic_media;
+    if brightness < 1. {
+        native_fill_playback::darken(&mut pixels, brightness);
+    }
+    for (index, &pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        blend_pixel(
+            output.pixels,
+            output.width,
+            index % output.width,
+            index / output.width,
+            pixel,
+            opacity as f32,
+        );
+    }
+}
+
+fn paint_background_picture(
     output: &mut RenderTarget,
     content: &Value,
     renderer: &mut NativeRenderRuntime,
