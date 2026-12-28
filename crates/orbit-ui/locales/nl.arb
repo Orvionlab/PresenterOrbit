@@ -3410,6 +3410,10 @@
   "@automation.bindings.conflict": {
     "description": "Parity authoring and output controls."
   },
+  "automation.bindings.chooseTarget": "Kies eerst een doel. Wijs daarna een sneltoets, MIDI-noot of OSC-adres toe.",
+  "@automation.bindings.chooseTarget": {
+    "description": "Shown under a new trigger binding that has no target yet. Its input fields appear once a target is chosen."
+  },
   "automation.bindings.invalid": "Het doel of de invoer van de koppeling is ongeldig.",
   "@automation.bindings.invalid": {
     "description": "Parity authoring and output controls."

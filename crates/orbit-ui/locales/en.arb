@@ -8856,6 +8856,10 @@
   "@automation.bindings.conflict": {
     "description": "Parity authoring and output controls."
   },
+  "automation.bindings.chooseTarget": "Choose a target first. Then assign a shortcut, MIDI note, or OSC address.",
+  "@automation.bindings.chooseTarget": {
+    "description": "Shown under a new trigger binding that has no target yet. Its input fields appear once a target is chosen."
+  },
   "automation.bindings.invalid": "The binding target or input is invalid.",
   "@automation.bindings.invalid": {
     "description": "Parity authoring and output controls."

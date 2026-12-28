@@ -148,6 +148,9 @@ pub fn validation_error(
     binding: &Value,
 ) -> Option<&'static str> {
     let target = binding["targetId"].as_str().unwrap_or("");
+    if target.is_empty() {
+        return Some("automation.bindings.chooseTarget");
+    }
     if !target_options(
         workspace,
         group_settings,
@@ -595,6 +598,7 @@ impl SettingsView {
                 .on_change(move |value, _, cx| {
                     type_weak
                         .update(cx, |v, cx| {
+                            v.trigger_learn(false, cx);
                             v.trigger_edit(
                                 &type_id,
                                 |d| {
@@ -627,7 +631,18 @@ impl SettingsView {
                         })
                         .ok();
                 }),
-            ))
+            ));
+        let remove_id = id.clone();
+        let remove = ActionButton::new("trigger-remove", t.t("automation.macros.remove"))
+            .variant(ButtonVariant::Danger)
+            .on_click(cx.listener(move |v, _, _, cx| v.trigger_delete(&remove_id, cx)));
+        // A binding without a target is not saved, so its inputs follow once there is one.
+        if draft["targetId"].as_str().is_none_or(str::is_empty) {
+            return editor
+                .child(action_row(cx).child(remove))
+                .into_any_element();
+        }
+        editor = editor
             .child(self.text_field(
                 &format!("trigger-shortcut-{id}"),
                 t.t("settings.keys.shortcut"),
@@ -715,11 +730,7 @@ impl SettingsView {
                             .disabled(invalid)
                             .on_click(cx.listener(move |v, _, _, cx| v.trigger_test(&test, cx))),
                     )
-                    .child(
-                        ActionButton::new("trigger-remove", t.t("automation.macros.remove"))
-                            .variant(ButtonVariant::Danger)
-                            .on_click(cx.listener(move |v, _, _, cx| v.trigger_delete(&id, cx))),
-                    ),
+                    .child(remove),
             )
             .into_any_element()
     }
