@@ -2,6 +2,7 @@
 //! shape, layout placeholder, master placeholder and master text styles.
 
 use super::pptx_package::{child, children, Report, Theme};
+use crate::native_render::NativeRenderRuntime;
 use roxmltree::Node;
 use serde_json::{json, Map, Value};
 
@@ -26,6 +27,7 @@ struct Style {
     italic: bool,
     underline: bool,
     strike: bool,
+    spacing: f64,
     color: Option<String>,
     family: Option<String>,
 }
@@ -58,6 +60,9 @@ fn run_style(
         italic: flag(attribute(&sources, "i")).unwrap_or(false),
         underline: attribute(&sources, "u").is_some_and(|value| value != "none"),
         strike: attribute(&sources, "strike").is_some_and(|value| value != "noStrike"),
+        spacing: attribute(&sources, "spc")
+            .and_then(|value| value.parse::<f64>().ok())
+            .map_or(0.0, |value| (value / 100.0 * scale * 10.0).round() / 10.0),
         color: sources
             .iter()
             .find_map(|node| child(*node, "solidFill"))
@@ -206,6 +211,7 @@ pub fn convert<'a>(
     let scale = px_per_pt * font_scale;
     let mut runs: Vec<(String, Style)> = Vec::new();
     let mut alignments = Vec::new();
+    let mut line_height = None;
     let mut counters = Default::default();
     for (index, paragraph) in children(body, "p").enumerate() {
         let properties = child(paragraph, "pPr");
@@ -222,6 +228,15 @@ pub fn convert<'a>(
             .into_iter()
             .chain(levels.iter().copied())
             .collect::<Vec<_>>();
+        // One text box has one line height, so the first exact spacing applies throughout.
+        line_height = line_height.or_else(|| {
+            own.iter()
+                .find_map(|node| child(*node, "lnSpc"))
+                .and_then(|spacing| child(spacing, "spcPts"))
+                .and_then(|points| points.attribute("val")?.parse::<f64>().ok())
+                .map(|points| points / 100.0 * scale)
+                .filter(|height| (1.0..=1000.0).contains(height))
+        });
         alignments.push(alignment(attribute(&own, "algn").unwrap_or("l")));
         if index > 0 {
             let style = runs.last().map_or_else(
@@ -287,6 +302,13 @@ pub fn convert<'a>(
     style.insert("strikethrough".into(), json!(first.strike));
     style.insert("textHorizontalAlign".into(), json!(alignments[0]));
     style.insert("textVerticalAlign".into(), json!(vertical));
+    if first.spacing != 0.0 {
+        style.insert("letterSpacing".into(), json!(first.spacing));
+    }
+    if let Some(height) = line_height {
+        style.insert("textMinimumLineHeight".into(), json!(height));
+        style.insert("textMaximumLineHeight".into(), json!(height));
+    }
     if let Some(color) = &first.color {
         style.insert("textColor".into(), json!(color));
     }
@@ -304,6 +326,9 @@ pub fn convert<'a>(
                 if style.size != first.size {
                     value["fontSize"] = json!(style.size);
                 }
+                if style.spacing != first.spacing {
+                    value["letterSpacing"] = json!(style.spacing);
+                }
                 if let Some(family) = &style.family {
                     value["fontFamily"] = json!(family);
                 }
@@ -319,4 +344,131 @@ pub fn convert<'a>(
         runs,
         style: Value::Object(style),
     })
+}
+
+/// Orbit cuts text off at its box and PowerPoint does not, so imported text is made to fit.
+pub struct Fitter {
+    renderer: NativeRenderRuntime,
+    families: Vec<String>,
+}
+
+impl Fitter {
+    pub fn new() -> Self {
+        Self {
+            renderer: NativeRenderRuntime::new(),
+            families: crate::native_fonts::installed_font_families(),
+        }
+    }
+
+    fn fits(&mut self, layer: &Value, height: f64) -> bool {
+        let mut style = layer["textStyle"].as_object().cloned().unwrap_or_default();
+        style.insert("_fontScale".into(), json!(1.0));
+        if let Some(runs) = layer.get("textRuns") {
+            style.insert("_textRuns".into(), runs.clone());
+        }
+        self.renderer.text_fits_box(
+            layer["text"].as_str().unwrap_or_default(),
+            layer["bounds"]["width"].as_f64().unwrap_or_default() as usize,
+            height as usize,
+            style["fontSize"].as_f64().unwrap_or_default() as f32,
+            &style,
+        )
+    }
+
+    /// Shrinks text that a substitute font made too large, then grows a box that is still too small.
+    pub fn fit(&mut self, layer: &mut Value, report: &mut Report) {
+        let runs = layer["textRuns"].as_array().into_iter().flatten();
+        let mut missing = runs
+            .map(|run| &run["style"])
+            .chain([&layer["textStyle"]])
+            .filter_map(|style| style["fontFamily"].as_str())
+            .filter(|family| !self.families.iter().any(|f| f.eq_ignore_ascii_case(family)))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        missing.sort();
+        missing.dedup();
+        for family in &missing {
+            report.push(format!(
+                "font {family} is not installed on this computer; another font is used"
+            ));
+        }
+        let height = layer["bounds"]["height"].as_f64().unwrap_or_default();
+        if !missing.is_empty() {
+            let smaller = (50..=100)
+                .rev()
+                .step_by(5)
+                .map(|percent| scaled(layer, f64::from(percent) / 100.0))
+                .find(|smaller| self.fits(smaller, height));
+            if let Some(smaller) = smaller {
+                *layer = smaller;
+            }
+        }
+        let mut high = height;
+        if !self.fits(layer, height) {
+            let mut low = height;
+            high = 16384.0;
+            while high - low > 1.0 {
+                let middle = ((low + high) / 2.0).round();
+                if self.fits(layer, middle) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+        }
+        // Letters reach outside an exact line height, so the box needs room for their descenders.
+        let style = &layer["textStyle"];
+        if let (Some(line), Some(size)) = (
+            style["textMaximumLineHeight"].as_f64(),
+            style["fontSize"].as_f64(),
+        ) {
+            if style["textVerticalAlign"] != "bottom" {
+                high += (size * 1.5 - line).max(0.0).round();
+            }
+        }
+        // The aligned edge stays where it was, also in a box that turns around its centre.
+        let grown = high - height;
+        let shift = match layer["textStyle"]["textVerticalAlign"].as_str() {
+            Some("middle") => 0.0,
+            Some("bottom") => -grown / 2.0,
+            _ => grown / 2.0,
+        };
+        let (sin, cos) = layer["rotation"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .to_radians()
+            .sin_cos();
+        let bounds = &mut layer["bounds"];
+        let x = bounds["x"].as_f64().unwrap_or_default() - shift * sin;
+        let y = bounds["y"].as_f64().unwrap_or_default() + shift * cos - grown / 2.0;
+        bounds["x"] = json!(x.round());
+        bounds["y"] = json!(y.round());
+        bounds["height"] = json!(high);
+    }
+}
+
+fn scaled(layer: &Value, factor: f64) -> Value {
+    let mut layer = layer.clone();
+    let scale = |style: &mut Value| {
+        for key in [
+            "fontSize",
+            "letterSpacing",
+            "textMinimumLineHeight",
+            "textMaximumLineHeight",
+        ] {
+            if let Some(size) = style[key].as_f64() {
+                style[key] = json!((size * factor * 10.0).round() / 10.0);
+            }
+        }
+    };
+    scale(&mut layer["textStyle"]);
+    for run in layer
+        .get_mut("textRuns")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        scale(&mut run["style"]);
+    }
+    layer
 }

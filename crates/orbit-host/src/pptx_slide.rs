@@ -5,6 +5,7 @@ use super::pptx_package::{child, parse, related, Package, Relationship, Report, 
 use super::pptx_text::{self, Inherited};
 #[path = "pptx_shapes.rs"]
 mod shapes;
+use image::DynamicImage;
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
 use std::{
@@ -44,6 +45,7 @@ impl Deck {
 pub struct Media {
     pub root: PathBuf,
     extracted: HashMap<String, PathBuf>,
+    text: pptx_text::Fitter,
 }
 
 impl Media {
@@ -51,11 +53,19 @@ impl Media {
         Self {
             root,
             extracted: HashMap::new(),
+            text: pptx_text::Fitter::new(),
         }
     }
 
-    fn extract(&mut self, package: &mut Package, part: &str) -> Result<PathBuf, String> {
-        if let Some(path) = self.extracted.get(part) {
+    /// Copies an image part into the import, cut to the visible area by each of `cuts` in turn.
+    fn extract(
+        &mut self,
+        package: &mut Package,
+        part: &str,
+        cuts: &[Edges],
+    ) -> Result<PathBuf, String> {
+        let key = format!("{part} {cuts:?}");
+        if let Some(path) = self.extracted.get(&key) {
             return Ok(path.clone());
         }
         let extension = Path::new(part)
@@ -64,7 +74,7 @@ impl Media {
             .map(str::to_ascii_lowercase)
             .filter(|value| IMAGE_EXTENSIONS.contains(&value.as_str()))
             .ok_or_else(|| format!("unsupported image format {part}"))?;
-        let target = self
+        let mut target = self
             .root
             .join(format!("{}.{extension}", self.extracted.len()));
         fs::write(&target, package.bytes(part)?).map_err(|error| error.to_string())?;
@@ -72,9 +82,43 @@ impl Media {
             fs::remove_file(&target).map_err(|error| error.to_string())?;
             return Err(error);
         }
-        self.extracted.insert(part.to_string(), target.clone());
+        if !cuts.is_empty() {
+            let image = crate::native_render::decode_image(&target);
+            fs::remove_file(&target).map_err(|error| error.to_string())?;
+            let image = cuts
+                .iter()
+                .try_fold(image?, |image, edges| cut(&image, *edges))?;
+            target.set_extension("png");
+            image.save(&target).map_err(|error| error.to_string())?;
+        }
+        self.extracted.insert(key, target.clone());
         Ok(target)
     }
+}
+
+/// Left, top, right and bottom insets as fractions of a picture; negative values extend it.
+type Edges = [f64; 4];
+
+fn edges(node: Option<Node>) -> Option<Edges> {
+    let edges = ["l", "t", "r", "b"].map(|name| number(node, name).unwrap_or(0.0) / 100_000.0);
+    edges.iter().any(|edge| *edge != 0.0).then_some(edges)
+}
+
+/// Keeps the area inside `edges`; area outside the picture becomes transparent.
+fn cut(image: &DynamicImage, [left, top, right, bottom]: Edges) -> Result<DynamicImage, String> {
+    let (width, height) = (f64::from(image.width()), f64::from(image.height()));
+    let (x, y) = ((left * width).round(), (top * height).round());
+    let w = (width * (1.0 - right)).round() - x;
+    let h = (height * (1.0 - bottom)).round() - y;
+    if !(1.0..=16384.0).contains(&w) || !(1.0..=16384.0).contains(&h) {
+        return Err("its crop is invalid".into());
+    }
+    if x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height {
+        return Ok(image.crop_imm(x as u32, y as u32, w as u32, h as u32));
+    }
+    let mut canvas = DynamicImage::new_rgba8(w as u32, h as u32);
+    image::imageops::replace(&mut canvas, &image.to_rgba8(), -x as i64, -y as i64);
+    Ok(canvas)
 }
 
 #[derive(Clone, Copy)]
@@ -296,9 +340,12 @@ impl<'a> Walker<'_, 'a> {
             self.lose(format!("shape {name} has no position and is not imported"));
             return;
         };
-        if content.is_none() || styled(shape) {
+        let picture = child(shape, "spPr").and_then(|properties| child(properties, "blipFill"));
+        let image = picture.and_then(|fill| self.image(&format!("shape {name}"), fill, &rect));
+        if (content.is_none() || styled(shape)) && picture.is_some() == image.is_some() {
             match shapes::layers(
                 shape,
+                image,
                 &rect,
                 self.bounds(&rect, t),
                 self.theme,
@@ -324,6 +371,7 @@ impl<'a> Walker<'_, 'a> {
         if rect.rotation != 0.0 {
             layer["rotation"] = json!(rect.rotation);
         }
+        self.media.text.fit(&mut layer, self.report);
         self.push(layer);
     }
 
@@ -338,22 +386,6 @@ impl<'a> Walker<'_, 'a> {
             self.lose(format!("video or audio {name} is not imported"));
             return;
         }
-        let fill = child(picture, "blipFill");
-        let part = fill
-            .and_then(|fill| child(fill, "blip"))
-            .and_then(|blip| blip.attribute((REL_NS, "embed")))
-            .and_then(|id| self.relationships.get(id))
-            .map(|relationship| relationship.target.clone());
-        let Some(part) = part else {
-            self.lose(format!("picture {name} has no embedded image"));
-            return;
-        };
-        if fill
-            .and_then(|fill| child(fill, "srcRect"))
-            .is_some_and(|crop| crop.attributes().any(|value| value.value() != "0"))
-        {
-            self.lose(format!("crop of picture {name} is not applied"));
-        }
         let found = placeholder(picture);
         let inherited = self.inherit(found.as_ref());
         let Some(rect) = self.geometry(picture, inherited) else {
@@ -362,24 +394,74 @@ impl<'a> Walker<'_, 'a> {
             ));
             return;
         };
-        let path = match self.media.extract(self.package, &part) {
+        let Some(fill) = child(picture, "blipFill") else {
+            self.lose(format!("picture {name} has no embedded image"));
+            return;
+        };
+        let Some(mut layer) = self.image(&format!("picture {name}"), fill, &rect) else {
+            return;
+        };
+        layer["name"] = json!(name);
+        layer["type"] = json!("Media");
+        layer["role"] = json!("custom");
+        layer["bounds"] = self.bounds(&rect, t);
+        layer["mediaTitle"] = json!(name);
+        layer["rotation"] = json!(rect.rotation);
+        self.push(layer);
+    }
+
+    /// The layer fields that show a `blipFill`, or `None` after reporting why it cannot be shown.
+    fn image(&mut self, owner: &str, fill: Node<'a, 'a>, rect: &Rect) -> Option<Value> {
+        let blip = child(fill, "blip");
+        // Canva stores vector graphics only in the SVG extension of the blip.
+        let part = blip
+            .and_then(|blip| {
+                blip.attribute((REL_NS, "embed")).or_else(|| {
+                    blip.descendants()
+                        .find(|node| is(node, "svgBlip"))?
+                        .attribute((REL_NS, "embed"))
+                })
+            })
+            .and_then(|id| self.relationships.get(id))
+            .map(|relationship| relationship.target.clone());
+        let Some(part) = part else {
+            self.lose(format!("{owner} has no embedded image"));
+            return None;
+        };
+        if child(fill, "tile").is_some() {
+            self.lose(format!("tiled image of {owner} is stretched"));
+        }
+        let stretch = child(fill, "stretch").and_then(|stretch| child(stretch, "fillRect"));
+        // `fillRect` places the picture in the shape; the cut is the shape seen from the picture.
+        let placed = edges(stretch).map(|[l, t, r, b]| {
+            let (w, h) = (1.0 - l - r, 1.0 - t - b);
+            [-l / w, -t / h, -r / w, -b / h]
+        });
+        let cuts = edges(child(fill, "srcRect"))
+            .into_iter()
+            .chain(placed)
+            .collect::<Vec<_>>();
+        let path = match self.media.extract(self.package, &part, &cuts) {
             Ok(path) => path,
             Err(error) => {
-                self.lose(format!("picture {name} is not imported: {error}"));
-                return;
+                self.lose(format!("{owner} is not imported: {error}"));
+                return None;
             }
         };
         let url = url::Url::from_file_path(&path)
             .map(String::from)
             .unwrap_or_default();
-        self.push(json!({
-            "name": name, "type": "Media", "role": "custom",
-            "bounds": self.bounds(&rect, t),
+        let mut layer = json!({
             "fill": "Media", "fillType": "media", "fillEnabled": true,
-            "mediaType": "image", "mediaTitle": name, "mediaScale": "Stretch to Fill",
+            "mediaType": "image", "mediaScale": "Stretch to Fill",
             "mediaUrl": url, "sourceUrl": url, "mediaSourcePath": path, "sourcePath": path,
-            "mediaFlipX": rect.flip_h, "mediaFlipY": rect.flip_v, "rotation": rect.rotation,
-        }));
+            "mediaFlipX": rect.flip_h, "mediaFlipY": rect.flip_v,
+        });
+        let alpha = blip.and_then(|blip| child(blip, "alphaModFix"));
+        if let Some(amount) = number(alpha, "amt") {
+            layer["opacity"] = json!((amount / 1000.0).clamp(0.0, 100.0));
+        }
+        Some(layer)
     }
 
     fn group(&mut self, group: Node<'a, 'a>, t: Affine) {

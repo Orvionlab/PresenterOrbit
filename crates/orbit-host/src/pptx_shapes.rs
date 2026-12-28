@@ -131,6 +131,7 @@ fn arrow(layer: &Value, tip: Point, other: Point, width: f64) -> Result<Value, &
 
 pub(super) fn layers(
     shape: Node,
+    image: Option<Value>,
     rect: &Rect,
     bounds: Value,
     theme: &Theme,
@@ -142,19 +143,24 @@ pub(super) fn layers(
     let reference = |name| style.and_then(|s| child(s, name));
     let preset = child(props, "prstGeom").and_then(|g| g.attribute("prst"));
     let connector = matches!(preset, Some("line" | "straightConnector1"));
-    let fill = if connector {
+    let fill = if connector || image.is_some() {
         None
     } else {
         paint(theme, Some(props), reference("fillRef"))?
     };
     let stroke = paint(theme, line, reference("lnRef"))?;
-    if fill.is_none() && stroke.is_none() {
+    if fill.is_none() && stroke.is_none() && image.is_none() {
         return Ok(Vec::new());
     }
     let mut layer = json!({"name":shape_name(shape),"type":"Shape","role":"decoration",
         "bounds":bounds,"rotation":rect.rotation,"fillEnabled":fill.is_some(),
         "fill":fill.as_deref().unwrap_or(""),"fillColors":fill.iter().collect::<Vec<_>>(),
         "fillType":if fill.is_some(){"color"}else{"none"},"strokeEnabled":stroke.is_some()});
+    if let Some(Value::Object(image)) = image {
+        for (key, value) in image {
+            layer[key] = value;
+        }
+    }
     let width = (number(line, "w").unwrap_or(12700.) * scale).max(1.);
     if let Some(color) = stroke {
         let dash = line
