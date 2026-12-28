@@ -189,7 +189,7 @@ impl CanvasDocument for ContentDocument {
             let (method,mutation)=match kind {
                 DocumentKind::Slide=>{
                     let mut slides=source["slides"].as_array().ok_or("The authoring document has no slides.")?.clone();let target=slides.iter_mut().find(|slide|slide["id"]==sid).ok_or("The authoring slide was removed.")?;
-                    *target=orbit_host::authoring::store(target,&edited,theme.as_ref())?;
+                    *target=orbit_host::authoring::store(target,&edited,stored_theme.as_ref())?;
                     ("mutatePresentationLibrary",json!({"type":"mutateItem","itemId":id,"operation":{"type":"setSlideDocument","slides":slides,"title":source["title"]}}))
                 },
                 DocumentKind::Prop=>("mutateProps",json!({"type":"updateDocument","propId":id,"slide":edited})),
