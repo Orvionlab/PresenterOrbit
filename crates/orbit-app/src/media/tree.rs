@@ -358,6 +358,138 @@ impl MediaBin {
             }),
         }
     }
+    /// Marks where a drag over one row lands.
+    fn drag_over_library<T>(
+        &mut self,
+        over: &str,
+        own: bool,
+        audio: bool,
+        event: &gpui::DragMoveEvent<T>,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.bounds.contains(&event.event.position) {
+            return;
+        }
+        let Some(library) = self.libraries.iter().find(|item| item["id"] == over) else {
+            return;
+        };
+        let folder = library["type"] == "folder";
+        let collapsed = library["collapsed"] == true;
+        cx.stop_propagation();
+        cx.notify();
+        if own {
+            self.library_drop = None;
+            return;
+        }
+        let height = f32::from(event.bounds.size.height);
+        let offset = f32::from(event.event.position.y - event.bounds.origin.y);
+        let ratio = if height > 0. { offset / height } else { 0. };
+        let mode = if folder && ratio > 0.28 && ratio < 0.72 {
+            DropMode::Inside
+        } else if ratio < 0.5 {
+            DropMode::Before
+        } else {
+            DropMode::After
+        };
+        self.library_drop = Some((over.to_owned(), mode));
+        if collapsed && mode == DropMode::Inside {
+            self.open_folder_after_delay(over, audio, cx);
+        }
+    }
+    /// Marks the end of the root for a drag over a tree. A drag elsewhere clears only the mark of this tree.
+    fn drag_over_libraries<T>(
+        &mut self,
+        dragged: &[String],
+        audio: bool,
+        event: &gpui::DragMoveEvent<T>,
+        cx: &mut Context<Self>,
+    ) {
+        let rows = visible(&self.libraries, audio);
+        if event.bounds.contains(&event.event.position) {
+            self.library_drop = rows
+                .into_iter()
+                .rfind(|(_, depth)| *depth == 0)
+                .map(|(library, _)| text(&library, "id").to_string())
+                .filter(|target| !dragged.contains(target))
+                .map(|target| (target, DropMode::After));
+            cx.notify();
+        } else if self
+            .library_drop
+            .as_ref()
+            .is_some_and(|(target, _)| rows.iter().any(|(row, _)| row["id"] == *target))
+        {
+            self.library_drop = None;
+            cx.notify();
+        }
+    }
+    /// Adds folders from disk as playlists at `place`, or else below the active library.
+    /// Media of the other type get a playlist at the end of their own tree.
+    pub(super) fn import_folders(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        place: Option<(String, DropMode)>,
+        audio: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (target, placement) = place
+            .or_else(|| {
+                let active = self
+                    .library_selection(audio)
+                    .anchor()
+                    .unwrap_or(self.library_for(audio));
+                library_order(&self.libraries, audio)
+                    .into_iter()
+                    .find(|id| id == active)
+                    .map(|id| (id, DropMode::After))
+            })
+            .map_or((String::new(), "root"), |(id, mode)| (id, mode.as_str()));
+        let workspace = self.workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    let (mut libraries, mut media) = (vec![], vec![]);
+                    for path in paths.iter().filter(|path| path.is_dir()) {
+                        let (playlists, items) = orbit_host::read_media_folder(path)?;
+                        libraries.extend(playlists);
+                        media.extend(items);
+                    }
+                    Ok::<_, String>((libraries, media))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.workspace != workspace {
+                    return;
+                }
+                let kind = if audio { "audio" } else { "graphics" };
+                let planned = read.and_then(|(added, items)| {
+                    let ids: Vec<_> = added
+                        .iter()
+                        .filter(|library| library["mediaType"] == kind)
+                        .map(|library| text(library, "id").to_owned())
+                        .collect();
+                    let libraries = [this.libraries.as_slice(), &added].concat();
+                    let libraries = orbit_host::plan_media_library_move(
+                        &libraries, &ids, &target, placement, kind,
+                    )?;
+                    Ok((libraries, [this.media.as_slice(), &items].concat(), ids))
+                });
+                match planned {
+                    Ok((libraries, media, ids)) => {
+                        this.save_media_edit(Some(media), Some(libraries), cx, move |this, cx| {
+                            if let Some(id) = ids.first() {
+                                this.select_new_library(id, audio, cx);
+                            }
+                        });
+                    }
+                    Err(error) => this.runtime.status.update(cx, |status, cx| {
+                        status.message = error;
+                        cx.notify();
+                    }),
+                }
+            });
+        })
+        .detach();
+    }
     fn open_folder_after_delay(&mut self, id: &str, audio: bool, cx: &mut Context<Self>) {
         if self
             .folder_open
@@ -821,34 +953,21 @@ impl MediaBin {
                     };
                     cx.new(|_| DragLabel(label))
                 })
-                .on_drag_move::<LibraryDrag>(cx.listener(
+                .on_drag_move::<LibraryDrag>(cx.listener({
+                    let over = over.clone();
                     move |this, event: &gpui::DragMoveEvent<LibraryDrag>, _, cx| {
-                        if event.drag(cx).audio != audio
-                            || !event.bounds.contains(&event.event.position)
-                        {
-                            return;
+                        let drag = event.drag(cx);
+                        if drag.audio == audio {
+                            let own = drag.ids.contains(&over);
+                            this.drag_over_library(&over, own, audio, event, cx);
                         }
-                        cx.stop_propagation();
-                        if event.drag(cx).ids.contains(&over) {
-                            this.library_drop = None;
-                            cx.notify();
-                            return;
+                    }
+                }))
+                .on_drag_move::<ExternalPaths>(cx.listener(
+                    move |this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                        if may_hold_folder(event.drag(cx)) {
+                            this.drag_over_library(&over, false, audio, event, cx);
                         }
-                        let height = f32::from(event.bounds.size.height);
-                        let offset = f32::from(event.event.position.y - event.bounds.origin.y);
-                        let ratio = if height > 0. { offset / height } else { 0. };
-                        let mode = if folder && ratio > 0.28 && ratio < 0.72 {
-                            DropMode::Inside
-                        } else if ratio < 0.5 {
-                            DropMode::Before
-                        } else {
-                            DropMode::After
-                        };
-                        this.library_drop = Some((over.clone(), mode));
-                        if collapsed && mode == DropMode::Inside {
-                            this.open_folder_after_delay(&over, audio, cx);
-                        }
-                        cx.notify();
                     },
                 ))
                 .on_drop::<LibraryDrag>(cx.listener(move |this, drag: &LibraryDrag, _, cx| {
@@ -895,20 +1014,27 @@ impl MediaBin {
         .on_drag_move::<LibraryDrag>(cx.listener(
             move |this, event: &gpui::DragMoveEvent<LibraryDrag>, _, cx| {
                 let drag = event.drag(cx);
-                if drag.audio != audio {
-                    return;
+                if drag.audio == audio {
+                    let dragged = drag.ids.clone();
+                    this.drag_over_libraries(&dragged, audio, event, cx);
                 }
-                this.library_drop = event
-                    .bounds
-                    .contains(&event.event.position)
-                    .then(|| visible(&this.libraries, audio))
-                    .and_then(|rows| rows.into_iter().rfind(|(_, depth)| *depth == 0))
-                    .map(|(library, _)| text(&library, "id").to_string())
-                    .filter(|target| !drag.ids.contains(target))
-                    .map(|target| (target, DropMode::After));
-                cx.notify();
             },
         ))
+        .on_drag_move::<ExternalPaths>(cx.listener(
+            move |this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                if may_hold_folder(event.drag(cx)) {
+                    this.drag_over_libraries(&[], audio, event, cx);
+                }
+            },
+        ))
+        .on_file_drop_exit(cx.listener(|this, _, _, cx| {
+            this.library_drop = None;
+            cx.notify();
+        }))
+        .on_drop::<ExternalPaths>(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+            this.drop_files(paths, audio, cx);
+            cx.notify();
+        }))
         .on_mouse_up_out(
             gpui::MouseButton::Left,
             dismiss_on_click_outside(cx, move |this, cx| {
@@ -1046,6 +1172,11 @@ impl MediaBin {
             .iter()
             .all(|library| library["id"] != orbit_host::motion_background::LIBRARY_ID)
     }
+}
+
+/// Dropped folders are placed in the tree. Whether a path is a folder is read only after the drop.
+fn may_hold_folder(paths: &ExternalPaths) -> bool {
+    paths.0.iter().any(|path| media_kind(path).is_none())
 }
 
 fn library_order(libraries: &[Value], audio: bool) -> Vec<String> {

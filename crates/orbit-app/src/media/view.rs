@@ -1318,20 +1318,18 @@ impl MediaBin {
         })
         .detach();
     }
-    fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+    /// `audio` is the library tree that dropped folders are placed in.
+    fn drop_files(&mut self, paths: &ExternalPaths, audio: bool, cx: &mut Context<Self>) {
+        let place = self.library_drop.take();
         if self.edits_blocked() || self.workspace.is_empty() {
             return;
         }
         let mut media = self.media.clone();
+        let mut folders = vec![];
         for path in &paths.0 {
-            let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+            let Some(kind) = media_kind(path) else {
+                folders.push(path.clone());
                 continue;
-            };
-            let kind = match extension.to_ascii_lowercase().as_str() {
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg" => "image",
-                "mp4" | "mov" | "mkv" | "webm" | "avi" => "video",
-                "wav" | "mp3" | "flac" | "m4a" | "ogg" | "aac" => "audio",
-                _ => continue,
             };
             let Some(title) = path.file_stem().and_then(|name| name.to_str()) else {
                 continue;
@@ -1355,6 +1353,9 @@ impl MediaBin {
         }
         if media != self.media {
             self.add_media(media, cx);
+        }
+        if !folders.is_empty() {
+            self.import_folders(folders, place, audio, cx);
         }
     }
     /// Saves a media list with new items at the end, then moves those below the active item of their playlist.
@@ -1461,7 +1462,7 @@ impl MediaBin {
                 this.busy = false;
                 if this.library == library {
                     if let Some(paths) = paths {
-                        this.drop_files(&ExternalPaths(paths.into()), cx);
+                        this.drop_files(&ExternalPaths(paths.into()), false, cx);
                     }
                 }
                 cx.notify();
@@ -2659,9 +2660,19 @@ impl Render for MediaBin {
                 bin.children(self.render_delete_dialog(cx))
             })
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.drop_files(paths, cx);
+                this.drop_files(paths, false, cx);
             }))
             .into_any_element()
+    }
+}
+
+/// The media type of a dropped file. Other paths can be folders.
+pub(super) fn media_kind(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg" => Some("image"),
+        "mp4" | "mov" | "mkv" | "webm" | "avi" => Some("video"),
+        "wav" | "mp3" | "flac" | "m4a" | "ogg" | "aac" => Some("audio"),
+        _ => None,
     }
 }
 

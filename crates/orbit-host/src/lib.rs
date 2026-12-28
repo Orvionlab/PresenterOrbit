@@ -208,7 +208,7 @@ mod worker_pool;
 mod workspace;
 pub use workspace::{
     add_media_assets_to_library, import_pro_presenter_workspace_media, plan_media_library_move,
-    plan_media_library_mutation, plan_props_mutation,
+    plan_media_library_mutation, plan_props_mutation, read_media_folder,
     scan_pro_presenter_workspace as scan_pro_presenter_workspace_at, ImportSelection,
     PropsMutationResult,
 };

@@ -11570,6 +11570,77 @@ fn scan_media_files(folder: &Path, library_id: &str) -> Result<Vec<Value>, Strin
     Ok(files)
 }
 
+/// A folder on disk as a new playlist with its media, subfolders included. Graphics and audio live in separate
+/// trees, so a folder with both gives a playlist for each. A folder without media gives nothing.
+pub fn read_media_folder(folder: &Path) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let title = folder
+        .file_name()
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy();
+    let mut files = vec![];
+    media_folder_files(folder, &mut files)?;
+    let (mut libraries, mut media) = (vec![], vec![]);
+    for kind in ["graphics", "audio"] {
+        let id = format!("media-library-{}", uuid::Uuid::new_v4());
+        let before = media.len();
+        for (path, media_type) in &files {
+            if (*media_type == "audio") == (kind == "audio") {
+                let mut item = smart_media_entry(path, &id, media_type)?;
+                item["id"] = json!(uuid::Uuid::new_v4().to_string());
+                media.push(item);
+            }
+        }
+        if media.len() > before {
+            libraries.push(json!({
+                "id": id, "title": title, "type": "playlist", "mediaType": kind,
+                "parentId": "", "collapsed": false, "itemFiles": []
+            }));
+        }
+    }
+    Ok((libraries, media))
+}
+
+/// The media files in a folder by name, followed by those in its subfolders.
+fn media_folder_files(
+    folder: &Path,
+    files: &mut Vec<(PathBuf, &'static str)>,
+) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
+    let mut entries = fs::read_dir(folder)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(failed)?;
+    entries.retain(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
+    entries.sort_by(|left, right| {
+        crate::workspace_document::natural_cmp(
+            &left.file_name().to_string_lossy(),
+            &right.file_name().to_string_lossy(),
+        )
+    });
+    let mut folders = vec![];
+    for entry in entries {
+        let path = entry.path();
+        // The entry type does not follow links, so a linked folder cannot loop.
+        if entry.file_type().map_err(failed)?.is_dir() {
+            folders.push(path);
+            continue;
+        }
+        let extension = path
+            .extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let media_type = match extension.as_str() {
+            "ogg" => "audio",
+            extension => media_type_for_extension(extension),
+        };
+        if media_type != "media" && path.is_file() {
+            files.push((path, media_type));
+        }
+    }
+    folders
+        .iter()
+        .try_for_each(|folder| media_folder_files(folder, files))
+}
+
 // Portable identities are lookup keys only. Never open a path supplied by another computer.
 pub(crate) fn smart_file_ids(
     library: &Map<String, Value>,
