@@ -8824,7 +8824,7 @@
   "@automation.bindings.actions": {
     "description": "Trigger binding actions column heading."
   },
-  "automation.bindings.new": "New binding",
+  "automation.bindings.new": "New MIDI or OSC binding",
   "@automation.bindings.new": {
     "description": "Create a trigger binding."
   },

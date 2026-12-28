@@ -426,7 +426,7 @@ impl SettingsView {
         match list.iter_mut().find(|b| b["id"] == binding["id"]) {
             Some(slot) if *slot == binding => return,
             Some(slot) => *slot = binding,
-            None => list.push(binding),
+            None => list.insert(0, binding),
         }
         self.triggers_persist(list, cx);
     }
@@ -642,7 +642,24 @@ impl SettingsView {
                 .child(action_row(cx).child(remove))
                 .into_any_element();
         }
+        let learning = self.triggers.learning.as_ref() == Some(&id);
         editor = editor
+            .child(
+                action_row(cx)
+                    .child(
+                        ActionButton::new(
+                            "trigger-learn",
+                            t.t(if learning {
+                                "automation.bindings.learnStop"
+                            } else {
+                                "automation.bindings.learn"
+                            }),
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(move |v, _, _, cx| v.trigger_learn(!learning, cx))),
+                    )
+                    .children(learning.then(|| muted(t.t("automation.bindings.learning"), cx))),
+            )
             .child(self.text_field(
                 &format!("trigger-shortcut-{id}"),
                 t.t("settings.keys.shortcut"),
@@ -706,24 +723,10 @@ impl SettingsView {
                 ));
             }
         }
-        let learning = self.triggers.learning.as_ref() == Some(&id);
         let test = draft.clone();
         editor
-            .children(learning.then(|| muted(t.t("automation.bindings.learning"), cx)))
             .child(
                 action_row(cx)
-                    .child(
-                        ActionButton::new(
-                            "trigger-learn",
-                            t.t(if learning {
-                                "automation.bindings.learnStop"
-                            } else {
-                                "automation.bindings.learn"
-                            }),
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(move |v, _, _, cx| v.trigger_learn(!learning, cx))),
-                    )
                     .child(
                         ActionButton::new("trigger-test", t.t("automation.bindings.test"))
                             .variant(ButtonVariant::Secondary)
@@ -793,6 +796,14 @@ impl SettingsView {
                     .flex()
                     .gap(cx.theme().metrics.control_gap)
                     .child(
+                        ActionButton::new("trigger-new", t.t("automation.bindings.new"))
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                let id = uuid::Uuid::new_v4().to_string();
+                                v.trigger_open(Some(json!({"id": id, "type": "macro"})), cx);
+                            })),
+                    )
+                    .child(
                         ActionButton::new(
                             "trigger-conflicts",
                             t.t("automation.bindings.conflictsOnly"),
@@ -806,14 +817,6 @@ impl SettingsView {
                             v.triggers.conflicts_only = !v.triggers.conflicts_only;
                             cx.notify();
                         })),
-                    )
-                    .child(
-                        ActionButton::new("trigger-new", t.t("automation.bindings.new"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                let id = uuid::Uuid::new_v4().to_string();
-                                v.trigger_open(Some(json!({"id": id, "type": "cue"})), cx);
-                            })),
                     ),
             );
         let mut bindings = self.trigger_bindings(cx);
@@ -821,7 +824,7 @@ impl SettingsView {
         if let Some(draft) = &draft {
             match bindings.iter_mut().find(|b| b["id"] == draft["id"]) {
                 Some(slot) => *slot = draft.clone(),
-                None => bindings.push(draft.clone()),
+                None => bindings.insert(0, draft.clone()),
             }
         }
         for binding in bindings {

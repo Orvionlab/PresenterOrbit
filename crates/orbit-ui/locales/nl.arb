@@ -3366,7 +3366,7 @@
   "@automation.targets.default": {
     "description": "Parity authoring and output controls."
   },
-  "automation.bindings.filter": "Bindings filteren",
+  "automation.bindings.filter": "Koppelingen filteren",
   "@automation.bindings.filter": {
     "description": "Trigger binding list filter control."
   },
@@ -3378,7 +3378,7 @@
   "@automation.bindings.actions": {
     "description": "Trigger binding actions column heading."
   },
-  "automation.bindings.new": "Nieuwe koppeling",
+  "automation.bindings.new": "Nieuwe MIDI- of OSC-koppeling",
   "@automation.bindings.new": {
     "description": "Create a trigger binding."
   },
