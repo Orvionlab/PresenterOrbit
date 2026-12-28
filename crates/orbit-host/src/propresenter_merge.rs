@@ -79,6 +79,7 @@ pub(super) fn merge(
             document.remove(key);
         }
     }
+    link_timers(workspace, document)?;
     let mut remap = HashMap::new();
     let mut plan = Plan::default();
     drop_known(workspace, document, &mut remap)?;
@@ -195,6 +196,62 @@ pub(super) fn merge(
         document.insert("layerTransitions".into(), Value::Object(transitions));
     }
     Ok(())
+}
+
+/// ProPresenter keeps outdated timer ids next to the timer name in layouts, themes and actions.
+/// A reference to an unknown timer id points at the one timer with that name, imported timers first.
+fn link_timers(workspace: &Value, document: &mut Map<String, Value>) -> Result<(), String> {
+    let imported = list(document, "countdownTimers")?.to_vec();
+    let existing = existing_list(workspace, "countdownTimers")?;
+    for value in document.values_mut() {
+        relink_timers(value, &imported, existing);
+    }
+    Ok(())
+}
+
+fn relink_timers(value: &mut Value, imported: &[Value], existing: &[Value]) {
+    if value.is_object() {
+        let mut references = vec![
+            ("timerId", "timerName"),
+            ("linkedTextTimerId", "linkedTextTimerName"),
+        ];
+        if value["type"] == "timer" {
+            references.push(("targetId", "title"));
+        }
+        for (id_field, name_field) in references {
+            let (Some(id), Some(name)) = (value[id_field].as_str(), value[name_field].as_str())
+            else {
+                continue;
+            };
+            if id.is_empty()
+                || imported
+                    .iter()
+                    .chain(existing)
+                    .any(|timer| timer["id"] == id)
+            {
+                continue;
+            }
+            let found = [imported, existing].into_iter().find_map(|timers| {
+                let same = timers
+                    .iter()
+                    .filter(|timer| timer["name"].as_str().map(key) == Some(key(name)))
+                    .collect::<Vec<_>>();
+                (!same.is_empty()).then_some(same)
+            });
+            if let Some([timer]) = found.as_deref() {
+                value[id_field] = timer["id"].clone();
+            }
+        }
+    }
+    match value {
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|value| relink_timers(value, imported, existing)),
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(|value| relink_timers(value, imported, existing)),
+        _ => {}
+    }
 }
 
 /// Leaves out imported entries the workspace already has: favorites with the same name, the
