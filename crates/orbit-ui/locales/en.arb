@@ -8824,17 +8824,13 @@
   "@automation.bindings.midi": {
     "description": "Parity authoring and output controls."
   },
-  "automation.bindings.channel": "Channel",
+  "automation.bindings.channel": "MIDI channel",
   "@automation.bindings.channel": {
-    "description": "Parity authoring and output controls."
+    "description": "MIDI channel of a trigger binding, 1 to 16."
   },
-  "automation.bindings.pitch": "Pitch",
+  "automation.bindings.pitch": "MIDI note number",
   "@automation.bindings.pitch": {
-    "description": "Parity authoring and output controls."
-  },
-  "automation.bindings.velocity": "Velocity",
-  "@automation.bindings.velocity": {
-    "description": "Parity authoring and output controls."
+    "description": "Number of the MIDI note that runs a trigger binding, 0 to 127."
   },
   "automation.bindings.noInput": "Assign a shortcut, MIDI note or OSC address.",
   "@automation.bindings.noInput": {

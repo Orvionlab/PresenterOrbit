@@ -4,7 +4,9 @@
 
 use super::ui::Field;
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
-use orbit_ui::controls::{ActionButton, ButtonVariant, Select, SelectOption};
+use orbit_ui::controls::{
+    ActionButton, ButtonVariant, Disclosure, Select, SelectOption, ToggleSwitch,
+};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
@@ -225,11 +227,14 @@ pub fn validation_error(
 
 #[derive(Default)]
 pub struct Triggers {
+    /// The expanded binding, including an edit that is not valid yet and therefore not saved.
     pub draft: Option<Value>,
     pub query: String,
     pub conflicts_only: bool,
     pub error: Option<String>,
-    pub busy: bool,
+    /// The workspace path and list of the last save that has no answer yet; the next edit builds on it.
+    pending: Option<(String, Vec<Value>)>,
+    saves: usize,
     /// The id of the draft that waits for a MIDI note or OSC message.
     pub learning: Option<String>,
     pub midi_status: Option<Value>,
@@ -248,10 +253,41 @@ impl SettingsView {
         (workspace, groups, settings["keyMappings"].clone())
     }
 
-    pub(super) fn trigger_edit(&mut self, change: impl FnOnce(&mut Value), cx: &mut Context<Self>) {
-        if let Some(draft) = self.triggers.draft.as_mut() {
-            change(draft);
-            cx.notify();
+    /// Changes one binding. A field can commit after another binding was expanded, so the id decides which one.
+    fn trigger_edit(&mut self, id: &str, change: impl FnOnce(&mut Value), cx: &mut Context<Self>) {
+        let expanded = self.triggers.draft.as_mut().filter(|d| d["id"] == id);
+        let binding = match expanded {
+            Some(draft) => {
+                change(draft);
+                draft.clone()
+            }
+            None => {
+                let saved = self.trigger_bindings(cx);
+                let Some(mut binding) = saved.into_iter().find(|b| b["id"] == id) else {
+                    return;
+                };
+                change(&mut binding);
+                binding
+            }
+        };
+        self.trigger_save(binding, cx);
+    }
+
+    /// Expands one binding, or none. A valid edit is already saved.
+    fn trigger_open(&mut self, draft: Option<Value>, cx: &mut Context<Self>) {
+        self.triggers.draft = draft;
+        self.triggers.error = None;
+        self.trigger_learn(false, cx);
+    }
+
+    fn trigger_bindings(&self, cx: &gpui::App) -> Vec<Value> {
+        let content = self.runtime.content.read(cx);
+        match &self.triggers.pending {
+            Some((path, list)) if *path == content.workspace_path => list.clone(),
+            _ => content.workspace["triggerBindings"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 
@@ -287,6 +323,8 @@ impl SettingsView {
         } else {
             draft["osc"] = payload["address"].clone();
         }
+        let binding = draft.clone();
+        self.trigger_save(binding, cx);
         true
     }
 
@@ -300,7 +338,8 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        self.triggers.busy = true;
+        self.triggers.pending = Some((path.clone(), list.clone()));
+        self.triggers.saves += 1;
         self.triggers.error = None;
         let (host, scope) = (self.runtime.host.clone(), path.clone());
         let answer = self.runtime.lanes.workspace(&path, move |revision| {
@@ -324,15 +363,16 @@ impl SettingsView {
                 Err(error) => Err(error),
             };
             view.update(cx, |view, cx| {
-                view.triggers.busy = false;
+                view.triggers.saves -= 1;
+                if view.triggers.saves == 0 {
+                    view.triggers.pending = None;
+                }
                 match parsed {
                     Ok(snapshot) if runtime.content.read(cx).workspace_path == path => {
                         runtime.content.update(cx, |content, cx| {
                             content.apply_canonical(snapshot);
                             cx.notify();
                         });
-                        view.triggers.draft = None;
-                        view.trigger_learn(false, cx);
                     }
                     Ok(_) => {}
                     Err(error) => view.triggers.error = Some(error),
@@ -359,21 +399,17 @@ impl SettingsView {
         });
     }
 
-    pub(super) fn trigger_save(&mut self, cx: &mut Context<Self>) {
-        let Some(binding) = self.triggers.draft.clone() else {
-            return;
-        };
+    /// Saves a binding once it is valid; until then its row shows what is missing.
+    fn trigger_save(&mut self, binding: Value, cx: &mut Context<Self>) {
+        self.triggers.error = None;
+        cx.notify();
         let (workspace, groups, keys) = self.trigger_context(cx);
-        if let Some(error) = validation_error(&workspace, &groups, &keys, &binding) {
-            self.triggers.error = Some(cx.global::<Translator>().t(error));
-            cx.notify();
+        if validation_error(&workspace, &groups, &keys, &binding).is_some() {
             return;
         }
-        let mut list = workspace["triggerBindings"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let mut list = self.trigger_bindings(cx);
         match list.iter_mut().find(|b| b["id"] == binding["id"]) {
+            Some(slot) if *slot == binding => return,
             Some(slot) => *slot = binding,
             None => list.push(binding),
         }
@@ -381,15 +417,15 @@ impl SettingsView {
     }
 
     pub(super) fn trigger_delete(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (workspace, ..) = self.trigger_context(cx);
-        let list = workspace["triggerBindings"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|b| b["id"] != id)
-            .collect();
-        self.triggers_persist(list, cx);
+        if self.triggers.draft.as_ref().is_some_and(|d| d["id"] == id) {
+            self.trigger_open(None, cx);
+        }
+        let mut list = self.trigger_bindings(cx);
+        let count = list.len();
+        list.retain(|b| b["id"] != id);
+        if list.len() != count {
+            self.triggers_persist(list, cx);
+        }
     }
 
     /// `testTriggerBinding`: runs the binding's action once; an invalid binding is never sent.
@@ -501,6 +537,180 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// The fields of the expanded binding. Every change saves the binding when it is valid.
+    fn trigger_editor(
+        &mut self,
+        draft: &Value,
+        targets: Vec<(String, String)>,
+        invalid: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = *cx.global::<Translator>();
+        let id = draft["id"].as_str().unwrap_or("").to_string();
+        let set_text = |key: &'static str| {
+            let id = id.clone();
+            move |view: &mut Self, text: String, cx: &mut Context<Self>| {
+                view.trigger_edit(
+                    &id,
+                    |draft| {
+                        if !text.trim().is_empty() {
+                            draft[key] = json!(text.trim());
+                        } else if let Some(draft) = draft.as_object_mut() {
+                            draft.remove(key);
+                        }
+                    },
+                    cx,
+                )
+            }
+        };
+        let (type_id, target_id, midi_id) = (id.clone(), id.clone(), id.clone());
+        let (type_weak, target_weak, midi_weak) =
+            (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let mut editor = stack(cx)
+            .pl(cx.theme().metrics.space_md)
+            .child(Field::new(
+                t.t("automation.macros.type"),
+                Select::new(
+                    "trigger-type",
+                    TYPES
+                        .iter()
+                        .map(|x| SelectOption::new(x.to_string(), x.to_string()))
+                        .collect(),
+                    draft["type"].as_str().unwrap_or("cue").to_string(),
+                )
+                .on_change(move |value, _, cx| {
+                    type_weak
+                        .update(cx, |v, cx| {
+                            v.trigger_edit(
+                                &type_id,
+                                |d| {
+                                    d["type"] = json!(value);
+                                    if let Some(o) = d.as_object_mut() {
+                                        o.remove("targetId");
+                                        o.remove("menuItem");
+                                    }
+                                },
+                                cx,
+                            )
+                        })
+                        .ok();
+                }),
+            ))
+            .child(Field::new(
+                t.t("automation.macros.target"),
+                Select::new(
+                    "trigger-target",
+                    targets
+                        .into_iter()
+                        .map(|(i, l)| SelectOption::new(i, l))
+                        .collect(),
+                    draft["targetId"].as_str().map(str::to_string),
+                )
+                .on_change(move |value, _, cx| {
+                    target_weak
+                        .update(cx, |v, cx| {
+                            v.trigger_edit(&target_id, |d| d["targetId"] = json!(value), cx)
+                        })
+                        .ok();
+                }),
+            ))
+            .child(self.text_field(
+                &format!("trigger-shortcut-{id}"),
+                t.t("settings.keys.shortcut"),
+                draft["shortcut"].as_str().unwrap_or(""),
+                window,
+                cx,
+                set_text("shortcut"),
+            ))
+            .child(self.text_field(
+                &format!("trigger-osc-{id}"),
+                t.t("automation.bindings.osc"),
+                draft["osc"].as_str().unwrap_or(""),
+                window,
+                cx,
+                set_text("osc"),
+            ))
+            .child(
+                ToggleSwitch::new(
+                    "trigger-midi",
+                    t.t("automation.bindings.midi"),
+                    draft["midi"].is_object(),
+                )
+                .on_change(move |on, _, cx| {
+                    midi_weak
+                        .update(cx, |v, cx| {
+                            v.trigger_edit(
+                                &midi_id,
+                                |d| {
+                                    if on {
+                                        d["midi"] =
+                                            json!({"channel": 1, "pitch": 60, "velocity": 1});
+                                    } else if let Some(o) = d.as_object_mut() {
+                                        o.remove("midi");
+                                    }
+                                },
+                                cx,
+                            )
+                        })
+                        .ok();
+                }),
+            );
+        if draft["midi"].is_object() {
+            for (key, label, min, max) in [
+                ("channel", "automation.bindings.channel", 1., 16.),
+                ("pitch", "automation.bindings.pitch", 0., 127.),
+            ] {
+                let field_id = id.clone();
+                editor = editor.child(self.number_field(
+                    &format!("trigger-{key}-{id}"),
+                    t.t(label),
+                    &draft["midi"][key].to_string(),
+                    (min, max),
+                    1.,
+                    window,
+                    cx,
+                    move |v, text, cx| {
+                        if let Ok(n) = text.trim().parse::<u64>() {
+                            v.trigger_edit(&field_id, |d| d["midi"][key] = json!(n), cx)
+                        }
+                    },
+                ));
+            }
+        }
+        let learning = self.triggers.learning.as_ref() == Some(&id);
+        let test = draft.clone();
+        editor
+            .children(learning.then(|| muted(t.t("automation.bindings.learning"), cx)))
+            .child(
+                action_row(cx)
+                    .child(
+                        ActionButton::new(
+                            "trigger-learn",
+                            t.t(if learning {
+                                "automation.bindings.learnStop"
+                            } else {
+                                "automation.bindings.learn"
+                            }),
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(move |v, _, _, cx| v.trigger_learn(!learning, cx))),
+                    )
+                    .child(
+                        ActionButton::new("trigger-test", t.t("automation.bindings.test"))
+                            .variant(ButtonVariant::Secondary)
+                            .disabled(invalid)
+                            .on_click(cx.listener(move |v, _, _, cx| v.trigger_test(&test, cx))),
+                    )
+                    .child(
+                        ActionButton::new("trigger-remove", t.t("automation.macros.remove"))
+                            .variant(ButtonVariant::Danger)
+                            .on_click(cx.listener(move |v, _, _, cx| v.trigger_delete(&id, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn triggers_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = *cx.global::<Translator>();
         #[cfg(not(test))]
@@ -572,241 +782,73 @@ impl SettingsView {
                         ActionButton::new("trigger-new", t.t("automation.bindings.new"))
                             .variant(ButtonVariant::Secondary)
                             .on_click(cx.listener(|v, _, _, cx| {
-                                v.triggers.draft = Some(
-                                    json!({"id": uuid::Uuid::new_v4().to_string(), "type": "cue"}),
-                                );
-                                cx.notify();
+                                let id = uuid::Uuid::new_v4().to_string();
+                                v.trigger_open(Some(json!({"id": id, "type": "cue"})), cx);
                             })),
                     ),
             );
-        for binding in workspace["triggerBindings"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-        {
+        let mut bindings = self.trigger_bindings(cx);
+        let draft = self.triggers.draft.clone();
+        if let Some(draft) = &draft {
+            match bindings.iter_mut().find(|b| b["id"] == draft["id"]) {
+                Some(slot) => *slot = draft.clone(),
+                None => bindings.push(draft.clone()),
+            }
+        }
+        for binding in bindings {
             let id = binding["id"].as_str().unwrap_or("").to_string();
+            let open = draft.as_ref().is_some_and(|d| d["id"] == binding["id"]);
             let error = validation_error(&workspace, &groups, &keys, &binding);
-            let title = target_options(&workspace, &groups, binding["type"].as_str().unwrap_or(""))
-                .into_iter()
-                .find(|(i, _)| binding["targetId"] == i.as_str())
-                .map(|(_, t)| t)
-                .unwrap_or_else(|| binding["targetId"].as_str().unwrap_or("").to_string());
-            let line = format!(
-                "{}: {title}  {}  {}  {}",
-                binding["type"].as_str().unwrap_or(""),
-                binding["shortcut"].as_str().unwrap_or(""),
-                binding["midi"]
-                    .as_object()
-                    .map(|m| format!("{} / {} / {}", m["channel"], m["pitch"], m["velocity"]))
-                    .unwrap_or_default(),
-                binding["osc"].as_str().unwrap_or("")
-            );
-            if (!query.is_empty() && !line.to_lowercase().contains(&query))
-                || (self.triggers.conflicts_only && error != Some("automation.bindings.conflict"))
+            let kind = binding["type"].as_str().unwrap_or("").to_string();
+            let targets = target_options(&workspace, &groups, &kind);
+            let line = match binding["targetId"].as_str() {
+                None => t.t("automation.bindings.new"),
+                Some(target) => {
+                    let title = targets
+                        .iter()
+                        .find(|(id, _)| id == target)
+                        .map_or(target, |(_, title)| title);
+                    let midi = binding["midi"]
+                        .as_object()
+                        .map(|m| format!("MIDI {} / {}", m["channel"], m["pitch"]));
+                    [
+                        Some(format!("{kind}: {title}")),
+                        binding["shortcut"].as_str().map(str::to_string),
+                        midi,
+                        binding["osc"].as_str().map(str::to_string),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("   ")
+                }
+            };
+            if !open
+                && ((!query.is_empty() && !line.to_lowercase().contains(&query))
+                    || (self.triggers.conflicts_only
+                        && error != Some("automation.bindings.conflict")))
             {
                 continue;
             }
-            let (edit, test, remove) = (binding.clone(), binding.clone(), id.clone());
-            panel = panel.child(
-                action_row(cx)
-                    .child(line)
-                    .children(error.map(|e| muted(t.t(e), cx)))
-                    .child(
-                        ActionButton::new(
-                            SharedString::from(format!("trigger-edit-{id}")),
-                            t.t("automation.macros.edit"),
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.triggers.draft = Some(edit.clone());
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ActionButton::new(
-                            SharedString::from(format!("trigger-test-{id}")),
-                            t.t("automation.bindings.test"),
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .on_click(cx.listener(move |v, _, _, cx| v.trigger_test(&test, cx))),
-                    )
-                    .child(
-                        ActionButton::new(
-                            SharedString::from(format!("trigger-remove-{id}")),
-                            t.t("automation.macros.remove"),
-                        )
-                        .variant(ButtonVariant::Danger)
-                        .on_click(cx.listener(move |v, _, _, cx| v.trigger_delete(&remove, cx))),
-                    ),
-            );
-        }
-        if let Some(draft) = self.triggers.draft.clone() {
-            let id = draft["id"].as_str().unwrap_or("").to_string();
-            let kind = draft["type"].as_str().unwrap_or("cue").to_string();
-            let type_weak = weak.clone();
-            panel = panel.child(Field::new(
-                t.t("automation.macros.type"),
-                Select::new(
-                    "trigger-type",
-                    TYPES
-                        .iter()
-                        .map(|x| SelectOption::new(x.to_string(), x.to_string()))
-                        .collect(),
-                    kind.clone(),
-                )
-                .on_change(move |value, _, cx| {
-                    type_weak
-                        .update(cx, |v, cx| {
-                            v.trigger_edit(
-                                |d| {
-                                    d["type"] = json!(value);
-                                    if let Some(o) = d.as_object_mut() {
-                                        o.remove("targetId");
-                                        o.remove("menuItem");
-                                    }
-                                },
-                                cx,
-                            )
-                        })
-                        .ok();
-                }),
-            ));
-            let target_weak = weak.clone();
-            panel = panel.child(Field::new(
-                t.t("automation.macros.target"),
-                Select::new(
-                    "trigger-target",
-                    target_options(&workspace, &groups, &kind)
-                        .into_iter()
-                        .map(|(i, l)| SelectOption::new(i, l))
-                        .collect(),
-                    draft["targetId"].as_str().map(str::to_string),
-                )
-                .on_change(move |value, _, cx| {
-                    target_weak
-                        .update(cx, |v, cx| {
-                            v.trigger_edit(|d| d["targetId"] = json!(value), cx)
-                        })
-                        .ok();
-                }),
-            ));
-            panel = panel.child(self.text_field(
-                &format!("trigger-shortcut-{id}"),
-                t.t("settings.keys.shortcut"),
-                draft["shortcut"].as_str().unwrap_or(""),
-                window,
-                cx,
-                |v, s, cx| {
-                    v.trigger_edit(
-                        |d| {
-                            if s.trim().is_empty() {
-                                if let Some(o) = d.as_object_mut() {
-                                    o.remove("shortcut");
-                                }
-                            } else {
-                                d["shortcut"] = json!(s.trim());
-                            }
-                        },
-                        cx,
-                    )
-                },
-            ));
-            panel = panel.child(self.text_field(
-                &format!("trigger-osc-{id}"),
-                t.t("automation.bindings.osc"),
-                draft["osc"].as_str().unwrap_or(""),
-                window,
-                cx,
-                |v, s, cx| {
-                    v.trigger_edit(
-                        |d| {
-                            if s.trim().is_empty() {
-                                if let Some(o) = d.as_object_mut() {
-                                    o.remove("osc");
-                                }
-                            } else {
-                                d["osc"] = json!(s.trim());
-                            }
-                        },
-                        cx,
-                    )
-                },
-            ));
-            for (key, label, min, max, default) in [
-                ("channel", "automation.bindings.channel", 1., 16., 1u64),
-                ("pitch", "automation.bindings.pitch", 0., 127., 60),
-                ("velocity", "automation.bindings.velocity", 1., 127., 1),
-            ] {
-                let current = draft["midi"][key].as_u64().unwrap_or(default).to_string();
-                panel = panel.child(self.number_field(
-                    &format!("trigger-{key}-{id}"),
-                    t.t(label),
-                    &current,
-                    (min, max),
-                    1.,
-                    window,
-                    cx,
-                    move |v, text, cx| {
-                        if let Ok(n) = text.trim().parse::<u64>() {
-                            v.trigger_edit(
-                                |d| {
-                                    if d["midi"].is_null() {
-                                        d["midi"] =
-                                            json!({"channel": 1, "pitch": 60, "velocity": 1});
-                                    }
-                                    d["midi"][key] = json!(n);
-                                },
-                                cx,
-                            )
-                        }
-                    },
-                ));
+            let (toggle_weak, toggled) = (weak.clone(), binding.clone());
+            let mut row = Disclosure::new(
+                SharedString::from(format!("trigger-binding-{id}")),
+                line,
+                open,
+            )
+            .on_toggle(move |open, _, cx| {
+                let draft = open.then(|| toggled.clone());
+                toggle_weak
+                    .update(cx, |view, cx| view.trigger_open(draft, cx))
+                    .ok();
+            });
+            if open {
+                row =
+                    row.child(self.trigger_editor(&binding, targets, error.is_some(), window, cx));
             }
-            let learning = self.triggers.learning.as_ref() == Some(&id);
             panel = panel
-                .children(learning.then(|| muted(t.t("automation.bindings.learning"), cx)))
-                .child(
-                    ActionButton::new(
-                        "trigger-learn",
-                        t.t(if learning {
-                            "automation.bindings.learnStop"
-                        } else {
-                            "automation.bindings.learn"
-                        }),
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .on_click(cx.listener(move |v, _, _, cx| v.trigger_learn(!learning, cx))),
-                );
-            panel = panel.child(
-                action_row(cx)
-                    .child(
-                        ActionButton::new("trigger-save", t.t("automation.macros.save"))
-                            .disabled(self.triggers.busy)
-                            .on_click(cx.listener(|v, _, _, cx| v.trigger_save(cx))),
-                    )
-                    .child(
-                        ActionButton::new("trigger-midi-clear", t.t("settings.general.clear"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.trigger_edit(
-                                    |d| {
-                                        if let Some(o) = d.as_object_mut() {
-                                            o.remove("midi");
-                                        }
-                                    },
-                                    cx,
-                                )
-                            })),
-                    )
-                    .child(
-                        ActionButton::new("trigger-cancel", t.t("videoInputs.cancel"))
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.triggers.draft = None;
-                                v.trigger_learn(false, cx);
-                            })),
-                    ),
-            );
+                .child(row)
+                .children(error.map(|error| muted(t.t(error), cx)));
         }
         let warning = cx.theme().colors.warning;
         panel

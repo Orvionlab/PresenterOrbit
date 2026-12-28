@@ -3390,17 +3390,13 @@
   "@automation.bindings.midi": {
     "description": "Parity authoring and output controls."
   },
-  "automation.bindings.channel": "Kanaal",
+  "automation.bindings.channel": "MIDI-kanaal",
   "@automation.bindings.channel": {
-    "description": "Parity authoring and output controls."
+    "description": "MIDI channel of a trigger binding, 1 to 16."
   },
-  "automation.bindings.pitch": "Toonhoogte",
+  "automation.bindings.pitch": "MIDI-nootnummer",
   "@automation.bindings.pitch": {
-    "description": "Parity authoring and output controls."
-  },
-  "automation.bindings.velocity": "Aanslagsterkte",
-  "@automation.bindings.velocity": {
-    "description": "Parity authoring and output controls."
+    "description": "Number of the MIDI note that runs a trigger binding, 0 to 127."
   },
   "automation.bindings.noInput": "Wijs een sneltoets, MIDI-noot of OSC-adres toe.",
   "@automation.bindings.noInput": {
