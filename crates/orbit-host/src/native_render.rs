@@ -243,6 +243,8 @@ pub struct NativeRenderRuntime {
     prop_video_clocks: HashMap<VideoDecoderKey, PropVideoClock>,
     video_failures: HashMap<PathBuf, VideoFailureState>,
     video_frame_revision: u64,
+    /// The last frame of every output that shares these decoders.
+    output_frames: HashMap<String, (u64, Instant)>,
     pub(crate) prepare_video_start: bool,
     pub(crate) input_pending: bool,
     pub(crate) camera_preview: Option<crate::CameraPreview>,
@@ -841,6 +843,7 @@ impl NativeRenderRuntime {
             prop_video_clocks: HashMap::new(),
             video_failures: HashMap::new(),
             video_frame_revision: 0,
+            output_frames: HashMap::new(),
             prepare_video_start: false,
             input_pending: false,
             camera_preview: None,
@@ -947,15 +950,22 @@ impl NativeRenderRuntime {
     }
 
     pub fn end_frame(&mut self) {
-        let current_frame = self.video_frame_revision;
+        let now = Instant::now();
+        self.output_frames
+            .insert(self.output.clone(), (self.video_frame_revision, now));
+        // A closed output renders no more frames, so its last one must not hold a decoder.
+        self.output_frames
+            .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(1));
+        // An output without this video must not stop the decoder that another output is showing.
+        let in_use = |frame: u64| self.output_frames.values().any(|(last, _)| *last == frame);
         self.video_decoders
-            .retain(|_, decoder| decoder.last_used_frame == current_frame);
+            .retain(|_, decoder| in_use(decoder.last_used_frame));
         self.outgoing_video_decoders
-            .retain(|_, decoder| decoder.last_used_frame == current_frame);
+            .retain(|_, decoder| in_use(decoder.last_used_frame));
         self.loop_video_decoders
-            .retain(|_, warm| warm.decoder.last_used_frame == current_frame);
+            .retain(|_, warm| in_use(warm.decoder.last_used_frame));
         self.prop_video_clocks
-            .retain(|_, clock| clock.last_used_frame == current_frame);
+            .retain(|_, clock| in_use(clock.last_used_frame));
         self.video_failures.retain(|path, _| path.is_file());
         self.media_text
             .retain(|text| text.last_used.elapsed() < Duration::from_secs(1));
