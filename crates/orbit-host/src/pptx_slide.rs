@@ -19,25 +19,21 @@ const IMAGE_EXTENSIONS: [&str; 9] = [
     "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg",
 ];
 
-/// Maps slide EMU to workspace pixels with one scale and centred letterboxing.
+/// Maps slide EMU to workspace pixels with one scale. The slide keeps its own proportions
+/// and fits inside the requested size.
 pub struct Deck {
     width: f64,
     height: f64,
     pub scale: f64,
-    pub offset_x: f64,
-    pub offset_y: f64,
 }
 
 impl Deck {
     pub fn new(width: f64, height: f64, size: (u32, u32)) -> Self {
-        let (target_width, target_height) = (f64::from(size.0), f64::from(size.1));
-        let scale = (target_width / width).min(target_height / height);
+        let scale = (f64::from(size.0) / width).min(f64::from(size.1) / height);
         Self {
-            width: target_width,
-            height: target_height,
+            width: (width * scale).round().max(1.0),
+            height: (height * scale).round().max(1.0),
             scale,
-            offset_x: (target_width - width * scale) / 2.0,
-            offset_y: (target_height - height * scale) / 2.0,
         }
     }
 }
@@ -49,11 +45,11 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf, fonts: HashMap<String, String>) -> Self {
         Self {
             root,
             extracted: HashMap::new(),
-            text: pptx_text::Fitter::new(),
+            text: pptx_text::Fitter::new(fonts),
         }
     }
 
@@ -294,8 +290,8 @@ impl<'a> Walker<'_, 'a> {
     fn bounds(&self, rect: &Rect, t: Affine) -> Value {
         let deck = self.deck;
         json!({
-            "x": (deck.offset_x + (t.tx + t.sx * rect.x) * deck.scale).round(),
-            "y": (deck.offset_y + (t.ty + t.sy * rect.y) * deck.scale).round(),
+            "x": ((t.tx + t.sx * rect.x) * deck.scale).round(),
+            "y": ((t.ty + t.sy * rect.y) * deck.scale).round(),
             "width": (t.sx * rect.w * deck.scale).round().max(1.0),
             "height": (t.sy * rect.h * deck.scale).round().max(1.0),
         })

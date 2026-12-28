@@ -50,6 +50,8 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   the held ones.
   The preview keeps showing the program monitor until its own scene differs from the held one. When the
   local compositor takes over, the last program picture stays until its first video frame is decoded.
+- Imported fonts live in `Fonts` in the application data folder (`crates/orbit-host/src/native_fonts.rs`). Only the UI
+  process writes there. The output process checks the folder when it receives a scene.
 - The host keeps its `Value`-based dispatcher (`Host::invoke`, `crates/orbit-host/src/host_api.rs`);
   it validates every payload.
 - Native settings responses are normalized before they cross the bridge. The

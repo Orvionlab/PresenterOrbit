@@ -123,7 +123,7 @@ pub mod motion_background;
 mod native_audio;
 mod native_automation;
 pub mod native_compositor;
-mod native_fonts;
+pub mod native_fonts;
 mod native_hdr;
 mod native_hdr_gpu;
 mod native_hdr_platform;
@@ -4327,6 +4327,8 @@ fn commit_screen_config(
 }
 
 fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Value, String> {
+    // The scene can use a font that the UI process imported after this process started.
+    native_fonts::refresh();
     let update = output_scene::parse_output_scene_update(value)?;
     let (kind, session_id, client_sequence, base_revision, payload) = match update {
         output_scene::OutputSceneUpdateV2::Full {

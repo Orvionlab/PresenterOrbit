@@ -235,6 +235,7 @@ impl NotesRenderer {
 
 pub struct NativeRenderRuntime {
     font_system: FontSystem,
+    font_generation: u64,
     swash_cache: SwashCache,
     video_available: bool,
     video_decoders: HashMap<VideoDecoderKey, VideoDecoder>,
@@ -836,13 +837,13 @@ impl NativeRenderRuntime {
     }
 
     pub fn new_with_video_max_size(video_max_size: Option<(u32, u32)>) -> Self {
-        static FONTS: OnceLock<(String, cosmic_text::fontdb::Database)> = OnceLock::new();
-        let (locale, database) = FONTS.get_or_init(|| FontSystem::new().into_locale_and_db());
-        let font_system = FontSystem::new_with_locale_and_db(locale.clone(), database.clone());
+        let font_generation = crate::native_fonts::generation();
+        let font_system = crate::native_fonts::font_system();
         let video_error = video::available().err();
         let video_available = video_error.is_none();
         Self {
             font_system,
+            font_generation,
             swash_cache: SwashCache::new(),
             video_available,
             video_decoders: HashMap::new(),
@@ -877,6 +878,15 @@ impl NativeRenderRuntime {
         let mut renderer = Self::new();
         renderer.static_images = true;
         renderer
+    }
+
+    fn refresh_fonts(&mut self) {
+        let generation = crate::native_fonts::generation();
+        if generation != self.font_generation {
+            self.font_generation = generation;
+            self.font_system = crate::native_fonts::font_system();
+            self.swash_cache = SwashCache::new();
+        }
     }
 
     /// Keeps the fonts and a bounded set of decoded images for the next still, and stops everything that plays.
@@ -2821,6 +2831,7 @@ impl NativeRenderRuntime {
         font_size: f32,
         style: &Map<String, Value>,
     ) -> (Vec<TextBlock>, Vec<TextRun>) {
+        self.refresh_fonts();
         let scale = text_scale(style, font_size);
         let family_name = style
             .get("fontFamily")
@@ -2879,6 +2890,7 @@ impl NativeRenderRuntime {
         font_size: f32,
         style: &Map<String, Value>,
     ) -> (usize, usize) {
+        self.refresh_fonts();
         let scale = text_scale(style, font_size);
         let paragraph = ParagraphStyle::from_style(style, scale);
         let line_height = paragraph.line_height(font_size);

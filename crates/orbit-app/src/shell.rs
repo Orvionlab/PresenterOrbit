@@ -206,6 +206,10 @@ pub fn build_host_with(
     if cfg!(debug_assertions) || data_directory_override.is_some() {
         states.insert(orbit_host::SkipLegacySettings);
     }
+    let app_data_dir = data_directory_override.map_or_else(crate::carry_over::data_directory, Ok);
+    if let Ok(directory) = &app_data_dir {
+        orbit_host::native_fonts::use_directory(directory.join("Fonts"));
+    }
     let quit_sender = sender.clone();
     let host = Host::new(HostParts {
         events: Arc::new(GpuiEvents(sender.clone())),
@@ -222,7 +226,7 @@ pub fn build_host_with(
         })),
         version: env!("CARGO_PKG_VERSION").to_string(),
         runtime: "gpui",
-        app_data_dir: data_directory_override.map_or_else(crate::carry_over::data_directory, Ok),
+        app_data_dir,
         states,
     });
     services.outputs.attach(host.clone());

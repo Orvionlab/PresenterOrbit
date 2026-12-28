@@ -55,6 +55,9 @@ mod pptx_import;
 pub use pptx_import::import as import_pptx;
 pub use pptx_import::title as pptx_title;
 
+#[path = "pptx_fonts.rs"]
+mod pptx_fonts;
+
 #[path = "pptx_package.rs"]
 mod pptx_package;
 

@@ -2,6 +2,7 @@
 //! are copied into the workspace `Media` folder; everything that cannot be
 //! represented is returned as an import report and stored in `importWarnings`.
 
+use super::pptx_fonts;
 use super::pptx_package::{parse, Package, Report, REL_NS};
 use super::pptx_slide::{convert_slide, Deck, Media};
 use super::{content_themes, read_workspace, safe_name, save_workspace, unique_id};
@@ -135,8 +136,9 @@ pub(super) fn convert(
     let mut package = Package::open(source)?;
     let (parts, width, height) = presentation(&mut package)?;
     let deck = Deck::new(width, height, size);
-    let mut media = Media::new(root.to_owned());
     let mut report = Report::default();
+    let fonts = pptx_fonts::install(&mut package, PRESENTATION_PART, &mut report)?;
+    let mut media = Media::new(root.to_owned(), fonts);
     if !progress(0, parts.len()) {
         return Err("PowerPoint import cancelled.".into());
     }

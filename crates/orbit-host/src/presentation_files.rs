@@ -182,11 +182,7 @@ pub(crate) fn prepare(
                         &slide.path,
                         "image",
                         &slide.notes,
-                        if powerpoint.is_some() {
-                            (slide.width, slide.height)
-                        } else {
-                            size
-                        },
+                        (slide.width, slide.height),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?

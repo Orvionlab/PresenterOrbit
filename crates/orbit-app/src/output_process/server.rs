@@ -696,6 +696,9 @@ pub(super) fn start(options: Options, on_host: impl FnOnce(&Host)) -> Result<Sta
         app_data_dir: Ok(options.data_dir.clone()),
         states: orbit_host::host_states(std::thread::current().id()),
     });
+    if let Some(ui_data) = options.data_dir.parent() {
+        orbit_host::native_fonts::use_directory(ui_data.join("Fonts"));
+    }
     outputs.attach(host.clone());
     on_host(&host);
     orbit_host::start_output_tickers(&host).map_err(failed)?;

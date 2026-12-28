@@ -5,6 +5,7 @@ use super::pptx_package::{child, children, Report, Theme};
 use crate::native_render::NativeRenderRuntime;
 use roxmltree::Node;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 /// Nodes a placeholder inherits text properties from, nearest first.
 #[derive(Default)]
@@ -350,13 +351,16 @@ pub fn convert<'a>(
 pub struct Fitter {
     renderer: NativeRenderRuntime,
     families: Vec<String>,
+    /// Embedded font families per lowercase typeface.
+    embedded: HashMap<String, String>,
 }
 
 impl Fitter {
-    pub fn new() -> Self {
+    pub fn new(embedded: HashMap<String, String>) -> Self {
         Self {
             renderer: NativeRenderRuntime::new(),
             families: crate::native_fonts::installed_font_families(),
+            embedded,
         }
     }
 
@@ -377,14 +381,22 @@ impl Fitter {
 
     /// Shrinks text that a substitute font made too large, then grows a box that is still too small.
     pub fn fit(&mut self, layer: &mut Value, report: &mut Report) {
-        let runs = layer["textRuns"].as_array().into_iter().flatten();
-        let mut missing = runs
-            .map(|run| &run["style"])
-            .chain([&layer["textStyle"]])
-            .filter_map(|style| style["fontFamily"].as_str())
-            .filter(|family| !self.families.iter().any(|f| f.eq_ignore_ascii_case(family)))
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let mut missing = Vec::new();
+        for_each_style(layer, |style| {
+            let Some(family) = style["fontFamily"].as_str() else {
+                return;
+            };
+            // Renderers match a family by its exact spelling.
+            let available = self.embedded.get(&family.to_lowercase()).or_else(|| {
+                self.families
+                    .iter()
+                    .find(|installed| installed.eq_ignore_ascii_case(family))
+            });
+            match available {
+                Some(available) => style["fontFamily"] = json!(available),
+                None => missing.push(family.to_string()),
+            }
+        });
         missing.sort();
         missing.dedup();
         for family in &missing {
@@ -447,9 +459,21 @@ impl Fitter {
     }
 }
 
+fn for_each_style(layer: &mut Value, mut change: impl FnMut(&mut Value)) {
+    change(&mut layer["textStyle"]);
+    for run in layer
+        .get_mut("textRuns")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        change(&mut run["style"]);
+    }
+}
+
 fn scaled(layer: &Value, factor: f64) -> Value {
     let mut layer = layer.clone();
-    let scale = |style: &mut Value| {
+    for_each_style(&mut layer, |style| {
         for key in [
             "fontSize",
             "letterSpacing",
@@ -460,15 +484,6 @@ fn scaled(layer: &Value, factor: f64) -> Value {
                 style[key] = json!((size * factor * 10.0).round() / 10.0);
             }
         }
-    };
-    scale(&mut layer["textStyle"]);
-    for run in layer
-        .get_mut("textRuns")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        scale(&mut run["style"]);
-    }
+    });
     layer
 }
