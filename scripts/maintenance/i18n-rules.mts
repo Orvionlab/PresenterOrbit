@@ -26,10 +26,13 @@ export function findLocaleProblems(en: Record<string, unknown>, nl: Record<strin
       problems.push(`Locale placeholder mismatch: nl.${key} does not match en.${key}.`);
   }
   problems.push(...findDutchTerminologyViolations(dutch));
-  const described = Object.keys(en).filter((key) => key.startsWith("@") && key !== "@@locale").length;
-  if (englishKeys.length - described > metadataBaseline)
+  const undescribed = englishKeys.filter((key) => {
+    const description = (en[`@${key}`] as { description?: unknown } | undefined)?.description;
+    return typeof description !== "string" || !description.trim();
+  });
+  if (undescribed.length > metadataBaseline)
     problems.push(
-      `English ARB metadata debt increased from ${metadataBaseline} to ${englishKeys.length - described}; every new message needs an @key description.`,
+      `English ARB metadata debt increased from ${metadataBaseline} to ${undescribed.length} (${undescribed.join(", ")}); every new message needs an @key description.`,
     );
   return problems;
 }
