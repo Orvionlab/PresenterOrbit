@@ -5,6 +5,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     num::NonZeroIsize,
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex, OnceLock, Weak,
@@ -34,6 +35,7 @@ type Task = Box<dyn FnOnce() + Send>;
 type Registry = Mutex<HashMap<String, Window>>;
 thread_local! {
     static OWNED: RefCell<HashMap<isize, Arc<NativeWindow>>> = RefCell::default();
+    static TASKS: RefCell<Option<Rc<mpsc::Receiver<Task>>>> = RefCell::default();
 }
 
 #[derive(Default)]
@@ -88,6 +90,8 @@ impl NativeOutputs {
                             let _ = ready.send(Err(windows::core::Error::from_win32().to_string()));
                             return;
                         }
+                        let receiver = Rc::new(receiver);
+                        TASKS.with(|tasks| *tasks.borrow_mut() = Some(receiver.clone()));
                         let _ = ready.send(Ok(()));
                         while !stopped.load(Ordering::Acquire) {
                             match receiver.recv_timeout(Duration::from_millis(8)) {
@@ -95,9 +99,7 @@ impl NativeOutputs {
                                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                             }
-                            for task in receiver.try_iter() {
-                                run_task(task);
-                            }
+                            run_pending_tasks();
                             pump_messages();
                         }
                         let windows: Vec<_> =
@@ -579,6 +581,16 @@ fn run_task(task: Task) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
 }
 
+fn run_pending_tasks() {
+    // Release the cell before running: a task can dispatch messages that lead back here.
+    let Some(tasks) = TASKS.with(|tasks| tasks.borrow().clone()) else {
+        return;
+    };
+    for task in tasks.try_iter() {
+        run_task(task);
+    }
+}
+
 pub(super) unsafe fn pump_messages() {
     let mut message = MSG::default();
     // Bound each batch so a busy browser cannot starve window commands or capture scheduling.
@@ -614,6 +626,8 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
                 if let Some(bar) = window.bar {
                     chrome::refresh(hwnd, handle(bar));
                 }
+                // Moving or resizing a window keeps this thread in a Windows loop that only dispatches messages.
+                run_pending_tasks();
                 return LRESULT(0);
             }
             WM_WINDOWPOSCHANGED => {
