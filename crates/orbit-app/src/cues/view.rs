@@ -1299,15 +1299,7 @@ impl CueView {
                     .iter()
                     .position(|(doc, start, end)| *doc == document && next >= *start && next < *end)
                 {
-                    if self.continuous {
-                        if let Some(index) = self.playlist_rows.iter().position(
-                            |entry| matches!(entry, PlaylistRow::Cues(index) if *index == row),
-                        ) {
-                            reveal_row(&self.playlist_scroll, index);
-                        }
-                    } else {
-                        reveal_row(&self.scroll, row);
-                    }
+                    self.reveal_cues(row);
                 }
                 cx.notify();
             }
@@ -2524,6 +2516,23 @@ impl CueView {
             }
         });
         cx.notify();
+    }
+    /// Reveals the row together with the one after it, so the upcoming slide is visible.
+    fn reveal_cues(&self, row: usize) {
+        // The row itself goes last: it wins when both do not fit.
+        for row in [row + 1, row] {
+            if self.continuous {
+                if let Some(index) = self
+                    .playlist_rows
+                    .iter()
+                    .position(|entry| matches!(entry, PlaylistRow::Cues(index) if *index == row))
+                {
+                    reveal_row(&self.playlist_scroll, index);
+                }
+            } else if row < self.rows.len() {
+                reveal_row(&self.scroll, row);
+            }
+        }
     }
     fn reveal_playlist_selection(&self, cx: &mut Context<Self>) {
         let ui = self.runtime.ui.read(cx);
@@ -4833,15 +4842,7 @@ impl Render for CueView {
                 if !announced {
                     self.prepare_next_media(row, cx);
                 }
-                if self.continuous {
-                    if let Some(index) = self.playlist_rows.iter().position(
-                        |entry| matches!(entry, PlaylistRow::Cues(index) if *index == row),
-                    ) {
-                        reveal_row(&self.playlist_scroll, index);
-                    }
-                } else {
-                    reveal_row(&self.scroll, row);
-                }
+                self.reveal_cues(row);
             }
         }
         self.reveal_playlist_selection(cx);
