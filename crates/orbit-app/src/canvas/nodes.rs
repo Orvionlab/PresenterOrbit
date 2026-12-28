@@ -16,7 +16,7 @@ pub struct NodeDrag {
 }
 impl SlideCanvas {
     pub(super) fn node_down(&mut self, p: Point, cx: &mut Context<Self>) -> bool {
-        if self.editor.tab != "object" || self.saving {
+        if !self.editor.editing_path() || self.saving {
             return false;
         }
         let Some(index) = self.selected else {

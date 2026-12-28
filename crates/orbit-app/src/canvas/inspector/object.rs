@@ -1276,8 +1276,8 @@ impl SlideCanvas {
                     .is_some_and(|points| !points.is_empty())
                 {
                     let extra = self.editor_collections("path", window, cx);
-                    let key = "inspector-shape-path";
-                    let open = self.editor.open_sections.get(key).copied().unwrap_or(false);
+                    let key = PATH_SECTION;
+                    let open = self.editor.editing_path();
                     let weak = cx.weak_entity();
                     body = body.child(
                         Disclosure::new(key, t.t("theme.path.points"), open)

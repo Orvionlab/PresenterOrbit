@@ -132,7 +132,12 @@ impl MediaBin {
                 options.push(SelectOption::new(text(item, "id").to_string(), label));
             }
             let target = text(action, "targetId");
-            if !target.is_empty() && !entries.iter().any(|item| item["id"] == target) {
+            // Imported actions can refer to an item by its source id.
+            let found = entries
+                .iter()
+                .find(|item| item["id"] == target || item["sourceId"] == target);
+            let target = found.map_or(target, |item| text(item, "id"));
+            if !target.is_empty() && found.is_none() {
                 options.push(SelectOption::new(
                     target.to_string(),
                     format!(
@@ -311,10 +316,12 @@ impl MediaBin {
             }
         }
         if kind == "media"
-            && self
-                .media
-                .iter()
-                .any(|item| item["id"] == action["targetId"] && item["type"] == "video")
+            && self.media.iter().any(|item| {
+                let target = &action["targetId"];
+                target.is_string()
+                    && (item["id"] == *target || item["sourceId"] == *target)
+                    && item["type"] == "video"
+            })
         {
             for (field, key, neutral) in [
                 (

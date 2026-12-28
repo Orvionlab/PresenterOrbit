@@ -115,7 +115,14 @@ pub struct Editor {
     previews: HashMap<String, Entity<crate::output::preview::Preview>>,
     pub(super) rows: super::sidebar::Rows,
 }
+const PATH_SECTION: &str = "inspector-shape-path";
+
 impl Editor {
+    /// Path handles show and drag only while the points section is open, so they do not cover the
+    /// resize handles.
+    pub(super) fn editing_path(&self) -> bool {
+        self.tab == "shape" && self.open_sections.get(PATH_SECTION) == Some(&true)
+    }
     pub fn reset(&mut self) {
         self.object_text = None;
         self.inputs.clear();
@@ -969,6 +976,25 @@ impl SlideCanvas {
             );
         }
         if self.editor.tab == "text" && section == "linked" {
+            if let Some(path) = style["linkedTextFilePath"]
+                .as_str()
+                .filter(|path| style["linkedTextSource"] == "File" && !path.is_empty())
+            {
+                let files = self.runtime.text_files.read(cx);
+                let error = files
+                    .entries
+                    .as_array()
+                    .and_then(|entries| entries.iter().find(|entry| entry["filePath"] == path))
+                    .map_or(files.error.as_str(), |entry| {
+                        entry["error"].as_str().unwrap_or("")
+                    });
+                if !error.is_empty() {
+                    body = body.child(orbit_ui::controls::OutputField::new(
+                        t.t("theme.linkedText.file"),
+                        error.to_string(),
+                    ));
+                }
+            }
             if matches!(
                 style["linkedTextSource"].as_str(),
                 Some(
@@ -984,11 +1010,18 @@ impl SlideCanvas {
             ) {
                 let format=style.get("linkedTextTimerFormat").cloned().filter(Value::is_object).unwrap_or(json!({"hour":"remove_short","minute":"short","second":"long","millisecond":"none"}));
                 for unit in ["hour", "minute", "second", "millisecond"] {
-                    let options = if unit == "millisecond" {
-                        catalog::choices(&["none", "short", "long"])
+                    let formats = [
+                        ("none", "theme.linkedText.timerFormat.none"),
+                        ("short", "theme.linkedText.timerFormat.short"),
+                        ("long", "theme.linkedText.timerFormat.long"),
+                        ("remove_short", "theme.linkedText.timerFormat.remove_short"),
+                        ("remove_long", "theme.linkedText.timerFormat.remove_long"),
+                    ];
+                    let options = catalog::labeled(if unit == "millisecond" {
+                        &formats[..3]
                     } else {
-                        catalog::choices(&["none", "short", "long", "remove_short", "remove_long"])
-                    };
+                        &formats
+                    });
                     body = body.child(
                         self.inspector_field(
                             Spec::new(
@@ -2774,15 +2807,6 @@ impl SlideCanvas {
                 .child(self.layout_fields(window, cx))
                 .into_any_element();
         }
-        let mut fields = div()
-            .id("theme-inspector-fields")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(theme.metrics.space_xs)
-            .flex()
-            .flex_col()
-            .gap(theme.metrics.space_xs);
         if document_tabs {
             return panel
                 .child(self.document_inspector(window, cx))
@@ -2841,22 +2865,7 @@ impl SlideCanvas {
                 ));
             }
         }
-        if document_tabs {
-            if self.document_tab() != "slide" {
-                specs.clear();
-            }
-            let mut document = self.document_fields(cx);
-            document.append(&mut specs);
-            specs = document;
-        } else {
-            specs.extend(self.document_fields(cx));
-        }
-        if !self.runtime.text_files.read(cx).error.is_empty() {
-            fields = fields.child(orbit_ui::controls::OutputField::new(
-                t.t("theme.linkedText.file"),
-                self.runtime.text_files.read(cx).error.clone(),
-            ));
-        }
+        specs.extend(self.document_fields(cx));
         let mut prepared = Vec::new();
         for mut spec in specs {
             self.prepare_font(&mut spec);
@@ -2898,24 +2907,9 @@ impl SlideCanvas {
             }
             prepared.push(spec);
         }
-        if self.selected.is_some() {
-            return panel
-                .child(self.object_inspector(prepared, window, cx))
-                .into_any_element();
-        }
-        fields = fields.child(self.background_field(None, cx));
-        for spec in prepared {
-            fields = fields.child(self.inspector_field(spec, window, cx));
-        }
-        if document_tabs {
-            for element in self.document_tab_widgets(window, cx) {
-                fields = fields.child(element);
-            }
-        }
-        if self.selected.is_some() {
-            fields = fields.child(self.editor_collections("paragraph", window, cx));
-        }
-        panel.child(fields).into_any_element()
+        panel
+            .child(self.object_inspector(prepared, window, cx))
+            .into_any_element()
     }
     pub(super) fn editor_action(
         &mut self,

@@ -4164,7 +4164,7 @@
   "@arrangements.nameRequired": {
     "description": "Validation error for an empty arrangement name"
   },
-  "canvas.title": "Slidecanvas",
+  "canvas.title": "Diacanvas",
   "@canvas.title": {
     "description": "Accessible name of the shared slide canvas"
   },
@@ -4613,7 +4613,7 @@
   "@theme.gpui.captureIdleColor": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.captureRecordingColor": "Opname opname kleur",
+  "theme.gpui.captureRecordingColor": "Opname actief kleur",
   "@theme.gpui.captureRecordingColor": {
     "description": "Theme inspector field label"
   },
@@ -4709,7 +4709,7 @@
   "@theme.gpui.mediaFillTitle": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.mediaFillScale": "Media vulling scale",
+  "theme.gpui.mediaFillScale": "Schaal mediavulling",
   "@theme.gpui.mediaFillScale": {
     "description": "Theme inspector field label"
   },
@@ -5030,14 +5030,6 @@
   "@theme.gpui.option.paragraph": {
     "description": "Theme editor control label"
   },
-  "theme.gpui.option.remove_long": "Lange eenheidsnamen verwijderen",
-  "@theme.gpui.option.remove_long": {
-    "description": "Theme editor control label"
-  },
-  "theme.gpui.option.remove_short": "Korte eenheidsnamen verwijderen",
-  "@theme.gpui.option.remove_short": {
-    "description": "Theme editor control label"
-  },
   "theme.gpui.option.seconds_zone_long": "Seconden en volledige tijdzone",
   "@theme.gpui.option.seconds_zone_long": {
     "description": "Theme editor control label"
@@ -5279,7 +5271,7 @@
   "workspace.duplicateMenu": "Dupliceren…",
   "workspace.duplicateTitle": "Werkruimte dupliceren",
   "workspace.duplicate": "Dupliceren",
-  "workspace.revealMenu": "Openen in Verkenner",
+  "workspace.revealMenu": "Map tonen",
   "status.workspace.createFailed": "Werkruimte aanmaken mislukt: {error}",
   "status.workspace.legacyReplaced": "Nieuwe werkruimte geopend omdat de vorige locatie niet kon worden geopend: {path}.",
   "status.workspace.switchFailed": "Wisselen van werkruimte mislukt: {error}",
@@ -5416,7 +5408,7 @@
   "@settings.media.removeSearchPath": {
     "description": "Media settings panel and missing media search."
   },
-  "settings.nav.slideLabels": "Diaslabels",
+  "settings.nav.slideLabels": "Dialabels",
   "@settings.nav.slideLabels": {
     "description": "Settings panel text."
   },

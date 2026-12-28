@@ -9073,21 +9073,37 @@
     "description": "Enable a ticker repeat distance override"
   },
   "ticker.source": "Text source",
-  "@ticker.source": {},
+  "@ticker.source": {
+    "description": "Field that chooses where a ticker reads its text: typed text, a live file or an RSS feed."
+  },
   "ticker.file": "Live text file",
-  "@ticker.file": {},
+  "@ticker.file": {
+    "description": "Ticker text source that follows changes in a text file."
+  },
   "ticker.filePath": "Absolute .txt file path",
-  "@ticker.filePath": {},
+  "@ticker.filePath": {
+    "description": "Field for the full path of the text file a ticker follows."
+  },
   "ticker.rssUrl": "RSS feed URL",
-  "@ticker.rssUrl": {},
+  "@ticker.rssUrl": {
+    "description": "Field for the address of the RSS feed a ticker shows."
+  },
   "ticker.rssFormat": "Feed content",
-  "@ticker.rssFormat": {},
+  "@ticker.rssFormat": {
+    "description": "Field that chooses which parts of each RSS story a ticker shows."
+  },
   "ticker.rssTitle": "Titles",
-  "@ticker.rssTitle": {},
+  "@ticker.rssTitle": {
+    "description": "RSS ticker content option that shows story titles only."
+  },
   "ticker.rssFull": "Titles and descriptions",
-  "@ticker.rssFull": {},
+  "@ticker.rssFull": {
+    "description": "RSS ticker content option that shows story titles and descriptions."
+  },
   "ticker.rssDelimiter": "Story delimiter",
-  "@ticker.rssDelimiter": {},
+  "@ticker.rssDelimiter": {
+    "description": "Field for the text a ticker places between RSS stories."
+  },
   "media.effects.preset": "Effect preset",
   "@media.effects.preset": {
     "description": "Media color effect preset control"
@@ -11610,14 +11626,6 @@
   "@theme.gpui.option.paragraph": {
     "description": "Theme editor control label"
   },
-  "theme.gpui.option.remove_long": "Remove long unit names",
-  "@theme.gpui.option.remove_long": {
-    "description": "Theme editor control label"
-  },
-  "theme.gpui.option.remove_short": "Remove short unit names",
-  "@theme.gpui.option.remove_short": {
-    "description": "Theme editor control label"
-  },
   "theme.gpui.option.seconds_zone_long": "Seconds and full time zone",
   "@theme.gpui.option.seconds_zone_long": {
     "description": "Theme editor control label"
@@ -12075,7 +12083,7 @@
   "@workspace.duplicate": {
     "description": "Submit button of the duplicate workspace dialog."
   },
-  "workspace.revealMenu": "Open in Explorer",
+  "workspace.revealMenu": "Show folder",
   "@workspace.revealMenu": {
     "description": "Menu item that opens the selected workspace folder in the file manager."
   },

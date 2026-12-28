@@ -699,28 +699,6 @@ impl RichText {
             document: self.buffer.borrow().document.clone(),
             selection,
         };
-        if matches!(field, "underline" | "strikethrough") {
-            let other = if field == "underline" {
-                "strikethrough"
-            } else {
-                "underline"
-            };
-            let enabled = self
-                .buffer
-                .borrow()
-                .document
-                .style_at(range.start)
-                .is_some_and(|style| style[other] == true);
-            let other_result =
-                self.buffer
-                    .borrow_mut()
-                    .document
-                    .format(range.clone(), other, json!(enabled));
-            if let Err(error) = other_result {
-                self.buffer.borrow_mut().error = error;
-                return;
-            }
-        }
         let result = self
             .buffer
             .borrow_mut()

@@ -214,8 +214,6 @@ fn option_label(value: &str) -> String {
         "numeric" => "theme.gpui.option.numeric",
         "on-click" => "build.onClick",
         "paragraph" => "theme.gpui.option.paragraph",
-        "remove_long" => "theme.gpui.option.remove_long",
-        "remove_short" => "theme.gpui.option.remove_short",
         "right" => "theme.text.right",
         "screen-preview" => "theme.fillType.screenPreview",
         "seconds-zone-long" => "theme.gpui.option.seconds_zone_long",

@@ -262,7 +262,7 @@ impl Element for Surface {
             .copied()
             .zip(view.editor.pen_preview)
             .map(|(start, end)| (view.view.to_view(start), view.view.to_view(end)));
-        if view.editor.tab == "object" {
+        if view.editor.editing_path() {
             if let Some(index) = view
                 .selected
                 .filter(|index| view.slide["layers"][*index]["hidden"] != true)
