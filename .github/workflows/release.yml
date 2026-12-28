@@ -150,10 +150,12 @@ jobs:
             dist/gpui/updates/**
 
   package:
+    name: package (${{ matrix.platform }}, ${{ matrix.arch }})
     if: needs.check.outputs.targets != '[]'
     needs: check
     environment: release
-    runs-on: ${{ matrix.runner }}
+    # Even attempts take the other macOS runner. Linux has no `next` and keeps its own.
+    runs-on: ${{ contains(fromJSON('["2","4","6","8","10","12"]'), github.run_attempt) && matrix.next || matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false

@@ -1,4 +1,4 @@
-// Queues a release run again when its only failures are jobs that GitHub cancelled for lack of a runner.
+// Queues a release run again when its only failures are jobs that never got a runner or lost it halfway.
 // Usage: node scripts/retry-release-runners.mts <run ID> <attempt> [--check]
 import { execFileSync } from "node:child_process";
 
@@ -15,17 +15,22 @@ function api(path: string) {
 
 const { jobs } = api(`actions/runs/${run}/attempts/${attempt}/jobs?per_page=100`) as { jobs: Job[] };
 const stopped = jobs.filter(({ conclusion }) => conclusion !== "success" && conclusion !== "skipped");
+const runnerProblems = [
+  "was not acquired by Runner",
+  "lost communication with the server",
+  "The runner has received a shutdown signal",
+];
 // A real failure or a manual cancellation needs a person.
 const other = stopped.find(({ id }) => {
   const annotations = api(`check-runs/${id}/annotations`) as { message: string }[];
-  return !annotations.some(({ message }) => message.includes("was not acquired by Runner"));
+  return !annotations.some(({ message }) => runnerProblems.some((problem) => message.includes(problem)));
 });
 if (!stopped.length) {
   console.log("No job stopped.");
 } else if (other) {
-  console.log(`Nothing is retried: ${other.name} did not stop for lack of a runner.`);
+  console.log(`Nothing is retried: ${other.name} did not stop because of its runner.`);
 } else {
-  console.log(`Without a runner: ${stopped.map(({ name }) => name).join(", ")}.`);
+  console.log(`Stopped by the runner: ${stopped.map(({ name }) => name).join(", ")}.`);
   if (check !== "--check")
     execFileSync("gh", ["run", "rerun", run, "--failed", "--repo", repository], { stdio: "inherit" });
 }

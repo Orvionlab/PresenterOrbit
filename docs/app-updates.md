@@ -39,7 +39,7 @@ The **Prepare release FFmpeg cache** workflow runs on public main-branch changes
 
 Release workflow artifacts are retained for three days. This does not affect published GitHub downloads or the update feed. Within that window:
 
-- When GitHub has no macOS runner available for 15 minutes, it cancels the job. **Retry release without a runner** queues it again, up to 12 attempts. It leaves other failures and manual cancellations alone.
+- When GitHub has no macOS runner available for 15 minutes, it cancels the job. A runner can also drop out during a build. When the other jobs have finished, **Retry release without a runner** queues such a job again, up to 12 attempts. Each attempt switches between macOS 15 and macOS 26 runners; packages that are already built are kept. It leaves other failures and manual cancellations alone.
 - For transient failures use **Re-run failed jobs** or `gh run rerun RUN_ID --failed`. GitHub also runs dependent jobs, including publication.
 - For workflow or publication fixes, keep the original version tag and dispatch the corrected workflow from a branch named `<tag>-publish` with `package_run_id` set to the completed original tag push run. The workflow verifies the tag and run, checks out the original commit for missing packages, and reuses the other signed packages. If all packages exist, only publication is needed. Changes to the tagged application or its build scripts require a new tagged build.
 

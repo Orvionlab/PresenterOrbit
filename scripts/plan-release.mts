@@ -4,9 +4,10 @@ import { appendFileSync, readFileSync } from "node:fs";
 const { GITHUB_REF, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_OUTPUT, PACKAGE_RUN_ID } = process.env;
 if (!GITHUB_OUTPUT || !GITHUB_REPOSITORY || !GITHUB_SHA) throw new Error("Missing GitHub release context.");
 const tag = `v${JSON.parse(readFileSync("package.json", "utf8")).version}`;
+// `next` is the runner of every second attempt, for when GitHub has none of the first kind.
 const targets = [
-  { runner: "macos-15", platform: "macos", arch: "arm64" },
-  { runner: "macos-15-intel", platform: "macos", arch: "x64" },
+  { runner: "macos-15", next: "macos-26", platform: "macos", arch: "arm64" },
+  { runner: "macos-15-intel", next: "macos-26-intel", platform: "macos", arch: "x64" },
   { runner: "ubuntu-24.04", platform: "linux", arch: "x64" },
 ];
 function api(path: string) {

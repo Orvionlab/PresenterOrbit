@@ -1,6 +1,7 @@
 name: Retry release without a runner
 
-# GitHub cancels a macOS job that waits 15 minutes for a hosted runner. Queue those jobs again.
+# GitHub cancels a macOS job that waits 15 minutes for a hosted runner, and a runner can drop out halfway.
+# Queue those jobs again; release.yml then takes the other macOS runner.
 on:
   workflow_run:
     workflows: [Presenter Orbit release]
@@ -24,7 +25,7 @@ jobs:
         with:
           node-version: 26.5.1
           package-manager-cache: false
-      - name: Queue the jobs that never got a runner again
+      - name: Queue the jobs without a working runner again
         run: node scripts/retry-release-runners.mts "$RUN_ID" "$ATTEMPT"
         env:
           GH_TOKEN: ${{ github.token }}
