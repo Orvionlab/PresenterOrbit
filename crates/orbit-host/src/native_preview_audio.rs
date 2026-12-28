@@ -1,6 +1,7 @@
 //! An operator audition owns its own decoder, player, sink, and meter. It never joins the
 //! program meters; motion backgrounds in the editor may react to it.
 use super::*;
+use crate::native_render::media_preload::audio as prepared_audio;
 use std::{
     io::Read,
     process::{Child, ChildStdout, Command, Stdio},
@@ -153,8 +154,9 @@ impl PreviewAudio {
 }
 
 // FFmpeg seeks on the audio stream time base in multi-track containers.
-pub(super) struct VideoAudio {
+pub(crate) struct VideoAudio {
     path: PathBuf,
+    start: f64,
     duration: Option<f64>,
     looping: bool,
     child: Child,
@@ -164,7 +166,11 @@ pub(super) struct VideoAudio {
 }
 
 impl VideoAudio {
-    pub(super) fn open_media(
+    pub(crate) fn starts_at(&self, start: f64, looping: bool) -> bool {
+        self.looping == looping && (self.start - start).abs() < 0.001
+    }
+
+    pub(crate) fn open_media(
         path: &Path,
         start: f64,
         looping: bool,
@@ -242,6 +248,7 @@ impl VideoAudio {
         };
         let mut source = Self {
             path: path.to_owned(),
+            start,
             duration,
             looping,
             child,
@@ -291,14 +298,18 @@ impl Source for VideoAudio {
         self.duration.map(Duration::from_secs_f64)
     }
     fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
-        let replacement = Self::open(
-            &self.path,
-            position.as_secs_f64(),
-            self.channels,
-            self.duration,
-            self.looping,
-        )
-        .map_err(|error| SeekError::Other(Arc::new(std::io::Error::other(error))))?;
+        let start = position.as_secs_f64();
+        let replacement = match prepared_audio(&self.path, start, self.looping) {
+            Some(prepared) => prepared,
+            None => Self::open(
+                &self.path,
+                start,
+                self.channels,
+                self.duration,
+                self.looping,
+            )
+            .map_err(|error| SeekError::Other(Arc::new(std::io::Error::other(error))))?,
+        };
         *self = replacement;
         Ok(())
     }

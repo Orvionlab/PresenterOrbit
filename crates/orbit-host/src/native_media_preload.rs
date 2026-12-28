@@ -3,6 +3,7 @@ use super::{
     decode_native_image_asset, image_file_stamp, prepare_video_frames, DecodedVideoFrame,
     ImageFileStamp, NativeImageAsset, PreparedVideo, VideoDecoder, VIDEO_BUFFER_FRAMES,
 };
+use crate::native_audio::VideoAudio;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -90,6 +91,40 @@ struct Standby {
     stamp: ImageFileStamp,
     max_size: Option<(u32, u32)>,
     decoder: VideoDecoder,
+    audio: Vec<VideoAudio>,
+}
+
+/// The sound opens at zero before it seeks, so a later start point needs both positions.
+fn prepare_audio(path: &Path, start: f64, options: StandbyOptions) -> Vec<VideoAudio> {
+    let starts = [0., start];
+    let starts = if start > 0. {
+        &starts[..]
+    } else {
+        &starts[..1]
+    };
+    // The take opens the sound again and reports why it cannot play.
+    starts
+        .iter()
+        .filter_map(|start| {
+            VideoAudio::open_media(path, *start, options.loop_input)
+                .ok()
+                .flatten()
+        })
+        .collect()
+}
+
+/// The waiting sound of the standby video, for the take that starts it.
+pub(crate) fn audio(path: &Path, start: f64, looping: bool) -> Option<VideoAudio> {
+    let mut state = SERVICE.get()?.as_ref().ok()?.state.lock().ok()?;
+    let standby = state.standby.as_mut().filter(|standby| {
+        standby.request.path == path
+            && image_file_stamp(path).is_ok_and(|stamp| stamp == standby.stamp)
+    })?;
+    let index = standby
+        .audio
+        .iter()
+        .position(|audio| audio.starts_at(start, looping))?;
+    Some(standby.audio.swap_remove(index))
 }
 
 #[derive(Default)]
@@ -338,6 +373,12 @@ fn run(service: Arc<Service>) {
             if image_file_stamp(&request.path)? != stamp {
                 return Err("Media changed during preparation.".into());
             }
+            let standby = standby.map(|(decoder, max_size)| {
+                let audio = request.standby.map_or_else(Vec::new, |options| {
+                    prepare_audio(&request.path, request.start_seconds, options)
+                });
+                (decoder, max_size, audio)
+            });
             Ok::<_, String>((stamp, Some((asset, standby))))
         })();
         let Ok(mut state) = service.state.lock() else {
@@ -373,12 +414,13 @@ fn run(service: Arc<Service>) {
                 if state.bytes() + asset.bytes() <= CACHE_BYTES
                     && state.entries.len() < CACHE_ENTRIES
                 {
-                    if let Some((decoder, max_size)) = standby {
+                    if let Some((decoder, max_size, audio)) = standby {
                         state.standby = Some(Standby {
                             request: request.clone(),
                             stamp,
                             max_size,
                             decoder,
+                            audio,
                         });
                     }
                     state.uses += 1;
@@ -470,7 +512,13 @@ pub(super) fn video(
             && (standby.max_size == max_size || (standby.max_size.is_none() && fits_output))
     }) {
         state.standby_hits += 1;
-        state.standby.take().map(|standby| standby.decoder)
+        state.standby.take().map(|standby| {
+            // Closing sound that was not used waits for its process.
+            if !standby.audio.is_empty() {
+                std::thread::spawn(move || drop(standby.audio));
+            }
+            standby.decoder
+        })
     } else {
         None
     };

@@ -1,6 +1,7 @@
 #[path = "native_preview_audio.rs"]
 mod preview;
 pub use preview::PreviewAudio;
+pub(crate) use preview::VideoAudio;
 #[path = "native_program_levels.rs"]
 mod program_levels;
 pub use program_levels::{motion_spectrum, program_audio_levels};
@@ -1188,8 +1189,13 @@ impl NativeAudioRegistry {
 
         self.remove_layer(source_id, layer);
         let decoder: Box<dyn Source + Send> = if layer == PlaybackLayer::Media {
-            let Some(source) = preview::VideoAudio::open_media(path, 0., looping)? else {
-                return native_source_duration(layer, path, None);
+            let prepared = crate::native_render::media_preload::audio(path, 0., looping);
+            let source = match prepared {
+                Some(source) => source,
+                None => match VideoAudio::open_media(path, 0., looping)? {
+                    Some(source) => source,
+                    None => return native_source_duration(layer, path, None),
+                },
             };
             Box::new(source)
         } else {
