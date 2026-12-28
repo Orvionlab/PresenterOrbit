@@ -135,6 +135,30 @@ pub(crate) fn validate_replacement(path: &Path, media_type: &str) -> Result<(), 
     Ok(())
 }
 
+/// A replacement must be compatible media that covers every playback marker of the original.
+fn validate_source(original: &Value, replacement: &Path) -> Result<(), String> {
+    validate_replacement(
+        replacement,
+        original["type"].as_str().ok_or("Media type is required.")?,
+    )?;
+    if original["type"] == "video" || original["type"] == "audio" {
+        let metadata = crate::media_metadata::probe(&json!(replacement))?;
+        let duration = metadata["durationSeconds"]
+            .as_f64()
+            .ok_or("Replacement media duration is required.")?;
+        if original["markers"].as_array().is_some_and(|markers| {
+            markers.iter().any(|marker| {
+                marker["timeSeconds"]
+                    .as_f64()
+                    .is_some_and(|time| time >= duration)
+            })
+        }) {
+            return Err("Replacement media ends before an existing playback marker. Choose a longer file or edit the markers explicitly.".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn relink(workspace_path: &Path, request: &Value, replacement: &Path) -> Result<Value, String> {
     let mut workspace = crate::workspace::read_media_value(workspace_path)?;
     let original = candidate(&workspace, &request["media"])?;
@@ -172,31 +196,30 @@ pub fn relink(workspace_path: &Path, request: &Value, replacement: &Path) -> Res
     if kind != "source" {
         return Err("Unknown missing asset kind.".into());
     }
+    relink_source(&mut workspace, &original, replacement)?;
+    save_media(workspace_path, &workspace)
+}
+
+fn save_media(workspace_path: &Path, workspace: &Value) -> Result<Value, String> {
+    let saved =
+        crate::workspace::save_workspace(workspace_path, &json!({"media": workspace["media"]}))?;
+    Ok(crate::workspace::media_value(&saved))
+}
+
+/// Points `original` at the replacement in `workspace`, without saving.
+fn relink_source(
+    workspace: &mut Value,
+    original: &Value,
+    replacement: &Path,
+) -> Result<(), String> {
+    let id = original["id"].as_str().ok_or("Media id is required.")?;
     let source = original["sourcePath"]
         .as_str()
         .ok_or("Media source path is required.")?;
     if Path::new(source).is_file() {
         return Err("Media is no longer missing; refresh the overview.".into());
     }
-    validate_replacement(
-        replacement,
-        original["type"].as_str().ok_or("Media type is required.")?,
-    )?;
-    if original["type"] == "video" || original["type"] == "audio" {
-        let metadata = crate::media_metadata::probe(&json!(replacement))?;
-        let duration = metadata["durationSeconds"]
-            .as_f64()
-            .ok_or("Replacement media duration is required.")?;
-        if original["markers"].as_array().is_some_and(|markers| {
-            markers.iter().any(|marker| {
-                marker["timeSeconds"]
-                    .as_f64()
-                    .is_some_and(|time| time >= duration)
-            })
-        }) {
-            return Err("Replacement media ends before an existing playback marker. Choose a longer file or edit the markers explicitly.".into());
-        }
-    }
+    validate_source(original, replacement)?;
     let mut changed = original.clone();
     let object = changed
         .as_object_mut()
@@ -216,7 +239,7 @@ pub fn relink(workspace_path: &Path, request: &Value, replacement: &Path) -> Res
     }
     object.insert("sourcePath".into(), json!(replacement));
     // A relinked smart-folder file leaves its folder and becomes managed media.
-    if smart_library(&workspace, &original).is_some() {
+    if smart_library(workspace, original).is_some() {
         object.remove("libraryId");
     }
     let media = workspace["media"]
@@ -230,8 +253,7 @@ pub fn relink(workspace_path: &Path, request: &Value, replacement: &Path) -> Res
     } else {
         media.push(changed);
     }
-    let saved = crate::workspace::save_workspace(workspace_path, &json!({"media": media}))?;
-    Ok(crate::workspace::media_value(&saved))
+    Ok(())
 }
 
 const SEARCH_DEPTH: usize = 8;
@@ -243,7 +265,7 @@ fn search_name(name: &std::ffi::OsStr) -> String {
 /// Walks every search path once, breadth first, until each asset has a usable file with its
 /// (case-insensitive) name. Folders reachable from several search paths are visited once; symlinks
 /// are skipped.
-fn find_replacements(roots: &[PathBuf], assets: &[(&Value, String, &str)]) -> Vec<Option<PathBuf>> {
+fn find_replacements(roots: &[PathBuf], assets: &[(&Value, String)]) -> Vec<Option<PathBuf>> {
     let mut found = vec![None; assets.len()];
     let mut visited = HashSet::new();
     let mut queue: VecDeque<(PathBuf, usize)> =
@@ -267,10 +289,10 @@ fn find_replacements(roots: &[PathBuf], assets: &[(&Value, String, &str)]) -> Ve
             };
             let name = search_name(&entry.file_name());
             if kind.is_file() {
-                for ((_, wanted, media_type), slot) in assets.iter().zip(&mut found) {
+                for ((asset, wanted), slot) in assets.iter().zip(&mut found) {
                     if slot.is_none()
                         && *wanted == name
-                        && validate_replacement(&entry.path(), media_type).is_ok()
+                        && validate_source(&asset["media"], &entry.path()).is_ok()
                     {
                         *slot = Some(entry.path());
                     }
@@ -301,30 +323,34 @@ pub fn search_missing_sources(
             .as_str()
             .ok_or("Missing media path is required.")?;
         if let Some(name) = Path::new(path).file_name() {
-            let media_type = asset["media"]["type"]
+            asset["media"]["type"]
                 .as_str()
                 .ok_or("Media type is required.")?;
-            assets.push((asset, search_name(name), media_type));
+            assets.push((asset, search_name(name)));
         }
     }
     let found = find_replacements(search_paths, &assets);
     Ok(assets
         .into_iter()
         .zip(found)
-        .filter_map(|((asset, ..), path)| Some((asset.clone(), path?)))
+        .filter_map(|((asset, _), path)| Some((asset.clone(), path?)))
         .collect())
 }
 
-/// Relinks searched matches; returns the saved workspace (if any changed) and the relink count.
+/// Relinks searched matches in one save; returns the saved workspace (if any changed) and the relink count.
 pub fn relink_matches(
     workspace_path: &Path,
     matches: &[(Value, PathBuf)],
 ) -> Result<(Option<Value>, usize), String> {
-    let mut saved = None;
-    for (asset, replacement) in matches {
-        saved = Some(relink(workspace_path, asset, replacement)?);
+    if matches.is_empty() {
+        return Ok((None, 0));
     }
-    Ok((saved, matches.len()))
+    let mut workspace = crate::workspace::read_media_value(workspace_path)?;
+    for (asset, replacement) in matches {
+        let original = candidate(&workspace, &asset["media"])?;
+        relink_source(&mut workspace, &original, replacement)?;
+    }
+    Ok((Some(save_media(workspace_path, &workspace)?), matches.len()))
 }
 
 fn smart_library<'a>(workspace: &'a Value, media: &Value) -> Option<&'a Value> {
