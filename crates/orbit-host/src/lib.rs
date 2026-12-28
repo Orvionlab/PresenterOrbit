@@ -4354,7 +4354,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             patch,
         ),
     };
-    let mut full_hashes = match (kind, payload.as_object()) {
+    let full_hashes = match (kind, payload.as_object()) {
         ("full", Some(object)) => Some(output_scene::FieldHashes::of(object)),
         _ => None,
     };
@@ -4428,8 +4428,57 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
         };
         merged
     };
-    normalize_output_snapshot_audio(&mut snapshot)?;
-    let hash = if kind == "patch" {
+    let accepted = accept_output_snapshot(
+        app,
+        state,
+        &mut snapshot_state,
+        &mut snapshot,
+        AcceptedUpdate {
+            patched: kind == "patch",
+            screen_patch,
+            session_id,
+            client_sequence,
+            fingerprint,
+            full_hashes,
+        },
+        &rss_snapshot,
+    );
+    if accepted.is_err() {
+        snapshot_state.restore_themes(&mut snapshot);
+    }
+    let (result, pending_rss_urls) = accepted?;
+    drop(snapshot_state);
+    schedule_output_rss_refreshes(app, pending_rss_urls);
+    Ok(result)
+}
+
+struct AcceptedUpdate {
+    patched: bool,
+    screen_patch: bool,
+    session_id: String,
+    client_sequence: u64,
+    fingerprint: String,
+    full_hashes: Option<output_scene::FieldHashes>,
+}
+
+/// Puts a merged scene on air and moves it into the cache. On an error the caller still owns the scene.
+fn accept_output_snapshot(
+    app: &Host,
+    state: &AppState,
+    snapshot_state: &mut OutputSnapshotState,
+    snapshot: &mut Value,
+    AcceptedUpdate {
+        patched,
+        screen_patch,
+        session_id,
+        client_sequence,
+        fingerprint,
+        mut full_hashes,
+    }: AcceptedUpdate,
+    rss_snapshot: &rss_output::OutputRssSnapshot,
+) -> Result<(Value, Vec<String>), String> {
+    normalize_output_snapshot_audio(snapshot)?;
+    let hash = if patched {
         let base_hash = snapshot_state
             .cache
             .as_ref()
@@ -4441,7 +4490,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
         hashes.replace("audioSettings", &snapshot["audioSettings"]);
         hashes.snapshot_hash()
     } else {
-        output_scene::snapshot_hash(&snapshot)
+        output_scene::snapshot_hash(snapshot)
     };
 
     let visibility = screen_patch
@@ -4456,12 +4505,9 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             .map_err(|_| "Native automation state is unavailable.")?
             .presentation_requires_refresh()
     {
-        let revision = commit_visibility(
-            state,
-            &mut snapshot_state,
-            snapshot["screenConfig"].take(),
-            hash,
-        )?;
+        snapshot_state.restore_themes(snapshot);
+        let revision =
+            commit_visibility(state, snapshot_state, snapshot["screenConfig"].take(), hash)?;
         advance_output_snapshot_protocol(
             &mut snapshot_state.protocol,
             session_id,
@@ -4469,12 +4515,15 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             fingerprint,
         );
         let _ = app.emit("output:scene-committed", revision);
-        return Ok(output_scene_ack(
-            snapshot_state
-                .cache
-                .as_ref()
-                .expect("visibility was committed"),
-            true,
+        return Ok((
+            output_scene_ack(
+                snapshot_state
+                    .cache
+                    .as_ref()
+                    .expect("visibility was committed"),
+                true,
+            ),
+            Default::default(),
         ));
     }
     if snapshot_state
@@ -4492,12 +4541,12 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
             .map_err(|_| "Native automation state is unavailable.".to_string())?;
         if automation.presentation_requires_refresh() {
             let automation_update =
-                native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?;
+                native_automation::NativeAutomationScheduler::prepare_presentation(snapshot)?;
             automation.apply_presentation(automation_update);
         }
         drop(automation);
         let cached = snapshot_state.cache.as_mut().expect("cache was checked");
-        cached.snapshot = snapshot;
+        cached.snapshot = snapshot.take();
         advance_output_snapshot_protocol(
             &mut snapshot_state.protocol,
             session_id,
@@ -4506,21 +4555,19 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
         );
         let cached = snapshot_state.cache.as_ref().expect("cache was preserved");
         update_remote_status_from_output_snapshot(state, &cached.snapshot)?;
-        let pending_rss_urls = pending_rss_urls_for_snapshot(&cached.snapshot, &rss_snapshot)?;
+        let pending_rss_urls = pending_rss_urls_for_snapshot(&cached.snapshot, rss_snapshot)?;
         let result = output_scene_ack(cached, false);
-        drop(snapshot_state);
-        schedule_output_rss_refreshes(app, pending_rss_urls);
-        return Ok(result);
+        return Ok((result, pending_rss_urls));
     }
 
     // Build all per-screen choices before playback, audio, or NDI state is
     // mutated. Every output target then consumes the same canonical scenes.
-    let live_props = native_props::capture_live(&snapshot, snapshot_state.cache.as_ref());
-    let canonical_inputs = output_scene::build_live_output_scene_state(&snapshot, &live_props)?;
+    let live_props = native_props::capture_live(snapshot, snapshot_state.cache.as_ref());
+    let canonical_inputs = output_scene::build_live_output_scene_state(snapshot, &live_props)?;
     let automation_update =
-        native_automation::NativeAutomationScheduler::prepare_presentation(&snapshot)?;
+        native_automation::NativeAutomationScheduler::prepare_presentation(snapshot)?;
     let (canonical_inputs, pending_rss_urls) =
-        rss_output::resolve_output_scenes(canonical_inputs, &rss_snapshot);
+        rss_output::resolve_output_scenes(canonical_inputs, rss_snapshot);
     commit_canonical_output_content(state, canonical_inputs)?;
     let revision = snapshot_state.advance_revision();
     // Queue the physical output before the preview begins its own render.
@@ -4535,7 +4582,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
     snapshot_state.cache = Some(OutputSnapshotCache {
         revision,
         hash: hash.clone(),
-        snapshot,
+        snapshot: snapshot.take(),
         live_props,
         dirty: false,
     });
@@ -4553,10 +4600,7 @@ fn update_output_scene(app: &Host, state: &AppState, value: Value) -> Result<Val
     result.insert("revision".to_string(), json!(revision));
     result.insert("hash".to_string(), json!(hash));
     result.insert("changed".to_string(), json!(true));
-    let result = Value::Object(result);
-    drop(snapshot_state);
-    schedule_output_rss_refreshes(app, pending_rss_urls);
-    Ok(result)
+    Ok((Value::Object(result), pending_rss_urls))
 }
 
 fn standalone_native_due_action(event: &Value) -> Option<&Value> {

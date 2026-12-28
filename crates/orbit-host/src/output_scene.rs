@@ -315,11 +315,11 @@ pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub live_playlist_entry_id: Option<String>,
     #[serde(default)]
-    pub library: Vec<Value>,
+    pub library: Cow<'a, [Value]>,
     #[serde(default)]
-    pub libraries: Vec<Value>,
+    pub libraries: Cow<'a, [Value]>,
     #[serde(default)]
-    pub playlist: Vec<Value>,
+    pub playlist: Cow<'a, [Value]>,
     #[serde(default)]
     pub screen_config: BTreeMap<String, OutputScreenConfigInput>,
     #[serde(default)]
@@ -333,7 +333,7 @@ pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub props: Vec<Value>,
     #[serde(default)]
-    pub stage_layouts: Vec<Value>,
+    pub stage_layouts: Cow<'a, [Value]>,
     #[serde(default)]
     pub stage_screen_assignments: Vec<Value>,
     #[serde(default)]
@@ -419,20 +419,28 @@ pub(crate) fn parse_scene_state(
     let object = value
         .as_object()
         .ok_or_else(|| serde_json::Error::custom("Output scene state must be an object."))?;
-    let themes = match object.get("themes") {
-        Some(themes) => themes
+    // The large lists follow the size of the workspace. A scene only reads them, so they are not copied.
+    const BORROWED: [&str; 5] = ["themes", "library", "libraries", "playlist", "stageLayouts"];
+    let list = |key: &str| match object.get(key) {
+        Some(values) => values
             .as_array()
-            .ok_or_else(|| serde_json::Error::custom("Output scene themes must be an array."))?
-            .as_slice(),
-        None => &[],
+            .map(|values| Cow::Borrowed(values.as_slice()))
+            .ok_or_else(|| {
+                serde_json::Error::custom(format!("Output scene {key} must be an array."))
+            }),
+        None => Ok(Cow::default()),
     };
     let fields = object
         .iter()
-        .filter(|(key, _)| key.as_str() != "themes")
+        .filter(|(key, _)| !BORROWED.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     let mut input: OutputSceneStateInput = serde_json::from_value(Value::Object(fields))?;
-    input.themes = Cow::Borrowed(themes);
+    input.themes = list("themes")?;
+    input.library = list("library")?;
+    input.libraries = list("libraries")?;
+    input.playlist = list("playlist")?;
+    input.stage_layouts = list("stageLayouts")?;
     Ok(input)
 }
 
@@ -2819,11 +2827,20 @@ fn build_linked_text_context(
         }
         Value::Object(snapshot)
     };
+    // Routing copies the input, and without an announcement slide there is no video to count down.
+    let announced = input
+        .announcements
+        .as_ref()
+        .is_some_and(|player| player["slide"].is_object());
     context.insert(
         "videoCountdowns".into(),
         json!({
             "presentation": video(input),
-            "announcements": video(&announcements_input(input, true))
+            "announcements": if announced {
+                video(&announcements_input(input, true))
+            } else {
+                Value::Null
+            }
         }),
     );
     if let Some(markers) = input

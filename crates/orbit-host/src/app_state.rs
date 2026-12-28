@@ -230,19 +230,42 @@ impl OutputSnapshotState {
         self.cache = None;
     }
 
+    /// The theme catalog is most of a scene. A patch without themes moves it out of the cached scene
+    /// instead of copying it, so a scene that is not accepted must return it with `restore_themes`.
     pub(crate) fn merge_patch(
-        &self,
+        &mut self,
         base_revision: u64,
         patch: &Value,
     ) -> Result<Option<Value>, String> {
         let Some(cached) = self
             .cache
-            .as_ref()
+            .as_mut()
             .filter(|cached| cached.revision == base_revision)
         else {
             return Ok(None);
         };
-        output_scene::merge_output_scene_patch(&cached.snapshot, patch).map(Some)
+        let themes = cached
+            .snapshot
+            .get_mut("themes")
+            .filter(|_| patch.get("themes").is_none())
+            .map(Value::take);
+        let mut merged = output_scene::merge_output_scene_patch(&cached.snapshot, patch);
+        if let Some(themes) = themes {
+            merged.as_mut().unwrap_or(&mut cached.snapshot)["themes"] = themes;
+        }
+        merged.map(Some)
+    }
+
+    pub(crate) fn restore_themes(&mut self, rejected: &mut Value) {
+        let cached = self
+            .cache
+            .as_mut()
+            .and_then(|cached| cached.snapshot.get_mut("themes"));
+        if let (Some(cached), Some(themes)) = (cached, rejected.get_mut("themes")) {
+            if cached.is_null() {
+                *cached = themes.take();
+            }
+        }
     }
 
     pub(crate) fn update_base_matches(&self, base_revision: Option<u64>) -> bool {
