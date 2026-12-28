@@ -719,6 +719,30 @@ pub(super) fn imported_media_action_losses(action: &Value) -> Vec<String> {
     losses
 }
 
+/// The marker actions `encode_media_markers` leaves out because ProPresenter has no such action.
+pub(super) fn skipped_marker_actions(media: &Value) -> Vec<String> {
+    let mut losses = Vec::new();
+    for marker in media["markers"].as_array().into_iter().flatten() {
+        let title = marker["title"].as_str().unwrap_or("unnamed marker");
+        for (index, action) in marker["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Err(super::marker_action_export::MarkerActionExportError::UnsupportedVariant(
+                reason,
+            )) = super::marker_action_export::encode_marker_action(action)
+            {
+                losses.push(format!(
+                    "playback marker {title:?} action {index}: {reason}"
+                ));
+            }
+        }
+    }
+    losses
+}
+
 /// The library transition of an imported media action that has no settings of its own.
 fn action_transition(details: &Value) -> Option<Vec<u8>> {
     let transition = details["transition"].as_object()?;
@@ -882,7 +906,7 @@ fn encode_media_markers(media: &Value, action_media: &mut Vec<u8>) -> Result<(),
                 Err(super::marker_action_export::MarkerActionExportError::UnsupportedVariant(
                     _,
                 )) => {
-                    // `media_losses` reports this exact action; keep the other marker actions.
+                    // The export report names this exact action; keep the other marker actions.
                 }
                 Err(super::marker_action_export::MarkerActionExportError::Invalid(error)) => {
                     return Err(format!(

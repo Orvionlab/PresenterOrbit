@@ -188,6 +188,7 @@ const TEXT_STYLE_KEYS: &[&str] = &[
     "linkedTextGroupSource",
     "linkedTextSlideCountSource",
     "linkedTextPlaylistItemSource",
+    "linkedTextPlaylistItemShowArrangement",
     "linkedTextPresentationSource",
     "linkedTextPlanningCenterLiveSource",
     "linkedTextFilePath",
@@ -2053,7 +2054,7 @@ fn losses_with_context(
             }),
             "capitalization" => value.as_str().and_then(capitalization_number).is_some(),
             "scaling" => value.as_str().and_then(scaling_number).is_some(),
-            "shadowEnabled" => value.is_boolean(),
+            "shadowEnabled" | "linkedTextPlaylistItemShowArrangement" => value.is_boolean(),
             "shadowColor" => value.as_str().is_some_and(is_color),
             "shadowOpacity" => value
                 .as_f64()
