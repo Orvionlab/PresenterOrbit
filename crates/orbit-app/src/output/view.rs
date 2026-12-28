@@ -123,7 +123,7 @@ pub struct OutputView {
     preview_menu: Option<Point<Pixels>>,
     _subscriptions: [Subscription; 2],
     menu: Option<Point<Pixels>>,
-    freeze_menu: Option<Point<Pixels>>,
+    freeze_menu: Option<gpui::Bounds<Pixels>>,
     focus: FocusHandle,
     owner: WeakEntity<crate::view::AppView>,
 }
@@ -249,8 +249,8 @@ impl OutputView {
         cx.notify();
     }
 
-    fn freeze_menu(&self, enabled: bool, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let position = self.freeze_menu?;
+    fn freeze_menu(&self, releases: bool, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let bounds = self.freeze_menu?;
         let t = *cx.global::<Translator>();
         let entries = [
             ("output.resetFreeze", false),
@@ -260,25 +260,30 @@ impl OutputView {
         .map(|(label, release)| {
             let owner = cx.weak_entity();
             MenuItem::new(t.t(label))
-                .disabled(!enabled)
+                .checked(release == releases)
                 .on_click(move |_, window, cx| {
                     let _ = owner.update(cx, |view, cx| {
+                        view.runtime.edit_preview(cx, |output| {
+                            output.preview.reset_releases_freeze = release;
+                        });
                         view.close_freeze_menu(window, cx);
-                        super::scene::reset_freeze(&view.runtime, release, cx);
                     });
                 })
                 .into()
         })
         .collect();
         let dismiss = cx.weak_entity();
-        Some(ContextMenu::new(
-            "preview-freeze-menu",
-            position,
-            entries,
-            move |_, window, cx| {
-                let _ = dismiss.update(cx, |view, cx| view.close_freeze_menu(window, cx));
-            },
-        ))
+        Some(
+            ContextMenu::new(
+                "preview-freeze-menu",
+                bounds.bottom_left(),
+                entries,
+                move |_, window, cx| {
+                    let _ = dismiss.update(cx, |view, cx| view.close_freeze_menu(window, cx));
+                },
+            )
+            .attached_to(bounds),
+        )
     }
 
     fn clear_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
@@ -363,6 +368,12 @@ impl Render for OutputView {
         let settings = output.settings.clone();
         let frozen = output.live["outputFrozen"] == true;
         let undoable = output.held.is_some();
+        let reset_releases = output.preview.reset_releases_freeze;
+        let reset_label = t.t(if reset_releases {
+            "output.resetFreezeAndRelease"
+        } else {
+            "output.resetFreeze"
+        });
         let content = self.runtime.content.read(cx);
         let all = content.workspace["clearGroups"]
             .as_array()
@@ -782,10 +793,11 @@ impl Render for OutputView {
                                     gpui::Bounds::<Pixels>::default(),
                                 ));
                                 let anchor = bounds.clone();
+                                let key_anchor = bounds.clone();
                                 el.child(
                                     preview_action(
                                         "preview-freeze-undo",
-                                        t.t("output.resetFreeze"),
+                                        reset_label.clone(),
                                         "arrow-back-up",
                                         ready && undoable,
                                         false,
@@ -795,9 +807,13 @@ impl Render for OutputView {
                                     .px_0()
                                     .border_l_1()
                                     .border_color(theme.colors.border_soft)
-                                    .tooltip(tooltip_text(t.t("output.resetFreeze")))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        super::scene::reset_freeze(&this.runtime, false, cx);
+                                    .tooltip(tooltip_text(reset_label))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        super::scene::reset_freeze(
+                                            &this.runtime,
+                                            reset_releases,
+                                            cx,
+                                        );
                                     }))
                                     .child(
                                         gpui::canvas(
@@ -809,11 +825,13 @@ impl Render for OutputView {
                                     )
                                     .on_mouse_down(
                                         MouseButton::Right,
-                                        cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
-                                            view.freeze_menu = Some(event.position);
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }),
+                                        cx.listener(
+                                            move |view, _: &gpui::MouseDownEvent, _, cx| {
+                                                view.freeze_menu = Some(anchor.get());
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            },
+                                        ),
                                     )
                                     .on_key_down(cx.listener(
                                         move |view, event: &gpui::KeyDownEvent, _, cx| {
@@ -821,7 +839,7 @@ impl Render for OutputView {
                                                 || (event.keystroke.key == "f10"
                                                     && event.keystroke.modifiers.shift)
                                             {
-                                                view.freeze_menu = Some(anchor.get().bottom_left());
+                                                view.freeze_menu = Some(key_anchor.get());
                                                 cx.stop_propagation();
                                                 cx.notify();
                                             }
@@ -833,7 +851,7 @@ impl Render for OutputView {
             )
             .when_some(menu, |el, menu| el.child(menu))
             .children(self.meter_menu(show_meters, cx))
-            .children(self.freeze_menu(ready && undoable, cx))
+            .children(self.freeze_menu(reset_releases, cx))
             .children(overlay)
     }
 }

@@ -17,6 +17,10 @@ pub struct PreviewPreferences {
     pub multiple: bool,
     pub screens: Vec<String>,
     pub hide_meters: bool,
+    /// The undo button beside Freeze also switches Freeze off. Absent in files saved before this choice existed;
+    /// failing to read those would drop every saved preview preference.
+    #[serde(default)]
+    pub reset_releases_freeze: bool,
 }
 
 impl PreviewPreferences {
