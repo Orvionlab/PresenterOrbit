@@ -25,7 +25,25 @@ pub const COLUMNS: usize = 3;
 const WIDTH: Pixels = px(396.);
 const MAX_HEIGHT: Pixels = px(460.);
 /// Every thumbnail frame has this shape; a theme slide with another ratio is fitted inside it.
-const THUMB_RATIO: f32 = 16. / 9.;
+pub const THUMB_RATIO: f32 = 16. / 9.;
+
+/// Centers `content` at `aspect` in a [`THUMB_RATIO`] frame and leaves the rest of the frame empty.
+pub fn fit_thumbnail(aspect: f32, content: gpui::Div) -> gpui::Div {
+    let ratio = aspect / THUMB_RATIO;
+    div()
+        .absolute()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            content
+                .relative()
+                .flex_none()
+                .w(relative(ratio.min(1.)))
+                .h(relative(ratio.recip().min(1.))),
+        )
+}
 
 /// The slide under the pointer: `offset` across a thumbnail `width` wide, in `count` equal bands.
 pub fn scrub_index(offset: f32, width: f32, count: usize) -> usize {
@@ -544,25 +562,16 @@ impl ThemePicker {
             .theme_previews
             .update(cx, |previews, cx| previews.request(key, cx))?;
         let pixels = image.size(0);
-        let ratio = pixels.width.0 as f32 / pixels.height.0 as f32 / THUMB_RATIO;
+        let ratio = pixels.width.0 as f32 / pixels.height.0 as f32;
         let transparency = format!("theme-{}-{slide_id}", theme.id);
         Some(
-            div()
-                .debug_selector(|| "theme-still-ready".into())
-                .absolute()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(relative(ratio.min(1.)))
-                        .h(relative(ratio.recip().min(1.)))
-                        .child(crate::media::transparency_background(&transparency, cx))
-                        .child(gpui::img(image).absolute().inset_0().size_full()),
-                ),
+            fit_thumbnail(
+                ratio,
+                div()
+                    .child(crate::media::transparency_background(&transparency, cx))
+                    .child(gpui::img(image).absolute().inset_0().size_full()),
+            )
+            .debug_selector(|| "theme-still-ready".into()),
         )
     }
 

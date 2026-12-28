@@ -119,6 +119,7 @@ pub(super) fn scrollable_document_list(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(scroll)
+                .pr(cx.theme().metrics.scrollbar_width())
                 .child(list),
         )
         .child(Scrollbar::vertical(id, scroll))
@@ -999,9 +1000,10 @@ impl SlideCanvas {
             .relative()
             .flex()
             .flex_col()
-            .gap(theme.metrics.space_2xs)
+            .gap(theme.metrics.space_snug)
             .w_full()
-            .p(theme.metrics.space_xs)
+            // The selection frame reaches this far outside the thumbnail.
+            .p(theme.metrics.space_snug)
             .text_size(theme.metrics.font_sm)
             .when(standalone, |el| {
                 let selector = format!("{id_prefix}-{owner}");
@@ -1036,24 +1038,27 @@ impl SlideCanvas {
                         div()
                             .relative()
                             .w_full()
-                            .aspect_ratio(aspect)
+                            .aspect_ratio(crate::theme_picker::THUMB_RATIO)
                             .overflow_hidden()
                             .border_1()
                             .border_color(theme.colors.border_soft)
-                            .bg(theme.colors.preview_matte_bg)
-                            .when_some(matte, |el, color| {
-                                el.bg(orbit_ui::color::opaque_rgb24(color))
-                            })
-                            .when(matte.is_none(), |el| {
-                                el.child(crate::media::transparency_background(
-                                    &format!("{id_prefix}-{owner}"),
-                                    cx,
-                                ))
-                            })
                             .when(disabled, |el| el.opacity(0.35))
-                            .children(
-                                preview.map(|preview| div().absolute().size_full().child(preview)),
-                            ),
+                            .child(crate::theme_picker::fit_thumbnail(
+                                aspect,
+                                div()
+                                    .when_some(matte, |el, color| {
+                                        el.bg(orbit_ui::color::opaque_rgb24(color))
+                                    })
+                                    .when(matte.is_none(), |el| {
+                                        el.child(crate::media::transparency_background(
+                                            &format!("{id_prefix}-{owner}"),
+                                            cx,
+                                        ))
+                                    })
+                                    .children(preview.map(|preview| {
+                                        div().absolute().size_full().child(preview)
+                                    })),
+                            )),
                     )
                     .when(selected, |el| {
                         el.child(orbit_ui::controls::thumbnail_selection(Pixels::ZERO, cx))
