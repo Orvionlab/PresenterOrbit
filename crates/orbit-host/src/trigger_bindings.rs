@@ -27,6 +27,12 @@ pub fn validate_changed(
         if old.is_some_and(|entries| entries.contains(binding)) {
             continue;
         }
+        if binding
+            .get("title")
+            .is_some_and(|title| title.as_str().is_none_or(|title| title.trim().is_empty()))
+        {
+            return Err("Trigger binding title must be text.".into());
+        }
         let kind = binding
             .get("type")
             .and_then(Value::as_str)

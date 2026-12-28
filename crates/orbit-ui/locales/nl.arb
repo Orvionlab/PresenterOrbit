@@ -3414,6 +3414,10 @@
   "@automation.bindings.chooseTarget": {
     "description": "Shown under a new trigger binding that has no target yet. Its input fields appear once a target is chosen."
   },
+  "automation.bindings.empty": "Nog geen koppelingen.",
+  "@automation.bindings.empty": {
+    "description": "Shown in the list of trigger bindings when it has no rows."
+  },
   "automation.bindings.invalid": "Het doel of de invoer van de koppeling is ongeldig.",
   "@automation.bindings.invalid": {
     "description": "Parity authoring and output controls."

@@ -375,11 +375,11 @@ impl InputListState {
 }
 
 #[derive(Clone)]
-struct InputDrag {
-    list: &'static str,
-    id: String,
-    label: SharedString,
-    position: usize,
+pub struct InputDrag {
+    pub list: &'static str,
+    pub id: String,
+    pub label: SharedString,
+    pub position: usize,
 }
 
 impl gpui::Render for InputDrag {

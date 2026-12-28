@@ -8860,6 +8860,10 @@
   "@automation.bindings.chooseTarget": {
     "description": "Shown under a new trigger binding that has no target yet. Its input fields appear once a target is chosen."
   },
+  "automation.bindings.empty": "No bindings yet.",
+  "@automation.bindings.empty": {
+    "description": "Shown in the list of trigger bindings when it has no rows."
+  },
   "automation.bindings.invalid": "The binding target or input is invalid.",
   "@automation.bindings.invalid": {
     "description": "Parity authoring and output controls."

@@ -3,10 +3,8 @@
 //! binding's channel and pitch, an OSC address with the same address.
 
 use super::ui::Field;
-use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
-use orbit_ui::controls::{
-    ActionButton, ButtonVariant, Disclosure, Select, SelectOption, ToggleSwitch,
-};
+use gpui::{div, prelude::*, AnyElement, Context, Pixels, Point, Window};
+use orbit_ui::controls::{ActionButton, ButtonVariant, Select, SelectOption, ToggleSwitch};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
@@ -15,6 +13,8 @@ use super::ui::{action_row, heading, muted, stack};
 use super::view::SettingsView;
 use crate::automation::inputs::{Inputs, Received};
 use crate::keys::PRESENTATION_MENU_ITEMS;
+
+mod list;
 
 pub const TYPES: [&str; 7] = [
     "cue",
@@ -252,6 +252,8 @@ pub struct Triggers {
     saves: usize,
     /// The id of the draft that waits for a MIDI note or OSC message.
     pub learning: Option<String>,
+    renaming: Option<list::Rename>,
+    menu: Option<(String, Point<Pixels>)>,
     pub midi_status: Option<Value>,
     #[cfg_attr(test, allow(dead_code))]
     pub midi_requested: bool,
@@ -584,7 +586,6 @@ impl SettingsView {
         let (type_weak, target_weak, midi_weak) =
             (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let mut editor = stack(cx)
-            .pl(cx.theme().metrics.space_md)
             .child(Field::new(
                 t.t("automation.macros.type"),
                 Select::new(
@@ -749,10 +750,7 @@ impl SettingsView {
         {
             self.triggers.midi_status = Some(status);
         }
-        let (workspace, groups, keys) = self.trigger_context(cx);
-        let weak = cx.weak_entity();
-        let query = self.triggers.query.to_lowercase();
-        let mut panel = stack(cx)
+        let panel = stack(cx)
             .id("settings-triggers")
             .child(heading(t.t("automation.bindings.title"), cx))
             .children(self.triggers.midi_status.clone().map(|status| {
@@ -819,71 +817,10 @@ impl SettingsView {
                         })),
                     ),
             );
-        let mut bindings = self.trigger_bindings(cx);
-        let draft = self.triggers.draft.clone();
-        if let Some(draft) = &draft {
-            match bindings.iter_mut().find(|b| b["id"] == draft["id"]) {
-                Some(slot) => *slot = draft.clone(),
-                None => bindings.insert(0, draft.clone()),
-            }
-        }
-        for binding in bindings {
-            let id = binding["id"].as_str().unwrap_or("").to_string();
-            let open = draft.as_ref().is_some_and(|d| d["id"] == binding["id"]);
-            let error = validation_error(&workspace, &groups, &keys, &binding);
-            let kind = binding["type"].as_str().unwrap_or("").to_string();
-            let targets = target_options(&workspace, &groups, &kind);
-            let line = match binding["targetId"].as_str() {
-                None => t.t("automation.bindings.new"),
-                Some(target) => {
-                    let title = targets
-                        .iter()
-                        .find(|(id, _)| id == target)
-                        .map_or(target, |(_, title)| title);
-                    let midi = binding["midi"]
-                        .as_object()
-                        .map(|m| format!("MIDI {} / {}", m["channel"], m["pitch"]));
-                    [
-                        Some(format!("{kind}: {title}")),
-                        binding["shortcut"].as_str().map(str::to_string),
-                        midi,
-                        binding["osc"].as_str().map(str::to_string),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("   ")
-                }
-            };
-            if !open
-                && ((!query.is_empty() && !line.to_lowercase().contains(&query))
-                    || (self.triggers.conflicts_only
-                        && error != Some("automation.bindings.conflict")))
-            {
-                continue;
-            }
-            let (toggle_weak, toggled) = (weak.clone(), binding.clone());
-            let mut row = Disclosure::new(
-                SharedString::from(format!("trigger-binding-{id}")),
-                line,
-                open,
-            )
-            .on_toggle(move |open, _, cx| {
-                let draft = open.then(|| toggled.clone());
-                toggle_weak
-                    .update(cx, |view, cx| view.trigger_open(draft, cx))
-                    .ok();
-            });
-            if open {
-                row =
-                    row.child(self.trigger_editor(&binding, targets, error.is_some(), window, cx));
-            }
-            panel = panel
-                .child(row)
-                .children(error.map(|error| muted(t.t(error), cx)));
-        }
+        let list = self.trigger_list(window, cx);
         let warning = cx.theme().colors.warning;
         panel
+            .child(list)
             .children(
                 self.triggers
                     .error
