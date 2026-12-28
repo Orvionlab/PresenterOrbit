@@ -81,7 +81,8 @@ pub fn append_event(data_directory: &Path, event: LogEvent<'_>) {
     // A failed diagnostic write must not interrupt presentation playback.
     use std::io::Write;
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{serialized}");
+        // One write, so lines of other threads cannot end up inside this one.
+        let _ = file.write_all(format!("{serialized}\n").as_bytes());
     }
 }
 
