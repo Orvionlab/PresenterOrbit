@@ -255,6 +255,8 @@ pub struct NativeRenderRuntime {
     scroll_buffer: Vec<u8>,
     pub(crate) stage_preview_frames: HashMap<String, Arc<crate::native_compositor::NativeFrame>>,
     pub(crate) static_images: bool,
+    /// One settled picture is wanted, so only media that can still arrive counts as dynamic.
+    pub(crate) still: bool,
     /// The namespace of the output being rendered.
     pub(crate) output: String,
     /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
@@ -854,6 +856,7 @@ impl NativeRenderRuntime {
             scroll_buffer: Vec::new(),
             stage_preview_frames: HashMap::new(),
             static_images: false,
+            still: false,
             output: String::new(),
             media_fill_moves: false,
             media_text: Vec::new(),

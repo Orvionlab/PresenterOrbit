@@ -351,9 +351,9 @@ impl Default for StillRenderer {
 
 impl StillRenderer {
     pub fn new() -> Self {
-        Self {
-            compositor: NativeCompositor::new_static_preview(),
-        }
+        let mut compositor = NativeCompositor::new_static_preview();
+        compositor.renderer.still = true;
+        Self { compositor }
     }
 
     /// Runs `render` with the fonts and decoded images of an earlier still, and nothing else of it.
@@ -4968,7 +4968,7 @@ fn paint_background_media(
         return;
     };
     let animated = applied.animate();
-    output.dynamic_media |= animated;
+    output.dynamic_media |= animated && !renderer.still;
     let cacheable = cacheable && !animated;
     let unchanged = ImageEffects {
         effects: &[],
@@ -6077,7 +6077,7 @@ fn draw_scene_layer(
     text_reveal_visual: Option<&native_object_builds::TextRevealVisual>,
 ) -> bool {
     if let Some(link) = layer.source.get("visibilityLink") {
-        output.dynamic_media = true;
+        output.dynamic_media |= !renderer.still;
         let element_text = |id: &str| {
             let target = slide
                 .source
@@ -6661,7 +6661,7 @@ fn draw_slide_media_in_bounds(
         renderer.input_pending |= frame.is_none();
         frame
     } else if web {
-        output.dynamic_media = true;
+        output.dynamic_media |= !renderer.still;
         layer.get("webUrl").and_then(Value::as_str).and_then(|url| {
             // Browser layout follows the object's size in slide units, including in a thumbnail.
             let (width, height) = object_size;
@@ -6727,6 +6727,10 @@ fn draw_slide_media_in_bounds(
             }
         }
     } else {
+        // A pending download already keeps a still waiting. Any other unresolved path is final there.
+        if renderer.still {
+            return false;
+        }
         output.dynamic_media |= media_layer_has_source(layer);
         None
     };
@@ -6739,7 +6743,7 @@ fn draw_slide_media_in_bounds(
     else {
         return false;
     };
-    output.dynamic_media |= animated;
+    output.dynamic_media |= animated && !renderer.still;
     moves |= animated;
     let scale = layer
         .get("mediaScale")
@@ -8949,7 +8953,7 @@ fn text_media_fill_image(
     }
     Some(NativeImageFrame {
         image,
-        dynamic: frame.dynamic || animated,
+        dynamic: frame.dynamic || (animated && !renderer.still),
     })
 }
 
