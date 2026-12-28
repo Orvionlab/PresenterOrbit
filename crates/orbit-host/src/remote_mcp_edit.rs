@@ -1,9 +1,89 @@
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::{entries, find, workspace_target, Host};
+use super::{actions, entries, find, workspace_target, Access, Host};
+
+const MAX_BATCH_EDITS: usize = 50;
 
 pub(super) fn run(app: &Host, name: &str, input: &Value) -> Result<Value, String> {
+    let result = if name == "edit.batch" {
+        batch(app, input)?
+    } else {
+        apply(app, name, input)?
+    };
+    if name != "audio_output.save" && result["changed"] != false {
+        let (path, _) = workspace_target(app, text(input, "workspaceId")?)?;
+        let _ = app.emit_to(
+            "main",
+            "workspace-mcp-mutated",
+            json!({"workspacePath":path}),
+        );
+    }
+    Ok(result)
+}
+
+/// Every edit is checked before the first one runs. Each saves on its own, so a failure keeps the earlier ones.
+fn batch(app: &Host, input: &Value) -> Result<Value, String> {
+    let edits = entries(input, "edits")?;
+    if edits.is_empty() || edits.len() > MAX_BATCH_EDITS {
+        return Err(format!("Supply 1 to {MAX_BATCH_EDITS} edits."));
+    }
+    let registry = actions();
+    let mut prepared = Vec::with_capacity(edits.len());
+    for (index, edit) in edits.iter().enumerate() {
+        let invalid = |message: &str| format!("Nothing was saved. Edit {index}: {message}");
+        let name = text(edit, "action").map_err(|error| invalid(&error))?;
+        let action = registry
+            .iter()
+            .find(|action| action.name == name && action.access == Access::Edit)
+            .filter(|_| {
+                !matches!(
+                    name,
+                    "edit.batch" | "media.import" | "motion_background.save"
+                )
+            })
+            .ok_or_else(|| invalid(&format!("{name} is not available in a batch.")))?;
+        let mut parameters = edit["parameters"].clone();
+        let fields = parameters
+            .as_object_mut()
+            .ok_or_else(|| invalid("Action parameters must be an object."))?;
+        if fields.contains_key("workspaceId") || fields.contains_key("revision") {
+            return Err(invalid(
+                "Supply workspaceId and revision once, for the whole batch.",
+            ));
+        }
+        for key in ["workspaceId", "revision"] {
+            fields.insert(key.into(), input[key].clone());
+        }
+        action
+            .validate(&parameters)
+            .map_err(|error| invalid(&error))?;
+        prepared.push((name, parameters));
+    }
+    let mut revision = input["revision"].clone();
+    let mut results = Vec::with_capacity(prepared.len());
+    let mut failed = Value::Null;
+    for (index, (name, mut parameters)) in prepared.into_iter().enumerate() {
+        parameters["revision"] = revision.clone();
+        match apply(app, name, &parameters) {
+            Ok(result) => {
+                revision = result["revision"].clone();
+                results.push(result);
+            }
+            Err(error) => {
+                failed = json!({"index":index,"action":name,"error":error});
+                break;
+            }
+        }
+    }
+    let changed = results.iter().any(|result| result["changed"] != false);
+    Ok(json!({
+        "completed":failed.is_null(), "failed":failed, "results":results,
+        "revision":revision, "changed":changed
+    }))
+}
+
+fn apply(app: &Host, name: &str, input: &Value) -> Result<Value, String> {
     let (path, _) = workspace_target(app, text(input, "workspaceId")?)?;
     let path = json!(path);
     let revision = &input["revision"];
@@ -158,13 +238,6 @@ pub(super) fn run(app: &Host, name: &str, input: &Value) -> Result<Value, String
         .ok_or("Invalid workspace edit response.")?;
     for key in ["workspace", "keys", "library"] {
         answer.remove(key);
-    }
-    if result["changed"] != false {
-        let _ = app.emit_to(
-            "main",
-            "workspace-mcp-mutated",
-            json!({"workspacePath":path}),
-        );
     }
     Ok(result)
 }

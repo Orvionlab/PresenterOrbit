@@ -8,7 +8,9 @@ use std::{
 
 const DEFAULT_PROTOCOL: &str = "2025-11-25";
 const STATELESS_PROTOCOL: &str = "2026-07-28";
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// Orbit accepts 64 KiB per request including its headers.
+const MAX_BODY_BYTES: usize = 63 * 1024;
 const MAX_STATUS_BYTES: u64 = 128 * 1024 * 1024;
 const READ_TOOLS: [(&str, &str, &str); 4] = [
     (
@@ -201,7 +203,7 @@ fn indexed_tool(name: &str, args: &Value, orbit: &Orbit) -> Result<Value, String
         if args.is_null() || args.as_object().is_some_and(serde_json::Map::is_empty) {
             return Ok(json!({
                 "actions": registry.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(),
-                "usage": "Pass action to orbit_index to get its parameters and required permission."
+                "usage": "Pass action to orbit_index to get its parameters and required permission. Use edit.batch for more than one workspace edit."
             }));
         }
         let args = args
@@ -393,7 +395,7 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name":"orbit_execute",
-            "description":"Run an indexed workspace edit or live playback action. Use orbit_index with the action name for its schema and permission.",
+            "description":"Run an indexed workspace edit or live playback action. For more than one workspace edit, use the edit.batch action instead of separate calls. Use orbit_index with the action name for its schema and permission.",
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
             "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string"},"parameters":{"type":"object"}}}
         }),
@@ -430,6 +432,10 @@ impl Orbit {
     }
 
     fn request(&self, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let text = body.map(Value::to_string);
+        if text.as_ref().is_some_and(|b| b.len() > MAX_BODY_BYTES) {
+            return Err("This request is larger than 63 KB. Nothing was saved. Split it into smaller calls.".into());
+        }
         let (port, session) = orbit_host::mcp_endpoint::discover(&self.directory)?;
         let authorization = orbit_host::mcp_endpoint::authorization(session, &self.password);
         let url = format!("http://127.0.0.1:{port}/api/v1/mcp/{path}");
@@ -438,12 +444,14 @@ impl Orbit {
         let timeout = if body.is_some_and(|b| b["action"] == "motion_background.save") {
             // Video exports can take several minutes, especially at UHD resolution.
             1800
+        } else if body.is_some_and(|b| b["action"] == "edit.batch") {
+            120
         } else if online {
             30
         } else {
             5
         };
-        let response = match body {
+        let response = match text {
             Some(body) => self
                 .agent
                 .post(&url)
@@ -452,7 +460,7 @@ impl Orbit {
                 .build()
                 .header("Authorization", &authorization)
                 .header("Content-Type", "application/json")
-                .send(body.to_string()),
+                .send(body),
             None => self
                 .agent
                 .get(&url)

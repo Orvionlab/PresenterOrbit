@@ -140,7 +140,7 @@ pub fn actions() -> Vec<Action> {
             keys.push("workspaceId");
         }
         if access == Edit {
-            properties.insert("revision".into(), json!({"type":"integer","minimum":0,"description":"Workspace revision from the indexed read used to prepare the edit."}));
+            properties.insert("revision".into(), json!({"type":"integer","minimum":0,"description":"Workspace revision from the indexed read used to prepare the edit, or from the answer to your previous edit. Never guess the next number. Send single edits one after another, or use edit.batch."}));
             keys.push("revision");
         }
         actions.push(Action {
@@ -148,6 +148,21 @@ pub fn actions() -> Vec<Action> {
             schema: json!({"type":"object","additionalProperties":false,"required":keys,"properties":properties}),
         });
     };
+    add(
+        "edit.batch",
+        Edit,
+        "Run 1 to 50 workspace edits in one call, also across presentations. Prefer this for more than one edit. Orbit passes the revision from edit to edit. All edits are checked first, then saved in order until one fails. When completed is false, earlier edits are saved: fix the failed edit and send it and the rest with the returned revision. Keep a call under 60 KB.",
+        &[(
+            "edits",
+            &json!({"type":"array","minItems":1,"maxItems":50,"items":{
+                "type":"object","additionalProperties":false,"required":["action","parameters"],"properties":{
+                    "action":{"type":"string","description":"Any indexed action with the Edit workspace content permission, except edit.batch, media.import and motion_background.save."},
+                    "parameters":{"type":"object","description":"The parameters of that action without workspaceId and revision."}
+                }
+            }}),
+        )],
+        &[],
+    );
     for &(domain, _, label) in COLLECTIONS {
         add(
             &format!("{domain}.list"),
@@ -347,7 +362,7 @@ pub fn actions() -> Vec<Action> {
         }))
     ], &[("libraryId",&id),("playlistId",&id),("playlistEntryId",&id),("arrangementId",&id),
         ("seconds",&json!({"type":"number","minimum":0,"maximum":86400,"description":"Required for seek."}))]);
-    add("presentation.edit", Edit, "Edit slides, operator notes, title or timeline in a saved presentation. Read presentation.get for the existing native document.", &[
+    add("presentation.edit", Edit, "Edit slides, operator notes, title or timeline in a saved presentation. setSlideContents takes the text of many slides at once in changes. Read presentation.get for the existing native document.", &[
         ("id",&id),("operation",&json!({"type":"object","required":["type"],"properties":{
             "type":{"enum":["setTitle","setOperatorNotes","setSlideContents","setSlideNotes","setSlideName","setSlideEnabled","setSlidesTheme","setSlideDocument","setTimeline","insertBlankSlide","deleteSlide","reorderSlide"]},
             "title":text,"operatorNotes":text,"slideId":id,"notes":text,"name":text,"enabled":bool_value,

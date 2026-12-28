@@ -137,6 +137,16 @@ set `limit` between 1 and 100. Read a particular item with the corresponding
 `.get` action. Use the returned `workspaceId` and `revision` to prepare an edit.
 If another edit intervenes, read the item again before retrying.
 
+Use `edit.batch` for more than one workspace edit. Supply `workspaceId` and
+`revision` once and pass 1 to 50 `edits`, each with an `action` and its
+`parameters` without those two fields. Orbit checks every edit before saving
+the first, then saves them in order and passes the revision along. Each edit
+is saved on its own. If one fails, `completed` is false, `failed` names its
+zero-based index and error, and `results` holds the saved edits. Continue from
+the returned `revision`. A batch accepts every action with the **Edit workspace
+content** permission except `edit.batch`, `media.import` and
+`motion_background.save`.
+
 - Use `macro.save` and `macro.delete` to manage macros. New action entries can
   clear layers, show or clear props and messages, and trigger media.
 - Use `prop.edit` for prop and folder changes and `message.save` and
@@ -206,7 +216,7 @@ If another edit intervenes, read the item again before retrying.
   `recording.stop` use the existing file recorder. Read `recording.status` for
   the file path, finalization state, and encoder errors.
 
-Creating or replacing complex layouts is subject to the MCP request size limit
+Batches and creating or replacing complex layouts are subject to the MCP request size limit
 of 64 KiB, including the surrounding request fields. Edit individual layouts
 to keep requests smaller.
 
