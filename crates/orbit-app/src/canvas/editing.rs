@@ -1015,12 +1015,13 @@ pub fn display_text(text: &str, style: &Value) -> String {
     match style["lineTransform"].as_str().unwrap_or("None") {
         "Remove line returns" => paragraphs(&text).join(""),
         "Replace line returns" => {
+            let delimiter = style["lineTransformDelimiter"].as_str().unwrap_or(" ");
             let mut out = String::new();
             let mut newline = false;
             for c in text.chars() {
                 if c == '\r' || c == '\n' {
                     if !newline {
-                        out.push(' ');
+                        out.push_str(delimiter);
                     }
                     newline = true;
                 } else {

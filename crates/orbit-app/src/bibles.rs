@@ -434,6 +434,9 @@ impl Bibles {
         self.reset_layers();
         self.results = None;
         let Some(primary) = primary else {
+            // Answers still under way belong to the translation that was just cleared.
+            self.versions[Lane::Books as usize] += 1;
+            self.versions[Lane::Passage as usize] += 1;
             self.books.clear();
             self.slides = None;
             self.passage = None;

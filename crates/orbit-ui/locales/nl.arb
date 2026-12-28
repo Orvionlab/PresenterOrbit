@@ -2467,7 +2467,7 @@
   "@automation.slideActions.edit": {
     "description": "Slide action authoring edit text."
   },
-  "automation.slideActions.execution": "Acties worden bij activering van de dia in lijstvolgorde uitgevoerd. Vertragingen zijn onafhankelijke tijdsverschillen vanaf activering. Uitgeschakelde acties worden niet uitgevoerd. Niet-ondersteunde ge�mporteerde acties blijven behouden; je kunt ze ordenen of verwijderen.",
+  "automation.slideActions.execution": "Acties worden bij activering van de dia in lijstvolgorde uitgevoerd. Vertragingen zijn onafhankelijke tijdsverschillen vanaf activering. Uitgeschakelde acties worden niet uitgevoerd. Niet-ondersteunde geïmporteerde acties blijven behouden; je kunt ze ordenen of verwijderen.",
   "@automation.slideActions.execution": {
     "description": "Slide action authoring execution text."
   },
@@ -2483,7 +2483,7 @@
   "@automation.slideActions.busy": {
     "description": "Slide action authoring busy text."
   },
-  "automation.slideActions.invalidIds": "Actie-ID�s moeten gevuld en uniek zijn.",
+  "automation.slideActions.invalidIds": "Actie-ID's moeten gevuld en uniek zijn.",
   "@automation.slideActions.invalidIds": {
     "description": "Slide action authoring invalidIds text."
   },
@@ -2577,7 +2577,7 @@
   "@automation.macros.collections.nameRequired": {
     "description": "Macro collections and presentation controls."
   },
-  "automation.macros.collections.unresolved": "Ge�mporteerde collectieverwijzing zonder naam",
+  "automation.macros.collections.unresolved": "Geïmporteerde collectieverwijzing zonder naam",
   "@automation.macros.collections.unresolved": {
     "description": "Macro collections and presentation controls."
   },

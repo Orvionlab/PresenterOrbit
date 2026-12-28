@@ -133,7 +133,8 @@ impl ColorPopover {
             }),
         );
         Self {
-            value: "#ffffff".to_string(),
+            // Empty, so the first sync fills the inputs for white too.
+            value: String::new(),
             transparent: false,
             mode: Mode::Standard,
             hue: 0.,

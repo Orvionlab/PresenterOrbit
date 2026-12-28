@@ -239,7 +239,9 @@ impl SlideMedia {
                     details.insert(field.into(), json!(value));
                 }
             }
-        } else if slide["mediaBackgroundId"] == self.asset["id"] {
+        } else if slide["mediaBackgroundId"].is_string()
+            && [&self.asset["id"], &self.asset["sourceId"]].contains(&&slide["mediaBackgroundId"])
+        {
             if field == "backgroundBehavior" {
                 slide["mediaBackgroundOnly"] = json!(value == "background");
                 slide["mediaBackgroundBehavior"] = json!(value);

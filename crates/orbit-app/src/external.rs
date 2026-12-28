@@ -178,7 +178,6 @@ pub fn strip(runtime: &Runtime, session: &Entity<Session>, cx: &mut App) -> gpui
                 ActionButton::new("external-dismiss", t.t("externalPresentation.dismiss"))
                     .on_click(move |_, _, cx| {
                         session.update(cx, |s, cx| {
-                            s.pending = s.pending.saturating_sub(1);
                             s.dismiss();
                             cx.notify();
                         })

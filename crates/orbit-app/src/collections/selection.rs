@@ -368,6 +368,16 @@ pub(crate) fn next_id_selection(
     vec![id.to_string()]
 }
 
+/// The active id after a click: the clicked row, or a row that stays selected when it was toggled off.
+fn active_id(selected: &[String], current: &str, clicked: &str) -> String {
+    [clicked, current]
+        .into_iter()
+        .find(|id| selected.iter().any(|selected| selected == id))
+        .or(selected.first().map(String::as_str))
+        .unwrap_or(clicked)
+        .to_string()
+}
+
 /// `selectLibraryTreeItem` and the `library:selected` handler. `index` falls back to the position of the id.
 pub fn select_library(
     content: &Content,
@@ -395,6 +405,7 @@ pub fn select_library(
         clicked.unwrap_or(0),
         modifiers,
     );
+    let active = active_id(&selected, &ui.selected_library_id, id);
     ui.selected_library_ids = selected;
     ui.library_anchor = clicked;
     ui.selected_documents.clear();
@@ -404,14 +415,7 @@ pub fn select_library(
     ui.playlist_anchor = None;
     ui.playlist_menu = None;
     // The library module's `library:selected` handler.
-    ui.selected_library_id = id.to_string();
-    if !ui
-        .selected_library_ids
-        .iter()
-        .any(|selected| selected == id)
-    {
-        ui.selected_library_ids = vec![id.to_string()];
-    }
+    ui.selected_library_id = active;
     ui.selected_playlist_id.clear();
 }
 
@@ -447,24 +451,24 @@ pub fn select_playlist(
     ui.selected_library_ids.clear();
     ui.library_anchor = None;
     ui.library_menu = None;
+    let active = active_id(&selected, &ui.selected_playlist_id, id);
     ui.selected_playlist_ids = selected;
     ui.playlist_anchor = clicked;
     ui.playlist_menu = None;
     // The playlist module's `playlist:item-selected` handler.
-    ui.selected_playlist_id = id.to_string();
-    if !ui
-        .selected_playlist_ids
-        .iter()
-        .any(|selected| selected == id)
-    {
-        ui.selected_playlist_ids = vec![id.to_string()];
+    if active != id && active == ui.selected_playlist_id {
+        return;
     }
-    if let Some(first) = content.playlist(id).and_then(|playlist| {
-        playlist
-            .visible_item_ids()
-            .into_iter()
-            .find(|item| content.items.contains(item))
-    }) {
+    ui.selected_playlist_id = active;
+    if let Some(first) = content
+        .playlist(&ui.selected_playlist_id)
+        .and_then(|playlist| {
+            playlist
+                .visible_item_ids()
+                .into_iter()
+                .find(|item| content.items.contains(item))
+        })
+    {
         ui.selected_library_item_id = first;
     }
 }

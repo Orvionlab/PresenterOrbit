@@ -476,6 +476,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             })
             .on_confirm(move |window, cx| {
                 let index = confirm_state.read(cx).highlighted;
+                if disabled_flags.get(index) == Some(&true) {
+                    return;
+                }
                 confirm_state.update(cx, |state, cx| {
                     state.open = multiple;
                     cx.notify();

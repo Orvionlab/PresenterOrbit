@@ -807,7 +807,7 @@ impl SlideCanvas {
         let (groups, markers) = self.slide_groups(count, cx);
         let grouped = self.kind == DocumentKind::Slide;
         let mut list = div().flex().flex_col().w_full();
-        let mut slides = slides.into_iter().enumerate().peekable();
+        let mut slides = slides.into_iter().enumerate();
         for (group, first, end) in group_runs(&groups) {
             let key = format!("{owner}:{group}:{first}");
             let collapsed = grouped && self.editor.rows.collapsed.contains(&key);
@@ -853,10 +853,12 @@ impl SlideCanvas {
                         }),
                 );
             }
+            let run = slides.by_ref().take(end - first);
             if collapsed {
+                run.for_each(drop);
                 continue;
             }
-            for (index, slide) in slides.by_ref().take(end - first) {
+            for (index, slide) in run {
                 list =
                     list.child(self.slide_tile(&owner, index, count, slide.value, slide.label, cx));
             }

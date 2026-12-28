@@ -819,7 +819,7 @@ impl Render for Timeline {
                 div()
                     .text_color(theme.colors.text_muted)
                     .text_size(theme.metrics.font_xs)
-                    .child(super::timecode::status_text(status, t)),
+                    .child(super::timecode::status_label(status, t)),
             );
         }
         let duration_control = Spec::new(

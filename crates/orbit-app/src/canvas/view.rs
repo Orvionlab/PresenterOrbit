@@ -1401,6 +1401,7 @@ impl SlideCanvas {
                     self.editor.edit_nonce += 1;
                     self.redo.push(self.slide.clone());
                     self.set_slide(base);
+                    self.update_live_slide(cx);
                     self.editor.reset();
                     self.rich = None;
                     self.select_only(None);

@@ -13,14 +13,6 @@ pub struct Chase {
 }
 impl Global for Chase {}
 
-pub fn status_text(status: &Value, t: orbit_ui::Translator) -> String {
-    let label = status_label(status, t);
-    status["label"]
-        .as_str()
-        .filter(|_| status["locked"] == true)
-        .map_or_else(|| label.clone(), |code| format!("{label} · {code}"))
-}
-
 pub fn status_label(status: &Value, t: orbit_ui::Translator) -> String {
     let label = if status["locked"] == true {
         if status["running"] == true {
