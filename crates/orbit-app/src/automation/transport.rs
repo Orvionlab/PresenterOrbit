@@ -428,6 +428,9 @@ impl Transport {
                 }
                 cx.notify();
             });
+        } else {
+            // A seek changes no output state, but it can take the preview away from a frozen program.
+            self.runtime.output.update(cx, |_, cx| cx.notify());
         }
     }
 

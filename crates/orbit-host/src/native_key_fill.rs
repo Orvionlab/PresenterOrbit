@@ -84,7 +84,11 @@ impl DisplaySetup {
                 .get(id)
                 .cloned()
                 .ok_or("Key/fill display setup is incomplete.")?;
-            present(state, &output, None)?;
+            let held = state
+                .output_freeze
+                .read()
+                .map_err(|_| "Output freeze state is unavailable.")?;
+            present(state, &output, None, held.as_ref())?;
         }
         self.complete = true;
         Ok(())
@@ -158,11 +162,16 @@ pub fn claim(
     if output.target_id.is_none() {
         return Ok(true);
     }
+    let held = state
+        .output_freeze
+        .read()
+        .map_err(|_| "Output freeze state is unavailable.")?;
     let content = state
         .output_content
         .lock()
         .map_err(|_| "Output state is unavailable.")?;
-    Ok(claim_scene(content.get(&output.source_screen_id), visited))
+    let scenes = held.as_ref().unwrap_or(&content);
+    Ok(claim_scene(scenes.get(&output.source_screen_id), visited))
 }
 
 fn claim_scene(scene: Option<&Value>, visited: &mut HashSet<String>) -> bool {
@@ -179,15 +188,17 @@ pub fn present(
     state: &AppState,
     output: &WindowedOutput,
     generation: Option<u64>,
+    held: Option<&HashMap<String, Value>>,
 ) -> Result<bool, String> {
     if output.target_id.is_none() {
         return Ok(false);
     }
     let (source_id, partner_id, source_content, live_pairs) = {
-        let scenes = state
+        let content = state
             .output_content
             .lock()
             .map_err(|_| "Output state is unavailable.")?;
+        let scenes = held.unwrap_or(&content);
         let Some(source_id) = scenes
             .get(&output.source_screen_id)
             .and_then(|scene| scene.get("keyFillSourceId"))
@@ -293,7 +304,7 @@ pub fn present(
     if !is_current() {
         return Ok(true);
     }
-    let content = crate::canonical_output_content(state, &source_id, source_content)?;
+    let content = crate::output_content_at(state, &source_id, source_content, held.is_some())?;
     let delay = crate::output_delay::frames(content.get("videoDelay"))?;
     let captured = Instant::now();
     let frames = {

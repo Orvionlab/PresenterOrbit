@@ -79,6 +79,9 @@ pub struct OutputSceneLookThemes {
 pub struct OutputScene {
     #[serde(default)]
     pub output_frozen: bool,
+    /// Counts the resets of a frozen output. A new count returns the clocks to those on air.
+    #[serde(default)]
+    pub freeze_reset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_fill_signal: Option<crate::key_fill::KeyFillSignal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,6 +255,9 @@ pub struct OutputScreenConfigInput {
 pub struct OutputSceneStateInput<'a> {
     #[serde(default)]
     pub output_frozen: bool,
+    /// Counts the resets of a frozen output. A new count returns the clocks to those on air.
+    #[serde(default)]
+    pub freeze_reset: u64,
     /// Settings for the operator's remote clear command. They do not affect rendering.
     #[serde(rename = "clearAll", default, skip_serializing_if = "Option::is_none")]
     pub(crate) _clear_all: Option<crate::clear_groups::OutputClearAll>,
@@ -733,6 +739,7 @@ fn hash_json(value: &Value) -> String {
 
 const OUTPUT_SCENE_PATCH_FIELDS: &[&str] = &[
     "outputFrozen",
+    "freezeReset",
     "clearAll",
     "activeAudienceLookId",
     "focusedPresentation",
@@ -1772,6 +1779,7 @@ fn build_screen_scene_base(
         };
     let mut scene = OutputScene {
         output_frozen: input.output_frozen,
+        freeze_reset: input.freeze_reset,
         key_fill_signal: None,
         key_fill_source_id: None,
         key_fill_partner_id: None,

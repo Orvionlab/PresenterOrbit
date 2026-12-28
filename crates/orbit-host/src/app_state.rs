@@ -2,7 +2,8 @@ use super::*;
 
 pub(crate) struct AppState {
     pub(crate) output_role: OutputRole,
-    pub(crate) output_freeze: std::sync::RwLock<bool>,
+    /// The scenes on air while the output is frozen. Lock this before the NDI, playback, and content locks.
+    pub(crate) output_freeze: std::sync::RwLock<Option<HashMap<String, Value>>>,
     /// An output process plays the audio of every main source that holds content, also one no window shows.
     pub(crate) idle_program_audio: AtomicBool,
     pub(crate) main_thread_id: std::thread::ThreadId,
@@ -64,7 +65,7 @@ impl AppState {
         let capture_audio = capture.audio_handle();
         Self {
             output_role,
-            output_freeze: std::sync::RwLock::new(false),
+            output_freeze: std::sync::RwLock::new(None),
             idle_program_audio: AtomicBool::new(false),
             main_thread_id,
             active_workspace: Arc::new(Mutex::new(None)),

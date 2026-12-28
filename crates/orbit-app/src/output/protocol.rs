@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 
 const NATIVE_KEYS: &[&str] = &[
     "outputFrozen",
+    "freezeReset",
     "activeActionSlide",
     "activeMessageDefinition",
     "announcements",

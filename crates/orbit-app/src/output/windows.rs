@@ -1,4 +1,4 @@
-use gpui::{App, AppContext};
+use gpui::{App, AppContext, Task};
 use serde_json::{json, Value};
 
 use crate::state::runtime::Runtime;
@@ -204,9 +204,14 @@ fn acknowledge_screens(
 }
 
 pub fn mutate_config(runtime: &Runtime, mutation: Value, cx: &mut App) {
+    apply_config(runtime, mutation, cx).detach();
+}
+
+/// Ends once the saved configuration is part of the output state.
+pub fn apply_config(runtime: &Runtime, mutation: Value, cx: &mut App) -> Task<()> {
     let path = runtime.content.read(cx).workspace_path.clone();
     if path.is_empty() {
-        return;
+        return Task::ready(());
     }
     let deleted_screen = (mutation["type"] == "delete")
         .then(|| mutation["screenId"].as_str().map(str::to_string))
@@ -309,5 +314,4 @@ pub fn mutate_config(runtime: &Runtime, mutation: Value, cx: &mut App) {
             });
         });
     })
-    .detach();
 }

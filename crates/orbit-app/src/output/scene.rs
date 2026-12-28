@@ -81,7 +81,7 @@ impl Default for Output {
             settings: Arc::new(Value::Null),
             audience_look: None,
             live: Arc::new(json!({
-                "outputFrozen": false,
+                "outputFrozen": false, "freezeReset": 0,
                 "liveItemId": null, "liveSlideId": null, "liveItem": null, "liveSlide": null,
                 "livePlaylistId": null, "livePlaylistEntryId": null, "liveCueInstanceId": null,
                 "presentationNextAnchor": null,
@@ -704,9 +704,9 @@ pub fn toggle_freeze(runtime: &Runtime, cx: &mut App) {
     });
 }
 
-/// Puts the held program back in the preview. The output stays frozen, so its picture does not change.
-// shortcut: pausing or seeking the same media while frozen is not undone, hold the transport too when that matters.
-pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
+/// Puts the held program and its clocks back in the preview. `release` then switches Freeze off, which leaves
+/// the program as it is.
+pub fn reset_freeze(runtime: &Runtime, release: bool, cx: &mut App) {
     let output = runtime.output.read(cx);
     let (Some(held), Some(current)) = (output.held.clone(), output.snapshot.clone()) else {
         return;
@@ -720,10 +720,11 @@ pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
                 .as_object()
                 .expect("the initial live state is an object")
                 .keys()
-                .filter(|key| key.as_str() != "outputFrozen")
+                .filter(|key| !["outputFrozen", "freezeReset"].contains(&key.as_str()))
             {
                 live[key] = held.live[key].clone();
             }
+            live["freezeReset"] = json!(live["freezeReset"].as_u64().unwrap_or(0) + 1);
             live["liveVideoInputStartedAtMs"] = held.live["liveVideoInputStartedAtMs"].clone();
             live["remotePropDeadlines"] = held
                 .live
@@ -738,6 +739,7 @@ pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
         cx.notify();
     });
     // Looks and layer switches are saved per screen; other screen settings keep their changes.
+    let mut saves = Vec::new();
     for (screen, config) in current["screenConfig"].as_object().into_iter().flatten() {
         let Some(before) = held.snapshot["screenConfig"].get(screen) else {
             continue;
@@ -746,7 +748,7 @@ pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
             .iter()
             .any(|key| before[key] != config[key])
         {
-            super::windows::mutate_config(
+            saves.push(super::windows::apply_config(
                 runtime,
                 json!({"type": "update", "screenId": screen, "patch": {
                     "lookLayers": before["lookLayers"],
@@ -754,9 +756,21 @@ pub fn undo_frozen_changes(runtime: &Runtime, cx: &mut App) {
                     "lookTransition": before["lookTransition"],
                 }}),
                 cx,
-            );
+            ));
         }
     }
+    let runtime = runtime.clone();
+    cx.spawn(async move |cx| {
+        for save in saves {
+            save.await;
+        }
+        cx.update(|cx| {
+            if release && runtime.output.read(cx).live["outputFrozen"] == true {
+                toggle_freeze(&runtime, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 pub fn sync(runtime: &Runtime, cx: &mut App) {

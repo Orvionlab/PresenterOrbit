@@ -1910,7 +1910,7 @@ fn propagate_playback_source_mutation(
             .output_freeze
             .read()
             .map_err(|_| "Output freeze state is unavailable.")?;
-        if !*frozen && playback_clock_requires_audio_reset(command, changed) {
+        if frozen.is_none() && playback_clock_requires_audio_reset(command, changed) {
             let content = state
                 .output_content
                 .lock()
@@ -3761,16 +3761,24 @@ fn save_motion_background(
     Ok(response)
 }
 
+/// The current scenes and, while the output is frozen, the scenes still on air.
+fn scenes_in_use(state: &AppState) -> Result<Value, String> {
+    let held = state
+        .output_freeze
+        .read()
+        .map_err(|_| "Output freeze state is unavailable.")?;
+    let content = state
+        .output_content
+        .lock()
+        .map_err(|_| "Output content is unavailable.")?;
+    Ok(json!([*content, *held]))
+}
+
 fn review_media_cleanup(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let path = active_workspace(state, argument(args, 0)?)?;
     let mut workspace_io = lock_workspace_io(state)?;
     workspace_io.require_active(&path)?;
-    let live = state
-        .output_content
-        .lock()
-        .map_err(|_| "Output content is unavailable.")?
-        .clone();
-    let mut review = media_cleanup::review(&path, &json!(live))?;
+    let mut review = media_cleanup::review(&path, &scenes_in_use(state)?)?;
     review["revision"] = json!(workspace_io.revision(&path));
     Ok(review)
 }
@@ -3789,18 +3797,9 @@ fn clean_unused_media(state: &AppState, args: &[Value]) -> Result<Value, String>
         .as_object_mut()
         .ok_or("Cleanup review must be an object.")?
         .remove("revision");
-    let live = state
-        .output_content
-        .lock()
-        .map_err(|_| "Output content is unavailable.")?
-        .clone();
-    let prepared = media_cleanup::prepare(&path, &reviewed, &json!(live))?;
+    let prepared = media_cleanup::prepare(&path, &reviewed, &scenes_in_use(state)?)?;
     let _snapshot = lock_output_snapshot_state(&state.output_snapshot)?;
-    let live = state
-        .output_content
-        .lock()
-        .map_err(|_| "Output content is unavailable.")?;
-    let mut result = media_cleanup::execute(&path, prepared, &json!(*live))?;
+    let mut result = media_cleanup::execute(&path, prepared, &scenes_in_use(state)?)?;
     result["revision"] = json!(workspace_io.advance_revision(&path));
     Ok(result)
 }
@@ -6468,30 +6467,59 @@ fn commit_canonical_output_content(
         let frozen = content["outputFrozen"]
             .as_bool()
             .ok_or("Output freeze state must be a boolean.")?;
-        let changed = *state
+        let was_frozen = state
             .output_freeze
             .read()
             .map_err(|_| "Output freeze state is unavailable.")?
-            != frozen;
-        if changed {
-            let mut current = state
+            .is_some();
+        let on_air = state
+            .output_content
+            .lock()
+            .map_err(|_| "Output state is unavailable.")?;
+        let reset = was_frozen
+            && canonical_inputs.iter().any(|(id, content)| {
+                on_air
+                    .get(id)
+                    .is_some_and(|previous| previous["freezeReset"] != content["freezeReset"])
+            });
+        let scenes = (frozen && !was_frozen).then(|| on_air.clone());
+        drop(on_air);
+        if reset {
+            state
+                .output_playback
+                .lock()
+                .map_err(|_| "Output playback state is unavailable.")?
+                .reset_to_held();
+        }
+        // The write waits for a frame in progress, so only a change of state takes it.
+        if frozen != was_frozen {
+            let mut held = state
                 .output_freeze
                 .write()
                 .map_err(|_| "Output freeze state is unavailable.")?;
-            if *current != frozen {
+            if frozen {
                 state
                     .ndi
                     .lock()
                     .map_err(|_| "NDI state is unavailable.")?
-                    .set_frozen(frozen);
-                if frozen {
-                    state
-                        .output_playback
-                        .lock()
-                        .map_err(|_| "Output playback state is unavailable.")?
-                        .hold();
+                    .set_frozen(true);
+                state
+                    .output_playback
+                    .lock()
+                    .map_err(|_| "Output playback state is unavailable.")?
+                    .hold();
+            }
+            *held = scenes;
+            if !frozen {
+                // The held picture is no longer the program. The preview waits for the next one.
+                for surface in state
+                    .native_output_surfaces
+                    .lock()
+                    .map_err(|_| "Native output surface state is unavailable.")?
+                    .values()
+                {
+                    surface.monitor.forget();
                 }
-                *current = frozen;
             }
         }
     }
@@ -6501,7 +6529,7 @@ fn commit_canonical_output_content(
             .output_playback
             .lock()
             .map_err(|_| "Output playback state is unavailable.".to_string())?;
-        let outputs = canonical_inputs
+        canonical_inputs
             .iter()
             .map(|(screen_id, output)| {
                 (
@@ -6509,15 +6537,7 @@ fn commit_canonical_output_content(
                     playback.sync_content(screen_id, output, now),
                 )
             })
-            .collect::<serde_json::Map<_, _>>();
-        // After the sync, so an undo and a resume in one scene still continue the held clocks.
-        if canonical_inputs
-            .values()
-            .any(|content| content["outputFrozen"] == false)
-        {
-            playback.release();
-        }
-        outputs
+            .collect::<serde_json::Map<_, _>>()
     };
     let new_main_ids = canonical_outputs
         .iter()
@@ -6539,6 +6559,22 @@ fn commit_canonical_output_content(
             .lock()
             .map_err(|_| "Native key/fill state is unavailable.")?
             .reconcile_scenes(&content);
+    }
+    let mut ndi = state.ndi.lock().map_err(|_| "NDI state is unavailable.")?;
+    if ndi.frozen()
+        && canonical_inputs
+            .values()
+            .any(|content| content["outputFrozen"] == false)
+    {
+        // One step under the NDI lock, so no frame combines the held scene with the new clocks.
+        ndi.set_frozen(false);
+        state
+            .output_playback
+            .lock()
+            .map_err(|_| "Output playback state is unavailable.")?
+            .release();
+        // Every commit is followed by a consumer refresh, which sends this content again and reports the error.
+        let _ = ndi.update_output_content(&Value::Object(canonical_outputs));
     }
     Ok(())
 }
@@ -6968,7 +7004,8 @@ fn render_native_output_bgra_frame_impl(
     width: u32,
     height: u32,
     paint_delay: std::time::Duration,
-) -> Result<Arc<native_compositor::NativeFrame>, String> {
+    restart: bool,
+) -> Result<(Arc<native_compositor::NativeFrame>, bool), String> {
     validate_native_frame_request(source_screen_id, width, height)?;
     if state
         .native_output_surfaces
@@ -7009,20 +7046,24 @@ fn render_native_output_bgra_frame_impl(
         })
         .and_then(|cached| cached.frame);
     let frame = match prerendered {
-        Some(frame) => frame,
-        None => Arc::new(
-            state
+        Some(frame) => (frame, false),
+        None => {
+            let mut compositor = state
                 .native_preview_compositor
                 .lock()
-                .map_err(|_| "Native preview compositor is unavailable.".to_string())?
-                .try_render_timed_preview_for(
-                    source_screen_id,
-                    &content,
-                    width as usize,
-                    height as usize,
-                    paint_delay,
-                )?,
-        ),
+                .map_err(|_| "Native preview compositor is unavailable.".to_string())?;
+            if restart {
+                compositor.forget_transitions(source_screen_id);
+            }
+            let frame = compositor.try_render_timed_preview_for(
+                source_screen_id,
+                &content,
+                width as usize,
+                height as usize,
+                paint_delay,
+            )?;
+            (Arc::new(frame), compositor.first_frame_pending())
+        }
     };
     Ok(frame)
 }
@@ -7675,7 +7716,25 @@ fn synchronize_native_audio_outputs(
         .output_freeze
         .read()
         .map_err(|_| "Output freeze state is unavailable.")?;
-    if *frozen {
+    if let Some(held) = &*frozen {
+        // The program keeps its own sound while the new scenes only play in the preview.
+        let scenes = {
+            let mut playback = state
+                .output_playback
+                .lock()
+                .map_err(|_| "Output playback state is unavailable.".to_string())?;
+            active_source_ids
+                .iter()
+                .filter_map(|id| Some((id, playback.program_content(id, held.get(id)?, now))))
+                .collect::<Vec<_>>()
+        };
+        let mut native_audio = state
+            .native_audio
+            .lock()
+            .map_err(|_| "Native audio state is unavailable.".to_string())?;
+        for (id, content) in &scenes {
+            native_audio.sync_content(id, content, now);
+        }
         return Ok(());
     }
     let mut native_audio = state
@@ -8749,17 +8808,6 @@ fn present_native_output_for_generation(
         .output_freeze
         .read()
         .map_err(|_| "Output freeze state is unavailable.")?;
-    if *frozen {
-        if let Some(surface) = state
-            .native_output_surfaces
-            .lock()
-            .map_err(|_| "Native output surface state is unavailable.")?
-            .get_mut(&output.window_label)
-        {
-            surface.redraw()?;
-        }
-        return Ok(());
-    }
     let is_current = || match generation {
         Some(generation) => state.output_render_requested.load(Ordering::Acquire) == generation,
         None => true,
@@ -8767,17 +8815,22 @@ fn present_native_output_for_generation(
     if !is_current() {
         return Ok(());
     }
-    if native_key_fill::present(state, output, generation)? {
+    if native_key_fill::present(state, output, generation, frozen.as_ref())? {
         return Ok(());
     }
-    let content = state
-        .output_content
-        .lock()
-        .map_err(|_| "Output state is unavailable.".to_string())?
-        .get(&output.source_screen_id)
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let content = canonical_output_content(state, &output.source_screen_id, content)?;
+    let content = {
+        let content = state
+            .output_content
+            .lock()
+            .map_err(|_| "Output state is unavailable.".to_string())?;
+        frozen
+            .as_ref()
+            .unwrap_or(&content)
+            .get(&output.source_screen_id)
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    };
+    let content = output_content_at(state, &output.source_screen_id, content, frozen.is_some())?;
     let video_delay = output_delay::frames(content.get("videoDelay"))?;
     let (width, height, video_decode_size) = {
         let surfaces = state
@@ -8871,7 +8924,17 @@ fn present_native_output_for_generation(
 fn canonical_output_content(
     state: &AppState,
     source_screen_id: &str,
+    content: Value,
+) -> Result<Value, String> {
+    output_content_at(state, source_screen_id, content, false)
+}
+
+/// `on_air` reads the clocks of the program, which a frozen output keeps apart from the preview.
+fn output_content_at(
+    state: &AppState,
+    source_screen_id: &str,
     mut content: Value,
+    on_air: bool,
 ) -> Result<Value, String> {
     let path = state
         .active_workspace
@@ -8918,7 +8981,14 @@ fn canonical_output_content(
         .map_err(|_| "Output playback state is unavailable.".to_string())
         .map(|mut playback| {
             let now = std::time::Instant::now();
-            let mut scene = playback.canonical_content(source_screen_id, &content, now);
+            let mut at_clock = |id: &str, content: &Value| {
+                if on_air {
+                    playback.program_content(id, content, now)
+                } else {
+                    playback.canonical_content(id, content, now)
+                }
+            };
+            let mut scene = at_clock(source_screen_id, &content);
             if let Some(outputs) = scene
                 .get_mut("linkedTextContext")
                 .and_then(|context| context.get_mut("stageSceneResources"))
@@ -8927,7 +8997,7 @@ fn canonical_output_content(
             {
                 for (source_id, resource) in outputs {
                     if let Some(child) = resource.get_mut("scene") {
-                        *child = playback.canonical_content(source_id, child, now);
+                        *child = at_clock(source_id, child);
                     }
                 }
             }
@@ -9428,7 +9498,7 @@ fn start_ndi_ticker(app: &Host, output_process: bool) -> std::io::Result<()> {
             let mut active = false;
             if let Ok(mut ndi) = state.ndi.lock() {
                 match ndi.tick(std::time::Instant::now(), |id, content| {
-                    canonical_output_content(state, id, content.clone())
+                    output_content_at(state, id, content.clone(), true)
                 }) {
                     Ok(_) => ndi_tick_error = None,
                     Err(error) => {

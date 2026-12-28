@@ -1,6 +1,6 @@
 use super::{
-    active_workspace, argument, canonical_output_content, expected_workspace_revision,
-    lock_workspace_io, settings_path, workspace, AppState,
+    active_workspace, argument, expected_workspace_revision, lock_workspace_io, output_content_at,
+    settings_path, workspace, AppState,
 };
 use crate::capture::{stream, CapturePreset};
 use crate::Host;
@@ -323,14 +323,22 @@ fn begin_capture(
                 return Err("Recording stopped because its workspace changed.".into());
             }
         }
-        let content = state
-            .output_content
-            .lock()
-            .map_err(|_| "Output state is unavailable.")?
-            .get(&screen)
-            .cloned()
-            .ok_or("Recording source screen is unavailable.")?;
-        canonical_output_content(state, &screen, content)
+        let held = state
+            .output_freeze
+            .read()
+            .map_err(|_| "Output freeze state is unavailable.")?;
+        let content = {
+            let content = state
+                .output_content
+                .lock()
+                .map_err(|_| "Output state is unavailable.")?;
+            held.as_ref()
+                .unwrap_or(&content)
+                .get(&screen)
+                .cloned()
+                .ok_or("Recording source screen is unavailable.")?
+        };
+        output_content_at(state, &screen, content, held.is_some())
     };
     let mut capture = state
         .capture

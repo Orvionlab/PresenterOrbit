@@ -818,8 +818,8 @@ struct ProgramClocks {
 #[derive(Debug, Default)]
 pub struct PlaybackRegistry {
     sources: HashMap<String, SourcePlayback>,
-    /// The clocks on air when the output froze. Returning to that media continues them.
-    held: HashMap<String, SourcePlayback>,
+    /// The clocks on air while the output is frozen; `sources` then follow the preview.
+    held: Option<HashMap<String, SourcePlayback>>,
 }
 
 impl PlaybackRegistry {
@@ -828,11 +828,60 @@ impl PlaybackRegistry {
     }
 
     pub(crate) fn hold(&mut self) {
-        self.held = self.sources.clone();
+        self.held = Some(self.sources.clone());
     }
 
     pub(crate) fn release(&mut self) {
-        self.held.clear();
+        self.held = None;
+    }
+
+    /// Returns the preview clocks to those on air.
+    pub(crate) fn reset_to_held(&mut self) {
+        if let Some(held) = &self.held {
+            self.sources = held.clone();
+        }
+    }
+
+    /// Whether the preview plays the same media at the same time as the frozen program.
+    pub(crate) fn preview_follows_held(&self, source_id: &str, now: Instant) -> bool {
+        let Some(held) = &self.held else {
+            return true;
+        };
+        let (preview, held) = (self.sources.get(source_id), held.get(source_id));
+        [
+            |source: &SourcePlayback| source.media.clone(),
+            |source: &SourcePlayback| source.announcement.clone(),
+        ]
+        .into_iter()
+        .all(
+            |track| match (preview.and_then(track), held.and_then(track)) {
+                (None, None) => true,
+                (Some(mut preview), Some(mut held)) => {
+                    preview.advance_to(now);
+                    held.advance_to(now);
+                    preview.identity == held.identity
+                        && preview.status == held.status
+                        && (preview.position - held.position).abs() < 0.25
+                }
+                _ => false,
+            },
+        )
+    }
+
+    /// `canonical_content` with the clocks on air, also while the output is frozen.
+    pub(crate) fn program_content(
+        &mut self,
+        source_id: &str,
+        content: &Value,
+        now: Instant,
+    ) -> Value {
+        let Some(held) = self.held.take() else {
+            return self.canonical_content(source_id, content, now);
+        };
+        let preview = std::mem::replace(&mut self.sources, held);
+        let value = self.canonical_content(source_id, content, now);
+        self.held = Some(std::mem::replace(&mut self.sources, preview));
+        value
     }
 
     pub(crate) fn program_clocks(&self) -> Result<Value, String> {
@@ -936,22 +985,10 @@ impl PlaybackRegistry {
     pub fn sync_content(&mut self, source_id: &str, content: &Value, now: Instant) -> Value {
         {
             let source = self.sources.entry(source_id.to_string()).or_default();
-            let held = self.held.get(source_id);
-            sync_media_track(
-                &mut source.media,
-                held.and_then(|held| held.media.as_ref()),
-                content,
-                now,
-            );
-            sync_music_track(
-                source,
-                held.and_then(|held| held.music.as_ref()),
-                content,
-                now,
-            );
+            sync_media_track(&mut source.media, content, now);
+            sync_music_track(source, content, now);
             sync_media_track(
                 &mut source.announcement,
-                held.and_then(|held| held.announcement.as_ref()),
                 &content["announcementOverlay"],
                 now,
             );
@@ -1228,6 +1265,8 @@ fn sync_decoded_video_duration(track: Option<&mut PlaybackTrack>, scene: &Value,
 }
 
 const SCROLL_CONTENT_EPHEMERAL_FIELDS: &[&str] = &[
+    "outputFrozen",
+    "freezeReset",
     "scrollContentKey",
     "backgroundPlaybackState",
     "musicPlaybackState",
@@ -1498,24 +1537,7 @@ fn normalize_audio_delay(value: Option<&Value>) -> i64 {
         .round() as i64
 }
 
-/// Takes the held clock back when the media changes to the one that was on air when the output froze.
-fn continue_held(track: &mut Option<PlaybackTrack>, held: Option<&PlaybackTrack>, identity: &str) {
-    if track
-        .as_ref()
-        .is_none_or(|track| track.identity != identity)
-    {
-        if let Some(held) = held.filter(|held| held.identity == identity) {
-            *track = Some(held.clone());
-        }
-    }
-}
-
-fn sync_media_track(
-    media: &mut Option<PlaybackTrack>,
-    held: Option<&PlaybackTrack>,
-    content: &Value,
-    now: Instant,
-) {
+fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Instant) {
     let media_type = content
         .get("backgroundMediaType")
         .and_then(Value::as_str)
@@ -1531,7 +1553,6 @@ fn sync_media_track(
     }
     let selection_id = content.get("backgroundSelectionId").cloned();
     let identity = track_identity(url, selection_id.as_ref());
-    continue_held(media, held, &identity);
     let looping = content
         .get("backgroundPlayback")
         .and_then(Value::as_str)
@@ -1669,12 +1690,7 @@ fn sync_media_track(
     *media = Some(track);
 }
 
-fn sync_music_track(
-    source: &mut SourcePlayback,
-    held: Option<&PlaybackTrack>,
-    content: &Value,
-    now: Instant,
-) {
+fn sync_music_track(source: &mut SourcePlayback, content: &Value, now: Instant) {
     let url = content
         .get("audioPath")
         .and_then(Value::as_str)
@@ -1687,7 +1703,6 @@ fn sync_music_track(
     }
     let selection = content.get("audioSelectionId").cloned();
     let identity = track_identity(url, selection.as_ref());
-    continue_held(&mut source.music, held, &identity);
     if source
         .music
         .as_ref()

@@ -26,6 +26,8 @@ const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 // A stalled UI thread paints nothing either. Only a preview unpainted for this
 // long is hidden; a shorter stall must not tear down and reconnect the stream.
 const MONITOR_HIDDEN_AFTER: Duration = Duration::from_secs(2);
+// The program picture stays this long while the local decoder prepares its first frame.
+const HANDOFF_LIMIT: Duration = Duration::from_secs(3);
 // Check that a still monitor is mounted without repainting on every route probe or heartbeat.
 const MONITOR_VISIBILITY_CHECK: Duration = Duration::from_secs(1);
 
@@ -152,10 +154,19 @@ enum Delivery {
     Local(Rendered, Instant),
 }
 
+#[derive(Clone, Copy)]
+struct Sampling {
+    paint_delay: Duration,
+    /// The local compositor takes over from the program monitor.
+    handoff: bool,
+}
+
 struct Rendered {
     image: Option<Arc<RenderImage>>,
     visual: u64,
     dynamic: bool,
+    /// A video or input in this frame has no picture yet.
+    pending: bool,
 }
 
 pub struct Preview {
@@ -175,6 +186,8 @@ pub struct Preview {
     failures: usize,
     dynamic: bool,
     pub(super) monitor: Option<String>,
+    /// When the monitor last delivered, until a local frame replaces its picture.
+    monitored_at: Option<Instant>,
     monitor_stream: Option<Arc<Mutex<crate::output_process::client::MonitorStream>>>,
     scheduled: Option<gpui::Task<()>>,
     pub(super) canvas_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
@@ -268,6 +281,7 @@ impl Preview {
             failures: 0,
             dynamic: false,
             monitor: None,
+            monitored_at: None,
             monitor_stream: None,
             scheduled: None,
             canvas_bounds: Default::default(),
@@ -349,6 +363,7 @@ impl Preview {
         self.source_size = resolution;
         self.revision = revision;
         self.rendered_revision = None;
+        self.monitored_at = None;
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.ready = false;
         first_page::changed(Asset::Preview(cx.entity_id()), self.source.is_none(), cx);
@@ -402,7 +417,10 @@ impl Preview {
             && !self.dynamic
             && !self.needs_frame()
             && self.error.is_none();
-        let paint_delay = self.paint_delay;
+        let sampling = Sampling {
+            paint_delay: self.paint_delay,
+            handoff: self.monitored_at.is_some(),
+        };
         let started = Instant::now();
         self.busy = true;
         // Transfer the next picture while GPUI paints. A delayed window consumes
@@ -471,13 +489,7 @@ impl Preview {
             }
             let sampled = Instant::now();
             render(
-                &host,
-                &frames,
-                &source,
-                size,
-                resolution,
-                previous,
-                paint_delay,
+                &host, &frames, &source, size, resolution, previous, sampling,
             )
             .map(|frame| Delivery::Local(frame, sampled))
         });
@@ -492,6 +504,7 @@ impl Preview {
                     }
                     view.pending_sample = None;
                     view.dynamic = true;
+                    view.monitored_at = Some(Instant::now());
                     view.failures = 0;
                     view.visual = None;
                     if view.error.take().is_some() {
@@ -521,6 +534,16 @@ impl Preview {
                 let changed = view.revision != revision;
                 match rendered {
                     Ok(Delivery::Local(_, _)) if changed && monitored_screen.is_some() => {}
+                    Ok(Delivery::Local(rendered, _))
+                        if rendered.pending
+                            && view
+                                .monitored_at
+                                .is_some_and(|at| at.elapsed() < HANDOFF_LIMIT) =>
+                    {
+                        if !changed {
+                            view.schedule(started + FRAME_INTERVAL, version, revision, cx);
+                        }
+                    }
                     Ok(Delivery::Local(rendered, sampled)) => {
                         // Moving content is sampled faster than it changes. Repainting the window
                         // for a picture that is already on screen only costs time.
@@ -531,6 +554,7 @@ impl Preview {
                             && !changed
                             && matches!(view.source, Some(Source::Output(_))))
                         .then_some(sampled);
+                        view.monitored_at = None;
                         view.rendered_revision = Some(revision);
                         view.visual = Some(rendered.visual);
                         view.dynamic = rendered.dynamic;
@@ -693,7 +717,7 @@ fn render(
     viewport: FrameSize,
     resolution: Option<FrameSize>,
     previous: Option<u64>,
-    paint_delay: Duration,
+    sampling: Sampling,
 ) -> Result<Rendered, String> {
     // Keep glyph layout and rasterization at the same resolution as the live monitor.
     let size = match source {
@@ -737,9 +761,11 @@ fn render(
                 image: (previous != Some(visual)).then_some(image),
                 visual,
                 dynamic: false,
+                pending: false,
             });
         }
     }
+    let mut pending = false;
     let frame: NativeFrame = match source {
         Source::MediaSlide { slide, media, .. } => {
             orbit_host::native_compositor::render_slide_still_over(
@@ -793,7 +819,14 @@ fn render(
             size.height as usize,
         )?,
         Source::Output(id) | Source::Calibration(id) => {
-            let frame = host.render_output_bgra_frame(id, size.width, size.height, paint_delay)?;
+            let (frame, waiting) = host.render_output_bgra_frame(
+                id,
+                size.width,
+                size.height,
+                sampling.paint_delay,
+                sampling.handoff,
+            )?;
+            pending = waiting;
             Arc::try_unwrap(frame).unwrap_or_else(|frame| (*frame).clone())
         }
         Source::Cue {
@@ -860,6 +893,7 @@ fn render(
         image,
         visual,
         dynamic,
+        pending,
     })
 }
 

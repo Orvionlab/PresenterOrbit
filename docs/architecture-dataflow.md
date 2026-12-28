@@ -44,6 +44,12 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   configured canvas resolution. Live and inactive previews use the same Lanczos2
   filter to scale the composed canvas to the monitor size. The UI composes
   other inactive screens and combined canvases locally. Mirrored layouts use the first assigned device.
+- Freeze holds the scenes on air, not the last picture. Windows, NDI, recording and program audio keep
+  composing the held scenes with their own playback clocks, so media continues, while new scenes and
+  transport commands reach only the preview. A changed `freezeReset` count returns the preview clocks to
+  the held ones.
+  The preview keeps showing the program monitor until its own scene differs from the held one. When the
+  local compositor takes over, the last program picture stays until its first video frame is decoded.
 - The host keeps its `Value`-based dispatcher (`Host::invoke`, `crates/orbit-host/src/host_api.rs`);
   it validates every payload.
 - Native settings responses are normalized before they cross the bridge. The

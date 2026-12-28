@@ -57,6 +57,11 @@ impl ProgramMonitor {
         self.changed.notify_all();
     }
 
+    /// Drops the picture until the next one is presented. Unlike a disconnect, waiting readers keep waiting.
+    pub(crate) fn forget(&self) {
+        self.latest.lock().unwrap_or_else(|e| e.into_inner()).1 = None;
+    }
+
     pub fn presented(&self) -> bool {
         self.latest.lock().is_ok_and(|slot| slot.1.is_some())
     }
@@ -138,7 +143,7 @@ impl Host {
             .output_freeze
             .read()
             .map_err(|_| "Output freeze state unavailable.")?;
-        if *frozen {
+        if frozen.is_some() {
             return Ok(Some(vec![0]));
         }
         let content = crate::canonical_output_content(state, id, content)?;
@@ -155,6 +160,41 @@ impl Host {
         Ok(Some(
             frame.flatten().preview_thumbnail(width, height)?.pixels,
         ))
+    }
+
+    /// Whether the preview of this screen still shows what a frozen output has on air.
+    pub fn preview_on_air(&self, id: &str) -> Result<bool, String> {
+        let state = self.state::<AppState>();
+        let frozen = state
+            .output_freeze
+            .read()
+            .map_err(|_| "Output freeze state unavailable.")?;
+        let Some(held) = &*frozen else {
+            return Ok(true);
+        };
+        let picture = |scene: &serde_json::Value| {
+            let mut scene = scene.clone();
+            // These hold the clock at the last commit; the playback check below compares the clocks.
+            if let Some(context) = scene["linkedTextContext"].as_object_mut() {
+                context.remove("videoCountdowns");
+                context.remove("audioCountdown");
+            }
+            crate::output_playback::scroll_content_key_for_value(&scene)
+        };
+        let same = {
+            let content = state
+                .output_content
+                .lock()
+                .map_err(|_| "Output state unavailable.")?;
+            matches!((held.get(id), content.get(id)),
+                (Some(held), Some(preview)) if picture(held) == picture(preview))
+        };
+        Ok(same
+            && state
+                .output_playback
+                .lock()
+                .map_err(|_| "Output playback state unavailable.")?
+                .preview_follows_held(id, std::time::Instant::now()))
     }
 
     pub fn program_monitor(&self, id: &str) -> Result<Option<Arc<ProgramMonitor>>, String> {

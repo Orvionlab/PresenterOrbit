@@ -725,6 +725,10 @@ pub struct NdiService {
 }
 
 impl NdiService {
+    pub(crate) fn frozen(&self) -> bool {
+        self.frozen
+    }
+
     pub(crate) fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
     }
@@ -1391,7 +1395,7 @@ impl NdiService {
             if self.key_fill_pair_members.contains_key(screen_id) || now < output.next_frame_at {
                 continue;
             }
-            if !output.dynamic_media || self.frozen {
+            if !output.dynamic_media {
                 composed.push((output, None));
                 continue;
             }
@@ -1471,7 +1475,7 @@ impl NdiService {
                 "Paired NDI fill scene mode does not match the screen configuration.".into(),
             );
         }
-        if dynamic_media && !self.frozen {
+        if dynamic_media {
             let content = canonical(&pair.source_screen_id, &source_content)?;
             self.outputs
                 .get_mut(&pair.source_screen_id)

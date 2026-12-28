@@ -256,7 +256,7 @@ impl CaptureService {
             .clone()
             .ok_or("This preset has no stream URL.")?;
         validate_key(&key)?;
-        self.prepare(&source)?;
+        self.prepare()?;
         require_protocol(url.split_once(':').map_or("", |(scheme, _)| scheme))?;
         let compositor = preset.compositor();
         let listener = TcpListener::bind(("127.0.0.1", 0))

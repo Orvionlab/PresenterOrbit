@@ -713,19 +713,23 @@ impl Host {
     }
 
     /// Direct compositor access for native UI consumers. Pixels remain straight-alpha BGRA8.
+    /// `restart` drops the transition state of an output that another source showed until now. The answer also
+    /// tells whether a video or input in the frame still waits for its first picture.
     pub fn render_output_bgra_frame(
         &self,
         source_screen_id: &str,
         width: u32,
         height: u32,
         paint_delay: std::time::Duration,
-    ) -> Result<Arc<native_compositor::NativeFrame>, String> {
+        restart: bool,
+    ) -> Result<(Arc<native_compositor::NativeFrame>, bool), String> {
         render_native_output_bgra_frame_impl(
             self.state::<AppState>(),
             source_screen_id,
             width,
             height,
             paint_delay,
+            restart,
         )
     }
 

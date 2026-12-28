@@ -511,7 +511,7 @@ impl CaptureService {
     }
 
     /// Shared start checks: nothing is running, the source is ready and FFmpeg is installed.
-    fn prepare(&mut self, source: &impl Fn() -> Result<Value, String>) -> Result<(), String> {
+    fn prepare(&mut self) -> Result<(), String> {
         if self.status().active || self.status().finalizing {
             return Err("A recording is already running.".into());
         }
@@ -519,9 +519,6 @@ impl CaptureService {
             worker
                 .join()
                 .map_err(|_| "Recording worker failed.".to_string())?;
-        }
-        if source()?["outputFrozen"] == true {
-            return Err("Resume output before starting a recording or stream.".into());
         }
         if !ffmpeg_sidecar::command::ffmpeg_is_installed() {
             return Err("FFmpeg is unavailable; recording requires the installed encoder.".into());
@@ -538,7 +535,7 @@ impl CaptureService {
         if preset.stream_url.is_some() {
             return Err("A stream preset starts as a stream, not a file recording.".into());
         }
-        self.prepare(&source)?;
+        self.prepare()?;
         let mut command = encoder_command();
         command
             .args([
@@ -724,7 +721,7 @@ fn write_frames(
     while !stop.load(Ordering::Acquire) {
         let result = source()
             .and_then(|scene| {
-                if scene["outputFrozen"] != true && static_scene.as_ref() != Some(&scene) {
+                if static_scene.as_ref() != Some(&scene) {
                     let dynamic =
                         compositor.render_into(&mut pixels, preset.width, preset.height, &scene)?;
                     static_scene = (!dynamic).then_some(scene);
