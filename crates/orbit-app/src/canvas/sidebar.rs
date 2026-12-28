@@ -73,7 +73,8 @@ pub struct Rows {
     object_rename: Option<ObjectRename>,
     slide_menu: Option<(Point<Pixels>, String)>,
     slide_rename: Option<SlideRename>,
-    pub(super) mask_clipboard: Option<(String, Value)>,
+    /// The copied prop, mask or stage layout, with its kind and workspace.
+    pub(super) document_clipboard: Option<(DocumentKind, String, Value)>,
     pub(super) list_focus: Option<FocusHandle>,
     collapsed: HashSet<String>,
     pub(super) slide_selection: HashSet<String>,
@@ -1109,7 +1110,7 @@ impl SlideCanvas {
                     if editing_name {
                         return;
                     }
-                    if mask || view.kind == DocumentKind::Theme {
+                    if view.kind != DocumentKind::Slide {
                         if let Some(focus) = &view.editor.rows.list_focus {
                             window.focus(focus, cx);
                         }
@@ -1195,64 +1196,61 @@ impl SlideCanvas {
                         view.mask_action(&id, action, cx);
                     } else if theme_slide {
                         view.theme_slide_action(&id, action, window, cx);
-                    } else {
+                    } else if presentation_slide {
                         view.presentation_slide_action(&id, action, cx);
+                    } else {
+                        view.document_action(&id, action, cx);
                     }
                     cx.notify();
                 })
                 .ok();
             })
         };
-        let entries: Vec<MenuEntry> = if mask || theme_slide || presentation_slide {
-            let can_paste = if mask {
-                self.mask_clipboard(cx).is_some()
-            } else if presentation_slide {
-                self.slide_clipboard(cx).is_some()
-            } else {
-                self.theme_slide_clipboard(cx).is_some()
-            };
-            let last_slide = theme_slide && self.layout_choices(cx).len() < 2;
-            let mappings =
-                crate::keys::KeyMappings::from_settings(&self.runtime.output.read(cx).settings);
-            let mut entries = Vec::new();
-            if presentation_slide {
-                entries.extend([self.slide_theme_menu(&id, cx), MenuEntry::Separator]);
-            }
-            let actions = [
-                ("common.copy", "copy"),
-                ("common.paste", "paste"),
-                ("common.duplicate", "duplicate"),
-                ("common.delete", "delete"),
-                ("common.rename", "rename"),
-            ]
-            .into_iter()
-            .filter(|(_, action)| !presentation_slide || *action != "rename");
-            entries.extend(actions.map(|(label, action)| {
-                let mut entry = item(t.t(label), action).disabled(
-                    ((matches!(action, "duplicate" | "paste")
-                        || (presentation_slide && action == "delete"))
-                        && self.document_changes_pending())
-                        || (action == "paste" && !can_paste)
-                        || (action == "delete" && last_slide),
-                );
-                if let Some(shortcut) = mappings.shortcut(action) {
-                    entry = entry.meta(shortcut.to_string());
-                }
-                entry.into()
-            }));
-            if !mask {
-                entries.push(MenuEntry::Separator);
-                entries.extend(TEXT_STYLE_ACTIONS.map(|(label, action, keys)| {
-                    item(t.t(label), action)
-                        .disabled(action == "paste-style" && !self.can_paste_text_style())
-                        .meta(keys)
-                        .into()
-                }));
-            }
-            entries
+        let can_paste = if theme_slide {
+            self.theme_slide_clipboard(cx).is_some()
+        } else if presentation_slide {
+            self.slide_clipboard(cx).is_some()
         } else {
-            vec![item(t.t("common.rename"), "rename").into()]
+            self.document_clipboard(cx).is_some()
         };
+        let last_slide = theme_slide && self.layout_choices(cx).len() < 2;
+        let mappings =
+            crate::keys::KeyMappings::from_settings(&self.runtime.output.read(cx).settings);
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        if presentation_slide {
+            entries.extend([self.slide_theme_menu(&id, cx), MenuEntry::Separator]);
+        }
+        let actions = [
+            ("common.copy", "copy"),
+            ("common.paste", "paste"),
+            ("common.duplicate", "duplicate"),
+            ("common.delete", "delete"),
+            ("common.rename", "rename"),
+        ]
+        .into_iter()
+        .filter(|(_, action)| !presentation_slide || *action != "rename");
+        entries.extend(actions.map(|(label, action)| {
+            let mut entry = item(t.t(label), action).disabled(
+                ((matches!(action, "duplicate" | "paste")
+                    || (presentation_slide && action == "delete"))
+                    && self.document_changes_pending())
+                    || (action == "paste" && !can_paste)
+                    || (action == "delete" && last_slide),
+            );
+            if let Some(shortcut) = mappings.shortcut(action) {
+                entry = entry.meta(shortcut.to_string());
+            }
+            entry.into()
+        }));
+        if !mask {
+            entries.push(MenuEntry::Separator);
+            entries.extend(TEXT_STYLE_ACTIONS.map(|(label, action, keys)| {
+                item(t.t(label), action)
+                    .disabled(action == "paste-style" && !self.can_paste_text_style())
+                    .meta(keys)
+                    .into()
+            }));
+        }
         let weak = cx.weak_entity();
         Some(
             ContextMenu::new(

@@ -283,13 +283,6 @@ impl SlideCanvas {
                     })),
             );
         }
-        let list_focus = (self.kind == DocumentKind::Mask).then(|| {
-            self.editor
-                .rows
-                .list_focus
-                .get_or_insert_with(|| cx.focus_handle())
-                .clone()
-        });
         let sidebar = div()
             .id("authoring-sidebar")
             .w(px(self.sidebar_width))
@@ -300,7 +293,6 @@ impl SlideCanvas {
             .bg(theme.colors.panel_bg)
             .border_r_1()
             .border_color(theme.colors.border)
-            .when_some(list_focus, |sidebar, focus| sidebar.track_focus(&focus))
             .child(header);
         let upper = div().flex().flex_col().flex_1().min_h_0();
         let upper = if self.kind == DocumentKind::Slide {
@@ -317,7 +309,13 @@ impl SlideCanvas {
                 cx,
             ))
         } else {
-            upper.child(scrollable_document_list(
+            let focus = self
+                .editor
+                .rows
+                .list_focus
+                .get_or_insert_with(|| cx.focus_handle())
+                .clone();
+            upper.track_focus(&focus).child(scrollable_document_list(
                 "authoring-layout-scroll",
                 self.document_slide_list(cx),
                 window,
@@ -385,6 +383,12 @@ impl SlideCanvas {
             self.document_slide_list(cx),
             window,
             cx,
+        )
+        .track_focus(
+            self.editor
+                .rows
+                .list_focus
+                .get_or_insert_with(|| cx.focus_handle()),
         );
         let sidebar = div()
             .id("authoring-sidebar")
@@ -532,13 +536,129 @@ impl SlideCanvas {
         );
     }
 
-    pub(super) fn mask_clipboard(&self, cx: &App) -> Option<&Value> {
+    /// The copied document, while the editor and workspace it came from are open.
+    pub(super) fn document_clipboard(&self, cx: &App) -> Option<&Value> {
         self.editor
             .rows
-            .mask_clipboard
+            .document_clipboard
             .as_ref()
-            .filter(|(workspace, _)| workspace == &self.runtime.content.read(cx).workspace_path)
-            .map(|(_, mask)| mask)
+            .filter(|(kind, workspace, _)| {
+                *kind == self.kind && workspace == &self.runtime.content.read(cx).workspace_path
+            })
+            .map(|(_, _, document)| document)
+    }
+
+    /// The list actions of a prop or stage layout.
+    pub(super) fn document_action(&mut self, id: &str, action: &str, cx: &mut Context<Self>) {
+        if self.document_changes_pending() {
+            return;
+        }
+        let content = self.runtime.content.read(cx);
+        let Some(mut document) = content.workspace[self.kind.collection()]
+            .as_array()
+            .and_then(|documents| documents.iter().find(|document| document["id"] == id))
+            .cloned()
+        else {
+            return;
+        };
+        if self.theme_id == id {
+            document["slide"] = (*self.slide).clone();
+        }
+        match action {
+            "copy" => {
+                self.editor.rows.document_clipboard =
+                    Some((self.kind, content.workspace_path.clone(), document));
+            }
+            "paste" => {
+                if let Some(copied) = self.document_clipboard(cx).cloned() {
+                    self.insert_document_copy(copied, cx);
+                }
+            }
+            "duplicate" => self.insert_document_copy(document, cx),
+            "delete" => self.delete_document(id, cx),
+            "copy-style" => {
+                self.editor.style_clipboard = Some(editing::slide_text_style(&document["slide"]));
+            }
+            "paste-style" => {
+                let Some(style) = self.editor.style_clipboard.clone() else {
+                    return;
+                };
+                let mut slide = document["slide"].take();
+                editing::paste_slide_text_style(&mut slide, &style);
+                if self.theme_id == id {
+                    self.editor.scope.clear();
+                    self.save_object_edit(slide, cx);
+                    return;
+                }
+                let (method, mutation) = if self.kind == DocumentKind::Prop {
+                    (
+                        "mutateProps",
+                        json!({"type":"updateDocument","propId":id,"slide":slide}),
+                    )
+                } else {
+                    (
+                        "mutateStageContent",
+                        json!({"type":"replaceLayout","layoutId":id,"layout":{"slide":slide}}),
+                    )
+                };
+                self.run_document_operation(
+                    DocumentOperation {
+                        method,
+                        mutation,
+                        created: None,
+                    },
+                    cx,
+                );
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn insert_document_copy(&mut self, mut document: Value, cx: &mut Context<Self>) {
+        let operation = if self.kind == DocumentKind::Prop {
+            let folder = self.selected_prop_collection(cx);
+            DocumentOperation {
+                method: "mutateProps",
+                mutation: json!({"type":"paste","prop":document,"folder":folder}),
+                created: Some("createdPropId"),
+            }
+        } else {
+            let base = document["title"].as_str().unwrap_or_default().to_owned();
+            let layouts = self.document_choices(cx);
+            let Some(title) = std::iter::once(base.clone())
+                .chain((2..).map(|suffix| format!("{base} {suffix}")))
+                .find(|title| layouts.iter().all(|(_, _, existing)| existing != title))
+            else {
+                return;
+            };
+            document["slide"]["name"] = json!(title);
+            DocumentOperation {
+                method: "mutateStageContent",
+                mutation: json!({"type":"createLayout","title":title,"slide":document["slide"]}),
+                created: Some("createdLayoutId"),
+            }
+        };
+        self.run_document_operation(operation, cx);
+    }
+
+    fn delete_document(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (method, mutation) = if self.kind == DocumentKind::Prop {
+            ("mutateProps", json!({"type":"delete","propId":id}))
+        } else {
+            (
+                "mutateStageContent",
+                json!({"type":"deleteLayout","layoutId":id}),
+            )
+        };
+        self.run_document_operation(
+            DocumentOperation {
+                method,
+                mutation,
+                created: None,
+            },
+            cx,
+        );
     }
 
     pub(super) fn mask_action(&mut self, id: &str, action: &str, cx: &mut Context<Self>) {
@@ -560,10 +680,11 @@ impl SlideCanvas {
                     copy["size"] =
                         json!({"width":self.slide["width"], "height":self.slide["height"]});
                 }
-                self.editor.rows.mask_clipboard = Some((content.workspace_path.clone(), copy));
+                self.editor.rows.document_clipboard =
+                    Some((self.kind, content.workspace_path.clone(), copy));
             }
             "paste" => {
-                if let Some(mask) = self.mask_clipboard(cx) {
+                if let Some(mask) = self.document_clipboard(cx) {
                     self.mutate_mask(json!({"type":"paste","maskId":id,"mask":mask}), cx);
                 }
             }
@@ -1294,14 +1415,10 @@ impl SlideCanvas {
                         "mutateMasks",
                         json!({"type":"updateDocument","maskId":self.theme_id,"title":title}),
                     ),
-                    DocumentKind::Stage => {
-                        let mut layout = root;
-                        layout["title"] = json!(title);
-                        (
-                            "mutateStageContent",
-                            json!({"type":"replaceLayout","layoutId":self.theme_id,"layout":layout}),
-                        )
-                    }
+                    DocumentKind::Stage => (
+                        "mutateStageContent",
+                        json!({"type":"replaceLayout","layoutId":self.theme_id,"layout":{"title":title}}),
+                    ),
                     DocumentKind::Theme | DocumentKind::Ccli => return true,
                 }
             }
@@ -1702,6 +1819,10 @@ impl SlideCanvas {
         let kind = self.kind;
         let current = (self.theme_id.clone(), self.slide_id.clone());
         let previewing = self.editor.document_preview.is_some();
+        let deletes = matches!(
+            operation.mutation["type"].as_str(),
+            Some("delete" | "deleteLayout")
+        );
         let answer = runtime.lanes.workspace(&path, move |revision| {
             let mut mutation = operation.mutation;
             if operation.method == "mutateStageContent" && mutation["type"] == "replaceLayout" {
@@ -1718,7 +1839,9 @@ impl SlideCanvas {
                     })
                     .cloned()
                     .ok_or("The stage layout was removed.")?;
-                layout["title"] = mutation["layout"]["title"].clone();
+                for (key, value) in mutation["layout"].as_object().into_iter().flatten() {
+                    layout[key] = value.clone();
+                }
                 mutation["layout"] = layout;
             }
             let mut args = vec![json!(scope), mutation, json!(revision)];
@@ -1780,6 +1903,7 @@ impl SlideCanvas {
                 match result {
                     Ok((snapshot, created, selected_slide)) => {
                         let previous_slides = view.layout_choices(cx);
+                        let previous_documents = view.document_choices(cx);
                         runtime.content.update(cx, |content, cx| {
                             content.apply_document(snapshot);
                             cx.notify();
@@ -1807,6 +1931,26 @@ impl SlideCanvas {
                                 .iter()
                                 .any(|mask| mask["id"] == current.0)
                         {
+                            view.finish_document_save(cx);
+                            cx.notify();
+                            return;
+                        }
+                        if deletes
+                            && matches!(kind, DocumentKind::Prop | DocumentKind::Stage)
+                            && view.root_document(cx).is_none()
+                        {
+                            // The open document was deleted: open the next one, or the one before it.
+                            let index = previous_documents
+                                .iter()
+                                .position(|(owner, _, _)| *owner == current.0)
+                                .unwrap_or(0);
+                            let documents = view.document_choices(cx);
+                            let (owner, slide, _) = documents
+                                .get(index)
+                                .or(documents.last())
+                                .cloned()
+                                .unwrap_or_default();
+                            view.editor.navigate.get_or_insert((kind, owner, slide));
                             view.finish_document_save(cx);
                             cx.notify();
                             return;

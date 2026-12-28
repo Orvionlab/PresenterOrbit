@@ -1541,8 +1541,8 @@ impl SlideCanvas {
     pub(super) fn document_list_focus(&self) -> Option<&FocusHandle> {
         match self.kind {
             DocumentKind::Slide => self.editor.rows.slide_focus.as_ref(),
-            DocumentKind::Mask | DocumentKind::Theme => self.editor.rows.list_focus.as_ref(),
-            _ => None,
+            DocumentKind::Ccli => None,
+            _ => self.editor.rows.list_focus.as_ref(),
         }
     }
     fn document_list_focused(&self, window: &Window) -> bool {
@@ -1554,6 +1554,9 @@ impl SlideCanvas {
             DocumentKind::Mask => self.mask_action(&self.theme_id.clone(), action, cx),
             DocumentKind::Slide => {
                 self.presentation_slide_action(&self.slide_id.clone(), action, cx)
+            }
+            DocumentKind::Prop | DocumentKind::Stage => {
+                self.document_action(&self.theme_id.clone(), action, cx)
             }
             _ => self.theme_slide_action(&self.slide_id.clone(), action, window, cx),
         }

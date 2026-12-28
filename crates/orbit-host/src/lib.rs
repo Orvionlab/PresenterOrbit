@@ -3565,7 +3565,7 @@ fn mutate_stage_content(state: &AppState, args: &[Value]) -> Result<Value, Strin
     };
     let mut response = json!({
         "changed": result.changed,
-        "workspace": workspace_keys_response(&result.workspace, &["stageLayouts", "stageMessage"]),
+        "workspace": workspace_keys_response(&result.workspace, &["stageLayouts", "stageScreenAssignments", "stageMessage"]),
         "revision": revision,
     });
     if result.changed {

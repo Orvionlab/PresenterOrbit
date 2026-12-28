@@ -1241,6 +1241,8 @@ pub fn mutate_stage_content(
     validate_stage_message(&message)?;
     let original_layouts = layouts.clone();
     let original_message = message.clone();
+    let mut assignments = value_array(document, "stageScreenAssignments")?;
+    let original_assignments = assignments.clone();
     let mut created_layout_id = None;
 
     match operation {
@@ -1318,6 +1320,17 @@ pub fn mutate_stage_content(
             }
             layouts[index] = layout;
         }
+        "deleteLayout" => {
+            let layout_id =
+                required_mutation_string(mutation, "layoutId", "Stage layout id is required.")?;
+            let index = layouts
+                .iter()
+                .position(|item| item["id"] == layout_id)
+                .ok_or_else(|| "Stage layout was not found.".to_string())?;
+            layouts.remove(index);
+            // A later layout can receive the same id, so no screen may keep pointing at it.
+            assignments.retain(|assignment| assignment["layoutId"] != layout_id);
+        }
         "setMessageText" => {
             let text = mutation
                 .get("text")
@@ -1348,11 +1361,11 @@ pub fn mutate_stage_content(
     validate_stage_message(&message)?;
     let changed = layouts != original_layouts || message != original_message;
     let workspace = if changed {
-        save_read_document(
-            path,
-            workspace,
-            &json!({ "stageLayouts": layouts, "stageMessage": message }),
-        )?
+        let mut patch = json!({ "stageLayouts": layouts, "stageMessage": message });
+        if assignments != original_assignments {
+            patch["stageScreenAssignments"] = json!(assignments);
+        }
+        save_read_document(path, workspace, &patch)?
     } else {
         workspace
     };
@@ -1370,6 +1383,7 @@ fn validate_stage_content_mutation_keys(
     let allowed = match operation {
         "createLayout" => &["type", "title", "slide"][..],
         "replaceLayout" => &["type", "layoutId", "layout"][..],
+        "deleteLayout" => &["type", "layoutId"][..],
         "setMessageText" => &["type", "text"][..],
         "setMessageState" => &["type", "state"][..],
         "clearMessage" => &["type"][..],
