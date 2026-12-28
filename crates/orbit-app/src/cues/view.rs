@@ -202,6 +202,12 @@ enum PlaylistRow {
     EndSpace,
 }
 
+/// The slide at the top of the list, or the start of its playlist entry without a cue.
+struct ViewAnchor {
+    entry: String,
+    cue: Option<usize>,
+}
+
 pub struct CueView {
     runtime: Runtime,
     visible: HashMap<(usize, usize), Entity<Preview>>,
@@ -271,6 +277,9 @@ pub struct CueView {
     estimated_for: (bool, Pixels),
     /// The saved position, until the slides it belongs to are loaded.
     restored_top: Option<ListOffset>,
+    view_anchor: Option<ViewAnchor>,
+    /// The next row rebuild returns to `view_anchor`.
+    keep_anchor: bool,
     list_metrics: (Pixels, Pixels),
     _subscriptions: Vec<Subscription>,
 }
@@ -398,14 +407,11 @@ impl CueView {
             let orbit_ui::controls::SliderEvent::Change(value) = event else {
                 return;
             };
+            view.remember_top_slide();
             view.columns = columns_for(value.end());
-            let height = view.estimated_row_height(cx);
-            let top = view.scroll.logical_scroll_top();
-            view.scroll
-                .reset_with_uniform_height(view.rows.len(), height);
-            view.scroll.scroll_to(top);
-            view.playlist_scroll
-                .reset_with_uniform_height(view.playlist_rows.len(), height);
+            if view.keep_anchor {
+                view.rebuild_rows(cx);
+            }
             cx.notify();
         });
         let subscriptions = vec![
@@ -489,6 +495,8 @@ impl CueView {
             playlist_scroll,
             estimated_for: Default::default(),
             restored_top: None,
+            view_anchor: None,
+            keep_anchor: false,
             list_metrics: (px(0.), px(0.)),
             _subscriptions: subscriptions,
         }
@@ -496,8 +504,12 @@ impl CueView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let content = self.runtime.content.read(cx);
         let ui = self.runtime.ui.read(cx);
-        self.continuous =
+        let continuous =
             self.continuous(cx) && content.playlist(&ui.selected_playlist_id).is_some();
+        if self.continuous != continuous {
+            self.remember_top_slide();
+            self.continuous = continuous;
+        }
         let workspace = content.workspace_path.clone();
         let columns = if self.mode == Mode::Table {
             1
@@ -532,7 +544,6 @@ impl CueView {
             if changed_columns {
                 self.rebuild_rows(cx);
                 self.visible.clear();
-                self.live_key = Default::default();
             }
             return;
         }
@@ -661,7 +672,6 @@ impl CueView {
                 if !in_place {
                     view.press = None;
                     view.visible.clear();
-                    view.live_key = Default::default();
                 }
                 if !order_only {
                     view.loaded_generation = key.0;
@@ -673,14 +683,58 @@ impl CueView {
                         actions::error(&view.runtime, cx, error);
                     }
                 }
-                view.rebuild_rows(cx);
+                let anchored = view.rebuild_rows(cx);
+                if !in_place && !anchored {
+                    view.live_key = Default::default();
+                }
                 cx.notify();
             })
             .ok();
         })
         .detach();
     }
-    fn rebuild_rows(&mut self, cx: &App) {
+    fn remember_top_slide(&mut self) {
+        let (entry, row) = if self.continuous {
+            match self
+                .playlist_rows
+                .get(self.playlist_scroll.logical_scroll_top().item_ix)
+            {
+                Some(PlaylistRow::Marker(entry, _)) => (Some(entry.id.clone()), None),
+                Some(PlaylistRow::Cues(row)) => (None, self.rows.get(*row)),
+                Some(PlaylistRow::EndSpace) | None => return,
+            }
+        } else {
+            (
+                None,
+                self.rows.get(self.scroll.logical_scroll_top().item_ix),
+            )
+        };
+        let anchor = if let Some(entry) = entry {
+            ViewAnchor { entry, cue: None }
+        } else {
+            let Some((document, start, end)) = row.copied() else {
+                return;
+            };
+            let Some(document) = self.documents.get(document) else {
+                return;
+            };
+            // Keeping the same slide while it is in the top row stops repeated changes from drifting up.
+            let known = self
+                .view_anchor
+                .as_ref()
+                .filter(|anchor| anchor.entry == document.entry)
+                .and_then(|anchor| anchor.cue)
+                .filter(|cue| (start..end).contains(cue));
+            ViewAnchor {
+                entry: document.entry.clone(),
+                cue: known.or((self.continuous || start > 0).then_some(start)),
+            }
+        };
+        self.view_anchor = Some(anchor);
+        self.keep_anchor = true;
+    }
+    /// Returns whether the list went back to the remembered slide.
+    fn rebuild_rows(&mut self, cx: &App) -> bool {
         let columns = if self.mode == Mode::Table {
             1
         } else {
@@ -702,7 +756,23 @@ impl CueView {
             }
         }
         let restored = self.restored_top.take();
-        let top = restored.unwrap_or_else(|| self.scroll.logical_scroll_top());
+        let anchor = std::mem::take(&mut self.keep_anchor)
+            .then_some(self.view_anchor.as_ref())
+            .flatten()
+            .filter(|_| restored.is_none());
+        let anchor_row = anchor.and_then(|anchor| {
+            self.rows.iter().position(|(document, start, end)| {
+                self.documents[*document].entry == anchor.entry
+                    && (*start..*end).contains(&anchor.cue.unwrap_or(0))
+            })
+        });
+        let at_row = |item_ix| ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        };
+        let top = restored
+            .or(anchor_row.map(at_row))
+            .unwrap_or_else(|| self.scroll.logical_scroll_top());
         let height = self.estimated_row_height(cx);
         self.scroll
             .reset_with_uniform_height(self.rows.len(), height);
@@ -743,10 +813,23 @@ impl CueView {
         if !self.playlist_rows.is_empty() {
             self.playlist_rows.push(PlaylistRow::EndSpace);
         }
+        let anchor_index = anchor.and_then(|anchor| {
+            self.playlist_rows.iter().position(|row| match row {
+                PlaylistRow::Marker(entry, _) => anchor.cue.is_none() && entry.id == anchor.entry,
+                PlaylistRow::Cues(row) => anchor.cue.is_some() && Some(*row) == anchor_row,
+                PlaylistRow::EndSpace => false,
+            })
+        });
+        let scroll = anchor_index.map_or(scroll, at_row);
         self.playlist_scroll
             .reset_with_uniform_height(self.playlist_rows.len(), height);
         if scroll.item_ix < self.playlist_rows.len() {
             self.playlist_scroll.scroll_to(scroll);
+        }
+        if self.continuous {
+            anchor_index.is_some()
+        } else {
+            anchor_row.is_some()
         }
     }
     pub fn command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -892,18 +975,24 @@ impl CueView {
         self.mode.key()
     }
     pub fn set_view(&mut self, mode: &str, cx: &mut Context<Self>) {
-        let previous = self.mode;
-        match mode {
-            "continuous" => self.toggle_continuous(cx),
-            "easy" => self.mode = Mode::Easy,
-            "grid" => self.mode = Mode::Grid,
-            "table" => self.mode = Mode::Table,
+        let next = match mode {
+            "continuous" => {
+                self.toggle_continuous(cx);
+                self.mode
+            }
+            "easy" => Mode::Easy,
+            "grid" => Mode::Grid,
+            "table" => Mode::Table,
             _ => return,
-        }
-        if self.mode != previous {
+        };
+        if self.mode != next {
+            self.remember_top_slide();
+            self.mode = next;
             self.visible.clear();
-            self.playlist_scroll
-                .reset_with_uniform_height(self.playlist_rows.len(), self.estimated_row_height(cx));
+            self.sync_view_options(cx);
+            if self.keep_anchor {
+                self.rebuild_rows(cx);
+            }
         }
         cx.notify();
     }

@@ -22,6 +22,7 @@ impl CueView {
             let regroup = self.view_options.shown.group_slides != options.group_slides;
             self.view_options.shown = options;
             if regroup {
+                self.remember_top_slide();
                 self.rebuild_rows(cx);
             }
         }
