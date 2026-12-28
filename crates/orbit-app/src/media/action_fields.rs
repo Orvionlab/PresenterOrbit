@@ -1,4 +1,5 @@
 use super::*;
+use crate::automation::validate::CLEAR_LAYERS;
 use orbit_ui::controls::{CheckboxField, Field};
 impl MediaBin {
     fn action_choices(
@@ -163,15 +164,7 @@ impl MediaBin {
                 "targetLayer",
                 "automation.macros.target",
                 action["targetLayer"].as_str().unwrap_or("all"),
-                choices(&[
-                    "all",
-                    "slide",
-                    "background",
-                    "prop",
-                    "audio",
-                    "messages",
-                    "video-input",
-                ]),
+                choices(&CLEAR_LAYERS),
                 cx,
             ));
         }
@@ -457,16 +450,7 @@ impl MediaBin {
                         }
                     }
                     if kind == "clear"
-                        && ![
-                            "all",
-                            "slide",
-                            "background",
-                            "prop",
-                            "audio",
-                            "messages",
-                            "video-input",
-                        ]
-                        .contains(&action["targetLayer"].as_str().unwrap_or("all"))
+                        && !CLEAR_LAYERS.contains(&action["targetLayer"].as_str().unwrap_or("all"))
                     {
                         return false;
                     }
