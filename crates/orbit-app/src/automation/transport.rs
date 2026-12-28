@@ -25,6 +25,43 @@ pub fn command(layer: &str, action: &str) -> Value {
     json!({"layer": layer, "action": action})
 }
 
+/// The audience screens whose program carries this layer.
+pub(crate) fn layer_screens(snapshot: &Value, layer: &str) -> Vec<String> {
+    crate::output::view::screens(snapshot)
+        .into_iter()
+        .filter(|(_, config)| {
+            config["type"] == "audience"
+                && (layer == "announcements" || config["contentDestination"] != "announcements")
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The clock of this selection on the first screen that plays it, or null. Blocks.
+pub(crate) fn read_playback(
+    host: &orbit_host::Host,
+    layer: &str,
+    selection: &Value,
+    screens: Vec<String>,
+) -> Result<Value, String> {
+    for screen in screens {
+        let (method, args) = if layer == "music" {
+            ("getNativeMusicPlayback", vec![json!(screen)])
+        } else {
+            (
+                "getNativeMediaPlayback",
+                vec![json!(screen), json!(layer == "announcements")],
+            )
+        };
+        let answer = output_call(host, method, args)?;
+        let playback = &answer["playback"];
+        if playback.is_object() && playback["selectionId"] == *selection {
+            return Ok(playback.clone());
+        }
+    }
+    Ok(Value::Null)
+}
+
 /// `formatTimerValue` for the time row: `MM:SS`, or `H:MM:SS` from an hour.
 pub fn clock(seconds: f64) -> String {
     let total = seconds.max(0.).floor() as u64;
@@ -512,15 +549,7 @@ impl Transport {
                     let key = this.playback_key(cx)?;
                     let output = this.runtime.output.read(cx);
                     let layer = this.layer;
-                    let screens = crate::output::view::screens(output.snapshot.as_deref()?)
-                        .into_iter()
-                        .filter(|(_, config)| {
-                            config["type"] == "audience"
-                                && (layer == "announcements"
-                                    || config["contentDestination"] != "announcements")
-                        })
-                        .map(|(id, _)| id)
-                        .collect::<Vec<_>>();
+                    let screens = layer_screens(output.snapshot.as_deref()?, layer);
                     (!screens.is_empty()).then(|| {
                         (
                             this.runtime.host.clone(),
@@ -543,24 +572,7 @@ impl Transport {
                 break;
             };
             let read = cx
-                .background_spawn(async move {
-                    for screen in screens {
-                        let (method, args) = if layer == "music" {
-                            ("getNativeMusicPlayback", vec![json!(screen)])
-                        } else {
-                            (
-                                "getNativeMediaPlayback",
-                                vec![json!(screen), json!(layer == "announcements")],
-                            )
-                        };
-                        let answer = output_call(&host, method, args)?;
-                        let playback = &answer["playback"];
-                        if playback.is_object() && playback["selectionId"] == selection {
-                            return Ok(playback.clone());
-                        }
-                    }
-                    Ok(Value::Null)
-                })
+                .background_spawn(async move { read_playback(&host, layer, &selection, screens) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.playback_key(cx).as_ref() != Some(&key) {

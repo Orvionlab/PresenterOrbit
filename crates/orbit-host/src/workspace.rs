@@ -10547,7 +10547,8 @@ fn write_media(
     }))
 }
 
-const MEDIA_ITEM_FIELDS: [&str; 14] = [
+const MEDIA_ITEM_FIELDS: [&str; 15] = [
+    "backgroundNextCue",
     "audioPlayback",
     "audioLoopCount",
     "audioLoopTime",
@@ -11346,6 +11347,11 @@ fn validate_media_runtime_settings(media: &Value) -> Result<(), String> {
             return Err(
                 "Audio preview trim requires a valid in point and an optional out point.".into(),
             );
+        }
+    }
+    if let Some(cue) = media.get("backgroundNextCue") {
+        if media["type"] != "video" || cue.as_str().is_none_or(str::is_empty) {
+            return Err("The next cue requires a video asset and a target.".into());
         }
     }
     if let Some(playback) = media.get("audioPlayback") {

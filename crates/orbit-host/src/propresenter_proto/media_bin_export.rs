@@ -1327,6 +1327,12 @@ fn media_losses(media: &Value, kind: &str, findings: &mut BTreeSet<String>) {
             "{label} backgroundPlayback has no {kind} schema field."
         ));
     }
+    if media
+        .get("backgroundNextCue")
+        .is_some_and(|value| value != "none")
+    {
+        findings.insert(format!("{label} backgroundNextCue is not exported."));
+    }
     if kind != "audio" && media.get("audioPlayback").is_some() {
         findings.insert(format!("{label} audioPlayback has no {kind} schema field."));
     }

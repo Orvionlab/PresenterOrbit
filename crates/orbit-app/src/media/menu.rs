@@ -482,6 +482,9 @@ impl MediaBin {
                 if field == "backgroundTransition" {
                     visual_options.push(MenuEntry::Separator);
                 }
+                if end {
+                    visual_options.push(self.next_cue_entry(item, cx));
+                }
             }
         }
         let entries = if item["type"] == "audio" {

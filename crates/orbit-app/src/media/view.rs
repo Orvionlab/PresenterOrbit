@@ -27,6 +27,8 @@ pub(crate) use menu::choice_submenu;
 pub(crate) use menu::reveal_asset;
 #[path = "motion_background.rs"]
 mod motion_background;
+#[path = "next_cue.rs"]
+mod next_cue;
 #[path = "preview.rs"]
 mod preview;
 #[path = "preview_timeline.rs"]
@@ -183,6 +185,7 @@ pub struct MediaBin {
     libraries: Vec<Value>,
     rows: Vec<Value>,
     playlist: Playlist,
+    next_cue: Option<next_cue::Taken>,
     selected: String,
     marquee: Option<orbit_ui::controls::Marquee>,
     graphics_selected: HashSet<String>,
@@ -354,6 +357,7 @@ impl MediaBin {
         .detach();
         let grid_size = orbit_ui::controls::range_state(0., 1., 0.01, 0.5, cx);
         Self::follow_audio_playlist(cx);
+        Self::follow_next_cue(cx);
         let grid_subscription = cx.subscribe(
             &grid_size,
             |this, _, event: &orbit_ui::controls::SliderEvent, cx| {
@@ -494,6 +498,7 @@ impl MediaBin {
             libraries: vec![],
             rows: vec![],
             playlist: Playlist::default(),
+            next_cue: None,
             audio_fade: None,
             selected: String::new(),
             marquee: None,
@@ -1598,6 +1603,11 @@ impl MediaBin {
                     let selection = live["backgroundSelectionId"].as_u64().unwrap_or(0) + 1;
                     live["backgroundId"] = json!(id);
                     live["backgroundSelectionId"] = json!(selection);
+                    self.next_cue = (item["type"] == "video").then(|| next_cue::Taken {
+                        selection: json!(selection),
+                        library: self.library.clone(),
+                        ended: false,
+                    });
                     live["backgroundPlaybackState"] =
                         json!({"selectionId": selection, "status": "playing"});
                     crate::automation::runner::show_look_layer(live, "media");

@@ -190,6 +190,36 @@ pub fn audio_behavior<'a>(item: &'a Value, libraries: &[Value], library: &str) -
     })
 }
 
+/// The media item that follows a video from this library, unless the video repeats without end.
+pub fn next_cue<'a>(
+    item: &Value,
+    media: &'a [Value],
+    libraries: &[Value],
+    library: &str,
+) -> Option<&'a str> {
+    if super::video_loop::bin_playback(item) == super::video_loop::LOOP {
+        return None;
+    }
+    let cue = item["backgroundNextCue"].as_str()?;
+    let items = selection(media, libraries, false, library);
+    let next = match cue {
+        "none" => None,
+        "next" => {
+            let index = items.iter().position(|entry| entry["id"] == item["id"])?;
+            items.get(index + 1).copied()
+        }
+        "random" => items
+            .into_iter()
+            .filter(|entry| entry["id"] != item["id"])
+            .max_by_key(|_| uuid::Uuid::new_v4()),
+        "first" => items.first().copied(),
+        id => media
+            .iter()
+            .find(|entry| entry["id"] == id && matches!(text(entry, "type"), "image" | "video")),
+    };
+    next.map(|entry| text(entry, "id"))
+}
+
 pub fn select_audio(live: &mut Value, id: &str, library: &str) {
     live["audioId"] = json!(id);
     live["audioSelectionId"] = json!(live["audioSelectionId"].as_u64().unwrap_or(0) + 1);

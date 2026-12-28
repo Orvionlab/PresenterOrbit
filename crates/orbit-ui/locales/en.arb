@@ -3284,6 +3284,22 @@
   "@media.playback.loop": {
     "description": "User-facing loop text in the media interface."
   },
+  "media.nextCue": "Next Cue",
+  "@media.nextCue": {
+    "description": "Media menu submenu choosing what follows when a video ends."
+  },
+  "media.nextCue.next": "Next",
+  "@media.nextCue.next": {
+    "description": "Next Cue option: the following item in the same media playlist."
+  },
+  "media.nextCue.random": "Random",
+  "@media.nextCue.random": {
+    "description": "Next Cue option: a random other item in the same media playlist."
+  },
+  "media.nextCue.first": "First",
+  "@media.nextCue.first": {
+    "description": "Next Cue option: the first item in the same media playlist."
+  },
   "media.transitions": "Transitions...",
   "@media.transitions": {
     "description": "User-facing transitions text in the media interface."
