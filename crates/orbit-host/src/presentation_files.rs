@@ -321,7 +321,7 @@ fn pdf_slides(source: &Path, root: &Path) -> Result<Vec<Value>, String> {
         |index, _, image| {
             let target = root.join(format!("page-{}.png", index + 1));
             image.save(&target).map_err(|e| e.to_string())?;
-            slides.push(media_slide(&target, "image", "", (1920, 1080))?);
+            slides.push(media_slide(&target, "image", "", image.dimensions())?);
             Ok(())
         },
     )?;
