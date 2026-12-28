@@ -450,7 +450,7 @@ impl SlideCanvas {
                 _ => Source::Still {
                     key: key_source,
                     slide,
-                    transparent: self.kind == DocumentKind::Prop,
+                    transparent: true,
                 },
             }
         };
@@ -916,7 +916,6 @@ impl SlideCanvas {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = *cx.theme();
-        let transparent = matches!(self.kind, DocumentKind::Prop | DocumentKind::Mask);
         let standalone = !matches!(self.kind, DocumentKind::Slide | DocumentKind::Theme);
         let mask = self.kind == DocumentKind::Mask;
         let draggable = !standalone || mask;
@@ -1011,13 +1010,9 @@ impl SlideCanvas {
                     .aria_selected(selected)
                     .cursor_pointer()
             })
-            .when(selected && !disabled, |el| {
-                el.bg(theme.colors.selected)
-                    .text_color(theme.colors.accent_text)
-            })
+            .when(!disabled, |el| el.text_color(theme.colors.text))
             .when(!selected && !disabled, |el| {
-                el.text_color(theme.colors.text)
-                    .hover(|style| style.bg(theme.colors.accent_soft))
+                el.hover(|style| style.bg(theme.colors.accent_soft))
             })
             .when(disabled, |el| {
                 el.bg(theme.colors.preview_matte_bg)
@@ -1037,22 +1032,32 @@ impl SlideCanvas {
                 div()
                     .relative()
                     .w_full()
-                    .aspect_ratio(aspect)
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(theme.colors.border_soft)
-                    .bg(theme.colors.preview_matte_bg)
-                    .when_some(matte, |el, color| {
-                        el.bg(orbit_ui::color::opaque_rgb24(color))
-                    })
-                    .when(transparent && matte.is_none(), |el| {
-                        el.child(crate::media::transparency_background(
-                            &format!("{id_prefix}-{owner}"),
-                            cx,
-                        ))
-                    })
-                    .when(disabled, |el| el.opacity(0.35))
-                    .children(preview.map(|preview| div().absolute().size_full().child(preview))),
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .aspect_ratio(aspect)
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(theme.colors.border_soft)
+                            .bg(theme.colors.preview_matte_bg)
+                            .when_some(matte, |el, color| {
+                                el.bg(orbit_ui::color::opaque_rgb24(color))
+                            })
+                            .when(matte.is_none(), |el| {
+                                el.child(crate::media::transparency_background(
+                                    &format!("{id_prefix}-{owner}"),
+                                    cx,
+                                ))
+                            })
+                            .when(disabled, |el| el.opacity(0.35))
+                            .children(
+                                preview.map(|preview| div().absolute().size_full().child(preview)),
+                            ),
+                    )
+                    .when(selected, |el| {
+                        el.child(orbit_ui::controls::thumbnail_selection(Pixels::ZERO, cx))
+                    }),
             )
             .child(
                 div()

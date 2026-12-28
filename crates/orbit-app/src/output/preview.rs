@@ -908,6 +908,7 @@ impl Render for Preview {
             self.source,
             Some(
                 Source::Mask { .. }
+                    | Source::StageLayout { .. }
                     | Source::Still {
                         transparent: true,
                         ..
