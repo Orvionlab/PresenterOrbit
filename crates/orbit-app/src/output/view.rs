@@ -181,6 +181,7 @@ impl OutputView {
                     .w(viewport.width)
                     .h(viewport.height)
                     .track_focus(&self.expanded_focus)
+                    .on_click(cx.listener(|view, _, window, cx| view.close_preview(window, cx)))
                     .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
