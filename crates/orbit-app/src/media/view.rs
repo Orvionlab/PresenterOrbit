@@ -186,6 +186,7 @@ pub struct MediaBin {
     rows: Vec<Value>,
     playlist: Playlist,
     next_cue: Option<next_cue::Taken>,
+    next_cue_lead: Duration,
     selected: String,
     marquee: Option<orbit_ui::controls::Marquee>,
     graphics_selected: HashSet<String>,
@@ -499,6 +500,7 @@ impl MediaBin {
             rows: vec![],
             playlist: Playlist::default(),
             next_cue: None,
+            next_cue_lead: next_cue::DRAW,
             audio_fade: None,
             selected: String::new(),
             marquee: None,
@@ -1607,6 +1609,9 @@ impl MediaBin {
                         selection: json!(selection),
                         library: self.library.clone(),
                         ended: false,
+                        next: None,
+                        prepared: None,
+                        at: Some(std::time::Instant::now()),
                     });
                     live["backgroundPlaybackState"] =
                         json!({"selectionId": selection, "status": "playing"});
@@ -1898,6 +1903,9 @@ impl MediaBin {
             "next" => Some(("arrow-right", "media.playback.next")),
             _ => None,
         };
+        let next_cue = (grid && item["type"] == "video")
+            .then(|| next_cue::badge(&item, &self.media, *cx.global::<Translator>()))
+            .flatten();
         let preview = grid.then(|| {
             let label = if item["motionBackgroundLive"] == true {
                 Some(
@@ -2128,6 +2136,20 @@ impl MediaBin {
                         .when_some(playback_badge, |footer, (icon, label)| {
                             let label = cx.global::<Translator>().t(label);
                             let selector = format!("media-playback-{id}");
+                            footer.child(
+                                div()
+                                    .id(SharedString::from(selector.clone()))
+                                    .debug_selector(move || selector.clone())
+                                    .flex_none()
+                                    .aria_label(label.clone())
+                                    .tooltip(orbit_ui::controls::tooltip_text(label))
+                                    .child(
+                                        orbit_ui::icon(icon).text_color(theme.colors.text_muted),
+                                    ),
+                            )
+                        })
+                        .when_some(next_cue, |footer, (icon, label)| {
+                            let selector = format!("media-next-cue-{id}");
                             footer.child(
                                 div()
                                     .id(SharedString::from(selector.clone()))

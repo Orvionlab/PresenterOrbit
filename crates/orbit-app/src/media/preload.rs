@@ -28,6 +28,12 @@ impl MediaBin {
             return;
         }
         let cue_media = &self.runtime.ui.read(cx).hovered_cue_media;
+        let upcoming = self
+            .next_cue
+            .as_ref()
+            .and_then(|taken| taken.prepared.as_deref())
+            .and_then(|id| self.media.iter().find(|item| item["id"] == id))
+            .filter(|item| item["missing"] != true);
         let key = json!([
             self.workspace,
             self.preparation.revision,
@@ -35,6 +41,7 @@ impl MediaBin {
             self.preparation.hovered,
             self.selected,
             cue_media,
+            upcoming,
             self.runtime.output.read(cx).media_preparation_epoch
         ]);
         if self.preparation.key == key {
@@ -54,7 +61,8 @@ impl MediaBin {
             .unwrap_or(0);
         let mut standby = true;
         let mut seen = std::collections::HashSet::new();
-        let requests: Vec<_> = cue_media.iter()
+        let requests: Vec<_> = upcoming.into_iter()
+            .chain(cue_media)
             .chain(rows[start..].iter().chain(&rows[..start]).copied())
             .filter_map(|item| {
                 let transport = item.get("mediaTransport");
