@@ -824,6 +824,24 @@ pub fn network_address() -> Result<String, String> {
     Ok(address.to_string())
 }
 
+/// The IPv4 address of every connected adapter, including one without a gateway.
+pub fn network_adapter_addresses() -> Result<Value, String> {
+    let adapters = if_addrs::get_if_addrs().map_err(|error| error.to_string())?;
+    let mut addresses: Vec<_> = adapters
+        .into_iter()
+        .filter(|adapter| adapter.is_oper_up() && !adapter.is_loopback() && adapter.ip().is_ipv4())
+        .map(|adapter| (adapter.name.clone(), adapter.ip()))
+        .collect();
+    if addresses.is_empty() {
+        return Err("No local network address is available.".into());
+    }
+    addresses.sort();
+    Ok(addresses
+        .into_iter()
+        .map(|(name, address)| json!({ "name": name, "address": address }))
+        .collect())
+}
+
 fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
     let object = value.as_object();
     Ok(RemoteSettings {

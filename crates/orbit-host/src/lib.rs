@@ -242,6 +242,7 @@ fn bridge_invoke_inner(
         "replaceLibrarySearchIndex" => replace_library_search_index(state, &args),
         "searchLibraryIndex" => search_library_index(state, &args),
         "getRemoteNetworkAddress" => remote::network_address().map(Value::String),
+        "getNetworkAdapterAddresses" => remote::network_adapter_addresses(),
         "getSettings" => get_settings(app, state, args.first() == Some(&Value::Bool(true))),
         "saveSettings" => save_settings(
             app,

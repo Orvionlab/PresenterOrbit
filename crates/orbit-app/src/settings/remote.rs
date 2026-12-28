@@ -16,6 +16,9 @@ use super::view::SettingsView;
 pub struct Remote {
     pub address: Option<Result<String, String>>,
     pub requested: bool,
+    /// The name and address of each connected network adapter.
+    pub adapters: Option<Result<Vec<(String, String)>, String>>,
+    pub adapters_requested: bool,
     pub link_open: bool,
     qr: Option<(String, Rc<QrCode>)>,
 }
@@ -106,6 +109,38 @@ impl SettingsView {
                         .as_str()
                         .map(str::to_string)
                         .ok_or_else(|| "The network address is not text.".to_string())
+                }));
+                cx.notify();
+            },
+        );
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn load_network_adapters(&mut self, cx: &mut Context<Self>) {
+        if self.remote.adapters_requested {
+            return;
+        }
+        self.remote.adapters_requested = true;
+        self.host_call(
+            "getNetworkAdapterAddresses",
+            Vec::new(),
+            cx,
+            |view, result, cx| {
+                view.remote.adapters = Some(result.and_then(|adapters| {
+                    adapters
+                        .as_array()
+                        .and_then(|adapters| {
+                            adapters
+                                .iter()
+                                .map(|adapter| {
+                                    Some((
+                                        adapter["name"].as_str()?.to_string(),
+                                        adapter["address"].as_str()?.to_string(),
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .ok_or_else(|| "The network adapters are not valid.".to_string())
                 }));
                 cx.notify();
             },

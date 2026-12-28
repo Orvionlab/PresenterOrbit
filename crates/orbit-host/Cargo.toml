@@ -69,6 +69,8 @@ midir = "0.11.1"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 # mDNS/DNS-SD advertisement for the current ProPresenter Remote service.
 mdns-sd = { version = "0.21.6", default-features = false }
+# Lists the network adapters; already in the lockfile through mdns-sd.
+if-addrs = "0.15"
 iroh = "1.7.0"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }

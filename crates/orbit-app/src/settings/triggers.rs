@@ -432,7 +432,7 @@ impl SettingsView {
 
     fn osc_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(not(test))]
-        self.load_remote_address(cx);
+        self.load_network_adapters(cx);
         let t = *cx.global::<Translator>();
         let settings = self.settings(cx);
         let remote = &settings["remoteSettings"];
@@ -443,12 +443,17 @@ impl SettingsView {
         } else if let Some(error) = settings["oscError"].as_str() {
             error.to_string()
         } else {
-            let address = match &self.remote.address {
-                Some(Ok(address)) => address.clone(),
-                Some(Err(_)) => t.t("settings.remote.addressUnavailable"),
+            let port = &remote["oscPort"];
+            match &self.remote.adapters {
+                Some(Ok(adapters)) => adapters
+                    .iter()
+                    .map(|(name, address)| format!("\n{name}: {address}, UDP {port}"))
+                    .collect(),
+                Some(Err(_)) => {
+                    format!("{}, UDP {port}", t.t("settings.remote.addressUnavailable"))
+                }
                 None => t.t("settings.remote.addressLoading"),
-            };
-            format!("{address}, UDP {}", remote["oscPort"])
+            }
         };
         let failed = network && osc && settings["oscError"].is_string();
         let warning = cx.theme().colors.warning;

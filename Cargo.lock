@@ -7374,6 +7374,7 @@ dependencies = [
  "hayro",
  "html5ever 0.38.0",
  "icu_normalizer",
+ "if-addrs",
  "image",
  "iroh",
  "libloading 0.8.9",

@@ -258,3 +258,7 @@ browser crash/endurance checks, and hardware acceptance remain deferred.
 ### Accent-insensitive Bible search
 
 `icu_normalizer` 2.4 (Unicode-3.0) decomposes letters for the Bible search. It was already in `Cargo.lock` through `url`, so the lockfile gains no package.
+
+### Network adapter addresses
+
+`if-addrs` 0.15 (MIT OR BSD-3-Clause, https://github.com/messense/if-addrs) lists the network adapters and their addresses for the OSC settings. The standard library cannot do this. It was already in `Cargo.lock` through `mdns-sd`, so the lockfile gains no package.
