@@ -1070,12 +1070,7 @@ impl SearchView {
             return;
         }
         let content = self.runtime.content.read(cx);
-        let theme_id = editor
-            .theme_id
-            .as_ref()
-            .or(content.last_used_theme.as_ref())
-            .cloned()
-            .unwrap_or_default();
+        let theme_id = editor.theme(content);
         let library = content
             .library(&self.runtime.ui.read(cx).selected_library_id)
             .or_else(|| content.libraries.first())
@@ -1112,6 +1107,7 @@ impl SearchView {
             .detach();
             return;
         }
+        self.remember_options(cx);
         let old = self.review.take();
         let mut review = old.unwrap_or_else(|| Review {
             source: (vec![], false),

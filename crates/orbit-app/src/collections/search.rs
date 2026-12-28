@@ -521,6 +521,9 @@ impl SearchView {
     fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.runtime.search.read(cx).open;
         if !open {
+            if self.input.is_some() {
+                self.remember_options(cx);
+            }
             if let Some(editor) = self.lyrics.as_mut().filter(|_| self.input.is_some()) {
                 editor.cancel_loading();
             }

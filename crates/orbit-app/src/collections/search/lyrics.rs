@@ -14,6 +14,10 @@ fn enabled_sources(runtime: &Runtime, cx: &App) -> Vec<Provider> {
     Provider::enabled(&output.settings)
 }
 
+const SIZE_SETTING: &str = "lyricsSize";
+const LINES_SETTING: &str = "lyricsMaxLines";
+const THEME_SETTING: &str = "lyricsTheme";
+
 struct Dimensions {
     fields: [Entity<InputState>; 2],
     _subscriptions: Vec<Subscription>,
@@ -53,7 +57,7 @@ pub(super) struct Editor {
     pub(super) title: Entity<InputState>,
     pub(super) artist: String,
     pub(super) picker: Entity<ThemePicker>,
-    pub(super) theme_id: Option<String>,
+    theme_id: Option<String>,
     text: Entity<TextareaState>,
     tracks: Vec<Track>,
     track_scroll: ScrollHandle,
@@ -83,6 +87,17 @@ impl Editor {
             self.auto && self.arrange,
         )
     }
+
+    /// The chosen layout while this workspace has it, otherwise the one last used here.
+    pub(super) fn theme(&self, content: &Content) -> String {
+        self.theme_id
+            .as_ref()
+            .filter(|id| crate::collections::tree_actions::theme_is_known(content, id))
+            .or(content.last_used_theme.as_ref())
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn reset_query(&mut self) {
         self.request += 1;
         self.pending = 0;
@@ -128,12 +143,22 @@ impl Editor {
                 cx.subscribe(&text, |_, _, _: &InputEvent, cx| cx.notify()),
                 cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
             ];
+        let saved = runtime.output.read(cx).settings["generalSettings"].clone();
+        let preset = saved[SIZE_SETTING]
+            .as_str()
+            .and_then(crate::resolution::parse)
+            .filter(|(w, h)| (1..=16384).contains(w) && (1..=16384).contains(h))
+            .unwrap_or(crate::resolution::COMMON[0]);
+        let listed = crate::resolution::COMMON.contains(&preset)
+            || crate::resolution::configured(runtime, cx)
+                .iter()
+                .any(|(size, _)| *size == preset);
         Self {
-            preset: crate::resolution::COMMON[0],
-            custom: None,
+            preset,
+            custom: (!listed).then(|| Dimensions::new(preset, window, cx)),
             query,
             picker: cx.new(|cx| ThemePicker::new(runtime.clone(), "quick-theme", cx)),
-            theme_id: None,
+            theme_id: saved[THEME_SETTING].as_str().map(str::to_owned),
             title,
             artist: String::new(),
             text,
@@ -152,7 +177,10 @@ impl Editor {
             selection: 0,
             load_failed: None,
             request: 0,
-            limit: 4,
+            limit: saved[LINES_SETTING]
+                .as_u64()
+                .filter(|n| (1..=8).contains(n))
+                .unwrap_or(4) as usize,
             auto: true,
             arrange: true,
             _subscriptions: subscriptions,
@@ -496,12 +524,7 @@ impl Editor {
 
         let runtime = &view.runtime;
         let content = runtime.content.read(cx);
-        let assignment = self
-            .theme_id
-            .as_ref()
-            .or(content.last_used_theme.as_ref())
-            .cloned()
-            .unwrap_or_default();
+        let assignment = self.theme(content);
         let layout = orbit_host::authoring::slide_theme(
             &content.workspace,
             &json!({"presentationThemeId":assignment}),
@@ -755,6 +778,37 @@ impl SearchView {
             _ => return false,
         }
         true
+    }
+
+    pub(super) fn remember_options(&self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.lyrics else {
+            return;
+        };
+        let mut options = json!({(LINES_SETTING):editor.limit});
+        if let Some(size) = editor.size(cx) {
+            options[SIZE_SETTING] = json!(crate::resolution::key(size));
+        }
+        if let Some(theme) = &editor.theme_id {
+            options[THEME_SETTING] = json!(theme);
+        }
+        let saved = &self.runtime.output.read(cx).settings["generalSettings"];
+        if options
+            .as_object()
+            .into_iter()
+            .flatten()
+            .all(|(key, value)| saved.get(key) == Some(value))
+        {
+            return;
+        }
+        let payload = json!({"generalSettings":options});
+        let task = crate::settings::persist::save(&self.runtime, cx, payload);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = task.await {
+                cx.update(|cx| crate::cues::actions::error(&runtime, cx, error));
+            }
+        })
+        .detach();
     }
 
     fn set_source_enabled(&mut self, provider: Provider, enabled: bool, cx: &mut Context<Self>) {
