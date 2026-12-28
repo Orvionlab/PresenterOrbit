@@ -6,7 +6,7 @@
 // Without signing secrets in the environment the artifacts are unsigned, and the script says so.
 import { spawn } from "node:child_process";
 import { fileHash } from "./file-hash.mts";
-import { chmod, cp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,6 @@ import {
   macAdHocEnvironment,
   signWindowsPortable,
   signingConfiguration,
-  verifyMacAdHocBundle,
   verifyOsSignature,
 } from "./os-code-signing.mts";
 
@@ -233,7 +232,6 @@ async function packageWindows() {
     "/V2",
     `/DVERSION=${version}`,
     `/DVERSIONNUM=${version.replace(/-.*$/u, "")}.0`,
-    `/DARCH=${architecture}`,
     `/DOUTFILE=${setup}`,
     `/DICON=${join(packaging, "icons", "icon.ico")}`,
     `/DLICENSEFILE=${licenseFile}`,

@@ -7341,7 +7341,6 @@ dependencies = [
  "orbit-ui",
  "qrcodegen",
  "raw-window-handle",
- "ring",
  "rusqlite",
  "semver",
  "serde",

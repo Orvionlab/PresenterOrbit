@@ -1223,24 +1223,7 @@ impl MediaBin {
                 surface.child(self.video_inspector_preview(source, window, cx))
             } else if visual {
                 self.request_effect_preview(&item, cx);
-                #[cfg(test)]
-                let current_frame = self.rendered_media_preview.as_ref().is_some_and(|frame| {
-                    frame.key == self.effect_preview_key
-                        && frame.key[2].as_f64() == Some(self.preview_frame_time())
-                });
-                surface
-                    .map(|surface| {
-                        #[cfg(test)]
-                        return surface.children(current_frame.then(|| {
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .debug_selector(|| "media-inspector-current-frame".into())
-                        }));
-                        #[cfg(not(test))]
-                        surface
-                    })
-                    .child(self.effect_preview.clone())
+                surface.child(self.effect_preview.clone())
             } else {
                 surface.child(self.audio_waveform(&item, cx))
             };

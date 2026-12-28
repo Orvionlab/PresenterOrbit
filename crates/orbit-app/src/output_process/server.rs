@@ -317,8 +317,6 @@ pub struct Shared {
     scene_accepted: AtomicBool,
     /// The last routing applied to the windows, so an unchanged one never recreates them.
     applied_routing: Mutex<Option<Value>>,
-    #[cfg(test)]
-    pub routing_attempts: std::sync::atomic::AtomicU64,
 }
 
 /// The `screenConfig` an `updateOutputScene` request carries, in a full snapshot or in a patch.
@@ -382,8 +380,6 @@ impl Shared {
         if applied.as_ref() == Some(&routing) {
             return;
         }
-        #[cfg(test)]
-        self.routing_attempts.fetch_add(1, Ordering::Relaxed);
         match self.host.invoke(
             "setDisplayOutputVisibility",
             vec![json!([]), json!(true), routing.clone()],
@@ -720,8 +716,6 @@ pub(super) fn start(options: Options, on_host: impl FnOnce(&Host)) -> Result<Sta
             control,
             scene_accepted: AtomicBool::new(false),
             applied_routing: Mutex::new(None),
-            #[cfg(test)]
-            routing_attempts: std::sync::atomic::AtomicU64::new(0),
         }),
         listener,
         queue,

@@ -5,7 +5,6 @@ pub mod meters;
 pub mod preview;
 pub mod protocol;
 pub mod scene;
-pub mod thumbnails;
 pub mod view;
 pub mod windows;
 

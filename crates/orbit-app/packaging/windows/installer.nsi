@@ -1,5 +1,5 @@
 ; Presenter Orbit installer. Compiled by scripts/package-gpui.mts with these defines:
-;   VERSION (semver text), VERSIONNUM (a.b.c.d), ARCH (x64|arm64), OUTFILE, ICON, LICENSEFILE,
+;   VERSION (semver text), VERSIONNUM (a.b.c.d), OUTFILE, ICON, LICENSEFILE,
 ;   FILES_INSTALL and FILES_UNINSTALL (generated .nsh lists of the staged app files).
 ;
 ; It replaces the Tauri NSIS installer in place: same product name, publisher, registry keys, install directory,

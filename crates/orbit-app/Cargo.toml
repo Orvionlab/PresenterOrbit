@@ -61,7 +61,6 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 tray-icon = { version = "0.24.2", default-features = false }
 
 [dev-dependencies]
-ring = "0.17"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 

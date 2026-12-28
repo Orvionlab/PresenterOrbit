@@ -187,7 +187,7 @@ pub struct AppView {
     search: Entity<SearchView>,
     output_preview: Entity<crate::output::view::OutputView>,
     output_groups_live: [bool; 2],
-    cue_thumbnails: Entity<crate::output::thumbnails::Thumbnails>,
+    cue_thumbnails: Entity<crate::cues::CueView>,
     slide_tools: Entity<slide_tools::SlideTools>,
     logo: Arc<gpui::Image>,
     cue_forms: Entity<crate::cues::Forms>,
@@ -531,8 +531,7 @@ impl AppView {
         let output_owner = cx.weak_entity();
         let output_preview =
             cx.new(|cx| crate::output::view::OutputView::new(runtime.clone(), output_owner, cx));
-        let cue_thumbnails =
-            cx.new(|cx| crate::output::thumbnails::Thumbnails::new(runtime.clone(), cx));
+        let cue_thumbnails = cx.new(|cx| crate::cues::CueView::new(runtime.clone(), cx));
         let cue_forms = cx.new(|cx| crate::cues::Forms::new(cue_thumbnails.clone(), cx));
         let canvas = cx.new(|cx| crate::canvas::SlideCanvas::new(runtime.clone(), cx));
         let screen_canvas =
