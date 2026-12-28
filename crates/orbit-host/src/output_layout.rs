@@ -312,7 +312,7 @@ impl OutputLayout {
         self.blends.resize(
             seams,
             BlendSeam {
-                width: self.tile_width.min(400) / 2,
+                width: self.tile_width.div_ceil(2).saturating_sub(1).min(200),
                 left: BlendCurve::default(),
                 right: BlendCurve::default(),
             },

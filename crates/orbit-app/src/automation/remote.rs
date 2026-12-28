@@ -85,7 +85,7 @@ pub fn action(
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("Stage screen is unavailable in the active workspace.")?;
-        action["details"] = json!({"assignments":[{"screenId":screen,"layoutId":id}]});
+        action["details"] = json!({"assignments":[{"screen":screen,"layout":id}]});
     }
     if matches!(command, "prop" | "message") {
         let operation = request["action"]

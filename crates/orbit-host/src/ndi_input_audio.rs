@@ -49,7 +49,7 @@ impl AudioReceiver {
                 unsafe { (self.free)(self.receiver.handle, &audio) };
                 result.map(Some)
             }
-            -1 => Err("NDI audio receiver connection failed.".into()),
+            FRAME_ERROR => Err("NDI audio receiver connection failed.".into()),
             _ => Ok(None),
         }
     }

@@ -572,7 +572,7 @@ fn peer_url(peer: &NetworkLinkPeer) -> Result<Url, String> {
         .map_err(|_| "Network Link peer host is invalid.".to_string())?;
     if url.scheme() != "http"
         || url.host_str().is_none()
-        || url.port() != Some(peer.port)
+        || url.port_or_known_default() != Some(peer.port)
         || url.path() != "/api/v1/link/cue"
         || !url.username().is_empty()
         || url.password().is_some()

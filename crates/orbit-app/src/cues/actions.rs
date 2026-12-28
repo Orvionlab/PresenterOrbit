@@ -266,7 +266,7 @@ pub(crate) fn run_native(
     let execute = move || {
         let mut payload = payload;
         payload["workspacePath"] = json!(expected);
-        let response = if before_save {
+        let mut response = if before_save {
             host.execute_operator_cue_before_save(
                 command,
                 &payload,
@@ -291,19 +291,20 @@ pub(crate) fn run_native(
             if let Some(index) = target {
                 let (command, mut payload) = cue_payload(&document, index, &library);
                 payload["workspacePath"] = json!(expected);
-                return if before_save {
+                response = if before_save {
                     host.execute_operator_cue_before_save(
                         command,
                         &payload,
                         workspace_revision,
                         Some(document.item.value.as_ref()),
                         None,
-                    )
+                    )?
                 } else {
-                    host.execute_cue_command(command, &payload)
+                    host.execute_cue_command(command, &payload)?
                 };
+            } else {
+                return Ok(json!({"ok":true,"changed":false,"revision":response["revision"]}));
             }
-            return Ok(json!({"ok":true,"changed":false,"revision":response["revision"]}));
         }
         if response["changed"] == true && publish {
             if let Some(patch) = response["patch"].as_object() {

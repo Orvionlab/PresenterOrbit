@@ -283,7 +283,7 @@ async function refresh() {
       el('cues').lastChild.onclick = () => send({command:'cue',workspacePath,presentationId:state.presentation.id,playlistEntryId:state.presentation.playlistEntryId,slideId:cue.id,cueInstanceId:cue.cueInstanceId});
     }
     const timerIds = new Set((state.timers || []).map(timer => timer.id));
-    for (const row of el('timers').children) if (!timerIds.has(row.dataset.timerId)) row.remove();
+    for (const row of Array.from(el('timers').children)) if (!timerIds.has(row.dataset.timerId)) row.remove();
     for (const timer of state.timers || []) {
       let row = Array.from(el('timers').children).find(node => node.dataset.timerId === timer.id);
       if (!row) {

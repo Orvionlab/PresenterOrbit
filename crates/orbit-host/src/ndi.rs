@@ -2210,7 +2210,8 @@ mod platform {
     use std::ffi::CString;
 
     const RTLD_NOW: c_int = 0x2;
-    const RTLD_LOCAL: c_int = 0x4;
+    // On Linux 0x4 is RTLD_NOLOAD, which refuses a library that is not loaded yet.
+    const RTLD_LOCAL: c_int = if cfg!(target_os = "macos") { 0x4 } else { 0 };
 
     #[cfg_attr(target_os = "linux", link(name = "dl"))]
     extern "C" {

@@ -623,7 +623,7 @@ fn update_timer(
     let entries = timer_source(&status)?;
     let (timer_index, timer) = resolve_timer(entries, selector)?;
     let body_id = body.get("id").ok_or("Timer update identity is required.")?;
-    if !identity_matches(body_id, timer, timer_index)? {
+    if !identity_matches(body_id, timer, timer_index, "name")? {
         return Err("Timer update identity does not match the timer path.".into());
     }
     if !body.get("allows_overrun").is_some_and(Value::is_boolean) {
@@ -731,7 +731,12 @@ fn only_keys(value: &Value, allowed: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn identity_matches(body_id: &Value, timer: &Value, index: usize) -> Result<bool, String> {
+fn identity_matches(
+    body_id: &Value,
+    entry: &Value,
+    index: usize,
+    name_field: &str,
+) -> Result<bool, String> {
     let Some(object) = body_id.as_object() else {
         return Err("Target identity must be an object.".into());
     };
@@ -741,7 +746,7 @@ fn identity_matches(body_id: &Value, timer: &Value, index: usize) -> Result<bool
     {
         return Err("Target identity contains unsupported fields.".into());
     }
-    let (id, name) = catalog_identity(timer, "name")?;
+    let (id, name) = catalog_identity(entry, name_field)?;
     let mut supplied = false;
     if let Some(value) = body_id.get("uuid") {
         let uuid = value
@@ -1300,7 +1305,7 @@ fn resolve_identity<'a>(
 ) -> Result<(usize, &'a Value), String> {
     let selector = identity_selector(target)?;
     let (index, entry) = resolve(entries, &selector, name_field)?;
-    if !identity_matches(target, entry, index)? {
+    if !identity_matches(target, entry, index, name_field)? {
         return Err("The target identity fields do not refer to the same item.".into());
     }
     Ok((index, entry))
