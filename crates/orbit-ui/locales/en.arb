@@ -3286,7 +3286,7 @@
   },
   "media.nextCue": "Next Cue",
   "@media.nextCue": {
-    "description": "Media menu submenu choosing what follows when a video ends."
+    "description": "Media menu submenu choosing what follows a video or a picture."
   },
   "media.nextCue.next": "Next",
   "@media.nextCue.next": {

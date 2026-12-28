@@ -1,10 +1,13 @@
-//! The Next Cue setting: a video taken from the media bin takes another media item when it ends.
+//! The Next Cue setting: media taken from the bin takes another media item when a video ends
+//! or a picture has been up for a moment.
 use super::*;
 use crate::automation::transport::{layer_screens, read_playback};
 use orbit_ui::controls::{MenuEntry, MenuItem};
 
 pub(super) const FIELD: &str = "backgroundNextCue";
 const POLL: Duration = Duration::from_millis(100);
+/// How long a picture stays up before its next cue.
+const PICTURE: Duration = Duration::from_millis(500);
 
 /// A decoder for the next video takes a moment to start, so it is made ready this long before the end.
 const PREPARE: Duration = Duration::from_secs(5);
@@ -52,7 +55,7 @@ pub(super) fn badge(
     media: &[Value],
     t: Translator,
 ) -> Option<(&'static str, String)> {
-    if video_loop::bin_playback(item) == video_loop::LOOP {
+    if video_loop::never_ends(item) {
         return None;
     }
     let (icon, choice) = match item[FIELD].as_str()? {
@@ -68,7 +71,7 @@ pub(super) fn badge(
     Some((icon, format!("{}: {choice}", t.t("media.nextCue"))))
 }
 
-/// The video the operator took from the bin, and the library it was taken from.
+/// The media the operator took from the bin, and the library it was taken from.
 pub(super) struct Taken {
     pub(super) selection: Value,
     pub(super) library: String,
@@ -77,8 +80,10 @@ pub(super) struct Taken {
     /// Chosen once, so a random choice is the item that was made ready.
     pub(super) next: Option<String>,
     pub(super) prepared: Option<String>,
-    /// When it was taken, until the program reports it playing.
-    pub(super) at: Option<std::time::Instant>,
+    pub(super) at: std::time::Instant,
+    /// The program reported this video playing, which timed the take.
+    pub(super) timed: bool,
+    pub(super) picture: bool,
 }
 
 impl MediaBin {
@@ -93,6 +98,16 @@ impl MediaBin {
                     let output = this.runtime.output.read(cx);
                     if output.live["backgroundSelectionId"] != taken.selection {
                         this.next_cue = None;
+                        return None;
+                    }
+                    if taken.picture {
+                        let clock = json!({
+                            "status": "playing", "rate": 1.,
+                            "currentTime": taken.at.elapsed().as_secs_f64(),
+                            "outSeconds": PICTURE.as_secs_f64(),
+                        });
+                        wait = next_poll(&clock, Duration::ZERO);
+                        this.advance_next_cue(&clock, Duration::ZERO, cx);
                         return None;
                     }
                     Some((
@@ -125,7 +140,7 @@ impl MediaBin {
                         Ok(playback) => {
                             this.measure_take(&playback);
                             wait = next_poll(&playback, this.next_cue_lead);
-                            this.advance_next_cue(&playback, cx)
+                            this.advance_next_cue(&playback, this.next_cue_lead, cx)
                         }
                         Err(error) => this.runtime.status.update(cx, |status, cx| {
                             if status.message != error {
@@ -161,23 +176,27 @@ impl MediaBin {
         let Some(running) = running(playback) else {
             return;
         };
-        let at = self.next_cue.as_mut().and_then(|taken| taken.at.take());
-        if let Some(latency) = at.and_then(|at| at.elapsed().checked_sub(running)) {
+        let Some(taken) = self.next_cue.as_mut().filter(|taken| !taken.timed) else {
+            return;
+        };
+        taken.timed = true;
+        if let Some(latency) = taken.at.elapsed().checked_sub(running) {
             self.next_cue_lead = (latency + DRAW).min(MAX_LEAD);
         }
     }
 
-    fn advance_next_cue(&mut self, playback: &Value, cx: &mut Context<Self>) {
+    fn advance_next_cue(&mut self, playback: &Value, lead: Duration, cx: &mut Context<Self>) {
         let Some(taken) = self.next_cue.as_mut().filter(|_| playback.is_object()) else {
             return;
         };
         let ending = playback["willLoop"] != true
             && playback["loop"] != true
-            && remaining(playback).is_some_and(|left| left <= self.next_cue_lead);
+            && remaining(playback).is_some_and(|left| left <= lead);
         let ended = (playback["status"] == "ended" || ending) && playback["error"].is_null();
         let ends_now = !std::mem::replace(&mut taken.ended, ended) && ended;
         let library = taken.library.clone();
         let chosen = taken.next.take();
+        let picture = taken.picture;
         let id = &self.runtime.output.read(cx).live["backgroundId"];
         let next = self
             .media
@@ -192,7 +211,9 @@ impl MediaBin {
                         model::next_cue(item, &self.media, &self.libraries, &library)
                             .map(str::to_owned)
                     })
-            });
+            })
+            // A picture that is its own next cue simply stays up.
+            .filter(|next| !(picture && *id == *next));
         if let Some(taken) = &mut self.next_cue {
             taken.next.clone_from(&next);
             if remaining(playback).is_some_and(|left| left <= PREPARE) {
@@ -222,7 +243,7 @@ impl MediaBin {
 
     pub(super) fn next_cue_entry(&self, item: &Value, cx: &Context<Self>) -> MenuEntry {
         let t = *cx.global::<Translator>();
-        let disabled = self.edits_blocked() || video_loop::bin_playback(item) == video_loop::LOOP;
+        let disabled = self.edits_blocked() || video_loop::never_ends(item);
         let current = item[FIELD].as_str().unwrap_or("none");
         let choice = |value: String, label: String| -> MenuEntry {
             let weak = cx.weak_entity();
@@ -232,7 +253,7 @@ impl MediaBin {
                 .on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_position = None;
-                        this.patch_selected_assets(&["video"], FIELD, json!(value), cx);
+                        this.patch_selected_assets(&["image", "video"], FIELD, json!(value), cx);
                     });
                 })
                 .into()

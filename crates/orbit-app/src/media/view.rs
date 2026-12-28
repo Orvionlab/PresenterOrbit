@@ -1605,13 +1605,15 @@ impl MediaBin {
                     let selection = live["backgroundSelectionId"].as_u64().unwrap_or(0) + 1;
                     live["backgroundId"] = json!(id);
                     live["backgroundSelectionId"] = json!(selection);
-                    self.next_cue = (item["type"] == "video").then(|| next_cue::Taken {
+                    self.next_cue = Some(next_cue::Taken {
                         selection: json!(selection),
                         library: self.library.clone(),
                         ended: false,
                         next: None,
                         prepared: None,
-                        at: Some(std::time::Instant::now()),
+                        at: std::time::Instant::now(),
+                        timed: false,
+                        picture: item["type"] == "image",
                     });
                     live["backgroundPlaybackState"] =
                         json!({"selectionId": selection, "status": "playing"});
@@ -1903,7 +1905,7 @@ impl MediaBin {
             "next" => Some(("arrow-right", "media.playback.next")),
             _ => None,
         };
-        let next_cue = (grid && item["type"] == "video")
+        let next_cue = (grid && visual_asset)
             .then(|| next_cue::badge(&item, &self.media, *cx.global::<Translator>()))
             .flatten();
         let preview = grid.then(|| {

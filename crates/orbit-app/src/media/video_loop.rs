@@ -40,6 +40,11 @@ pub(crate) fn bin_playback(item: &Value) -> &'static str {
         .unwrap_or(LOOP)
 }
 
+/// A video that repeats without end never gives way to its next cue. A picture has nothing to repeat.
+pub(crate) fn never_ends(item: &Value) -> bool {
+    item["type"] == "video" && bin_playback(item) == LOOP
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum LoopNumber {
     PlayCount,

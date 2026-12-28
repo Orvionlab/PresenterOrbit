@@ -11350,8 +11350,10 @@ fn validate_media_runtime_settings(media: &Value) -> Result<(), String> {
         }
     }
     if let Some(cue) = media.get("backgroundNextCue") {
-        if media["type"] != "video" || cue.as_str().is_none_or(str::is_empty) {
-            return Err("The next cue requires a video asset and a target.".into());
+        if !matches!(media["type"].as_str(), Some("image" | "video"))
+            || cue.as_str().is_none_or(str::is_empty)
+        {
+            return Err("The next cue requires a visual asset and a target.".into());
         }
     }
     if let Some(playback) = media.get("audioPlayback") {

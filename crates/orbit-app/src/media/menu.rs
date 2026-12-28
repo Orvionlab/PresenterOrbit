@@ -451,6 +451,7 @@ impl MediaBin {
             ] {
                 if field == "backgroundEndBehavior" {
                     if item["type"] != "video" {
+                        visual_options.push(self.next_cue_entry(item, cx));
                         continue;
                     }
                     visual_options.extend(self.video_loop_entries(item, cx));

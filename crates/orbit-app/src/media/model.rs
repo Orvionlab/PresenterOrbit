@@ -190,14 +190,14 @@ pub fn audio_behavior<'a>(item: &'a Value, libraries: &[Value], library: &str) -
     })
 }
 
-/// The media item that follows a video from this library, unless the video repeats without end.
+/// The media item that follows this one from this library, unless it is a video that repeats without end.
 pub fn next_cue<'a>(
     item: &Value,
     media: &'a [Value],
     libraries: &[Value],
     library: &str,
 ) -> Option<&'a str> {
-    if super::video_loop::bin_playback(item) == super::video_loop::LOOP {
+    if super::video_loop::never_ends(item) {
         return None;
     }
     let cue = item["backgroundNextCue"].as_str()?;
