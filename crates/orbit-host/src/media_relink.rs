@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 fn candidate(workspace: &Value, requested: &Value) -> Result<Value, String> {
@@ -240,15 +240,16 @@ fn search_name(name: &std::ffi::OsStr) -> String {
     name.to_string_lossy().to_lowercase()
 }
 
-/// Walks every search path once, breadth first, collecting files whose (case-insensitive) name is
-/// wanted. Folders reachable from several search paths are visited once; symlinks are skipped.
-fn find_named_files(roots: &[PathBuf], names: &HashSet<String>) -> HashMap<String, Vec<PathBuf>> {
-    let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
+/// Walks every search path once, breadth first, until each asset has a usable file with its
+/// (case-insensitive) name. Folders reachable from several search paths are visited once; symlinks
+/// are skipped.
+fn find_replacements(roots: &[PathBuf], assets: &[(&Value, String, &str)]) -> Vec<Option<PathBuf>> {
+    let mut found = vec![None; assets.len()];
     let mut visited = HashSet::new();
     let mut queue: VecDeque<(PathBuf, usize)> =
         roots.iter().map(|root| (root.clone(), 0)).collect();
     while let Some((folder, depth)) = queue.pop_front() {
-        if found.len() == names.len() {
+        if found.iter().all(Option::is_some) {
             break;
         }
         let Ok(canonical) = folder.canonicalize() else {
@@ -265,8 +266,15 @@ fn find_named_files(roots: &[PathBuf], names: &HashSet<String>) -> HashMap<Strin
                 continue;
             };
             let name = search_name(&entry.file_name());
-            if kind.is_file() && names.contains(&name) {
-                found.entry(name).or_default().push(entry.path());
+            if kind.is_file() {
+                for ((_, wanted, media_type), slot) in assets.iter().zip(&mut found) {
+                    if slot.is_none()
+                        && *wanted == name
+                        && validate_replacement(&entry.path(), media_type).is_ok()
+                    {
+                        *slot = Some(entry.path());
+                    }
+                }
             } else if kind.is_dir() && depth < SEARCH_DEPTH {
                 queue.push_back((entry.path(), depth + 1));
             }
@@ -293,29 +301,18 @@ pub fn search_missing_sources(
             .as_str()
             .ok_or("Missing media path is required.")?;
         if let Some(name) = Path::new(path).file_name() {
-            assets.push((asset.clone(), search_name(name)));
+            let media_type = asset["media"]["type"]
+                .as_str()
+                .ok_or("Media type is required.")?;
+            assets.push((asset, search_name(name), media_type));
         }
     }
-    if assets.is_empty() {
-        return Ok(Vec::new());
-    }
-    let names = assets.iter().map(|(_, name)| name.clone()).collect();
-    let found = find_named_files(search_paths, &names);
-    let mut matches = Vec::new();
-    for (asset, name) in assets {
-        let media_type = asset["media"]["type"]
-            .as_str()
-            .ok_or("Media type is required.")?;
-        if let Some(path) = found
-            .get(&name)
-            .into_iter()
-            .flatten()
-            .find(|path| validate_replacement(path, media_type).is_ok())
-        {
-            matches.push((asset, path.clone()));
-        }
-    }
-    Ok(matches)
+    let found = find_replacements(search_paths, &assets);
+    Ok(assets
+        .into_iter()
+        .zip(found)
+        .filter_map(|((asset, ..), path)| Some((asset.clone(), path?)))
+        .collect())
 }
 
 /// Relinks searched matches; returns the saved workspace (if any changed) and the relink count.

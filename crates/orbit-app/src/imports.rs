@@ -225,8 +225,13 @@ impl Imports {
         );
         self.busy = true;
         let runtime = self.runtime.clone();
+        let path = runtime.content.read(cx).workspace_path.clone();
         cx.spawn(async move |this, cx| {
-            let Some(duplicate) = decision.await else {
+            // The mutation belongs to the workspace that was open when the question was asked.
+            let decision = decision
+                .await
+                .filter(|_| cx.update(|cx| runtime.content.read(cx).workspace_path == path));
+            let Some(duplicate) = decision else {
                 let _ = this.update(cx, |this, cx| {
                     this.busy = false;
                     cx.notify();

@@ -4514,7 +4514,7 @@ fn style_color(style: &Map<String, Value>, key: &str, fallback: [u8; 4]) -> [u8;
 
 fn parse_bgra_color(value: &str) -> Option<[u8; 4]> {
     let value = value.trim().trim_start_matches('#');
-    if value.len() != 6 && value.len() != 8 {
+    if !value.is_ascii() || (value.len() != 6 && value.len() != 8) {
         return None;
     }
     let red = u8::from_str_radix(&value[0..2], 16).ok()?;

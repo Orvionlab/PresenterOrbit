@@ -96,7 +96,7 @@ pub fn recent_entries(data_directory: &Path) -> Vec<Value> {
     .collect::<Vec<_>>()
     .join("\n");
 
-    let start = combined.len().saturating_sub(MAX_RECENT_BYTES);
+    let start = combined.ceil_char_boundary(combined.len().saturating_sub(MAX_RECENT_BYTES));
     combined[start..]
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
