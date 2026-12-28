@@ -784,6 +784,9 @@ impl SettingsView {
 
     pub(super) fn output_target_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut overlays = Vec::new();
+        if let Some(menu) = self.screen_menu(cx) {
+            overlays.push(menu.into_any_element());
+        }
         if let Some(menu) = &self.video.target_menu {
             overlays.push(self.target_menu(menu, cx).into_any_element());
         }

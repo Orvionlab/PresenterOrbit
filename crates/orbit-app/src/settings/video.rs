@@ -4,16 +4,16 @@
 //! routing from the scene's `screenConfig`, so no output call is made here.
 
 use super::ui::Field;
-use gpui::{div, prelude::*, AnyElement, Context, Entity, SharedString, Subscription, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Entity, Pixels, Point, SharedString, Window};
 use orbit_ui::controls::{
-    input_state, ActionButton, ButtonVariant, InputEvent, InputState, Select, SelectOption,
-    TextInput, ToggleSwitch,
+    ActionButton, ButtonVariant, ContextMenu, MenuItem, Select, SelectOption, ToggleSwitch,
 };
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::{json, Map, Value};
 
 use super::ui::{action_row, stack};
 use super::view::SettingsView;
+use crate::inline_name::InlineName;
 use crate::output::windows::mutate_config;
 
 /// `DEFAULT_SCREEN_LOOK_LAYERS` in the order of `SCREEN_LOOK_ROWS`.
@@ -87,10 +87,8 @@ pub fn target_patch(value: &str, screen_id: &str, current: &Value) -> Option<Val
     }
 }
 
-pub struct Rename {
-    pub(super) id: String,
-    pub(super) input: Entity<InputState>,
-    _subscription: Subscription,
+fn screen_name_slot(view: &mut SettingsView) -> &mut Option<InlineName> {
+    &mut view.video.renaming
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,7 +117,11 @@ pub struct Video {
     /// The latest unsaved value of each moved slider; one is saved at a time.
     pub(super) slider_edits: Vec<super::video_layout::SliderEdit>,
     pub(super) slider_saving: bool,
-    pub renaming: Option<Rename>,
+    pub(super) renaming: Option<InlineName>,
+    /// The name is edited in the screen list, not in the settings of the screen.
+    pub(super) renaming_in_list: bool,
+    /// The screen whose context menu is open.
+    pub(super) screen_menu: Option<(Point<Pixels>, String)>,
     /// The screen whose delete awaits confirmation.
     pub confirm_delete: Option<String>,
     /// Screens whose settings row is open; transient UI state the host never sees.
@@ -204,6 +206,7 @@ impl SettingsView {
     pub(super) fn begin_screen_rename(
         &mut self,
         id: &str,
+        in_list: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -211,38 +214,82 @@ impl SettingsView {
         let Some(label) = configs[id]["label"].as_str() else {
             return;
         };
-        let input = input_state(label.to_string(), window, cx);
-        let owner = id.to_string();
-        let subscription = cx.subscribe_in(
-            &input,
+        self.video.renaming_in_list = in_list;
+        InlineName::start(
+            self,
+            screen_name_slot,
+            (id, label),
+            false,
+            |view, id, label, cx| view.update_screen(id, json!({"label": label}), cx),
             window,
-            move |this, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
-                    && this
-                        .video
-                        .renaming
-                        .as_ref()
-                        .is_some_and(|rename| rename.id == owner)
-                {
-                    let label = input.read(cx).value().trim().to_string();
-                    this.video.renaming = None;
-                    if !label.is_empty() {
-                        this.update_screen(&owner, json!({"label": label}), cx);
-                    }
-                    cx.notify();
-                }
-            },
+            cx,
         );
-        input.update(cx, |state, cx| {
-            state.focus(window, cx);
-            state.select_all(window, cx);
-        });
-        self.video.renaming = Some(Rename {
-            id: id.to_string(),
-            input,
-            _subscription: subscription,
-        });
+    }
+
+    /// The open name field of a screen, in the list or in its settings.
+    pub(super) fn screen_name_field(
+        &self,
+        id: &str,
+        in_list: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        self.video
+            .renaming
+            .as_ref()
+            .filter(|rename| rename.id == id && self.video.renaming_in_list == in_list)
+            .map(|rename| rename.field(screen_name_slot, cx))
+    }
+
+    pub(super) fn select_screen(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.video.selected_screen = id.to_string();
+        self.video.selected_output = 0;
+        self.video.selected_blend = None;
+        self.video.output_tab = "hardware".into();
+        self.video.calibration_sliders.clear();
         cx.notify();
+    }
+
+    pub(super) fn screen_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
+        let (position, id) = self.video.screen_menu.clone()?;
+        let t = *cx.global::<Translator>();
+        let (rename, delete, dismiss) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let rename_id = id.clone();
+        let entries = vec![
+            MenuItem::new(t.t("common.rename"))
+                .on_click(move |_, window, cx| {
+                    rename
+                        .update(cx, |view, cx| {
+                            view.begin_screen_rename(&rename_id, true, window, cx)
+                        })
+                        .ok();
+                })
+                .into(),
+            MenuItem::new(t.t("common.delete"))
+                .on_click(move |_, _, cx| {
+                    delete
+                        .update(cx, |view, cx| {
+                            // The confirmation button is in the settings of the screen.
+                            view.select_screen(&id, cx);
+                            view.video.expanded.insert(id.clone());
+                            view.delete_screen(&id, false, cx);
+                        })
+                        .ok();
+                })
+                .into(),
+        ];
+        Some(ContextMenu::new(
+            "output-screen-menu",
+            position,
+            entries,
+            move |_, _, cx| {
+                dismiss
+                    .update(cx, |view, cx| {
+                        view.video.screen_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+            },
+        ))
     }
 
     pub(super) fn screen_card(
@@ -286,23 +333,18 @@ impl SettingsView {
                 t.t("screenSettings.createNdi")
             },
         ));
-        let title: AnyElement = match &self.video.renaming {
-            Some(rename) if rename.id == id => TextInput::new(
-                SharedString::from(format!("screen-rename-{id}")),
-                &rename.input,
-            )
-            .into_any_element(),
-            _ => {
+        let title = match self.screen_name_field(id, false, cx) {
+            Some(field) => field,
+            None => {
                 let rename_id = id.to_string();
                 div()
                     .id(SharedString::from(format!("screen-name-{id}")))
                     .cursor_pointer()
-                    .text_color(theme.colors.text_strong)
                     .child(label.clone())
                     .on_click(
                         cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                             if event.click_count() >= 2 {
-                                view.begin_screen_rename(&rename_id, window, cx);
+                                view.begin_screen_rename(&rename_id, false, window, cx);
                             }
                         }),
                     )
@@ -350,6 +392,7 @@ impl SettingsView {
                         div()
                             .text_size(theme.metrics.font_lg)
                             .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.colors.text_strong)
                             .child(title),
                     )
                     .child(
@@ -644,7 +687,7 @@ impl SettingsView {
     /// One row of the sidebar: the switch, the name, and what it is doing.
     pub(super) fn sidebar_item(
         id: String,
-        name: String,
+        name: AnyElement,
         small: String,
         enabled: bool,
         group: bool,
@@ -685,7 +728,6 @@ impl SettingsView {
                     .min_w_0()
                     .child(
                         div()
-                            .truncate()
                             .text_size(theme.metrics.font_md)
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme.colors.text_strong)

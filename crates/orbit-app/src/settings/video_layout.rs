@@ -7,8 +7,7 @@ use orbit_host::output_layout::{
 };
 use orbit_ui::controls::{
     range_state, ActionButton, ButtonVariant, CheckboxField, ColorPicker, Field, IconButton,
-    PanelHeader, RangeInput, Select, SelectOption, SliderEvent, TabItem, TabList, TextInput,
-    ToggleSwitch,
+    PanelHeader, RangeInput, Select, SelectOption, SliderEvent, TabItem, TabList, ToggleSwitch,
 };
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -1271,24 +1270,17 @@ impl SettingsView {
                 .child(div().w(theme.metrics.space_lg * 4.).child(control));
         }
         controls = controls.child(counts);
-        let title: AnyElement = if let Some(rename) = self
-            .video
-            .renaming
-            .as_ref()
-            .filter(|rename| rename.id == id)
-        {
-            TextInput::new("output-screen-title", &rename.input).into_any_element()
+        let title = if let Some(field) = self.screen_name_field(id, false, cx) {
+            field
         } else {
             let owner = id.to_string();
             div()
                 .id("output-screen-title")
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_size(theme.metrics.font_lg)
                 .cursor_pointer()
                 .on_click(
                     cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                         if event.click_count() >= 2 {
-                            view.begin_screen_rename(&owner, window, cx);
+                            view.begin_screen_rename(&owner, false, window, cx);
                         }
                     }),
                 )
@@ -1323,7 +1315,12 @@ impl SettingsView {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(title)
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_size(theme.metrics.font_lg)
+                            .child(title),
+                    )
                     .child(div().text_size(theme.metrics.font_xs).child(
                         size.map_or_else(String::new, |size| {
                             format!("{} × {}", size.width, size.height)
@@ -1554,6 +1551,13 @@ impl SettingsView {
             for (id, config) in group_entries(&configs, group) {
                 let owner = id.clone();
                 let select = id.clone();
+                let menu = id.clone();
+                let name = self.screen_name_field(&id, true, cx).unwrap_or_else(|| {
+                    div()
+                        .truncate()
+                        .child(config["label"].as_str().unwrap_or(&id).to_string())
+                        .into_any_element()
+                });
                 let weak = cx.weak_entity();
                 let enabled = config["enabled"] == true;
                 let toggle = ToggleSwitch::new(
@@ -1570,7 +1574,7 @@ impl SettingsView {
                 });
                 let row = Self::sidebar_item(
                     id.clone(),
-                    config["label"].as_str().unwrap_or(&id).to_string(),
+                    name,
                     self.destination_names(&id, &config, cx),
                     enabled,
                     false,
@@ -1589,13 +1593,16 @@ impl SettingsView {
                             theme.colors.panel_bg_strong
                         })
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.video.selected_screen = select.clone();
-                            view.video.selected_output = 0;
-                            view.video.selected_blend = None;
-                            view.video.output_tab = "hardware".into();
-                            view.video.calibration_sliders.clear();
-                            cx.notify();
+                            view.select_screen(&select, cx);
                         }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                view.video.screen_menu = Some((event.position, menu.clone()));
+                                cx.notify();
+                            }),
+                        )
                         .child(row),
                 );
             }
