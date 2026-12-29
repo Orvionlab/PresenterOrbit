@@ -1,4 +1,4 @@
-//! The Next Cue setting: media taken from the bin takes another media item when a video ends
+//! The Next Cue setting: media from the bin takes another media item when a video ends
 //! or a picture has been up for a moment.
 use super::*;
 use crate::automation::transport::{layer_screens, read_playback};
@@ -71,7 +71,7 @@ pub(super) fn badge(
     Some((icon, format!("{}: {choice}", t.t("media.nextCue"))))
 }
 
-/// The media the operator took from the bin, and the library it was taken from.
+/// The media from the bin on air, and the library it was taken from.
 pub(super) struct Taken {
     pub(super) selection: Value,
     pub(super) library: String,
@@ -94,12 +94,9 @@ impl MediaBin {
                 cx.background_executor().timer(wait).await;
                 wait = POLL;
                 let request = this.update(cx, |this, cx| {
+                    this.adopt_take(cx);
                     let taken = this.next_cue.as_ref()?;
                     let output = this.runtime.output.read(cx);
-                    if output.live["backgroundSelectionId"] != taken.selection {
-                        this.next_cue = None;
-                        return None;
-                    }
                     if taken.picture {
                         let clock = json!({
                             "status": "playing", "rate": 1.,
@@ -155,6 +152,35 @@ impl MediaBin {
         .detach();
     }
 
+    /// Slides, macros, and remotes put media on air without the bin.
+    fn adopt_take(&mut self, cx: &Context<Self>) {
+        let live = &self.runtime.output.read(cx).live;
+        let selection = &live["backgroundSelectionId"];
+        if self
+            .next_cue
+            .as_ref()
+            .is_some_and(|taken| taken.selection == *selection)
+        {
+            return;
+        }
+        self.next_cue = self
+            .media
+            .iter()
+            .find(|item| item["id"] == live["backgroundId"])
+            .map(|item| Taken {
+                selection: selection.clone(),
+                library: text(item, "libraryId").to_owned(),
+                // A video that is first seen after its end stays on its last frame.
+                ended: true,
+                next: None,
+                prepared: None,
+                at: std::time::Instant::now(),
+                // The moment of this take is unknown, so it cannot time the next one.
+                timed: true,
+                picture: item["type"] == "image",
+            });
+    }
+
     /// A video with something to follow it holds its last frame until that is on air.
     fn hold_for_next_cue(&self, follows: bool, cx: &mut Context<Self>) {
         let live = &self.runtime.output.read(cx).live;
@@ -164,8 +190,11 @@ impl MediaBin {
         }
         self.runtime.output.update(cx, |output, cx| {
             output.edit_live(|live| {
-                live["backgroundTransportOverride"]["endBehavior"] =
-                    if follows { json!("hold") } else { Value::Null };
+                live["backgroundTransportOverride"]["endBehavior"] = if follows {
+                    json!("hold")
+                } else {
+                    live["backgroundEndBehavior"].clone()
+                };
             });
             cx.notify();
         });
