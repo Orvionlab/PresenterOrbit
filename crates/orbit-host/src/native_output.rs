@@ -163,7 +163,8 @@ impl NativeOutputSurface {
         {
             config.present_mode = wgpu::PresentMode::Mailbox;
         }
-        config.desired_maximum_frame_latency = 1;
+        // Metal has no mailbox mode: with two drawables a late frame blocks the output ticker until the next refresh.
+        config.desired_maximum_frame_latency = if cfg!(target_os = "macos") { 2 } else { 1 };
         surface.configure(&gpu.device, &config);
         let hdr = if output_format.is_hdr() {
             let report =

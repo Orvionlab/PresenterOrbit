@@ -9132,7 +9132,7 @@ fn remove_native_output_surface(state: &AppState, window_label: &str) -> bool {
         .is_some()
 }
 
-fn tick_native_outputs(state: &AppState) -> Result<usize, String> {
+fn tick_native_outputs(state: &AppState, redraw_static: bool) -> Result<usize, String> {
     // A freshly selected slide owns the compositor until its first frame has
     // been presented. Otherwise a continuously rendered video frame can keep
     // the CPU compositor busy and make the slide change visibly lag behind.
@@ -9175,7 +9175,7 @@ fn tick_native_outputs(state: &AppState) -> Result<usize, String> {
                 break;
             }
             presented += 1;
-        } else if output.target_id.is_some() {
+        } else if redraw_static && output.target_id.is_some() {
             // Windows can discard a static swapchain frame when an overlay
             // becomes visible. Re-present retained GPU layers without decoding
             // or rasterizing the slide again.
@@ -9660,7 +9660,9 @@ fn start_ndi_ticker(app: &Host, output_process: bool) -> std::io::Result<()> {
 
 fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> {
     start_ndi_ticker(app, output_process)?;
-    let native_frame_interval = std::time::Duration::from_nanos(1_000_000_000 / 30);
+    // Must match the 60 Hz of the video decoder and the output delay; 30 Hz repeats and skips frames of 30 fps video.
+    let native_frame_interval = std::time::Duration::from_nanos(1_000_000_000 / 60);
+    let mut upkeep = false;
     let mut next_native_output_frame = std::time::Instant::now();
     let mut next_automation_tick = std::time::Instant::now();
     let mut hovered_display_outputs = HashSet::new();
@@ -9674,9 +9676,16 @@ fn start_ticker_thread(app: &Host, output_process: bool) -> std::io::Result<()> 
             let now = std::time::Instant::now();
             if now >= next_native_output_frame {
                 native_render::expire_prepared_seek(now);
-                let _ =
-                    tick_display_output_controls(ticker_app, state, &mut hovered_display_outputs);
-                let _ = tick_native_outputs(state);
+                // Window controls and still pictures need only every second frame.
+                upkeep = !upkeep;
+                if upkeep {
+                    let _ = tick_display_output_controls(
+                        ticker_app,
+                        state,
+                        &mut hovered_display_outputs,
+                    );
+                }
+                let _ = tick_native_outputs(state, upkeep);
                 if let Ok(mut audio) = state.native_audio.lock() {
                     audio.tick_crossfades(now);
                     audio.expire_audio_input_preview(now);
