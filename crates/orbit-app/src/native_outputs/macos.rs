@@ -160,8 +160,10 @@ impl NativeOutputs {
             .find(|display| contains(display.logical, point))
             .ok_or("The cursor is outside the connected output displays.")?;
         Ok(PhysicalPosition::new(
-            point.x * display.monitor.scale_factor,
-            point.y * display.monitor.scale_factor,
+            f64::from(display.monitor.position.x)
+                + (point.x - display.logical.origin.x) * display.monitor.scale_factor,
+            f64::from(display.monitor.position.y)
+                + (point.y - display.logical.origin.y) * display.monitor.scale_factor,
         ))
     }
     pub fn create(
@@ -350,7 +352,13 @@ fn primary_height() -> f64 {
     unsafe { CGDisplayBounds(CGMainDisplayID()).size.height }
 }
 fn read_displays(mtm: MainThreadMarker) -> Result<Vec<Display>, String> {
-    NSScreen::screens(mtm)
+    let screens = NSScreen::screens(mtm);
+    // One factor for every origin: scaling each by its own display makes displays with mixed scales overlap.
+    let spread = screens
+        .iter()
+        .map(|screen| screen.backingScaleFactor())
+        .fold(1., f64::max);
+    screens
         .iter()
         .map(|screen| {
             let number = screen
@@ -366,8 +374,8 @@ fn read_displays(mtm: MainThreadMarker) -> Result<Vec<Display>, String> {
                 monitor: Monitor {
                     name: Some(format!("Monitor #{}", unsafe { CGDisplayModelNumber(id) })),
                     position: PhysicalPosition::new(
-                        (logical.origin.x * scale).round() as i32,
-                        (logical.origin.y * scale).round() as i32,
+                        (logical.origin.x * spread).round() as i32,
+                        (logical.origin.y * spread).round() as i32,
                     ),
                     size: PhysicalSize::new(
                         (unsafe { CGDisplayPixelsWide(id) } as f64 * scale).round() as u32,
@@ -461,9 +469,14 @@ fn with_native(label: &str, action: impl FnOnce(&NSWindow)) {
 }
 fn position(native: &NSWindow, p: PhysicalPosition<i32>, displays: &Mutex<Vec<Display>>) {
     if let Ok(display) = choose_display(&displays.locked(), Some(p)) {
+        let Monitor {
+            position: origin,
+            scale_factor: scale,
+            ..
+        } = display.monitor;
         native.setFrameTopLeftPoint(NSPoint::new(
-            p.x as f64 / display.monitor.scale_factor,
-            primary_height() - p.y as f64 / display.monitor.scale_factor,
+            display.logical.origin.x + f64::from(p.x - origin.x) / scale,
+            primary_height() - display.logical.origin.y - f64::from(p.y - origin.y) / scale,
         ));
     }
 }
@@ -555,11 +568,25 @@ impl WindowBackend for Backend {
         self.act(move |window| position(window, p, &displays))
     }
     fn set_size(&self, size: PhysicalSize<u32>) -> Result<(), String> {
+        let displays = self.displays.clone();
         self.act(move |window| {
+            let frame = window.frame();
+            let top = frame.origin.y + frame.size.height;
+            let corner = NSPoint::new(frame.origin.x, primary_height() - top);
+            // A hidden window can still report the scale of the display it was on before.
+            let scale = displays
+                .locked()
+                .iter()
+                .find(|display| contains(display.logical, corner))
+                .map_or_else(
+                    || window.backingScaleFactor(),
+                    |display| display.monitor.scale_factor,
+                );
             window.setContentSize(NSSize::new(
-                size.width as f64 / window.backingScaleFactor(),
-                size.height as f64 / window.backingScaleFactor(),
-            ))
+                size.width as f64 / scale,
+                size.height as f64 / scale,
+            ));
+            window.setFrameTopLeftPoint(NSPoint::new(frame.origin.x, top));
         })
     }
     fn set_always_on_top(&self, top: bool) -> Result<(), String> {
