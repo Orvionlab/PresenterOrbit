@@ -267,7 +267,15 @@ fn macro_run(runtime: &Runtime, request: &Value, cx: &mut App) {
     let path = runtime.content.read(cx).workspace_path.clone();
     let load = runtime.content.read(cx).load_generation;
     cx.spawn(async move |cx| {
-        let jobs = plan.into_iter().map(|(delay, action)| {
+        // Actions that fall due together run as one list, so they keep their order.
+        let mut batches: Vec<(f64, Vec<Value>)> = Vec::new();
+        for (delay, action) in plan {
+            match batches.iter_mut().find(|(at, _)| *at == delay) {
+                Some((_, actions)) => actions.push(action),
+                None => batches.push((delay, vec![action])),
+            }
+        }
+        let jobs = batches.into_iter().map(|(delay, actions)| {
             let (runtime, cx, path) = (runtime.clone(), cx.clone(), path.clone());
             async move {
                 if delay > 0. {
@@ -285,7 +293,7 @@ fn macro_run(runtime: &Runtime, request: &Value, cx: &mut App) {
                         ));
                         return;
                     }
-                    super::run_reporting(&runtime, vec![action], 0, cx, move |result, _| {
+                    super::run_reporting(&runtime, actions, 0, cx, move |result, _| {
                         let _ = sender.send(result);
                     });
                 });

@@ -108,11 +108,25 @@ pub fn run_batch(live: &mut Value, facts: &Facts, pending: &mut Queue, run: &mut
         if delay > 0.0 {
             let mut now = action.clone();
             now["delaySeconds"] = json!(0);
-            run.steps.push(Step::Delay {
-                actions: vec![now],
-                seconds: delay,
-                depth,
+            // Separate delays that fall due together would race, so they stay one ordered list.
+            let same = run.steps.iter_mut().find_map(|step| match step {
+                Step::Delay {
+                    actions,
+                    seconds,
+                    depth,
+                } if *seconds == delay => Some((actions, depth)),
+                _ => None,
             });
+            if let Some((actions, deepest)) = same {
+                actions.push(now);
+                *deepest = depth.max(*deepest);
+            } else {
+                run.steps.push(Step::Delay {
+                    actions: vec![now],
+                    seconds: delay,
+                    depth,
+                });
+            }
             continue;
         }
         let before = run.steps.len();
@@ -195,15 +209,9 @@ fn handle(
     let target = action["targetId"].as_str().unwrap_or("");
     match action["type"].as_str().unwrap_or("") {
         "video-input" => {
-            if target.is_empty() {
-                return Err("videoInputs.missing".into());
-            }
-            if !facts.workspace["videoInputs"]
-                .as_array()
-                .is_some_and(|inputs| inputs.iter().any(|input| input["id"] == target))
-            {
-                return Err("videoInputs.missing".into());
-            }
+            // The host refuses the whole batch for an input without a source.
+            let inputs = facts.workspace["videoInputs"].as_array();
+            crate::media::video_inputs::selection(inputs.map_or(&[], Vec::as_slice), target)?;
             let behavior = &action["details"]["videoInputBehavior"];
             if !behavior.is_null()
                 && !matches!(
@@ -218,8 +226,11 @@ fn handle(
             live["liveVideoInputMediaId"] = Value::Null;
             live["liveVideoInputStartedAtMs"] = Value::Null;
         }
+        "clear" if matches!(action["targetLayer"].as_str(), None | Some("" | "all")) => {
+            clear_all(live, facts)?
+        }
         "clear" => clear(live, action),
-        "clear-group" => clear_group(live, action)?,
+        "clear-group" => clear_group(live, facts, target)?,
         "macro" => {
             let macros = facts.workspace["macros"].as_array();
             let actions = macros
@@ -363,26 +374,9 @@ fn clear_message(live: &mut Value) {
     live["activeMessageText"] = json!("");
 }
 
+/// Clears one layer; `clear_all` handles the whole output.
 pub(super) fn clear(live: &mut Value, action: &Value) {
-    let layer = action["targetLayer"]
-        .as_str()
-        .filter(|layer| !layer.is_empty())
-        .unwrap_or("all");
-    if matches!(layer, "all" | "slide") {
-        live["presentationNextAnchor"] = Value::Null;
-    }
-    match layer {
-        "all" => {
-            clear_slide(live);
-            live["liveVideoInputSettings"] = Value::Null;
-            live["liveVideoInputId"] = Value::Null;
-            live["liveVideoInputMediaId"] = Value::Null;
-            live["liveVideoInputStartedAtMs"] = Value::Null;
-            live["livePropIds"] = json!([]);
-            live["audioId"] = Value::Null;
-            live["selectedAudio"] = Value::Null;
-            clear_message(live);
-        }
+    match action["targetLayer"].as_str().unwrap_or("") {
         "prop" => live["livePropIds"] = json!([]),
         "video-input" => {
             live["liveVideoInputSettings"] = Value::Null;
@@ -404,36 +398,31 @@ pub(super) fn clear(live: &mut Value, action: &Value) {
             }
             clear_message(live);
         }
-        "slide" => clear_slide(live),
+        "slide" => {
+            live["presentationNextAnchor"] = Value::Null;
+            clear_slide(live);
+        }
         _ => {}
     }
 }
 
-fn clear_group(live: &mut Value, action: &Value) -> Result<(), String> {
-    let id = action["targetId"].as_str().unwrap_or("");
-    if id.is_empty() {
-        return Ok(());
-    }
-    let group = live["clearGroups"]
+fn clear_all(live: &mut Value, facts: &Facts) -> Result<(), String> {
+    use orbit_host::clear_groups::{apply_all, builtin, default_group};
+    let group = facts.workspace["clearGroups"]
+        .as_array()
+        .and_then(|groups| builtin(groups))
+        .cloned()
+        .unwrap_or_else(default_group);
+    apply_all(live, &group)
+}
+
+fn clear_group(live: &mut Value, facts: &Facts, id: &str) -> Result<(), String> {
+    let group = facts.workspace["clearGroups"]
         .as_array()
         .and_then(|groups| groups.iter().find(|group| group["id"] == id))
-        .cloned();
-    match group {
-        Some(group) => crate::cues::actions::clear_group_patch(live, &group),
-        None => {
-            if live["liveSlide"]["sourceGroupId"] == id {
-                for key in [
-                    "liveItemId",
-                    "liveSlideId",
-                    "liveCueInstanceId",
-                    "livePlaylistId",
-                ] {
-                    live[key] = Value::Null;
-                }
-            }
-            Ok(())
-        }
-    }
+        .ok_or("automation.macros.targetInvalid")?;
+    // Hiding the props layer would bring the old props back when a later action shows one.
+    orbit_host::clear_groups::apply_all(live, group)
 }
 
 fn identity<'a>(entries: &'a [Value], id: &str) -> Option<&'a Value> {
@@ -880,23 +869,21 @@ fn stage(live: &mut Value, action: &Value) {
     if id.is_empty() {
         return;
     }
-    let assigned: Vec<Value> = action["details"]["assignments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry.is_object())
-        .map(|entry| {
-            (
-                entry["screen"].as_str().unwrap_or(""),
-                entry["layout"]
-                    .as_str()
-                    .filter(|l| !l.is_empty())
-                    .unwrap_or(id),
-            )
-        })
-        .filter(|(screen, layout)| !screen.is_empty() && !layout.is_empty())
-        .map(|(screen, layout)| json!({"screenId":screen,"layoutId":layout}))
-        .collect();
+    let assigned: Vec<Value> = match action["details"]["assignments"].as_array() {
+        Some(entries) => entries
+            .iter()
+            .filter_map(|entry| {
+                let screen = entry["screen"].as_str().filter(|s| !s.is_empty())?;
+                let layout = entry["layout"].as_str().filter(|l| !l.is_empty());
+                Some(json!({"screenId": screen, "layoutId": layout.unwrap_or(id)}))
+            })
+            .collect(),
+        // An action made in Orbit names only a layout, which goes to every stage screen.
+        None => super::stage::stage_screens(&live["screenConfig"])
+            .into_iter()
+            .map(|(screen, _)| json!({"screenId": screen, "layoutId": id}))
+            .collect(),
+    };
     // Screens the action does not assign keep their layout.
     let mut kept: Vec<Value> = live["stageScreenAssignments"]
         .as_array()
@@ -910,7 +897,6 @@ fn stage(live: &mut Value, action: &Value) {
         .cloned()
         .collect();
     kept.extend(assigned);
-    live["selectedStageLayoutId"] = json!(id);
     live["stageScreenAssignments"] = Value::Array(kept);
 }
 
