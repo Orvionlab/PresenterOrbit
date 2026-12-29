@@ -15,18 +15,7 @@ fn path(layer: &mut Value, points: Vec<Value>, closed: bool) {
     layer["closedPath"] = json!(closed);
 }
 
-fn freeform(
-    layer: &mut Value,
-    geometry: Node,
-    rect: &Rect,
-    size: Point,
-) -> Result<(), &'static str> {
-    let list = child(geometry, "pathLst").ok_or("missing path list")?;
-    let mut paths = list.children().filter(|n| is(n, "path"));
-    let source = paths.next().ok_or("missing path")?;
-    if paths.next().is_some() {
-        return Err("compound paths are not supported");
-    }
+fn freeform(layer: &mut Value, source: Node, rect: &Rect, size: Point) -> Result<(), &'static str> {
     let dimension = |name| {
         number(Some(source), name)
             .filter(|v| v.is_finite() && *v > 0.)
@@ -181,7 +170,24 @@ pub(super) fn layers(
     let h = bounds["height"].as_f64().ok_or("invalid height")?;
     let mut extra = Vec::new();
     if let Some(custom) = child(props, "custGeom") {
-        freeform(&mut layer, custom, rect, (w, h))?;
+        let list = child(custom, "pathLst").ok_or("missing path list")?;
+        let mut parts = Vec::new();
+        // Every path is painted on its own, with or without the fill and outline of the shape.
+        for source in list.children().filter(|n| is(n, "path")) {
+            let mut part = layer.clone();
+            freeform(&mut part, source, rect, (w, h))?;
+            if source.attribute("fill") == Some("none") {
+                part["fillEnabled"] = json!(false);
+                part["fillType"] = json!("none");
+            }
+            if matches!(source.attribute("stroke"), Some("0" | "false")) {
+                part["strokeEnabled"] = json!(false);
+            }
+            if part["fillEnabled"] == true || part["strokeEnabled"] == true {
+                parts.push(part);
+            }
+        }
+        return Ok(parts);
     } else if connector {
         let x = if rect.w == 0. {
             w / 2.
@@ -208,6 +214,35 @@ pub(super) fn layers(
             }
         }
         path(&mut layer, vec![point(start), point(end)], false);
+    } else if preset == Some("plus") {
+        // The arms are inset by a share of the shortest side, 25% unless the shape adjusts it.
+        let adjustment = child(props, "prstGeom")
+            .and_then(|geometry| child(child(geometry, "avLst")?, "gd"))
+            .and_then(|guide| guide.attribute("fmla"));
+        let share = match adjustment {
+            None => 25_000.,
+            Some(formula) => formula
+                .strip_prefix("val ")
+                .and_then(|value| value.parse::<f64>().ok())
+                .ok_or("invalid shape adjustment")?,
+        };
+        let inset = w.min(h) * share.clamp(0., 50_000.) / 100_000.;
+        let (right, bottom) = (w - inset, h - inset);
+        let corners = [
+            (inset, 0.),
+            (right, 0.),
+            (right, inset),
+            (w, inset),
+            (w, bottom),
+            (right, bottom),
+            (right, h),
+            (inset, h),
+            (inset, bottom),
+            (0., bottom),
+            (0., inset),
+            (inset, inset),
+        ];
+        path(&mut layer, corners.map(point).to_vec(), true);
     } else {
         layer["shape"] = json!(match preset {
             Some("rect") => "rectangle",

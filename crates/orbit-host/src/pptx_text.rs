@@ -97,21 +97,23 @@ fn anchor(shape: Option<Node<'_, '_>>) -> Option<&'static str> {
 /// Plain text of a text body; paragraphs and line breaks both become `\n`.
 pub fn plain_text(body: Node<'_, '_>) -> String {
     children(body, "p")
-        .map(|paragraph| {
-            paragraph
-                .children()
-                .filter(Node::is_element)
-                .filter_map(|run| match run.tag_name().name() {
-                    "r" | "fld" => child(run, "t")
-                        .and_then(|text| text.text())
-                        .map(str::to_string),
-                    "br" => Some("\n".to_string()),
-                    _ => None,
-                })
-                .collect::<String>()
-        })
+        .map(paragraph_text)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn paragraph_text(paragraph: Node<'_, '_>) -> String {
+    paragraph
+        .children()
+        .filter(Node::is_element)
+        .filter_map(|run| match run.tag_name().name() {
+            "r" | "fld" => child(run, "t")
+                .and_then(|text| text.text())
+                .map(str::to_string),
+            "br" => Some("\n".to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn marker(

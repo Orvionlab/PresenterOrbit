@@ -136,7 +136,8 @@ pub struct Theme {
     color_map: HashMap<String, String>,
     major: String,
     minor: String,
-    pub transformed: Cell<bool>,
+    /// A colour used a transform that is not applied.
+    pub unsupported: Cell<bool>,
 }
 
 impl Theme {
@@ -179,7 +180,7 @@ impl Theme {
             color_map,
             major: font("majorFont"),
             minor: font("minorFont"),
-            transformed: Cell::new(false),
+            unsupported: Cell::new(false),
         }
     }
 
@@ -188,15 +189,30 @@ impl Theme {
         let color = fill.children().find(|node| {
             node.is_element() && matches!(node.tag_name().name(), "srgbClr" | "schemeClr")
         })?;
-        if color.children().any(|node| node.is_element()) {
-            self.transformed.set(true);
-        }
         let value = color.attribute("val")?;
-        if color.tag_name().name() == "srgbClr" {
-            return Some(format!("#{value}"));
+        let base = if color.tag_name().name() == "srgbClr" {
+            format!("#{value}")
+        } else {
+            let key = self.color_map.get(value).map_or(value, String::as_str);
+            self.colors.get(key)?.clone()
+        };
+        if !color.children().any(|node| node.is_element()) {
+            return Some(base);
         }
-        let key = self.color_map.get(value).map_or(value, String::as_str);
-        self.colors.get(key).cloned()
+        let [blue, green, red, _] = crate::native_compositor::parse_color(&base)?;
+        let mut rgb = [red, green, blue].map(|channel| f64::from(channel) / 255.0);
+        for change in color.children().filter(Node::is_element) {
+            let amount = change
+                .attribute("val")
+                .and_then(|value| value.parse::<f64>().ok())
+                .map(|value| value / 100_000.0);
+            match amount.and_then(|amount| transform(rgb, change.tag_name().name(), amount)) {
+                Some(changed) => rgb = changed,
+                None => self.unsupported.set(true),
+            }
+        }
+        let [red, green, blue] = rgb.map(|channel| (channel * 255.0).round() as u8);
+        Some(format!("#{red:02X}{green:02X}{blue:02X}"))
     }
 
     pub fn font(&self, typeface: &str) -> String {
@@ -206,4 +222,55 @@ impl Theme {
             other => other.to_string(),
         }
     }
+}
+
+/// One DrawingML colour transform. PowerPoint applies tint and shade to linear light, and the
+/// luminance and saturation transforms to HSL.
+fn transform(rgb: [f64; 3], name: &str, amount: f64) -> Option<[f64; 3]> {
+    let linear = |value: f64| {
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let encoded = |value: f64| {
+        let value = value.clamp(0.0, 1.0);
+        if value <= 0.0031308 {
+            value * 12.92
+        } else {
+            1.055 * value.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    match name {
+        "shade" => return Some(rgb.map(|value| encoded(linear(value) * amount))),
+        "tint" => return Some(rgb.map(|value| encoded(1.0 - (1.0 - linear(value)) * amount))),
+        _ => {}
+    }
+    let high = rgb.into_iter().fold(0.0, f64::max);
+    let low = rgb.into_iter().fold(1.0, f64::min);
+    let (light, chroma) = ((high + low) / 2.0, high - low);
+    let range = |light: f64| 1.0 - (2.0 * light - 1.0).abs();
+    let saturation = if chroma == 0.0 {
+        0.0
+    } else {
+        chroma / range(light)
+    };
+    let (new_light, new_saturation) = match name {
+        "lum" => (amount, saturation),
+        "lumMod" => (light * amount, saturation),
+        "lumOff" => (light + amount, saturation),
+        "sat" => (light, amount),
+        "satMod" => (light, saturation * amount),
+        "satOff" => (light, saturation + amount),
+        _ => return None,
+    };
+    let new_light = new_light.clamp(0.0, 1.0);
+    // The hue stays, so every channel keeps its relative distance to the lightness.
+    let stretch = if chroma == 0.0 {
+        0.0
+    } else {
+        new_saturation.clamp(0.0, 1.0) * range(new_light) / chroma
+    };
+    Some(rgb.map(|value| (new_light + (value - light) * stretch).clamp(0.0, 1.0)))
 }

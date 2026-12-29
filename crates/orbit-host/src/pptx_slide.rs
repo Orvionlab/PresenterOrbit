@@ -3,6 +3,8 @@
 
 use super::pptx_package::{child, parse, related, Package, Relationship, Report, Theme, REL_NS};
 use super::pptx_text::{self, Inherited};
+#[path = "pptx_builds.rs"]
+mod builds;
 #[path = "pptx_shapes.rs"]
 mod shapes;
 use image::DynamicImage;
@@ -11,6 +13,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -231,6 +234,8 @@ struct Walker<'p, 'a> {
     master: &'a Document<'a>,
     number: usize,
     layers: Vec<Value>,
+    /// The layers made from each shape ID; those of a group cover its whole content.
+    owners: HashMap<String, Range<usize>>,
 }
 
 impl<'a> Walker<'_, 'a> {
@@ -241,6 +246,7 @@ impl<'a> Walker<'_, 'a> {
 
     fn walk(&mut self, parent: Node<'a, 'a>, transform: Affine) {
         for node in parent.children().filter(Node::is_element) {
+            let first = self.layers.len();
             match node.tag_name().name() {
                 "sp" | "cxnSp" => self.shape(node, transform),
                 "pic" => self.picture(node, transform),
@@ -261,6 +267,13 @@ impl<'a> Walker<'_, 'a> {
                 }
                 "nvGrpSpPr" | "grpSpPr" | "extLst" => {}
                 other => self.lose(format!("{other} content is not imported")),
+            }
+            let id = node
+                .descendants()
+                .find(|node| is(node, "cNvPr"))
+                .and_then(|node| node.attribute("id"));
+            if let Some(id) = id {
+                self.owners.insert(id.to_string(), first..self.layers.len());
             }
         }
     }
@@ -591,6 +604,7 @@ pub fn convert_slide(
         master: &master,
         number,
         layers: Vec::new(),
+        owners: HashMap::new(),
     };
     walker.walk(
         tree,
@@ -601,13 +615,17 @@ pub fn convert_slide(
             ty: 0.0,
         },
     );
-    let mut layers = walker.layers;
+    let (mut layers, owners) = (walker.layers, walker.owners);
     if slide.descendants().any(|node| is(&node, "transition")) {
         report.push(format!(
             "slide {number}: the slide transition is not imported"
         ));
     }
-    if slide.descendants().any(|node| is(&node, "timing")) {
+    if slide
+        .descendants()
+        .find(|node| is(node, "timing"))
+        .is_some_and(|timing| !builds::apply(timing, &owners, &mut layers))
+    {
         report.push(format!("slide {number}: animations are not imported"));
     }
     let shows_master = [&slide, &layout]
@@ -641,11 +659,9 @@ pub fn convert_slide(
         item["background"] = json!(color);
         item["backgroundEnabled"] = json!(true);
     }
-    if theme.transformed.get() {
-        report.push(
-            "colour transforms (tint, shade, lumMod) are not applied; base colours are used"
-                .to_string(),
-        );
+    if theme.unsupported.get() {
+        report
+            .push("colour transparency and uncommon colour transforms are not applied".to_string());
     }
     if let Some(text) = notes_text {
         let text = notes(&text)?;
