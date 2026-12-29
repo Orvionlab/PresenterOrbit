@@ -52,6 +52,9 @@ unsafe extern "C" {
     fn CFRelease(object: *const c_void);
 }
 
+/// Each display can show its own menu bar and the Dock, which lie above floating windows.
+const DISPLAY_LEVEL: NSWindowLevel = 26;
+
 thread_local! {
     static OWNED: RefCell<HashMap<String,Entry>> = RefCell::default();
     static OBSERVER: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = RefCell::default();
@@ -253,7 +256,7 @@ impl NativeOutputs {
                     | NSWindowCollectionBehavior::FullScreenAuxiliary,
             );
             if bounds.is_some() {
-                native.setLevel(NSFloatingWindowLevel);
+                native.setLevel(DISPLAY_LEVEL);
             }
             let view = native
                 .contentView()
@@ -267,6 +270,11 @@ impl NativeOutputs {
                 alive: Arc::new(AtomicBool::new(true)),
                 visible: AtomicBool::new(false),
                 top: AtomicBool::new(bounds.is_some()),
+                top_level: if bounds.is_some() {
+                    DISPLAY_LEVEL
+                } else {
+                    NSFloatingWindowLevel
+                },
                 owner: control.as_ref().map(|(_, owner)| owner.clone()),
                 handlers: Mutex::default(),
                 registry: Arc::downgrade(&registry),
@@ -477,6 +485,7 @@ struct Backend {
     alive: Arc<AtomicBool>,
     visible: AtomicBool,
     top: AtomicBool,
+    top_level: NSWindowLevel,
     /// The output window a close control lies on.
     owner: Option<String>,
     handlers: Mutex<Vec<WindowEventHandler>>,
@@ -614,13 +623,8 @@ impl WindowBackend for Backend {
         if self.top.swap(top, Ordering::AcqRel) == top {
             return Ok(());
         }
-        self.act(move |window| {
-            window.setLevel(if top {
-                NSFloatingWindowLevel
-            } else {
-                NSNormalWindowLevel
-            })
-        })
+        let level = self.top_level;
+        self.act(move |window| window.setLevel(if top { level } else { NSNormalWindowLevel }))
     }
     fn inner_size(&self) -> Result<PhysicalSize<u32>, String> {
         Ok(self.size.locked().0)
