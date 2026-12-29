@@ -148,16 +148,47 @@ pub fn is_announcement_live(live: &Value, document: &Document, cue: &Value) -> b
     let player = &live["announcements"];
     player["item"]["id"] == document.item.id
         && player["playlistId"].as_str().unwrap_or("") == document.playlist
-        && player["slide"]["id"] == cue["id"]
-        && player["slide"]["arrangementInstanceId"] == cue["arrangementInstanceId"]
+        && is_live_occurrence(
+            document,
+            cue,
+            &player["slide"]["id"],
+            &player["slide"]["arrangementInstanceId"],
+        )
 }
 
 pub fn is_presentation_live(live: &Value, document: &Document, cue: &Value) -> bool {
     live["liveItemId"] == document.item.id
-        && live["liveSlideId"] == cue["id"]
-        && live["liveCueInstanceId"].as_str().unwrap_or("")
-            == cue["arrangementInstanceId"].as_str().unwrap_or("")
         && live["livePlaylistId"].as_str().unwrap_or("") == document.playlist
+        && is_live_occurrence(
+            document,
+            cue,
+            &live["liveSlideId"],
+            &live["liveCueInstanceId"],
+        )
+}
+
+/// Occurrence IDs contain positions, so an edit or another arrangement can retire the live one. The first
+/// occurrence of the live slide in the same playlist entry then stands in for it.
+fn is_live_occurrence(document: &Document, cue: &Value, slide: &Value, instance: &Value) -> bool {
+    if cue["id"] != *slide {
+        return false;
+    }
+    let occurrence = |cue: &Value| cue["arrangementInstanceId"] == *instance;
+    if occurrence(cue) {
+        return true;
+    }
+    let same_entry = document.entry.is_empty()
+        || instance
+            .as_str()
+            .and_then(|instance| instance.strip_prefix(document.entry.as_str()))
+            .is_some_and(|rest| rest.starts_with(':'));
+    same_entry
+        && !document.cues.iter().any(occurrence)
+        && document
+            .cues
+            .iter()
+            .find(|cue| cue["id"] == *slide)
+            .is_some_and(|first| first["arrangementInstanceId"] == cue["arrangementInstanceId"])
 }
 
 fn local_group<'a>(slides: &'a [Value], id: &str) -> Option<&'a Value> {
