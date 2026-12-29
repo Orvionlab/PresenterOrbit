@@ -586,6 +586,9 @@ audio/media playlists and audio transport controls. Required media detail metada
 comes from the source catalog or native media probe. An absent artist is an empty
 API string; an unavailable duration produces an explicit error. Public API IDs use stable UUIDs even when an Orbit source ID is not a
 UUID. Commands resolve back to native workspace IDs and exact cue occurrences.
+`v1/playlists` identifies playlists and folders with `field_type`, as ProPresenter
+22.1 does. Its published specification says `type`, which only the audio and media
+playlist routes use.
 
 Supported read endpoints accept `chunked=true` subscriptions. Accepted status
 changes refresh subscriptions after the current request or socket read timeout

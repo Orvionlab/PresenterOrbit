@@ -626,7 +626,8 @@ fn playlist_item(status: &Value, item: &Value, index: usize) -> Result<Value, St
         "id": identity(id, name, index),
         "type": kind,
         "is_hidden": item.get("isHidden").and_then(Value::as_bool).ok_or("Playlist item visibility is required.")?,
-        "is_pco": item.get("isPco").and_then(Value::as_bool).ok_or("Playlist item PCO state is required.")?
+        "is_pco": item.get("isPco").and_then(Value::as_bool).ok_or("Playlist item PCO state is required.")?,
+        "destination": "presentation"
     });
     if kind == "header" {
         result["header_color"] = rgba_color(item.get("headerColor"))?;
@@ -643,7 +644,11 @@ fn playlist_item(status: &Value, item: &Value, index: usize) -> Result<Value, St
         let presentation_uuid =
             identity(presentation_id, presentation_title, presentation_index)["uuid"].clone();
         result["target_uuid"] = presentation_uuid.clone();
-        let mut info = json!({ "presentation_uuid": presentation_uuid });
+        let mut info = json!({
+            "presentation_uuid": presentation_uuid,
+            "arrangement_name": "",
+            "arrangement_uuid": ""
+        });
         if let Some(arrangement_id) = item
             .get("arrangementId")
             .and_then(Value::as_str)
@@ -659,7 +664,7 @@ fn playlist_item(status: &Value, item: &Value, index: usize) -> Result<Value, St
                 "arrangements",
                 "Presentation arrangements are unavailable.",
             )?;
-            // An arrangement that no longer exists plays the master order, so it has no arrangement info.
+            // An arrangement that no longer exists plays the master order, so its arrangement info stays empty.
             if let Some((arrangement_index, arrangement)) = arrangements
                 .iter()
                 .enumerate()
@@ -743,6 +748,7 @@ fn build_playlist_nodes(
         let source_id = required_string(playlist, "id", "Playlist identity is required.")?;
         let title = required_string(playlist, "title", "Playlist title is required.")?;
         let index = result.len();
+        // ProPresenter 22.1 sends field_type here, unlike its published spec and its media playlists.
         match playlist_kind(playlist)? {
             "folder" => {
                 if ancestors.iter().any(|ancestor| ancestor == source_id) {
@@ -753,13 +759,13 @@ fn build_playlist_nodes(
                 ancestors.pop();
                 result.push(json!({
                     "id": identity(source_id, title, index),
-                    "type": "group",
+                    "field_type": "group",
                     "children": children
                 }));
             }
             "playlist" => result.push(json!({
                 "id": identity(source_id, title, index),
-                "type": "playlist",
+                "field_type": "playlist",
                 "children": []
             })),
             _ => return Err("Playlist type is unsupported.".into()),
