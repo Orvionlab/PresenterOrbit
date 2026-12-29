@@ -2,12 +2,63 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, Context, Window};
-use orbit_ui::controls::{ActionButton, ButtonVariant, Dialog};
+use gpui::{div, prelude::*, AnyElement, App, Context, Window};
+use orbit_ui::controls::{ActionButton, ButtonVariant, Dialog, ProgressBar};
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::Value;
 
 use crate::state::runtime::Runtime;
+
+/// How often a running download is read for its progress.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Whether an update waits to be installed. A failed installation keeps its version, so it can be tried again;
+/// a failed check has none.
+pub fn can_install(status: &Value) -> bool {
+    matches!(status["status"].as_str(), Some("available" | "error"))
+        && status["version"].is_string()
+}
+
+/// The current step of a running installation, with the size and percentage of the download.
+pub fn install_progress(status: &Value, cx: &App) -> Option<AnyElement> {
+    let state = status["status"].as_str()?;
+    if !matches!(state, "downloading" | "installing") {
+        return None;
+    }
+    let theme = cx.theme();
+    let label = Runtime::translator(cx).t(&format!("settings.updates.{state}"));
+    let megabytes = |bytes: f64| bytes / 1_000_000.;
+    let downloaded = status["downloaded"].as_f64().unwrap_or(0.);
+    let total = status["total"].as_f64().filter(|total| *total > 0.);
+    let detail = (state == "downloading").then(|| match total {
+        Some(total) => format!(
+            "{:.0} / {:.0} MB · {:.0}%",
+            megabytes(downloaded),
+            megabytes(total),
+            (downloaded / total * 100.).floor()
+        ),
+        None => format!("{:.0} MB", megabytes(downloaded)),
+    });
+    Some(
+        div()
+            .id("update-progress")
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_sm)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap(theme.metrics.space_sm)
+                    .child(div().min_w_0().child(label.clone()))
+                    .children(detail.map(|detail| div().flex_none().child(detail))),
+            )
+            .children(total.map(|total| {
+                ProgressBar::new("update-progress-bar", label, (downloaded / total) as f32)
+            }))
+            .into_any_element(),
+    )
+}
 
 pub struct StartupUpdate {
     runtime: Runtime,
@@ -62,13 +113,15 @@ impl StartupUpdate {
             });
             let mut install = std::pin::pin!(futures::FutureExt::fuse(install));
             loop {
-                let poll = cx.background_executor().timer(Duration::from_secs(1));
+                let poll = cx.background_executor().timer(PROGRESS_INTERVAL);
                 futures::select_biased! {
                     result = install => {
                         let _ = this.update(cx, |this, cx| {
                             this.installing = false;
                             match result {
                                 Ok(status) => {
+                                    // The installer runs and the application is closing.
+                                    this.installing = status["status"] == "installing";
                                     this.error = status["error"].as_str().map(str::to_string);
                                     this.status = Some(status);
                                 }
@@ -104,26 +157,8 @@ impl Render for StartupUpdate {
         }
         let t: Translator = Runtime::translator(cx);
         let status = self.status.clone().expect("visible implies a status");
-        let state = status["status"].as_str().unwrap_or("available").to_string();
-        let gap = cx.theme().metrics.space_xs;
+        let theme = *cx.theme();
         let weak = cx.weak_entity();
-        let mut headline = t.t(&format!("settings.updates.{state}"));
-        if let Some(version) = status["version"].as_str() {
-            headline.push_str(&format!(" ({version})"));
-        }
-        let progress = (state == "downloading").then(|| {
-            match (
-                status["downloaded"].as_f64(),
-                status["total"].as_f64().filter(|total| *total > 0.),
-            ) {
-                (Some(done), Some(total)) => format!(
-                    "{} {:.0}%",
-                    t.t("settings.updates.downloading"),
-                    done / total * 100.
-                ),
-                _ => t.t("settings.updates.downloading"),
-            }
-        });
         let error = self
             .error
             .clone()
@@ -143,43 +178,42 @@ impl Render for StartupUpdate {
             div()
                 .flex()
                 .flex_col()
-                .gap(gap)
-                .child(div().id("startup-update-status").child(headline))
-                .children(progress)
-                .children(error.map(|error| {
+                .gap(theme.metrics.space_md)
+                .children(status["version"].as_str().map(|version| {
                     div()
-                        .id("startup-update-error")
-                        .text_color(cx.theme().colors.warning)
-                        .child(error)
+                        .id("startup-update-status")
+                        .text_color(theme.colors.text_strong)
+                        .child(format!("Presenter Orbit {version}"))
                 }))
                 .children(
                     status["notes"]
                         .as_str()
                         .map(|notes| div().child(notes.to_string())),
                 )
-                .child(div().child(t.t("settings.updates.restartHint")))
+                .children(install_progress(&status, cx))
+                .children(error.map(|error| {
+                    div()
+                        .id("startup-update-error")
+                        .text_color(theme.colors.warning)
+                        .child(error)
+                }))
                 .child(
                     div()
-                        .flex()
-                        .gap(gap)
-                        .child(
-                            ActionButton::new(
-                                "startup-update-install",
-                                t.t("settings.updates.installNow"),
-                            )
-                            .disabled(busy || state != "available")
-                            .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
-                        )
-                        .child(
-                            ActionButton::new(
-                                "startup-update-later",
-                                t.t("settings.updates.installLater"),
-                            )
-                            .variant(ButtonVariant::Secondary)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
-                        ),
+                        .text_size(theme.metrics.font_sm)
+                        .text_color(theme.colors.text_muted)
+                        .child(t.t("settings.updates.restartHint")),
                 ),
+        )
+        .footer(
+            ActionButton::new("startup-update-later", t.t("settings.updates.installLater"))
+                .variant(ButtonVariant::Secondary)
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+        )
+        .footer(
+            ActionButton::new("startup-update-install", t.t("settings.updates.installNow"))
+                .disabled(busy || !can_install(&status))
+                .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
         )
         .into_any_element()
     }

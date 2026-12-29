@@ -9,7 +9,7 @@
 mod dialog;
 mod install;
 
-pub use dialog::StartupUpdate;
+pub use dialog::{can_install, install_progress, StartupUpdate, PROGRESS_INTERVAL};
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -297,6 +297,7 @@ impl AppUpdater {
         self.change(|status| {
             status.status = "downloading";
             status.downloaded = 0;
+            status.total = None;
             status.error = None;
         });
         let result = self.download(&pending).and_then(|bytes| {

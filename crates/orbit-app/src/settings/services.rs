@@ -18,6 +18,7 @@ use super::ui::{action_row, heading, muted, stack, title};
 use super::view::SettingsView;
 use crate::auxiliary::AuxiliaryWindows;
 use crate::collections::model::Snapshot;
+use crate::updates::{can_install, install_progress, PROGRESS_INTERVAL};
 use crate::windows::Kind;
 
 pub const MEDIA_IMPORT_SCALES: [&str; 4] = ["fit", "fill", "stretch", "blur"];
@@ -60,8 +61,8 @@ pub fn update_is_busy(update: Option<&Value>, pending: bool) -> bool {
 }
 
 impl SettingsView {
-    /// Reads the update status once a second while the panel is shown, as the React hook does, and stops when it
-    /// is not.
+    /// Reads the update status once a second while the panel is shown, more often during an operation, and stops
+    /// when it is not.
     #[cfg_attr(test, allow(dead_code))]
     fn poll_updates(&mut self, cx: &mut Context<Self>) {
         if self.services.polling {
@@ -70,7 +71,17 @@ impl SettingsView {
         self.services.polling = true;
         self.refresh_update_status(cx);
         cx.spawn(async move |view, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let Ok(busy) = view.update(cx, |view, _| {
+                update_is_busy(view.services.update.as_ref(), view.services.update_busy)
+            }) else {
+                break;
+            };
+            let interval = if busy {
+                PROGRESS_INTERVAL
+            } else {
+                Duration::from_secs(1)
+            };
+            cx.background_executor().timer(interval).await;
             let keep = view.update(cx, |view, cx| {
                 if view.panel != "updates" {
                     view.services.polling = false;
@@ -87,23 +98,17 @@ impl SettingsView {
     }
 
     pub(super) fn refresh_update_status(&mut self, cx: &mut Context<Self>) {
-        if self.services.update_busy {
-            return;
-        }
         let host = self.runtime.host.clone();
         cx.spawn(async move |view, cx| {
             let status = cx
                 .background_spawn(async move { host.invoke("getAppUpdateStatus", Vec::new()) })
                 .await;
             view.update(cx, |view, cx| {
-                // An operation that started meanwhile owns the status.
-                if !view.services.update_busy {
-                    match status {
-                        Ok(status) => view.services.update = Some(status),
-                        Err(error) => view.services.update_error = Some(error),
-                    }
-                    cx.notify();
+                match status {
+                    Ok(status) => view.services.update = Some(status),
+                    Err(error) => view.services.update_error = Some(error),
                 }
+                cx.notify();
             })
             .ok();
         })
@@ -173,22 +178,13 @@ impl SettingsView {
                 )),
             );
         }
-        panel = panel.child(muted(headline, cx).id("updates-status"));
-        if status == Some("downloading") {
-            let update = update.as_ref().expect("downloading implies a status");
-            let (downloaded, total) = (update["downloaded"].as_f64(), update["total"].as_f64());
-            panel = panel.child(muted(
-                match total.filter(|total| *total > 0.) {
-                    Some(total) => format!(
-                        "{} {:.0}%",
-                        t.t("settings.updates.downloading"),
-                        downloaded.unwrap_or(0.) / total * 100.
-                    ),
-                    None => t.t("settings.updates.downloading"),
-                },
-                cx,
-            ));
-        }
+        let progress = update
+            .as_ref()
+            .and_then(|update| install_progress(update, cx));
+        panel = match progress {
+            Some(progress) => panel.child(progress),
+            None => panel.child(muted(headline, cx).id("updates-status")),
+        };
         panel = panel
             .children(error.map(|error| {
                 div()
@@ -209,7 +205,7 @@ impl SettingsView {
                             .disabled(update.is_none() || busy || status == Some("unconfigured"))
                             .on_click(cx.listener(|view, _, _, cx| view.run_update(false, cx))),
                     )
-                    .children((status == Some("available")).then(|| {
+                    .children(update.as_ref().is_some_and(can_install).then(|| {
                         ActionButton::new("updates-install", t.t("settings.updates.install"))
                             .disabled(busy)
                             .on_click(cx.listener(|view, _, _, cx| view.run_update(true, cx)))
