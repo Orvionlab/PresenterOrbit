@@ -259,6 +259,10 @@ browser crash/endurance checks, and hardware acceptance remain deferred.
 
 `icu_normalizer` 2.4 (Unicode-3.0) decomposes letters for the Bible search. It was already in `Cargo.lock` through `url`, so the lockfile gains no package.
 
+### Computer name
+
+`gethostname` 1.1 (Apache-2.0, https://codeberg.org/swsnr/gethostname.rs) reads the computer name for the default Network Name, Network Link and Collaborate. The standard library cannot do this, and macOS does not give desktop apps a `HOSTNAME` variable. It was already in `Cargo.lock` through `x11rb`, so the lockfile gains no package.
+
 ### Network adapter addresses
 
 `if-addrs` 0.15 (MIT OR BSD-3-Clause, https://github.com/messense/if-addrs) lists the network adapters and their addresses for the OSC settings. The standard library cannot do this. It was already in `Cargo.lock` through `mdns-sd`, so the lockfile gains no package.

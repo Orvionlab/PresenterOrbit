@@ -16,6 +16,8 @@ use crate::{
 };
 
 const DEFAULT_PORT: u16 = 49_321;
+/// The longest name DNS-SD can advertise.
+const MAX_NETWORK_NAME_BYTES: usize = 63;
 const DEFAULT_OSC_PORT: u16 = 49_324;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_READ_CHUNK_BYTES: usize = 4096;
@@ -842,6 +844,17 @@ pub fn network_adapter_addresses() -> Result<Value, String> {
         .collect())
 }
 
+fn default_network_name() -> String {
+    let mut name = match crate::network_link_discovery::computer_name() {
+        Some(computer) => format!("Presenter Orbit - {computer}"),
+        None => "Presenter Orbit".into(),
+    };
+    while name.len() > MAX_NETWORK_NAME_BYTES {
+        name.pop();
+    }
+    name
+}
+
 fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
     let object = value.as_object();
     Ok(RemoteSettings {
@@ -864,8 +877,7 @@ fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
             network_name: object
                 .and_then(|value| value.get("networkName"))
                 .and_then(Value::as_str)
-                .unwrap_or("Presenter Orbit")
-                .to_string(),
+                .map_or_else(default_network_name, str::to_string),
             remote_enabled: object
                 .and_then(|value| value.get("proPresenterEnabled"))
                 .and_then(Value::as_bool)
@@ -921,7 +933,10 @@ pub fn validate_settings_value(value: &Value) -> Result<(), String> {
     };
     if let Some(name) = object.get("networkName") {
         let name = name.as_str().ok_or("Network name must be text.")?;
-        if name.trim().is_empty() || name.len() > 63 || name.chars().any(char::is_control) {
+        if name.trim().is_empty()
+            || name.len() > MAX_NETWORK_NAME_BYTES
+            || name.chars().any(char::is_control)
+        {
             return Err(
                 "A network name of 1–63 bytes without control characters is required.".into(),
             );

@@ -217,7 +217,7 @@ impl Default for Pro7Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            network_name: "Presenter Orbit".into(),
+            network_name: super::default_network_name(),
             remote_enabled: false,
             stage_enabled: false,
             port: DEFAULT_PORT,

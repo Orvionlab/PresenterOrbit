@@ -35,12 +35,15 @@ struct Advertisement {
     group: String,
 }
 
+/// The computer's own name, without a domain such as `.local`.
+pub(crate) fn computer_name() -> Option<String> {
+    let hostname = gethostname::gethostname().into_string().ok()?;
+    let name = hostname.split('.').next()?.trim();
+    (!name.is_empty() && name.chars().count() <= 128).then(|| name.to_owned())
+}
+
 pub fn title() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .filter(|title| !title.trim().is_empty() && title.chars().count() <= 128)
-        .unwrap_or_else(|| "Presenter Orbit".into())
+    computer_name().unwrap_or_else(|| "Presenter Orbit".into())
 }
 
 pub fn start(app: &Host) {

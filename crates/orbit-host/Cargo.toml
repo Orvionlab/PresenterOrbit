@@ -71,6 +71,8 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 mdns-sd = { version = "0.21.6", default-features = false }
 # Lists the network adapters; already in the lockfile through mdns-sd.
 if-addrs = "0.15"
+# Reads the computer name; already in the lockfile through x11rb.
+gethostname = "1.1"
 iroh = "1.7.0"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }

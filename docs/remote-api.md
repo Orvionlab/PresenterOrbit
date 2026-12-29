@@ -542,7 +542,7 @@ were measured separately. The real-socket regression checks prompt notification
 and the retained periodic refresh; all 76 modern Remote tests passed. These are
 local samples, not a qualification of phone or physical-output latency.
 
-The network listener is off by default and shares the configured network port (default 49321, 1024–65535) with the Orbit HTTP API. Remote and Stage App have independent enable switches and passwords. A disabled app or an empty password rejects connections to its endpoint.
+The Network Name defaults to `Presenter Orbit - <computer name>` until it is saved. The network listener is off by default and shares the configured network port (default 49321, 1024–65535) with the Orbit HTTP API. Remote and Stage App have independent enable switches and passwords. A disabled app or an empty password rejects connections to its endpoint.
 
 While enabled, the listener advertises `_proapiv1ws._tcp.local.` as
 the configured Network Name for the current app's server list. The SRV record
