@@ -640,7 +640,7 @@ pub fn convert_slide(
         .map(|layer| layer["id"].clone())
         .collect::<Vec<_>>();
     let mut item = json!({
-        "id": format!("slide-{number}"), "name": format!("Slide {number}"), "width": deck.width, "height": deck.height,
+        "id": format!("slide-{number}"), "name": format!("Slide {number}"), "width": deck.width as u32, "height": deck.height as u32,
         "content": "", "text": "",
     });
     if let Some(layer) = layers.iter_mut().find(|layer| layer["type"] == "Text") {

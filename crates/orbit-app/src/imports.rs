@@ -180,7 +180,7 @@ impl Imports {
             runtime,
             form,
             powerpoint: None,
-            powerpoint_size: crate::resolution::COMMON[0],
+            powerpoint_size: crate::resolution::AUTOMATIC,
             clipboard: None,
             custom_size: None,
             file: None,

@@ -1136,6 +1136,7 @@
   "powerPoint.invalidSize": "Kies een breedte van 16–3840 pixels en een hoogte van 16–2160 pixels.",
   "powerPoint.title": "Presentatie importeren",
   "powerPoint.size": "Formaat",
+  "powerPoint.automaticSize": "Verhouding van bestand",
   "appMenu.importPowerPoint": "PowerPoint als presentatie...",
   "appMenu.importSettings": "Importinstellingen...",
   "appMenu.editSelectedSlide": "Geselecteerde dia bewerken",

@@ -1280,6 +1280,7 @@ impl MediaBin {
             Some(current),
             &self.runtime,
             cx,
+            None,
             &extra,
             Resolution::supports,
         )

@@ -15,6 +15,8 @@ use orbit_ui::{
 pub type Size = (u32, u32);
 pub const COMMON: [Size; 4] = [(1920, 1080), (1280, 720), (1024, 768), (800, 600)];
 pub const CUSTOM: Size = (0, 0);
+/// The size follows from the content; offered by pickers that pass a label for it.
+pub const AUTOMATIC: Size = (0, 3);
 
 pub fn label((width, height): Size) -> String {
     format!("{width} × {height}")
@@ -74,7 +76,7 @@ pub fn select(
     runtime: &Runtime,
     cx: &App,
 ) -> Select<Size> {
-    select_with(id, current, runtime, cx, &[], |_| true)
+    select_with(id, current, runtime, cx, None, &[], |_| true)
 }
 
 pub fn select_with(
@@ -82,12 +84,16 @@ pub fn select_with(
     current: Option<Size>,
     runtime: &Runtime,
     cx: &App,
+    automatic: Option<String>,
     extra: &[Size],
     supported: impl Fn(Size) -> bool,
 ) -> Select<Size> {
     let t = cx.global::<Translator>();
     let screens = configured(runtime, cx);
-    let mut options = Vec::new();
+    let mut options: Vec<_> = automatic
+        .map(|name| SelectOption::new(AUTOMATIC, name))
+        .into_iter()
+        .collect();
     if !screens.is_empty() {
         options.push(SelectOption::new((0, 1), t.t("resolution.screens")).disabled(true));
         options.extend(
@@ -106,7 +112,7 @@ pub fn select_with(
     let selected = current.filter(|size| options.iter().any(|option| option.value == *size));
     options.push(SelectOption::new(CUSTOM, t.t("screenTargets.customSize")));
     Select::new(id, options, selected.or(current.map(|_| CUSTOM)))
-        .value_label(current.map(label))
+        .value_label(current.filter(|size| *size != AUTOMATIC).map(label))
         .label(t.t("theme.size"))
         .compact()
 }

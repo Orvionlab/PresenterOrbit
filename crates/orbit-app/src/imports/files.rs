@@ -27,6 +27,9 @@ use super::{
     call, choices, duplicate_titles, entries, form, text_mutation, Imports, Kind, Runtime, Spec,
 };
 
+/// General setting with the library and playlist of the last file import, by workspace path.
+const DESTINATIONS: &str = "importDestinations";
+
 pub(super) enum FileImport {
     Choosing,
     Text(PathBuf),
@@ -346,15 +349,22 @@ impl Imports {
             self.open_import_window(display, cx);
             return;
         }
-        let library = content
-            .library(&self.runtime.ui.read(cx).selected_library_id)
+        let last = &self.runtime.output.read(cx).settings["generalSettings"][DESTINATIONS][&scope];
+        let library = last["libraryId"]
+            .as_str()
+            .and_then(|id| content.library(id))
+            .or_else(|| content.library(&self.runtime.ui.read(cx).selected_library_id))
             .or_else(|| content.libraries.first());
+        let last_playlist = last["playlistId"]
+            .as_str()
+            .and_then(|id| content.playlist(id))
+            .map_or("", |playlist| &playlist.id);
         self.form.draft["libraryId"] = json!(library.map(|library| &library.id));
         if let Some((playlist, entry)) = target {
             self.form.draft["playlistId"] = json!(playlist);
             self.form.draft["placeholderId"] = json!(entry);
         } else {
-            self.form.draft["playlistId"] = json!("");
+            self.form.draft["playlistId"] = json!(last_playlist);
         }
         let (picker, filter) = if let Some(mode) = self.powerpoint {
             ("selectPowerPointFiles", json!(mode))
@@ -480,6 +490,35 @@ impl Imports {
         });
     }
 
+    fn remember_destination(&self, cx: &mut Context<Self>) {
+        let draft = &self.form.draft;
+        let settings = crate::settings::persist::shown(&self.runtime, cx);
+        let path = self.runtime.content.read(cx).workspace_path.clone();
+        let mut destinations = settings["generalSettings"][DESTINATIONS].clone();
+        let mut destination = destinations[&path].clone();
+        destination["libraryId"] = draft["libraryId"].clone();
+        // A placeholder and a new playlist fix the playlist, so they say nothing about the next import.
+        if !draft["placeholderId"].is_string() && draft["createPlaylist"] != true {
+            destination["playlistId"] = draft["playlistId"].clone();
+        }
+        if destinations[&path] == destination {
+            return;
+        }
+        destinations[&path] = destination;
+        let payload = crate::settings::persist::general_payload(
+            &settings,
+            &json!({DESTINATIONS: destinations}),
+        );
+        let task = crate::settings::persist::save(&self.runtime, cx, payload);
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = task.await {
+                cx.update(|cx| crate::cues::actions::error(&runtime, cx, error));
+            }
+        })
+        .detach();
+    }
+
     fn import_file(&mut self, cx: &mut Context<Self>) {
         let (paths, draft) = match &self.file {
             Some(FileImport::Files(paths)) => (paths.clone(), None),
@@ -507,6 +546,7 @@ impl Imports {
             .as_str()
             .filter(|id| !id.is_empty() && self.form.draft["createPlaylist"] != true)
             .map(str::to_owned);
+        self.remember_destination(cx);
         self.status.clear();
         self.file_menu = None;
         self.file = Some(FileImport::Running(Box::new(Batch {
@@ -542,11 +582,16 @@ impl Imports {
         }
         batch.active = 0;
         batch.slides = (0, 0);
+        // The importer keeps each file's own proportions and fits them within this size.
+        let powerpoint_size = match self.powerpoint_size {
+            resolution::AUTOMATIC => resolution::COMMON[0],
+            size => size,
+        };
         let request = json!(FileRequest {
             sources: batch.pending.make_contiguous(),
             powerpoint: self
                 .powerpoint
-                .map(|mode| json!({"mode":mode,"resolution":self.powerpoint_size})),
+                .map(|mode| json!({"mode":mode,"resolution":powerpoint_size})),
             library_id: &batch.library_id,
             playlist_id: batch.playlist_id.as_deref(),
             placeholder_id: self.form.draft["placeholderId"].as_str(),
@@ -826,6 +871,7 @@ impl Imports {
                         Some(current),
                         &self.runtime,
                         cx,
+                        Some(t.t("powerPoint.automaticSize")),
                         &[(3840, 2160)],
                         |size| mode.supports_size(size),
                     )
@@ -847,7 +893,11 @@ impl Imports {
                                         }
                                     };
                                 this.custom_size = Some(SizeDialog::new_validated(
-                                    current,
+                                    if current == resolution::AUTOMATIC {
+                                        resolution::COMMON[0]
+                                    } else {
+                                        current
+                                    },
                                     window,
                                     cx,
                                     supports,
