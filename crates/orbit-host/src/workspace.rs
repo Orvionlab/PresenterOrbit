@@ -1272,16 +1272,27 @@ pub fn mutate_stage_content(
                 .as_object_mut()
                 .ok_or_else(|| "Stage layout slide must be an object.".to_string())?;
             slide_object.insert("id".to_string(), json!(slide_id));
-            layouts.push(json!({
+            let layout = json!({
                 "id": id,
                 "title": title,
                 "slide": slide
-            }));
-            validate_stage_layout(
-                layouts
-                    .last()
-                    .expect("created stage layout must have been appended"),
-            )?;
+            });
+            validate_stage_layout(&layout)?;
+            let index = match optional_mutation_string(
+                mutation,
+                "afterLayoutId",
+                "Stage layout anchor must be a string",
+            )? {
+                Some(after) => {
+                    layouts
+                        .iter()
+                        .position(|layout| layout["id"] == after.as_str())
+                        .ok_or("Stage layout was not found.")?
+                        + 1
+                }
+                None => layouts.len(),
+            };
+            layouts.insert(index, layout);
             created_layout_id = Some(id);
         }
         "replaceLayout" => {
@@ -1384,7 +1395,7 @@ fn validate_stage_content_mutation_keys(
     operation: &str,
 ) -> Result<(), String> {
     let allowed = match operation {
-        "createLayout" => &["type", "title", "slide"][..],
+        "createLayout" => &["type", "title", "slide", "afterLayoutId"][..],
         "replaceLayout" => &["type", "layoutId", "layout"][..],
         "deleteLayout" => &["type", "layoutId"][..],
         "setMessageText" => &["type", "text"][..],
@@ -1954,16 +1965,30 @@ pub fn plan_props_mutation(
                 optional_mutation_string(mutation, "folder", "Prop folder must be a string")?
                     .unwrap_or_default();
             let (prop, id) = clone_prop_snapshot(snapshot, &folder, &props)?;
-            props.push(prop);
+            let index = match optional_mutation_string(
+                mutation,
+                "afterPropId",
+                "Prop anchor must be a string",
+            )? {
+                Some(after) => {
+                    props
+                        .iter()
+                        .position(|prop| prop["id"] == after.as_str())
+                        .ok_or("Prop was not found.")?
+                        + 1
+                }
+                None => props.len(),
+            };
+            props.insert(index, prop);
             created_prop_id = Some(id);
         }
         "duplicate" => {
             let prop_id = required_mutation_string(mutation, "propId", "Prop id is required.")?;
-            let source = props
+            let index = props
                 .iter()
-                .find(|prop| prop.get("id").and_then(Value::as_str) == Some(prop_id))
-                .cloned()
+                .position(|prop| prop.get("id").and_then(Value::as_str) == Some(prop_id))
                 .ok_or_else(|| "Prop was not found.".to_string())?;
+            let source = props[index].clone();
             let folder =
                 optional_mutation_string(mutation, "folder", "Prop folder must be a string")?
                     .or_else(|| {
@@ -1974,7 +1999,9 @@ pub fn plan_props_mutation(
                     })
                     .unwrap_or_default();
             let (prop, id) = clone_prop_snapshot(&source, &folder, &props)?;
-            props.push(prop);
+            // In its own collection the copy follows its source; elsewhere it joins the end.
+            let same_folder = source["folder"].as_str().unwrap_or_default() == folder;
+            props.insert(if same_folder { index + 1 } else { props.len() }, prop);
             created_prop_id = Some(id);
         }
         "move" => {
@@ -2554,7 +2581,7 @@ fn validate_props_mutation_keys(
         "duplicateFolder" | "deleteFolder" => &["type", "folder"][..],
         "reorderFolders" => &["type", "folders"][..],
         "duplicate" => &["type", "propId", "folder"][..],
-        "paste" => &["type", "prop", "folder"][..],
+        "paste" => &["type", "prop", "folder", "afterPropId"][..],
         "move" => &["type", "propId", "folder"][..],
         "reorder" => &["type", "propId", "targetPropId", "placement"][..],
         "updateDocument" => &["type", "propId", "slide"][..],

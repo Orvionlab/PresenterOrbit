@@ -571,10 +571,10 @@ impl SlideCanvas {
             }
             "paste" => {
                 if let Some(copied) = self.document_clipboard(cx).cloned() {
-                    self.insert_document_copy(copied, cx);
+                    self.insert_document_copy(copied, id, cx);
                 }
             }
-            "duplicate" => self.insert_document_copy(document, cx),
+            "duplicate" => self.insert_document_copy(document, id, cx),
             "delete" => self.delete_document(id, cx),
             "copy-style" => {
                 self.editor.style_clipboard = Some(editing::slide_text_style(&document["slide"]));
@@ -615,12 +615,13 @@ impl SlideCanvas {
         cx.notify();
     }
 
-    fn insert_document_copy(&mut self, mut document: Value, cx: &mut Context<Self>) {
+    /// Adds a copy of `document` below `after` and opens it.
+    fn insert_document_copy(&mut self, mut document: Value, after: &str, cx: &mut Context<Self>) {
         let operation = if self.kind == DocumentKind::Prop {
             let folder = self.selected_prop_collection(cx);
             DocumentOperation {
                 method: "mutateProps",
-                mutation: json!({"type":"paste","prop":document,"folder":folder}),
+                mutation: json!({"type":"paste","prop":document,"folder":folder,"afterPropId":after}),
                 created: Some("createdPropId"),
             }
         } else {
@@ -635,7 +636,7 @@ impl SlideCanvas {
             document["slide"]["name"] = json!(title);
             DocumentOperation {
                 method: "mutateStageContent",
-                mutation: json!({"type":"createLayout","title":title,"slide":document["slide"]}),
+                mutation: json!({"type":"createLayout","title":title,"slide":document["slide"],"afterLayoutId":after}),
                 created: Some("createdLayoutId"),
             }
         };
