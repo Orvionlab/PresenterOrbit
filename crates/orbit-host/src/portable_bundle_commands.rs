@@ -39,7 +39,8 @@ pub(super) fn external_selection(
                 .lock()
                 .map_err(|_| "Import lock failed.")?
                 .take()
-                .filter(|(request, _)| request == &args[..count])
+                // The last argument is the revision, which may have moved while the question was open.
+                .filter(|(request, _)| request[..count - 1] == args[..count - 1])
                 .ok_or("The pending import changed. Select the file again.")?;
             (source, Some(choice))
         }
@@ -123,10 +124,7 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
         .and_then(Value::as_str)
         .map(Duplicate::parse)
         .transpose()?;
-    {
-        let mut io = lock_workspace_io(state)?;
-        io.require_revision(&path, revision)?;
-    }
+    lock_workspace_io(state)?.require_active(&path)?;
     let source = match duplicate {
         None if args.len() > 3 => {
             let [_, _, _, Value::Null, Value::String(file)] = args else {
@@ -192,9 +190,9 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
     }
     let duplicate = duplicate.unwrap_or(Duplicate::KeepBoth);
     let mut io = lock_workspace_io(state)?;
-    io.require_revision(&path, revision)?;
+    io.require_active(&path)?;
     let mut report = Vec::new();
-    let before = workspace::shared_workspace(&path)?;
+    let before = io.answer_base(&path, revision, workspace::shared_workspace(&path)?);
     match bundle {
         Some(bundle) => drop(portable_bundle::import(
             &path,
@@ -252,7 +250,7 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
     let mut response = json!({"canceled":false,"revision":revision});
     crate::answer_workspace(
         &mut response,
-        Some(before),
+        before,
         true,
         &workspace::shared_workspace(&path)?,
     );
@@ -375,7 +373,9 @@ pub(super) fn import_files(
         .transpose()?;
     let revision = expected_workspace_revision(args, 2)?;
     let mut io = lock_workspace_io(state)?;
-    io.require_revision(&path, revision)?;
+    // The import adds to the workspace read under this lock and answers with all of it, so the caller's revision
+    // may be behind. An unchanged answer repeats that revision, because it carries no content to catch up with.
+    io.require_active(&path)?;
     let original = workspace::read_workspace(&path)?;
     if !original["libraries"]
         .as_array()

@@ -40,6 +40,9 @@ pub fn insert(
 ) -> Result<(crate::workspace_document::WorkspaceDocument, String, String), String> {
     let current = crate::workspace::shared_workspace(workspace_path)?;
     require_destination(&current, library_id, playlist_id)?;
+    if import.reuse && crate::WorkspaceRead::presentation(&current, &json!(import.id)).is_none() {
+        return Err("The existing presentation is no longer available.".into());
+    }
     let source = crate::external_presentation::keynote_source_path(&import.source)?;
     let title = &import.title;
     let url = url::Url::from_file_path(&source)

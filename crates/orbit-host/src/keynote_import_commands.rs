@@ -9,8 +9,8 @@ pub(super) fn run(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let playlist = required_id(args, 2)?;
     let expected = expected_workspace_revision(args, 3)?;
     {
-        let mut io = lock_workspace_io(state)?;
-        io.require_revision(&path, expected)?;
+        let io = lock_workspace_io(state)?;
+        io.require_active(&path)?;
         keynote_import::require_destination(
             &workspace::shared_workspace(&path)?,
             &library,
@@ -26,12 +26,12 @@ pub(super) fn run(state: &AppState, args: &[Value]) -> Result<Value, String> {
             portable_bundle_commands::ExternalSelection::Answer(response) => return Ok(response),
         };
     let mut io = lock_workspace_io(state)?;
-    io.require_revision(&path, expected)?;
-    let before = workspace::shared_workspace(&path)?;
+    io.require_active(&path)?;
+    let before = io.answer_base(&path, expected, workspace::shared_workspace(&path)?);
     let (saved, item_id, entry_id) = keynote_import::insert(&path, &library, &playlist, &import)?;
     let mut response = json!({"canceled":false,"revision":io.advance_revision(&path),
         "itemId":item_id,"playlistEntryId":entry_id});
-    crate::answer_workspace(&mut response, Some(before), true, &saved);
+    crate::answer_workspace(&mut response, before, true, &saved);
     Ok(response)
 }
 

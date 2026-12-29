@@ -1,6 +1,6 @@
 use crate::{
     automation::form::{Form, Kind, Spec},
-    services::{call, entries, text},
+    services::{call, call_workspace, entries, text},
     state::runtime::Runtime,
 };
 use gpui::{div, prelude::*, Context, SharedString, Window};
@@ -41,6 +41,35 @@ pub fn replacement(
     }
     Ok(json!(all))
 }
+/// Applies one ticker edit to the saved list, which may be newer than the shown one.
+fn save_edit(
+    host: &orbit_host::Host,
+    path: &str,
+    revision: u64,
+    edit: &Value,
+) -> Result<Value, String> {
+    let current = host.invoke(
+        "readWorkspaceKeys",
+        vec![json!(path), json!(["tickers"]), Value::Null],
+    )?;
+    let tickers = replacement(
+        &current["workspace"]["tickers"],
+        &edit["original"],
+        &edit["draft"],
+        edit["delete"] == true,
+    )?;
+    let mut answer = host.invoke(
+        "saveTickers",
+        vec![json!(path), tickers, current["revision"].clone()],
+    )?;
+    // The shown workspace missed other edits too, so the caller reads all of it instead of applying these keys.
+    if current["revision"] != revision {
+        if let Some(answer) = answer.as_object_mut() {
+            answer.remove("keys");
+        }
+    }
+    Ok(answer)
+}
 impl Tickers {
     pub fn new(
         runtime: Runtime,
@@ -74,12 +103,19 @@ impl Tickers {
         let path = runtime.content.read(cx).workspace_path.clone();
         let before = runtime.content.read(cx).workspace["tickers"].clone();
         cx.spawn(async move |this, cx| {
-            let args = match method {
-                "selectPresentationTextFile" => vec![],
-                "getTickerStatus" => vec![json!(path)],
-                _ => vec![json!(path), payload],
+            let result = if method == "saveTickers" {
+                call_workspace(&runtime, cx, move |host, revision| {
+                    save_edit(&host, &path, revision, &payload)
+                })
+                .await
+            } else {
+                let args = match method {
+                    "selectPresentationTextFile" => vec![],
+                    "getTickerStatus" => vec![json!(path)],
+                    _ => vec![json!(path), payload],
+                };
+                call(&runtime, cx, method, args, false).await
             };
-            let result = call(&runtime, cx, method, args, method == "saveTickers").await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
@@ -133,18 +169,8 @@ impl Tickers {
         if let Some(object) = draft.as_object_mut() {
             object.remove("seconds");
         }
-        match replacement(
-            &self.runtime.content.read(cx).workspace["tickers"],
-            &self.original,
-            &draft,
-            delete,
-        ) {
-            Ok(v) => self.run("saveTickers", v, cx),
-            Err(e) => {
-                self.status = e;
-                cx.notify();
-            }
-        }
+        let edit = json!({"original":self.original,"draft":draft,"delete":delete});
+        self.run("saveTickers", edit, cx);
     }
 }
 impl Render for Tickers {

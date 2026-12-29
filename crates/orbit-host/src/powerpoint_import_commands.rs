@@ -16,8 +16,8 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
         .ok_or("A destination library is required.")?;
     let expected_revision = expected_workspace_revision(args, 2)?;
     {
-        let mut io = lock_workspace_io(state)?;
-        io.require_revision(&path, expected_revision)?;
+        let io = lock_workspace_io(state)?;
+        io.require_active(&path)?;
         powerpoint_import::require_library(&workspace::shared_workspace(&path)?, library)?;
     }
     let dialog = FileDialog::new()
@@ -29,8 +29,7 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
             portable_bundle_commands::ExternalSelection::Answer(response) => return Ok(response),
         };
     if import.reuse {
-        let mut io = lock_workspace_io(state)?;
-        io.require_revision(&path, expected_revision)?;
+        lock_workspace_io(state)?.require_active(&path)?;
         return Ok(
             json!({"canceled":false,"unchanged":true,"revision":expected_revision,"itemId":import.id}),
         );
@@ -45,12 +44,16 @@ pub(super) fn run(app: &Host, state: &AppState, args: &[Value]) -> Result<Value,
             std::sync::Arc::new(|_, _| true),
         )?;
     let mut io = lock_workspace_io(state)?;
-    io.require_revision(&path, expected_revision)?;
-    let before = workspace::shared_workspace(&path)?;
+    io.require_active(&path)?;
+    let before = io.answer_base(
+        &path,
+        expected_revision,
+        workspace::shared_workspace(&path)?,
+    );
     let (saved, item_id) =
         powerpoint_import::insert_images(&path, library, &import, staging, &images)?;
     let mut response = json!({"canceled":false,"revision":io.advance_revision(&path),
         "itemId":item_id,"slideCount":images.slides.len(),"hiddenSlideCount":images.hidden_slide_count});
-    crate::answer_workspace(&mut response, Some(before), true, &saved);
+    crate::answer_workspace(&mut response, before, true, &saved);
     Ok(response)
 }

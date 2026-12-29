@@ -139,6 +139,12 @@ impl WorkspaceIoState {
         }
     }
 
+    /// For writers that only add to the workspace they read under this lock: `before` when the caller is up to date.
+    /// Otherwise `None`, so `answer_workspace` sends the whole workspace instead of changes the caller cannot apply.
+    pub(crate) fn answer_base<T>(&mut self, path: &Path, expected: u64, before: T) -> Option<T> {
+        (self.revision(path) == expected).then_some(before)
+    }
+
     pub(crate) fn advance_revision(&mut self, path: &Path) -> u64 {
         let revision = self.revisions.entry(path.to_path_buf()).or_default();
         *revision = revision.saturating_add(1);
