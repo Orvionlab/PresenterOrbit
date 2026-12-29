@@ -82,10 +82,9 @@ fn on_air<'a>(live: &Value, media: &'a Value, layer: &str) -> Option<&'a Value> 
     let id = match layer {
         "music" => live["audioId"].as_str(),
         "announcements" => live["announcements"]["slide"]["mediaBackgroundId"].as_str(),
-        _ => live["liveSlide"]["mediaBackgroundId"]
+        _ => live["backgroundId"]
             .as_str()
-            .filter(|id| !id.is_empty() && live["backgroundId"] != "")
-            .or_else(|| live["backgroundId"].as_str()),
+            .or_else(|| live["liveSlide"]["mediaBackgroundId"].as_str()),
     };
     let id = id.filter(|id| !id.is_empty())?;
     media.as_array()?.iter().find(|asset| asset["id"] == id)

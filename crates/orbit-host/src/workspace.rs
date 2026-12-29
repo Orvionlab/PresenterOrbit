@@ -5355,6 +5355,26 @@ fn validate_slide_media_settings(
     Ok(())
 }
 
+/// The media layer holds one picture, and a media action would replace the connected media on a take.
+fn remove_visual_media_actions(document: &Map<String, Value>, slide: &mut Value) {
+    let Some(actions) = slide.get_mut("actions").and_then(Value::as_array_mut) else {
+        return;
+    };
+    actions.retain(|action| {
+        let target = action["targetId"].as_str().filter(|id| !id.is_empty());
+        let kind = document
+            .get("media")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|asset| {
+                target.is_some_and(|target| asset["id"] == target || asset["sourceId"] == target)
+            })
+            .map_or(&action["details"]["mediaType"], |asset| &asset["type"]);
+        action["type"] != "media" || !matches!(kind.as_str(), Some("image" | "video"))
+    });
+}
+
 // The editor previews these edits with the same rules the workspace uses when saving.
 pub(crate) fn apply_presentation_media_edit(
     document: &Map<String, Value>,
@@ -5413,6 +5433,9 @@ pub(crate) fn apply_presentation_media_edit(
                 .ok_or_else(|| "Presentation slide was not found.".to_string())?;
             if let Some(media) = media.filter(|media| slide["mediaBackgroundId"] != media["id"]) {
                 crate::output_scene::store_slide_media(slide, media);
+            }
+            if media.is_some() {
+                remove_visual_media_actions(document, slide);
             }
             let slide_object = slide
                 .as_object_mut()

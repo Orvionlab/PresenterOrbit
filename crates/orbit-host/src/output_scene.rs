@@ -458,9 +458,12 @@ pub fn build_next_output_scene_state(value: &Value) -> Result<Option<Map<String,
         .get("arrangementInstanceId")
         .and_then(Value::as_str)
         .map(str::to_string);
+    // Taking the next slide shows its own media again after a clear or another choice in the media bin.
+    let own_media = string_field(&next_slide, "mediaBackgroundId").is_some_and(|id| !id.is_empty());
+    input.background_id = input
+        .background_id
+        .filter(|id| !own_media && !id.is_empty());
     input.live_slide = Some(next_slide);
-    // Taking the next slide shows its own media again after a clear.
-    input.background_id = input.background_id.filter(|id| !id.is_empty());
     input.live_build_step = 0.0;
     input.live_build_step_started_at_ms_by_step.clear();
     input._timeline_started_at_ms = None;
@@ -1692,7 +1695,11 @@ fn build_screen_scene_base(
     let background = build_background_output(input, !has_stage_layout && look_layers.media);
     if background.behavior == "background"
         && !background.media_type.is_empty()
-        && slide_media_id(input).is_some()
+        && input
+            .live_slide
+            .as_ref()
+            .and_then(|slide| string_field(slide, "mediaBackgroundId"))
+            .is_some_and(|id| !id.is_empty())
     {
         if let Some(slide) = presentation_theme_slide
             .as_mut()
@@ -2230,14 +2237,20 @@ fn uses_slide_media_background(input: &OutputSceneStateInput) -> bool {
         && slide_media_id(input).is_some()
 }
 
+/// The slide's own media while it is on the media layer. Clearing the layer empties `background_id` and
+/// the media bin puts another one there, also while the slide stays on air.
 fn slide_media_id(input: &OutputSceneStateInput) -> Option<String> {
     input
         .live_slide
         .as_ref()
-        // Clearing the media layer empties the id, also while the slide that brought its media stays on air.
-        .filter(|_| input.background_id.as_deref() != Some(""))
         .and_then(|slide| string_field(slide, "mediaBackgroundId"))
         .filter(|id| !id.is_empty())
+        .filter(|id| {
+            input
+                .background_id
+                .as_ref()
+                .is_none_or(|current| current == id)
+        })
 }
 
 pub(crate) fn slide_connects_media(slide: &Value, id: &str, media: &[Value]) -> bool {
@@ -2455,7 +2468,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     if let Some(slide) = input
         .live_slide
         .as_ref()
-        .filter(|slide| string_field(slide, "mediaBackgroundId").is_some_and(|id| !id.is_empty()))
+        .filter(|_| slide_media_id(input).is_some())
     {
         if uses_slide_media_background(input) {
             behavior = "background".to_string();

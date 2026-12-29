@@ -5615,7 +5615,11 @@ pub(crate) fn select_remote_slide_in_output_snapshot(
     let timeline_started_at_ms = Utc::now().timestamp_millis();
     let (screen_config, screen_config_changed) =
         show_output_snapshot_look_layer(snapshot_object.get("screenConfig"), "slide")?;
-    let background_patch = slide_media_patch(snapshot, &raw_target);
+    let background_patch = slide_media_patch(
+        &snapshot["media"],
+        &snapshot["backgroundSelectionId"],
+        &raw_target,
+    );
 
     let mut next = snapshot.clone();
     let next_object = next.as_object_mut().expect("validated snapshot object");
@@ -5717,7 +5721,7 @@ pub fn show_live_slide_media(
         })
         .cloned()
         .ok_or("The live slide is unavailable.")?;
-    let media = slide_media_patch(live, &slide);
+    let media = slide_media_patch(&live["media"], &live["backgroundSelectionId"], &slide);
     let live = live
         .as_object_mut()
         .ok_or("Output snapshot must be an object.")?;
@@ -5731,18 +5735,11 @@ pub fn show_live_slide_media(
 }
 
 /// The media a slide puts on air. A slide without its own media keeps what is already there.
-fn slide_media_patch(snapshot: &Value, target: &Value) -> Option<Value> {
+pub fn slide_media_patch(media: &Value, selection: &Value, target: &Value) -> Option<Value> {
     let id = target["mediaBackgroundId"].as_str()?;
-    let media = snapshot["media"]
-        .as_array()?
-        .iter()
-        .find(|media| media["id"] == id)?;
+    let media = media.as_array()?.iter().find(|media| media["id"] == id)?;
     let media = slide_media_asset(target, media);
-    let selection_id = snapshot
-        .get("backgroundSelectionId")
-        .and_then(media_action_number_value)
-        .unwrap_or(0.0)
-        + 1.0;
+    let selection_id = media_action_number_value(selection).unwrap_or(0.0) + 1.0;
     let behavior = if media["backgroundBehavior"] == "background" {
         "background"
     } else {

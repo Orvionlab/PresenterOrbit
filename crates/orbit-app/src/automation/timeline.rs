@@ -175,7 +175,22 @@ pub fn transport_patch(
         "timelineTransport":{"mode":"playback","itemId":item["id"],"generation":generation,"positionSeconds":seconds,"playbackRate":rate,"startedAtMs":if playing{json!(at as i64)}else{Value::Null}}}),
     )
 }
-pub fn apply(runtime: &Runtime, patch: Value, cx: &mut App) {
+pub fn apply(runtime: &Runtime, mut patch: Value, cx: &mut App) {
+    let live = &runtime.output.read(cx).live;
+    if patch["liveSlide"].is_object()
+        && ["liveItemId", "liveSlideId", "liveCueInstanceId"]
+            .iter()
+            .any(|key| live[*key] != patch[*key])
+    {
+        let media = orbit_host::slide_media_patch(
+            &runtime.content.read(cx).workspace["media"],
+            &live["backgroundSelectionId"],
+            &patch["liveSlide"],
+        );
+        if let (Some(patch), Some(Value::Object(media))) = (patch.as_object_mut(), media) {
+            patch.extend(media);
+        }
+    }
     if let Some(fields) = patch.as_object() {
         runtime.output.update(cx, |output, cx| {
             output.edit_live(|live| {
