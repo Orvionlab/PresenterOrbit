@@ -292,6 +292,9 @@ impl Client {
 
     fn command(self, host: &Host, key: Option<String>) -> Result<(), Failure> {
         let mut command = Command::new(self.program());
+        if cfg!(unix) {
+            command.env("PATH", search_path()?);
+        }
         if self == Self::Codex {
             let config = self.config_path().ok_or(Failure::Path)?;
             command.env("CODEX_HOME", config.parent().ok_or(Failure::Path)?);
@@ -372,6 +375,22 @@ impl Client {
             format!("(printf '%s ' {prompt} && IFS= read -rs orbit_password && printf '\\n' && {command})")
         })
     }
+}
+
+// Apps opened from Finder or a Linux desktop do not inherit the PATH set by the user's shell.
+// shortcut: covers standard install locations only, query the login shell if nvm or fnm installs must work.
+fn search_path() -> Result<std::ffi::OsString, Failure> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let home = dirs::home_dir().ok_or(Failure::Path)?;
+    let installs = [
+        home.join(".local/bin"),
+        home.join(".claude/local"),
+        home.join(".npm-global/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    std::env::join_paths(std::env::split_paths(&inherited).chain(installs))
+        .map_err(|_| Failure::Path)
 }
 
 struct Launch {

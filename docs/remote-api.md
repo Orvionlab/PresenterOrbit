@@ -20,7 +20,9 @@ creates separate access keys for Claude Code, Codex and Antigravity in
 client configurations as secrets. They contain the keys in plain text.
 
 Choose **Add** for one app. Orbit runs the installed CLI (`claude`, `codex`
-or `agy`) on its PATH. The CLI receives that app’s key as an argument and
+or `agy`) on its PATH. On macOS and Linux it also searches `~/.local/bin`,
+`~/.claude/local`, `~/.npm-global/bin`, `/opt/homebrew/bin` and `/usr/local/bin`,
+because apps opened from the desktop do not get the shell's PATH. The CLI receives that app’s key as an argument and
 saves it in its local user configuration. Restart the named app after changes.
 Existing entries with the previous shared password need **Reconnect**.
 Orbit manages the `presenter_orbit` entry for this profile. If the client launches
