@@ -3768,8 +3768,8 @@
   "@screenSettings.livePreview": {
     "description": "User-facing live preview text in the screen settings interface."
   },
-  "screenSettings.disabled": "Disabled",
-  "@screenSettings.disabled": {
+  "screenSettings.disable": "Disable",
+  "@screenSettings.disable": {
     "description": "Marks an output that is kept but skipped by the Audience and Stage group switches."
   },
   "screenSettings.outputOff": "Output off",

@@ -60,7 +60,7 @@ pub fn group_entries(configs: &Value, group: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Whether every screen of the group that can go on air is on. Disabled screens do not count.
+/// Whether every screen that follows the group switch is on. Disabled screens do not count.
 pub fn group_on(configs: &Value, group: &str) -> bool {
     let mut screens = group_entries(configs, group)
         .into_iter()
@@ -278,7 +278,7 @@ impl SettingsView {
                         .ok();
                 })
                 .into(),
-            MenuItem::new(t.t("screenSettings.disabled"))
+            MenuItem::new(t.t("screenSettings.disable"))
                 .checked(disabled)
                 .on_click(move |_, _, cx| {
                     disable
@@ -327,7 +327,7 @@ impl SettingsView {
         let weak = cx.weak_entity();
         CheckboxField::new(
             SharedString::from(format!("screen-disabled-{id}")),
-            cx.global::<Translator>().t("screenSettings.disabled"),
+            cx.global::<Translator>().t("screenSettings.disable"),
             config["disabled"] == true,
         )
         .on_change(move |disabled, _, cx| {
@@ -461,7 +461,6 @@ impl SettingsView {
                     enabled,
                 )
                 .bare()
-                .disabled(config["disabled"] == true)
                 .on_change(move |enabled, _, cx| {
                     weak.update(cx, |view, cx| {
                         view.update_screen(&enabled_id, json!({"enabled": enabled}), cx)
@@ -659,9 +658,6 @@ impl SettingsView {
     /// `describeScreenTarget`.
     pub(super) fn describe_target(&self, config: &Value, cx: &gpui::App) -> String {
         let t = *cx.global::<Translator>();
-        if config["disabled"] == true {
-            return t.t("screenSettings.disabled");
-        }
         if config["enabled"] != json!(true) {
             return t.t("common.off");
         }

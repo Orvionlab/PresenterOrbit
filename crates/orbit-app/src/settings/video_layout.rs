@@ -1566,7 +1566,6 @@ impl SettingsView {
                     enabled,
                 )
                 .bare()
-                .disabled(disabled)
                 .on_change(move |enabled, _, cx| {
                     weak.update(cx, |view, cx| {
                         view.update_screen(&owner, json!({"enabled": enabled}), cx)
@@ -1576,11 +1575,7 @@ impl SettingsView {
                 let row = Self::sidebar_item(
                     id.clone(),
                     name,
-                    if disabled {
-                        t.t("screenSettings.disabled")
-                    } else {
-                        self.destination_names(&id, &config, cx)
-                    },
+                    self.destination_names(&id, &config, cx),
                     enabled,
                     false,
                     toggle,

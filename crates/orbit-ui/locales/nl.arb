@@ -1410,7 +1410,7 @@
   "screenSettings.looks": "Looks",
   "screenSettings.preview": "{label}-voorbeeld",
   "screenSettings.livePreview": "Livevoorbeeld",
-  "screenSettings.disabled": "Uitgeschakeld",
+  "screenSettings.disable": "Uitschakelen",
   "screenSettings.outputOff": "Output uit",
   "screenSettings.lookLayer.mask": "Mask",
   "screenSettings.lookLayer.music": "Muziek",

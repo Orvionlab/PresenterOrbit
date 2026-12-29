@@ -279,12 +279,6 @@ pub fn mutate_screen_config_value(
                 .get("outputLayout")
                 .is_some_and(|value| !value.is_null());
             screen.extend(patch.clone());
-            if screen_disabled(screen) {
-                if patch.get("enabled") == Some(&Value::Bool(true)) {
-                    return Err(format!("Screen '{screen_id}' is disabled."));
-                }
-                screen.insert("enabled".to_string(), Value::Bool(false));
-            }
             if patch.contains_key("outputLayout") {
                 if screen
                     .get("outputLayout")
@@ -413,9 +407,10 @@ pub fn mutate_screen_config_value(
                 let enabled = enabled_by_screen
                     .and_then(|activation| activation.get(&screen_id))
                     .and_then(Value::as_bool)
-                    .unwrap_or(enabled)
-                    && !screen_disabled(screen);
-                screen.insert("enabled".to_string(), Value::Bool(enabled));
+                    .unwrap_or(enabled);
+                if !screen_disabled(screen) {
+                    screen.insert("enabled".to_string(), Value::Bool(enabled));
+                }
                 if let Some(layers) = live_layers.and_then(|layers| layers.get(&screen_id)) {
                     screen.insert("lookLayers".to_string(), layers.clone());
                 }
@@ -640,7 +635,7 @@ fn required_screen_mutation_string<'a>(
         .ok_or_else(|| format!("Screen configuration mutation {key} must not be empty."))
 }
 
-/// A disabled screen keeps its settings but never goes on air, also not with its group.
+/// The group switches leave a disabled screen as it is; its own switch still works.
 fn screen_disabled(screen: &Map<String, Value>) -> bool {
     screen.get("disabled") == Some(&Value::Bool(true))
 }
