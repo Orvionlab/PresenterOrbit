@@ -457,15 +457,7 @@ impl OutputLayout {
 
 const KEY_OUTPUT_SUFFIX: &str = "::key";
 
-/// The model part of a macOS display id, `Monitor #<model> (<uuid>)`.
-pub(crate) fn display_model(id: &str) -> Option<&str> {
-    id.starts_with("Monitor #")
-        .then(|| id.split_once(" ("))
-        .flatten()
-        .map(|(model, _)| model)
-}
-
-/// The connected display a saved target names. Targets saved before macOS ids had a UUID hold only the model.
+/// The connected display a saved target names. Earlier versions saved its `legacyId`.
 pub fn target_display<'a>(displays: &'a Value, target: &str) -> Option<&'a Value> {
     let displays = displays.as_array()?;
     displays
@@ -474,7 +466,7 @@ pub fn target_display<'a>(displays: &'a Value, target: &str) -> Option<&'a Value
         .or_else(|| {
             displays
                 .iter()
-                .find(|display| display["id"].as_str().and_then(display_model) == Some(target))
+                .find(|display| display["legacyId"] == target)
         })
 }
 

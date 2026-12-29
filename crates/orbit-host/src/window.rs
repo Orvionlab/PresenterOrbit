@@ -53,7 +53,10 @@ impl DisplayBounds {
 
 #[derive(Clone, Debug)]
 pub struct Monitor {
+    /// The lasting identity of the display, saved as the target of an output.
     pub name: Option<String>,
+    /// The less specific name that targets were saved with before; it can move to another display.
+    pub legacy_name: Option<String>,
     pub position: PhysicalPosition<i32>,
     pub size: PhysicalSize<u32>,
     pub scale_factor: f64,
@@ -62,6 +65,10 @@ pub struct Monitor {
 impl Monitor {
     pub fn name(&self) -> Option<&String> {
         self.name.as_ref()
+    }
+
+    pub fn legacy_name(&self) -> Option<&String> {
+        self.legacy_name.as_ref()
     }
 
     pub fn position(&self) -> &PhysicalPosition<i32> {

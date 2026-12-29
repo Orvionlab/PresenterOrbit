@@ -7462,7 +7462,7 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
         .primary_monitor()
         .map_err(|error| error.to_string())?
         .and_then(|monitor| monitor.name().map(|name| name.to_string()));
-    let mut models = HashMap::<String, usize>::new();
+    let mut labels = HashMap::<String, usize>::new();
     let displays = app
         .available_monitors()
         .map_err(|error| error.to_string())?
@@ -7473,22 +7473,26 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
             let id = name.clone().unwrap_or_else(|| format!("display-{index}"));
             let position = monitor.position();
             let size = monitor.size();
-            json!({
-                "id": id,
-                "label": name
-                    .as_deref()
-                    .map(|name| display_names.iter()
+            let mut label = monitor
+                .legacy_name()
+                .or(monitor.name())
+                .map(|name| {
+                    display_names
+                        .iter()
                         .find(|(device, _)| monitor_identity_matches(name, device))
                         .map(|(_, label)| label.clone())
-                        .unwrap_or_else(|| match output_layout::display_model(name) {
-                            Some(model) => {
-                                let count = models.entry(model.to_string()).or_default();
-                                *count += 1;
-                                if *count == 1 { model.to_string() } else { format!("{model} ({count})") }
-                            }
-                            None => display_label(name),
-                        }))
-                    .unwrap_or_else(|| format!("Display {}", index + 1)),
+                        .unwrap_or_else(|| display_label(name))
+                })
+                .unwrap_or_else(|| format!("Display {}", index + 1));
+            let count = labels.entry(label.clone()).or_default();
+            *count += 1;
+            if *count > 1 {
+                label = format!("{label} ({count})");
+            }
+            json!({
+                "id": id,
+                "legacyId": monitor.legacy_name(),
+                "label": label,
                 "primary": primary_name.as_deref() == Some(id.as_str()),
                 "bounds": { "x": position.x, "y": position.y, "width": size.width, "height": size.height },
                 "size": { "width": size.width, "height": size.height }
@@ -7510,10 +7514,8 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
                 .values()
                 .filter(|output| output.active)
                 .filter(|output| {
-                    let id = display["id"].as_str();
                     output.target_id.as_deref().is_some_and(|target| {
-                        id == Some(target)
-                            || id.and_then(output_layout::display_model) == Some(target)
+                        display["id"] == target || display["legacyId"] == target
                     })
                 })
                 .find_map(|output| surfaces.get(&output.window_label)?.hdr_status());
@@ -8177,13 +8179,12 @@ fn find_target_monitor<'a>(
                 .map(|name| monitor_identity_matches(target_id, name))
                 .unwrap_or(false)
         })
-        // Targets saved before macOS display ids had a UUID hold only the model.
+        // Earlier versions saved the less specific name.
         .or_else(|| {
             monitors.iter().find(|monitor| {
                 monitor
-                    .name()
-                    .and_then(|name| output_layout::display_model(name))
-                    == Some(target_id)
+                    .legacy_name()
+                    .is_some_and(|name| monitor_identity_matches(target_id, name))
             })
         })
         // Older Tauri builds exposed unnamed monitors as display-N. Keep that
@@ -8418,10 +8419,7 @@ fn synchronize_display_outputs_locked(
     Ok((!missing.is_empty()).then(|| {
         let targets = missing
             .iter()
-            .map(|(_, _, target)| {
-                output_layout::display_model(target)
-                    .map_or_else(|| display_label(target), str::to_string)
-            })
+            .map(|(_, label, _)| label.as_str())
             .collect::<Vec<_>>();
         format!("Output display unavailable: {}.", targets.join(", "))
     }))

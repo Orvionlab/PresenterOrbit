@@ -509,6 +509,7 @@ fn monitor(m: winit::monitor::MonitorHandle) -> Monitor {
     let size = m.size();
     Monitor {
         name: m.name(),
+        legacy_name: None,
         position: PhysicalPosition::new(position.x, position.y),
         size: PhysicalSize::new(size.width, size.height),
         scale_factor: m.scale_factor(),

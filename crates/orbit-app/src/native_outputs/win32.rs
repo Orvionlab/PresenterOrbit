@@ -762,6 +762,33 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
     DefWindowProcW(hwnd, message, wparam, lparam)
 }
 
+/// The device path of the monitor on an adapter output. Windows can renumber the `DISPLAY1` style names.
+fn monitor_path(adapter: &[u16; 32]) -> Option<String> {
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        let found = unsafe {
+            EnumDisplayDevicesW(
+                PCWSTR(adapter.as_ptr()),
+                index,
+                &mut device,
+                EDD_GET_DEVICE_INTERFACE_NAME,
+            )
+        };
+        if !found.as_bool() {
+            break;
+        }
+        let id = &device.DeviceID;
+        let length = id.iter().position(|unit| *unit == 0).unwrap_or(id.len());
+        if device.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) && length > 0 {
+            return Some(String::from_utf16_lossy(&id[..length]));
+        }
+    }
+    None
+}
+
 fn enumerate_monitors(primary_only: bool) -> Result<Vec<Monitor>, String> {
     struct ResultSet {
         primary_only: bool,
@@ -794,8 +821,15 @@ fn enumerate_monitors(primary_only: bool) -> Result<Vec<Monitor>, String> {
                 result.error = Some(error.to_string());
                 return false.into();
             }
+            let device = String::from_utf16_lossy(&info.szDevice[..length]);
+            // A virtual display can lack a monitor device; its adapter name is then the only identity.
+            let (name, legacy_name) = match monitor_path(&info.szDevice) {
+                Some(path) => (path, Some(device)),
+                None => (device, None),
+            };
             result.monitors.push(Monitor {
-                name: Some(String::from_utf16_lossy(&info.szDevice[..length])),
+                name: Some(name),
+                legacy_name,
                 position: PhysicalPosition::new(rect.left, rect.top),
                 size: PhysicalSize::new(
                     (rect.right - rect.left) as u32,

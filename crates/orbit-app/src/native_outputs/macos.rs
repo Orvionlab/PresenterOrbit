@@ -367,7 +367,7 @@ fn primary_height() -> f64 {
     unsafe { CGDisplayBounds(CGMainDisplayID()).size.height }
 }
 /// The model number alone is shared by identical displays; macOS keeps the UUID of each one across reconnects.
-fn display_id(display: u32) -> Result<String, String> {
+fn display_id(display: u32, model: &str) -> Result<String, String> {
     let uuid = unsafe {
         let uuid = CGDisplayCreateUUIDFromDisplayID(display);
         if uuid.is_null() {
@@ -377,8 +377,7 @@ fn display_id(display: u32) -> Result<String, String> {
         CFRelease(uuid);
         uuid::Uuid::from_bytes(bytes.0)
     };
-    let model = unsafe { CGDisplayModelNumber(display) };
-    Ok(format!("Monitor #{model} ({uuid})"))
+    Ok(format!("{model} ({uuid})"))
 }
 fn read_displays(mtm: MainThreadMarker) -> Result<Vec<Display>, String> {
     let screens = NSScreen::screens(mtm);
@@ -399,9 +398,11 @@ fn read_displays(mtm: MainThreadMarker) -> Result<Vec<Display>, String> {
             let id = number.unsignedIntValue();
             let scale = screen.backingScaleFactor();
             let logical = unsafe { CGDisplayBounds(id) };
+            let model = format!("Monitor #{}", unsafe { CGDisplayModelNumber(id) });
             Ok(Display {
                 monitor: Monitor {
-                    name: Some(display_id(id)?),
+                    name: Some(display_id(id, &model)?),
+                    legacy_name: Some(model),
                     position: PhysicalPosition::new(
                         (logical.origin.x * spread).round() as i32,
                         (logical.origin.y * spread).round() as i32,
