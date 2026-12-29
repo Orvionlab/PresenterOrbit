@@ -5,6 +5,7 @@
 
 use super::ui::Field;
 use gpui::{div, prelude::*, AnyElement, Context, Entity, Pixels, Point, SharedString, Window};
+use orbit_host::output_layout::target_display;
 use orbit_ui::controls::{
     ActionButton, ButtonVariant, CheckboxField, ContextMenu, MenuItem, Select, SelectOption,
     ToggleSwitch,
@@ -355,7 +356,11 @@ impl SettingsView {
         let selected = if ndi {
             "ndi".to_string()
         } else {
-            format!("display:{}", config["targetId"].as_str().unwrap_or(""))
+            let id = config["targetId"].as_str().unwrap_or("");
+            let id = target_display(&displays, id)
+                .and_then(|display| display["id"].as_str())
+                .unwrap_or(id);
+            format!("display:{id}")
         };
         let mut targets: Vec<SelectOption<String>> = displays
             .as_array()
@@ -670,9 +675,8 @@ impl SettingsView {
         let displays = self.runtime.output.read(cx).displays.clone();
         let list = displays.as_array().cloned().unwrap_or_default();
         let wanted = config["targetId"].as_str().filter(|id| !id.is_empty());
-        let display = list
-            .iter()
-            .find(|display| Some(display["id"].as_str().unwrap_or("")) == wanted)
+        let display = wanted
+            .and_then(|id| target_display(&displays, id))
             .or_else(|| {
                 wanted
                     .is_none()
@@ -705,11 +709,7 @@ impl SettingsView {
                 .map_or_else(|| t.t("screenSettings.newNdi"), str::to_string)
         } else {
             let wanted = config["targetId"].as_str().unwrap_or("");
-            displays
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|display| display["id"] == wanted)
+            target_display(&displays, wanted)
                 .or_else(|| {
                     displays
                         .as_array()

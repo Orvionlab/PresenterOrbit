@@ -81,11 +81,10 @@ pub fn screen_size_for_displays(config: &Value, displays: &Value) -> FrameSize {
         return screen_size(config);
     }
     if config["targetType"] == "display" {
-        if let Some(display) = displays.as_array().and_then(|displays| {
-            displays
-                .iter()
-                .find(|display| display["id"] == config["targetId"])
-        }) {
+        if let Some(display) = config["targetId"]
+            .as_str()
+            .and_then(|id| orbit_host::output_layout::target_display(displays, id))
+        {
             return screen_size(&display["size"]);
         }
     }

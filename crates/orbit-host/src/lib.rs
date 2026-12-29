@@ -7462,6 +7462,7 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
         .primary_monitor()
         .map_err(|error| error.to_string())?
         .and_then(|monitor| monitor.name().map(|name| name.to_string()));
+    let mut models = HashMap::<String, usize>::new();
     let displays = app
         .available_monitors()
         .map_err(|error| error.to_string())?
@@ -7479,7 +7480,14 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
                     .map(|name| display_names.iter()
                         .find(|(device, _)| monitor_identity_matches(name, device))
                         .map(|(_, label)| label.clone())
-                        .unwrap_or_else(|| display_label(name)))
+                        .unwrap_or_else(|| match output_layout::display_model(name) {
+                            Some(model) => {
+                                let count = models.entry(model.to_string()).or_default();
+                                *count += 1;
+                                if *count == 1 { model.to_string() } else { format!("{model} ({count})") }
+                            }
+                            None => display_label(name),
+                        }))
                     .unwrap_or_else(|| format!("Display {}", index + 1)),
                 "primary": primary_name.as_deref() == Some(id.as_str()),
                 "bounds": { "x": position.x, "y": position.y, "width": size.width, "height": size.height },
@@ -7501,7 +7509,13 @@ fn get_output_options(app: &Host, state: &AppState) -> Result<Value, String> {
             let status = outputs
                 .values()
                 .filter(|output| output.active)
-                .filter(|output| output.target_id.as_deref() == display["id"].as_str())
+                .filter(|output| {
+                    let id = display["id"].as_str();
+                    output.target_id.as_deref().is_some_and(|target| {
+                        id == Some(target)
+                            || id.and_then(output_layout::display_model) == Some(target)
+                    })
+                })
                 .find_map(|output| surfaces.get(&output.window_label)?.hdr_status());
             if let Some(status) = status {
                 display["hdrStatus"] = json!(status.summary());
@@ -8163,6 +8177,15 @@ fn find_target_monitor<'a>(
                 .map(|name| monitor_identity_matches(target_id, name))
                 .unwrap_or(false)
         })
+        // Targets saved before macOS display ids had a UUID hold only the model.
+        .or_else(|| {
+            monitors.iter().find(|monitor| {
+                monitor
+                    .name()
+                    .and_then(|name| output_layout::display_model(name))
+                    == Some(target_id)
+            })
+        })
         // Older Tauri builds exposed unnamed monitors as display-N. Keep that
         // index form valid for workspaces saved by those builds.
         .or_else(|| monitor_index_from_target_id(target_id).and_then(|index| monitors.get(index)))
@@ -8395,7 +8418,10 @@ fn synchronize_display_outputs_locked(
     Ok((!missing.is_empty()).then(|| {
         let targets = missing
             .iter()
-            .map(|(_, _, target)| display_label(target))
+            .map(|(_, _, target)| {
+                output_layout::display_model(target)
+                    .map_or_else(|| display_label(target), str::to_string)
+            })
             .collect::<Vec<_>>();
         format!("Output display unavailable: {}.", targets.join(", "))
     }))

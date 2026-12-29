@@ -40,8 +40,15 @@ unsafe extern "C" {
     fn CGEventCreate(source: *const c_void) -> *mut c_void;
     fn CGEventGetLocation(event: *const c_void) -> NSPoint;
 }
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> *const c_void;
+}
+#[repr(C)]
+struct UuidBytes([u8; 16]);
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    fn CFUUIDGetUUIDBytes(uuid: *const c_void) -> UuidBytes;
     fn CFRelease(object: *const c_void);
 }
 
@@ -351,6 +358,20 @@ fn contains(rect: NSRect, point: NSPoint) -> bool {
 fn primary_height() -> f64 {
     unsafe { CGDisplayBounds(CGMainDisplayID()).size.height }
 }
+/// The model number alone is shared by identical displays; macOS keeps the UUID of each one across reconnects.
+fn display_id(display: u32) -> Result<String, String> {
+    let uuid = unsafe {
+        let uuid = CGDisplayCreateUUIDFromDisplayID(display);
+        if uuid.is_null() {
+            return Err("A screen has no display UUID.".into());
+        }
+        let bytes = CFUUIDGetUUIDBytes(uuid);
+        CFRelease(uuid);
+        uuid::Uuid::from_bytes(bytes.0)
+    };
+    let model = unsafe { CGDisplayModelNumber(display) };
+    Ok(format!("Monitor #{model} ({uuid})"))
+}
 fn read_displays(mtm: MainThreadMarker) -> Result<Vec<Display>, String> {
     let screens = NSScreen::screens(mtm);
     // One factor for every origin: scaling each by its own display makes displays with mixed scales overlap.
@@ -372,7 +393,7 @@ fn read_displays(mtm: MainThreadMarker) -> Result<Vec<Display>, String> {
             let logical = unsafe { CGDisplayBounds(id) };
             Ok(Display {
                 monitor: Monitor {
-                    name: Some(format!("Monitor #{}", unsafe { CGDisplayModelNumber(id) })),
+                    name: Some(display_id(id)?),
                     position: PhysicalPosition::new(
                         (logical.origin.x * spread).round() as i32,
                         (logical.origin.y * spread).round() as i32,

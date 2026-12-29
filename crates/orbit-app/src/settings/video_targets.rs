@@ -2,7 +2,7 @@
 use gpui::{
     div, prelude::*, relative, AnyElement, Bounds, Context, Entity, Pixels, SharedString, Window,
 };
-use orbit_host::output_layout::{DeviceTarget, OutputLayout};
+use orbit_host::output_layout::{target_display, DeviceTarget, OutputLayout};
 use orbit_ui::controls::{
     input_state, ActionButton, ButtonVariant, ContextMenu, Dialog, Field, InputEvent, InputState,
     MenuEntry, MenuItem, NumberInput, Select, SelectOption, TextInput,
@@ -138,18 +138,13 @@ impl SettingsView {
         let theme = *cx.theme();
         let mut title = self.device_title(target, cx);
         if target.kind == "display" {
-            if let Some(index) =
-                self.runtime
-                    .output
-                    .read(cx)
-                    .displays
-                    .as_array()
-                    .and_then(|displays| {
-                        displays
-                            .iter()
-                            .position(|display| display["id"] == target.id)
-                    })
-            {
+            let displays = &self.runtime.output.read(cx).displays;
+            if let Some(index) = target_display(displays, &target.id).and_then(|current| {
+                displays
+                    .as_array()?
+                    .iter()
+                    .position(|display| display["id"] == current["id"])
+            }) {
                 title = format!("{}. {title}", index + 1);
             }
         }
@@ -557,9 +552,11 @@ impl SettingsView {
                         ))),
                 );
             let (weak, selection) = (cx.weak_entity(), menu.selection.clone());
-            let checked = current
-                .as_ref()
-                .is_some_and(|target| target.kind == "display" && target.id == id);
+            let checked = current.as_ref().is_some_and(|target| {
+                target.kind == "display"
+                    && target_display(&displays, &target.id)
+                        .is_some_and(|display| display["id"] == id)
+            });
             entries.push(
                 MenuItem::new(label)
                     .checked(checked)

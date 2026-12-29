@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, relative, AnyElement, Context, SharedString, Window};
 use orbit_host::output_layout::{
-    neutral_corners, AlphaOutput, DeviceTarget, LayoutMode, OutputLayout,
+    neutral_corners, target_display, AlphaOutput, DeviceTarget, LayoutMode, OutputLayout,
 };
 use orbit_ui::controls::{
     range_state, ActionButton, ButtonVariant, CheckboxField, ColorPicker, Field, IconButton,
@@ -342,15 +342,7 @@ impl SettingsView {
             return cx.global::<Translator>().t("screenLayout.unconfigured");
         }
         if target.kind == "display" {
-            if let Some(label) = self
-                .runtime
-                .output
-                .read(cx)
-                .displays
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|display| display["id"] == target.id)
+            if let Some(label) = target_display(&self.runtime.output.read(cx).displays, &target.id)
                 .and_then(|display| display["label"].as_str())
             {
                 return label.to_string();

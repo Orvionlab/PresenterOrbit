@@ -2,6 +2,7 @@
 //! the projector corner preview.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
+use orbit_host::output_layout::target_display;
 use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 
@@ -114,13 +115,14 @@ impl SettingsView {
         if rects.is_empty() {
             return muted(t.t("screenSettings.displayLayoutUnavailable"), cx).into_any_element();
         }
-        let target = config["targetId"].as_str().unwrap_or("");
+        let current = target_display(&displays, config["targetId"].as_str().unwrap_or(""));
+        let target = current.and_then(|display| display["id"].as_str());
         let mut map = div().relative().w(px(240.)).h(px(rects
             .iter()
             .map(|(_, r)| r[1] + r[3])
             .fold(0., f32::max)));
         for (id, [x, y, w, h]) in rects {
-            let selected = config["targetType"] != "ndi" && id == target;
+            let selected = config["targetType"] != "ndi" && target == Some(id.as_str());
             let (screen, display) = (screen_id.to_string(), id.clone());
             map = map.child(
                 div()
@@ -143,11 +145,7 @@ impl SettingsView {
                     })),
             );
         }
-        let details = displays
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|d| d["id"] == target)
+        let details = current
             .map(|d| {
                 let size = d["size"]
                     .as_object()
