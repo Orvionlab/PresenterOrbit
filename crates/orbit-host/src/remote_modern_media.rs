@@ -22,6 +22,13 @@ impl MediaKind {
         }
     }
 
+    fn state_key(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Graphics => "background",
+        }
+    }
+
     fn accepts_item(self, item_type: &str) -> bool {
         match self {
             Self::Audio => item_type == "audio",
@@ -44,11 +51,24 @@ pub(super) fn handle(
     Some(match (method, parts) {
         ("GET", ["v1", "audio", "playlists"]) => audio_playlists(backend),
         ("GET", ["v1", "media", "playlists"]) => media_playlists(backend),
-        ("GET", ["v1", "audio", "playlist", "active" | "focused"]) => {
+        ("GET", ["v1", "audio", "playlist", "active"]) => {
             active_playlist(backend, MediaKind::Audio)
         }
-        ("GET", ["v1", "media", "playlist", "active" | "focused"]) => {
+        ("GET", ["v1", "media", "playlist", "active"]) => {
             active_playlist(backend, MediaKind::Graphics)
+        }
+        ("GET", ["v1", "audio", "playlist", "focused"]) => {
+            focused_identity(backend, MediaKind::Audio)
+        }
+        ("GET", ["v1", "media", "playlist", "focused"]) => {
+            focused_identity(backend, MediaKind::Graphics)
+        }
+        // The session replaces the content with ProPresenter's "change" marker.
+        ("GET", ["v1", "audio", "playlist", selector, "updates"]) => {
+            playlist_detail(backend, MediaKind::Audio, selector)
+        }
+        ("GET", ["v1", "media", "playlist", selector, "updates"]) => {
+            playlist_detail(backend, MediaKind::Graphics, selector)
         }
         ("GET", ["v1", "audio", "playlist", selector])
             if *selector != "active" && *selector != "focused" =>
@@ -101,14 +121,23 @@ fn playlist_detail(
 ) -> Result<Value, String> {
     let status = backend.full()?;
     let (playlist, items) = resolve_playlist_items(backend, &status, kind, selector)?;
-    Ok(json!({
-        "id": identity(
-            required_id(playlist.library, "id", "Media playlist identity is required.")?,
-            required_string(playlist.library, "title", "Media playlist title is required.")?,
-            playlist.api_index
-        ),
-        "items": items
-    }))
+    Ok(json!({ "id": playlist_identity(&playlist)?, "items": items }))
+}
+
+fn playlist_identity(playlist: &Playlist) -> Result<Value, String> {
+    Ok(identity(
+        required_id(
+            playlist.library,
+            "id",
+            "Media playlist identity is required.",
+        )?,
+        required_string(
+            playlist.library,
+            "title",
+            "Media playlist title is required.",
+        )?,
+        playlist.api_index,
+    ))
 }
 
 fn playlist_tree(status: &Value, kind: MediaKind) -> Result<Value, String> {
@@ -322,7 +351,7 @@ fn resolve_playlist_assets<'a>(
     kind: MediaKind,
     selector: &str,
 ) -> Result<(Playlist<'a>, Vec<&'a Value>), String> {
-    let playlist = resolve_playlist(status, kind, selector)?;
+    let playlist = select_playlist(status, kind, selector)?;
     let library_id = required_string(
         playlist.library,
         "id",
@@ -344,6 +373,10 @@ fn resolve_playlist_assets<'a>(
     Ok((playlist, result))
 }
 
+fn focused_identity(backend: &dyn Backend, kind: MediaKind) -> Result<Value, String> {
+    playlist_identity(&focused_playlist(&*backend.full()?, kind)?)
+}
+
 fn active_playlist(backend: &dyn Backend, kind: MediaKind) -> Result<Value, String> {
     let status = backend.full()?;
     let active = active_media(&status, kind)?;
@@ -351,11 +384,7 @@ fn active_playlist(backend: &dyn Backend, kind: MediaKind) -> Result<Value, Stri
 }
 
 fn active_media(status: &Value, kind: MediaKind) -> Result<(Value, Value), String> {
-    let state_key = match kind {
-        MediaKind::Audio => "audio",
-        MediaKind::Graphics => "background",
-    };
-    let Some(source_id) = status[state_key]["id"]
+    let Some(source_id) = status[kind.state_key()]["id"]
         .as_str()
         .filter(|source_id| !source_id.is_empty())
     else {
@@ -421,6 +450,16 @@ fn active_media(status: &Value, kind: MediaKind) -> Result<(Value, Value), Strin
 fn transport_current(backend: &dyn Backend) -> Result<Value, String> {
     let status = backend.full()?;
     let audio = &status["audio"];
+    if audio["id"].is_null() {
+        return Ok(json!({
+            "uuid": "",
+            "name": "",
+            "artist": "",
+            "audio_only": false,
+            "duration": 0.0,
+            "is_playing": false
+        }));
+    }
     let source_id = required_id(audio, "id", "There is no active audio item.")?;
     let asset = media_asset(&status, source_id)?;
     if required_string(asset, "type", "Media item type is required.")? != "audio" {
@@ -480,14 +519,7 @@ fn trigger_playlist(
     selector: &str,
 ) -> Result<Value, String> {
     let status = backend.full()?;
-    let playlist_selector = if selector == "active" || selector == "focused" {
-        let active_id = active_source_id(&status, kind)?;
-        let playlist = active_playlist_for_item(&status, kind, active_id)?;
-        api_selector(playlist.library, playlist.api_index)?
-    } else {
-        selector.to_string()
-    };
-    let (_, items) = resolve_playlist_assets(&status, kind, &playlist_selector)?;
+    let (_, items) = resolve_playlist_assets(&status, kind, selector)?;
     let first = items.first().ok_or("The media playlist is empty.")?;
     let source_id = required_id(first, "id", "Media item identity is required.")?;
     trigger_source_item(backend, &status, source_id)
@@ -500,14 +532,7 @@ fn trigger_item(
     item_selector: &str,
 ) -> Result<Value, String> {
     let status = backend.full()?;
-    let playlist_selector = if playlist_selector == "active" || playlist_selector == "focused" {
-        let active_id = active_source_id(&status, kind)?;
-        let playlist = active_playlist_for_item(&status, kind, active_id)?;
-        api_selector(playlist.library, playlist.api_index)?
-    } else {
-        playlist_selector.to_string()
-    };
-    let (_playlist, items) = resolve_playlist_assets(&status, kind, &playlist_selector)?;
+    let (_playlist, items) = resolve_playlist_assets(&status, kind, playlist_selector)?;
     let mut matches = Vec::new();
     for (index, asset) in items.iter().enumerate() {
         let id = required_id(asset, "id", "Media item identity is required.")?;
@@ -537,12 +562,7 @@ fn navigate_playlist(
         return Err("Playlist navigation requires audio.".into());
     }
     let status = backend.full()?;
-    let source_playlist = if selector == "active" || selector == "focused" {
-        let active_id = active_source_id(&status, MediaKind::Audio)?;
-        active_playlist_for_item(&status, MediaKind::Audio, active_id)?
-    } else {
-        resolve_playlist(&status, MediaKind::Audio, selector)?
-    };
+    let source_playlist = select_playlist(&status, MediaKind::Audio, selector)?;
     let library_id = required_string(
         source_playlist.library,
         "id",
@@ -584,11 +604,40 @@ fn navigate_playlist(
 }
 
 fn active_source_id(status: &Value, kind: MediaKind) -> Result<&str, String> {
-    let state_key = match kind {
-        MediaKind::Audio => "audio",
-        MediaKind::Graphics => "background",
-    };
-    required_id(&status[state_key], "id", "There is no active media item.")
+    required_id(
+        &status[kind.state_key()],
+        "id",
+        "There is no active media item.",
+    )
+}
+
+fn select_playlist<'a>(
+    status: &'a Value,
+    kind: MediaKind,
+    selector: &str,
+) -> Result<Playlist<'a>, String> {
+    match selector {
+        "active" => active_playlist_for_item(status, kind, active_source_id(status, kind)?),
+        "focused" => focused_playlist(status, kind),
+        _ => resolve_playlist(status, kind, selector),
+    }
+}
+
+/// Orbit does not publish the playlist selected in its bins, and ProPresenter always reports one.
+/// This is the playlist that is playing, or the first one, as in ProPresenter before a selection.
+fn focused_playlist(status: &Value, kind: MediaKind) -> Result<Playlist<'_>, String> {
+    if !status[kind.state_key()]["id"].is_null() {
+        if let Ok(playlist) =
+            active_playlist_for_item(status, kind, active_source_id(status, kind)?)
+        {
+            return Ok(playlist);
+        }
+    }
+    let (_, playlists) = playlist_catalog(status, kind)?;
+    playlists
+        .into_iter()
+        .next()
+        .ok_or_else(|| "There are no media playlists.".into())
 }
 
 fn active_playlist_for_item<'a>(
@@ -634,15 +683,6 @@ fn trigger_source_item(
         "action": "trigger"
     }))?;
     Ok(Value::Null)
-}
-
-fn api_selector(library: &Value, index: usize) -> Result<String, String> {
-    let id = required_id(library, "id", "Media playlist identity is required.")?;
-    let title = required_string(library, "title", "Media playlist title is required.")?;
-    identity(id, title, index)["uuid"]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| "Media playlist UUID is unavailable.".into())
 }
 
 fn media_bin<'a>(status: &'a Value, library_id: &str) -> Result<&'a Value, String> {

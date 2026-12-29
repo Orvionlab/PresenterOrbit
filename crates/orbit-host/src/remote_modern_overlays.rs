@@ -123,7 +123,7 @@ fn prop_value(status: &Value, entry: &Value, index: usize) -> Result<Value, Stri
         "id": identity(source_id, name, index),
         "is_active": active,
         "auto_clear_enabled": false,
-        "auto_clear_duration": 0,
+        "auto_clear_duration": 0.0,
         "transition": Value::Null
     });
     if let Some(seconds) = entry.get("autoClearSeconds") {

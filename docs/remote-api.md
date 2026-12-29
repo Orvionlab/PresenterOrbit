@@ -588,7 +588,11 @@ API string; an unavailable duration produces an explicit error. Public API IDs u
 UUID. Commands resolve back to native workspace IDs and exact cue occurrences.
 `v1/playlists` identifies playlists and folders with `field_type`, as ProPresenter
 22.1 does. Its published specification says `type`, which only the audio and media
-playlist routes use.
+playlist routes use. The audio and media `playlist/focused` routes return a playlist
+identity: the playing playlist, or the first one, because Orbit does not publish
+the selection in its bins. `transport/audio/current` returns empty values when no
+audio plays. The `playlist/{id}/updates` routes send `change` when that audio or
+media playlist changes. `transport/audio/time` is not available.
 
 Supported read endpoints accept `chunked=true` subscriptions. Accepted status
 changes refresh subscriptions after the current request or socket read timeout

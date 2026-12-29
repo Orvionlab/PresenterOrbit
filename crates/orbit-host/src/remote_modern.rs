@@ -146,6 +146,14 @@ impl Request {
     }
 }
 
+/// An `updates` route announces that a playlist changed without sending its content.
+fn published(request: &Request, mut reply: Value) -> Value {
+    if request.parts.get(4).is_some_and(|part| part == "updates") && reply.get("data").is_some() {
+        reply["data"] = json!("change");
+    }
+    reply
+}
+
 fn decode_segment(value: &str, subject: &str) -> Result<String, String> {
     let mut decoded = Vec::with_capacity(value.len());
     let mut bytes = value.bytes();
@@ -210,6 +218,7 @@ fn streamable(parts: &[String]) -> bool {
             | ["v1", "transport", _, "current"]
             | ["v1", "audio" | "media", "playlists"]
             | ["v1", "audio" | "media", "playlist", _]
+            | ["v1", "audio" | "media", "playlist", _, "updates"]
     )
 }
 
@@ -285,17 +294,18 @@ impl Session {
             );
         }
         let reply = envelope(&request.original, result);
+        let sent = published(&request, reply.clone());
         if request.streaming && reply.get("error").is_none() {
             self.subscriptions.insert(
                 request.original.clone(),
                 Subscription {
                     request,
                     catalog: std::sync::Weak::new(),
-                    previous: reply.clone(),
+                    previous: reply,
                 },
             );
         }
-        Ok(reply)
+        Ok(sent)
     }
 
     pub(super) fn tick(&mut self, backend: &dyn Backend) -> Vec<Value> {
@@ -323,8 +333,8 @@ impl Session {
             }
             let next = envelope(&request.original, dispatch(&snapshot, request));
             if next != subscription.previous {
-                subscription.previous = next.clone();
-                replies.push(next);
+                replies.push(published(request, next.clone()));
+                subscription.previous = next;
             }
         }
         replies
