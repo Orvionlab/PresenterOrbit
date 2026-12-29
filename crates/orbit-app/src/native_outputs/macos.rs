@@ -4,7 +4,7 @@ use objc2::{
     define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
-    sel, DefinedClass, MainThreadOnly,
+    sel, ClassType, DefinedClass, MainThreadOnly,
 };
 use objc2_app_kit::*;
 use objc2_foundation::{
@@ -258,6 +258,7 @@ impl NativeOutputs {
                 alive: Arc::new(AtomicBool::new(true)),
                 visible: AtomicBool::new(false),
                 top: AtomicBool::new(bounds.is_some()),
+                owner: control.as_ref().map(|(_, owner)| owner.clone()),
                 handlers: Mutex::default(),
                 registry: Arc::downgrade(&registry),
             });
@@ -275,13 +276,13 @@ impl NativeOutputs {
                     Some(&NSString::from_str(&title)),
                 )
                 .ok_or("The native close symbol is unavailable.")?;
-                let button = unsafe {
-                    NSButton::buttonWithImage_target_action(
-                        &image,
-                        Some(&*delegate),
-                        Some(sel!(closeOutput:)),
-                        mtm,
-                    )
+                let button: Retained<CloseButton> = unsafe {
+                    msg_send![
+                        CloseButton::class(),
+                        buttonWithImage: &*image,
+                        target: &*delegate,
+                        action: sel!(closeOutput:),
+                    ]
                 };
                 button.setFrame(NSRect::new(NSPoint::new(0., 0.), rect.size));
                 view.addSubview(&button);
@@ -447,6 +448,8 @@ struct Backend {
     alive: Arc<AtomicBool>,
     visible: AtomicBool,
     top: AtomicBool,
+    /// The output window a close control lies on.
+    owner: Option<String>,
     handlers: Mutex<Vec<WindowEventHandler>>,
     registry: std::sync::Weak<Mutex<HashMap<String, Window>>>,
 }
@@ -505,7 +508,16 @@ impl WindowBackend for Backend {
     }
     fn show(&self) -> Result<(), String> {
         self.visible.store(true, Ordering::Release);
-        self.act(NSWindow::orderFrontRegardless)
+        let owner = self.owner.clone();
+        self.act(move |window| {
+            window.orderFrontRegardless();
+            // Hiding a child window detaches it, and a detached control ends up behind its output.
+            if let Some(owner) = owner {
+                with_native(&owner, |parent| unsafe {
+                    parent.addChildWindow_ordered(window, NSWindowOrderingMode::Above);
+                });
+            }
+        })
     }
     fn hide(&self) -> Result<(), String> {
         self.visible.store(false, Ordering::Release);
@@ -610,6 +622,15 @@ fn geometry(backend: &Backend, scaled: bool) {
         });
     });
 }
+define_class!(
+    #[unsafe(super=NSButton)]
+    struct CloseButton;
+    impl CloseButton {
+        // The output process is rarely the active app, and AppKit drops the first click on an inactive one.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self,_:Option<&NSEvent>)->bool{true}
+    }
+);
 struct Ivars {
     backend: Arc<Backend>,
     screen: Option<String>,
