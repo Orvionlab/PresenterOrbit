@@ -97,7 +97,7 @@ directory. The workspace-import maintainer owns review and upgrades for this
 adapter and can remove these dependencies if the native import is retired.
 
 The protobuf descriptor is built from `autogen-proto` at commit
-`ab67c6ad9c52e7dacba191044239296330fa309e` in
+`0307b58e5458f9111bc6a664c30451e1cb7157fc` in
 [ProPresenter7-Proto](https://github.com/greyshirtguy/ProPresenter7-Proto).
 Keep the checked-in descriptor and its license together. To regenerate it
 after reviewing a schema update, run `protoc` from the repository root with

@@ -133,11 +133,11 @@ const schemaLicense = readFileSync(
 ).trim();
 entries.push({
   name: proPresenterSchemas,
-  version: "22.0.1",
+  version: "22.1",
   license: "MIT",
   repository: "https://github.com/greyshirtguy/ProPresenter7-Proto",
   source:
-    "https://github.com/greyshirtguy/ProPresenter7-Proto/tree/ab67c6ad9c52e7dacba191044239296330fa309e/autogen-proto",
+    "https://github.com/greyshirtguy/ProPresenter7-Proto/tree/0307b58e5458f9111bc6a664c30451e1cb7157fc/autogen-proto",
   files: [{ name: "LICENSE", textId: addText(schemaLicense, proPresenterSchemas) }],
 });
 

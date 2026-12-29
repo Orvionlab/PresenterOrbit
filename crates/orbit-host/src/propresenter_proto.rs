@@ -283,8 +283,7 @@ fn unknown_enum(name: &str, value: u64, max: u64, unsupported: &mut Vec<String>)
     unknown
 }
 
-// The 22.0.1 autogen .proto files are identical to the schema snapshot used for the 21.4 importer.
-const REFERENCE_APPLICATION_VERSION: [u64; 3] = [22, 0, 1];
+const REFERENCE_APPLICATION_VERSION: [u64; 3] = [22, 1, 0];
 
 // Packaging can supply a newer release after confirming its .proto files are unchanged.
 static SCHEMA_APPLICATION_VERSION: LazyLock<[u64; 3]> = LazyLock::new(|| {

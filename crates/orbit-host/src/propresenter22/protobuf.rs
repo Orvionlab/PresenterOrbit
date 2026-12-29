@@ -66,26 +66,6 @@ impl Encoder<'_> {
             .then(|| self.workspace_media_url(data))
             .flatten();
         for field in desc.fields() {
-            if desc.full_name() == "rv.data.Effect.EffectVariable" && field.name() == "int" {
-                let source = &data["Type"];
-                if let Some(tag @ ("grouping" | "motion" | "motion_style")) =
-                    source["__tag"].as_str()
-                {
-                    if let Some(value) = source[tag][tag]
-                        .as_i64()
-                        .and_then(|value| i32::try_from(value).ok())
-                    {
-                        // The reference descriptor predates these Loro option variants.
-                        // Carry their enum value through the existing numeric effect slot.
-                        let mut option = Vec::new();
-                        encoding::int32::encode(1, &value, &mut option);
-                        write_bytes(field.number(), &option, &mut out);
-                    } else {
-                        self.omitted.insert(format!("{}.{}", desc.full_name(), tag));
-                    }
-                    continue;
-                }
-            }
             if let Some(url) = media_url
                 .as_deref()
                 .filter(|_| field.name() == "absolute_string")

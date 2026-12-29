@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync 
 import { join } from "node:path";
 
 const upstream = "https://github.com/greyshirtguy/ProPresenter7-Proto.git";
-const reference = "ab67c6ad9c52e7dacba191044239296330fa309e"; // ProPresenter 22.0.1
+const reference = "0307b58e5458f9111bc6a664c30451e1cb7157fc"; // ProPresenter 22.1
 const cache = join(import.meta.dirname, "..", "vendor", "ProPresenter7-Proto");
 const mode = process.argv[2];
 if (process.argv.length > 3 || ![undefined, "--latest", "--check-latest", "--report-latest"].includes(mode)) {
