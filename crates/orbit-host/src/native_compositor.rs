@@ -4314,21 +4314,9 @@ fn push_background_media_layer(
             width,
             height,
         );
-        if let Some(cached) = cache.get_mut(&cache_key) {
-            if let Some((shown, visual_key)) = &cached.video {
-                if Arc::ptr_eq(shown, &picture) {
-                    cached.used = true;
-                    layers.push(NativeLayerFrame {
-                        id: id.to_string(),
-                        visual_key: *visual_key,
-                        pixels: Arc::clone(&cached.pixels),
-                        bounds: cached.bounds,
-                        dynamic_media: true,
-                        replace: false,
-                    });
-                    return;
-                }
-            }
+        if let Some(layer) = unchanged_video_layer(cache, &cache_key, &picture) {
+            layers.push(layer);
+            return;
         }
         let layer = render_native_layer(
             namespace,
@@ -4348,15 +4336,7 @@ fn push_background_media_layer(
                 )
             },
         );
-        cache.insert(
-            cache_key,
-            CachedLayerPixels {
-                pixels: Arc::clone(&layer.pixels),
-                bounds: layer.bounds,
-                video: Some((picture, layer.visual_key)),
-                used: true,
-            },
-        );
+        keep_video_layer(cache, cache_key, picture, &layer);
         layers.push(layer);
         return;
     }
@@ -4380,6 +4360,45 @@ fn push_background_media_layer(
             )
         },
     ));
+}
+
+/// The layer drawn earlier from this same picture.
+fn unchanged_video_layer(
+    cache: &mut NativeLayerCache,
+    key: &NativeLayerCacheKey,
+    picture: &Arc<DynamicImage>,
+) -> Option<NativeLayerFrame> {
+    let cached = cache.get_mut(key)?;
+    let (shown, visual_key) = cached.video.as_ref()?;
+    if !Arc::ptr_eq(shown, picture) {
+        return None;
+    }
+    cached.used = true;
+    Some(NativeLayerFrame {
+        id: key.1.clone(),
+        visual_key: *visual_key,
+        pixels: Arc::clone(&cached.pixels),
+        bounds: cached.bounds,
+        dynamic_media: true,
+        replace: false,
+    })
+}
+
+fn keep_video_layer(
+    cache: &mut NativeLayerCache,
+    key: NativeLayerCacheKey,
+    picture: Arc<DynamicImage>,
+    layer: &NativeLayerFrame,
+) {
+    cache.insert(
+        key,
+        CachedLayerPixels {
+            pixels: Arc::clone(&layer.pixels),
+            bounds: layer.bounds,
+            video: Some((picture, layer.visual_key)),
+            used: true,
+        },
+    );
 }
 
 fn effects_animate(effects: Option<&Value>) -> bool {
@@ -4456,6 +4475,23 @@ fn push_scene_layers(
             || (!renderer.static_images && content_requires_continuous_render(&key_source))
             || (media_download_pending && contains_media_source(&key_source));
         let id = format!("{id_prefix}-layer-{index}");
+        // Outputs draw more often than most cameras deliver, so the same picture comes by repeatedly.
+        let live = (id_prefix == "video-input"
+            && !effects_animate(scene_layer.source.get("mediaEffects")))
+        .then(|| live_input_frame(&scene_layer.source, renderer))
+        .flatten()
+        .map(|picture| {
+            let look = layer_visual_key(&key_source);
+            let key = (namespace.to_string(), id.clone(), look, width, height);
+            (key, picture)
+        });
+        if let Some(layer) = live
+            .as_ref()
+            .and_then(|(key, picture)| unchanged_video_layer(cache, key, picture))
+        {
+            layers.push(layer);
+            continue;
+        }
         let draw = |target: &mut RenderTarget<'_>| {
             draw_scene_layer(
                 target,
@@ -4497,6 +4533,9 @@ fn push_scene_layers(
                 draw,
             )
         };
+        if let Some((key, picture)) = live {
+            keep_video_layer(cache, key, picture, &layer);
+        }
         layers.push(layer);
     }
 }
@@ -6811,24 +6850,7 @@ fn draw_slide_media_in_bounds(
     let mut moves = false;
     let image = if ndi {
         output.dynamic_media = true;
-        // Video inputs reuse the live-input fill; the layer carries either an NDI or a camera source.
-        let frame = if let Some(source) = layer.get("cameraSource") {
-            serde_json::from_value(source.clone())
-                .ok()
-                .and_then(|source| {
-                    match &renderer.camera_preview {
-                        Some(preview) => preview.frame(&source),
-                        None => crate::camera_input::frame(&source),
-                    }
-                    .ok()
-                    .flatten()
-                })
-        } else {
-            layer
-                .get("ndiSource")
-                .and_then(|source| serde_json::from_value(source.clone()).ok())
-                .and_then(|source| crate::ndi_input::frame(&source).ok().flatten())
-        };
+        let frame = live_input_frame(layer, renderer);
         renderer.input_pending |= frame.is_none();
         frame
     } else if web {
@@ -6962,6 +6984,25 @@ fn draw_slide_media_in_bounds(
         },
     );
     true
+}
+
+/// Video inputs reuse the live-input fill; the layer carries either an NDI or a camera source.
+fn live_input_frame(
+    layer: &serde_json::Map<String, Value>,
+    renderer: &NativeRenderRuntime,
+) -> Option<Arc<DynamicImage>> {
+    if let Some(source) = layer.get("cameraSource") {
+        let source = serde_json::from_value(source.clone()).ok()?;
+        match &renderer.camera_preview {
+            Some(preview) => preview.frame(&source),
+            None => crate::camera_input::frame(&source),
+        }
+    } else {
+        let source = serde_json::from_value(layer.get("ndiSource")?.clone()).ok()?;
+        crate::ndi_input::frame(&source)
+    }
+    .ok()
+    .flatten()
 }
 
 fn media_layer_path(layer: &serde_json::Map<String, Value>) -> Option<PathBuf> {
@@ -7279,7 +7320,12 @@ fn paint_image_in_rect(
     let sin = radians.sin() as f32;
     let center_x = target_width as f32 * 0.5;
     let center_y = target_height as f32 * 0.5;
-    let plain = radians == 0.0 && shape.is_none() && backdrop.is_none() && crop == (0, 0, 0, 0);
+    let whole_rectangle = match shape {
+        None => true,
+        Some(ShapeGeometry::Rectangle) => feather_amount.amount == 0.0,
+        Some(_) => false,
+    };
+    let plain = radians == 0.0 && whole_rectangle && backdrop.is_none() && crop == (0, 0, 0, 0);
     let start = rendered_left.max(left).max(0);
     let end = (rendered_left + rendered_width as isize)
         .min(left + target_width as isize)
