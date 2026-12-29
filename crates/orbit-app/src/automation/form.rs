@@ -21,6 +21,8 @@ pub enum Kind {
     Number,
     /// Seconds shown and typed as `HH:MM:SS`; an empty field clears the value, a malformed one changes nothing.
     Time,
+    /// Seconds shown as `HH:MM:SS[.mmm]`. `MM:SS` and plain seconds can be typed too.
+    PreciseTime,
     ClockTime(ClockPeriod),
     /// A stored timestamp edited as local `YYYY-MM-DDTHH:MM[:SS]`; typed text is stored with the local offset.
     /// Strings separated by commas.
@@ -175,6 +177,38 @@ pub fn format_time(seconds: f64) -> String {
         total / 60 % 60,
         total % 60
     )
+}
+
+pub fn format_precise_time(seconds: f64) -> String {
+    let millis = (seconds * 1000.).round() as i64;
+    let time = format_time((millis / 1000) as f64);
+    match millis % 1000 {
+        0 => time,
+        rest => format!("{time}.{rest:03}"),
+    }
+}
+
+fn parse_precise_time(text: &str) -> Option<f64> {
+    let (whole, seconds) = match text.trim().rsplit_once(':') {
+        Some((whole, seconds)) => (Some(whole), seconds),
+        None => (None, text.trim()),
+    };
+    if !seconds.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let mut minutes = 0;
+    if let Some(whole) = whole {
+        let parts: Vec<u32> = whole
+            .split(':')
+            .map(|part| part.parse().ok())
+            .collect::<Option<_>>()?;
+        minutes = match parts.as_slice() {
+            [minutes] => u64::from(*minutes),
+            [hours, minutes] => u64::from(*hours) * 60 + u64::from(*minutes),
+            _ => return None,
+        };
+    }
+    Some(minutes as f64 * 60. + seconds.parse::<f64>().ok()?)
 }
 
 /// `parseTimeInput`: `HH:MM[:SS]` as seconds, `None` when malformed.
@@ -364,13 +398,14 @@ impl Form {
             keep_null: spec.keep_null,
         };
         match &spec.kind {
-            Kind::Text | Kind::Number | Kind::Time | Kind::ClockTime(_) => {
+            Kind::Text | Kind::Number | Kind::Time | Kind::PreciseTime | Kind::ClockTime(_) => {
                 let numeric = matches!(spec.kind, Kind::Number);
                 let clock = match spec.kind {
                     Kind::ClockTime(period) => Some(period),
                     _ => None,
                 };
                 let timed = matches!(spec.kind, Kind::Time) || clock.is_some();
+                let precise = matches!(spec.kind, Kind::PreciseTime);
                 let input = match self.inputs.get(&spec.path) {
                     Some((input, _)) => input.clone(),
                     None => {
@@ -378,6 +413,7 @@ impl Form {
                             (true, Some(seconds)) => format_time(
                                 clock.map_or(seconds, |period| period.display_seconds(seconds)),
                             ),
+                            (_, Some(seconds)) if precise => format_precise_time(seconds),
                             _ => shown(&value),
                         };
                         let input = input_state(initial, window, cx);
@@ -407,6 +443,12 @@ impl Form {
                                         cx.notify();
                                         return;
                                     }
+                                } else if precise {
+                                    let Some(seconds) = parse_precise_time(&text) else {
+                                        cx.notify();
+                                        return;
+                                    };
+                                    json!(seconds)
                                 } else if numeric {
                                     number_value(&text)
                                 } else {

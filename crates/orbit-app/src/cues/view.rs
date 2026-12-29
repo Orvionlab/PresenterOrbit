@@ -1236,6 +1236,9 @@ impl CueView {
             self.menu = None;
             self.marquee = None;
             self.press = None;
+            if let Some(timeline) = &self.timeline {
+                timeline.update(cx, |timeline, cx| timeline.end_slide_drag(cx));
+            }
             self.selected.clear();
             self.anchor = None;
             cx.notify();
@@ -1623,6 +1626,19 @@ impl CueView {
     fn finish_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(press) = self.press.take() {
             if !self.loading && press.dragging && press.generation == self.loaded_generation {
+                let document = &self.documents[press.document];
+                if let Some(timeline) = self.timeline_for(document, cx) {
+                    let ids: Vec<_> = press
+                        .sources
+                        .iter()
+                        .map(|source| document.item.value["slides"][*source]["id"].clone())
+                        .collect();
+                    if timeline.update(cx, |timeline, cx| timeline.drop_slides(position, &ids, cx))
+                    {
+                        cx.notify();
+                        return;
+                    }
+                }
                 let over_viewport = self
                     .viewport
                     .borrow()
@@ -5127,7 +5143,16 @@ impl Render for CueView {
                 }) else {
                     return;
                 };
-                let gap = view.gap_from(press.document, event.position);
+                let over_timeline = view
+                    .timeline_for(&view.documents[press.document], cx)
+                    .is_some_and(|timeline| {
+                        timeline.update(cx, |timeline, cx| timeline.drag_slides(event.position, cx))
+                    });
+                let gap = if over_timeline {
+                    None
+                } else {
+                    view.gap_from(press.document, event.position)
+                };
                 if !press.dragging || gap != press.gap {
                     if let Some(press) = view.press.as_mut() {
                         press.dragging = true;
@@ -5135,6 +5160,9 @@ impl Render for CueView {
                     }
                     view.suppress_click = true;
                     cx.notify();
+                }
+                if over_timeline {
+                    return;
                 }
                 let Some(press) = view.press.as_ref().filter(|press| press.dragging) else {
                     return;

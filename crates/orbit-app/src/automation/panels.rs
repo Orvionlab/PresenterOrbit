@@ -63,6 +63,7 @@ impl Render for MessageDrag {
 }
 
 mod macro_menu;
+pub(super) use macro_menu::MacroDrag;
 mod message_details;
 mod message_menu;
 mod timer_panel;

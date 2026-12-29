@@ -8398,7 +8398,7 @@
   "@automation.timeline.help": {
     "description": "Timeline recording and native transport interface."
   },
-  "automation.timeline.duration": "Duration (seconds)",
+  "automation.timeline.duration": "Duration",
   "@automation.timeline.duration": {
     "description": "Timeline recording and native transport interface."
   },
@@ -8458,7 +8458,7 @@
   "@automation.timeline.play": {
     "description": "Timeline recording and native transport interface."
   },
-  "automation.timeline.time": "Time (seconds)",
+  "automation.timeline.time": "Time",
   "@automation.timeline.time": {
     "description": "Timeline recording and native transport interface."
   },
@@ -8489,6 +8489,18 @@
   "automation.timeline.lane.slides": "Slides",
   "@automation.timeline.lane.slides": {
     "description": "Timeline soundtrack, multitrack lanes and timecode interface."
+  },
+  "automation.timeline.lane.media": "Media",
+  "@automation.timeline.lane.media": {
+    "description": "Timeline track with timed images, videos and video inputs."
+  },
+  "automation.timeline.dropMedia": "Drop media here",
+  "@automation.timeline.dropMedia": {
+    "description": "Empty media track for dropping images and videos from the media bin."
+  },
+  "automation.timeline.moveToPlayhead": "Move to playhead",
+  "@automation.timeline.moveToPlayhead": {
+    "description": "Moves a timeline cue to the current playback position."
   },
   "automation.timeline.lane.actions": "Actions",
   "@automation.timeline.lane.actions": {
@@ -8577,7 +8589,7 @@
   "@automation.timecode.follow": {
     "description": "Timeline soundtrack, multitrack lanes and timecode interface."
   },
-  "automation.timecode.start": "Timecode at timeline start (seconds)",
+  "automation.timecode.start": "Timecode at timeline start",
   "@automation.timecode.start": {
     "description": "Timeline soundtrack, multitrack lanes and timecode interface."
   },

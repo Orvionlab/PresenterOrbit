@@ -33,8 +33,8 @@ pub(super) struct MacroRename {
 }
 
 #[derive(Clone)]
-struct MacroDrag {
-    id: String,
+pub(in crate::automation) struct MacroDrag {
+    pub(in crate::automation) id: String,
     collection: String,
 }
 

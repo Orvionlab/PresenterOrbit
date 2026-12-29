@@ -58,7 +58,7 @@ pub(crate) fn duration_text(seconds: f64) -> String {
     }
 }
 
-fn label(slide: &Value) -> String {
+pub(super) fn label(slide: &Value) -> String {
     ["label", "name", "content"]
         .iter()
         .find_map(|key| slide[*key].as_str().filter(|text| !text.is_empty()))
