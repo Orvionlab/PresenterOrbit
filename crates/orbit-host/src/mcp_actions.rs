@@ -465,7 +465,7 @@ pub fn actions() -> Vec<Action> {
                 "screenId":id,"layoutId":{"type":"string","description":"Required for setStageAssignment. Read stage_layout.list."},
                 "layerId":{"enum":["slide","media","music","props","messages","announcements","videoInput"],"description":"Required for setLookLayer."},
                 "enabled":{"type":"boolean","description":"Required for setLookLayer or setGroupEnabled."},
-                "patch":{"type":"object","description":"Required for update. Supports enabled, label, targetType, targetId, outputLayout, ndiName, ndiResolution, ndiWidth, ndiHeight, ndiFramerate, ndiAlphaMode, outputFormat, contentDestination, videoDelay, projectorCorrection, keyFill and testPattern."}
+                "patch":{"type":"object","description":"Required for update. Supports enabled, disabled (keeps the output off, also when its group is switched on), label, targetType, targetId, outputLayout, ndiName, ndiResolution, ndiWidth, ndiHeight, ndiFramerate, ndiAlphaMode, outputFormat, contentDestination, videoDelay, projectorCorrection, keyFill and testPattern."}
             }
         }))
     ], &[]);

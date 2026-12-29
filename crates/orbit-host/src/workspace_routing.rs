@@ -7,6 +7,7 @@ pub(crate) const PENDING: &str = "pendingWorkspaceRouting";
 
 const SCREEN_BINDINGS: &[&str] = &[
     "enabled",
+    "disabled",
     "targetType",
     "targetId",
     "ndiName",

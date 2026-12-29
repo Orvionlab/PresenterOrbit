@@ -31,7 +31,9 @@ pub fn key_fill_choices(configs: &Value, screen_id: &str) -> Vec<(String, String
         .filter(|(_, screen)| {
             matches!(config["targetType"].as_str(), Some("display" | "ndi"))
                 && screen["targetType"] == config["targetType"]
-                && (screen["enabled"] == json!(true)) == (config["enabled"] == json!(true))
+                && ["enabled", "disabled"]
+                    .iter()
+                    .all(|key| (screen[key] == json!(true)) == (config[key] == json!(true)))
         })
         .map(|(id, screen)| {
             (

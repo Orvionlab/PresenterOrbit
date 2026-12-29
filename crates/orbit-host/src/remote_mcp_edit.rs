@@ -259,7 +259,7 @@ fn validate_screen_edit(mutation: &Value) -> Result<(), String> {
                 .ok_or("A screen update patch is required.")?;
             for (key, value) in changes {
                 let valid = match key.as_str() {
-                    "enabled" => value.is_boolean(),
+                    "enabled" | "disabled" => value.is_boolean(),
                     "label" | "ndiName" => {
                         value.as_str().is_some_and(|text| !text.trim().is_empty())
                     }

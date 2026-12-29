@@ -6,7 +6,8 @@
 use super::ui::Field;
 use gpui::{div, prelude::*, AnyElement, Context, Entity, Pixels, Point, SharedString, Window};
 use orbit_ui::controls::{
-    ActionButton, ButtonVariant, ContextMenu, MenuItem, Select, SelectOption, ToggleSwitch,
+    ActionButton, ButtonVariant, CheckboxField, ContextMenu, MenuItem, Select, SelectOption,
+    ToggleSwitch,
 };
 use orbit_ui::{icon, ActiveTheme, Translator};
 use serde_json::{json, Map, Value};
@@ -57,6 +58,15 @@ pub fn group_entries(configs: &Value, group: &str) -> Vec<(String, Value)> {
         .filter(|(_, config)| config["type"] == group)
         .map(|(id, config)| (id.clone(), config.clone()))
         .collect()
+}
+
+/// Whether every screen of the group that can go on air is on. Disabled screens do not count.
+pub fn group_on(configs: &Value, group: &str) -> bool {
+    let mut screens = group_entries(configs, group)
+        .into_iter()
+        .filter(|(_, screen)| screen["disabled"] != true)
+        .peekable();
+    screens.peek().is_some() && screens.all(|(_, screen)| screen["enabled"] == true)
 }
 
 /// `updateScreenOutput`: the patch React sends. Changing `enabled` quotes the saved look layers with it, so a
@@ -167,9 +177,7 @@ impl SettingsView {
     }
 
     pub(super) fn toggle_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
-        let enabled = !group_entries(&self.screen_configs(cx), group)
-            .iter()
-            .all(|(_, screen)| screen["enabled"] == true);
+        let enabled = !group_on(&self.screen_configs(cx), group);
         mutate_config(
             &self.runtime,
             json!({"type": "setGroupEnabled", "screenType": group, "enabled": enabled}),
@@ -252,14 +260,30 @@ impl SettingsView {
     pub(super) fn screen_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
         let (position, id) = self.video.screen_menu.clone()?;
         let t = *cx.global::<Translator>();
-        let (rename, delete, dismiss) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-        let rename_id = id.clone();
+        let (rename, disable, delete, dismiss) = (
+            cx.weak_entity(),
+            cx.weak_entity(),
+            cx.weak_entity(),
+            cx.weak_entity(),
+        );
+        let (rename_id, disable_id) = (id.clone(), id.clone());
+        let disabled = self.screen_configs(cx)[&id]["disabled"] == true;
         let entries = vec![
             MenuItem::new(t.t("common.rename"))
                 .on_click(move |_, window, cx| {
                     rename
                         .update(cx, |view, cx| {
                             view.begin_screen_rename(&rename_id, true, window, cx)
+                        })
+                        .ok();
+                })
+                .into(),
+            MenuItem::new(t.t("screenSettings.disabled"))
+                .checked(disabled)
+                .on_click(move |_, _, cx| {
+                    disable
+                        .update(cx, |view, cx| {
+                            view.update_screen(&disable_id, json!({"disabled": !disabled}), cx)
                         })
                         .ok();
                 })
@@ -290,6 +314,29 @@ impl SettingsView {
                     .ok();
             },
         ))
+    }
+
+    /// Keeps the output out of the group switches; its settings stay editable.
+    pub(super) fn disabled_checkbox(
+        &self,
+        id: &str,
+        config: &Value,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let owner = id.to_string();
+        let weak = cx.weak_entity();
+        CheckboxField::new(
+            SharedString::from(format!("screen-disabled-{id}")),
+            cx.global::<Translator>().t("screenSettings.disabled"),
+            config["disabled"] == true,
+        )
+        .on_change(move |disabled, _, cx| {
+            weak.update(cx, |view, cx| {
+                view.update_screen(&owner, json!({"disabled": disabled}), cx)
+            })
+            .ok();
+        })
+        .into_any_element()
     }
 
     pub(super) fn screen_card(
@@ -406,6 +453,7 @@ impl SettingsView {
                             .child(tag(target_text)),
                     ),
             )
+            .child(self.disabled_checkbox(id, config, cx))
             .child(
                 ToggleSwitch::new(
                     SharedString::from(format!("screen-enabled-{id}")),
@@ -413,6 +461,7 @@ impl SettingsView {
                     enabled,
                 )
                 .bare()
+                .disabled(config["disabled"] == true)
                 .on_change(move |enabled, _, cx| {
                     weak.update(cx, |view, cx| {
                         view.update_screen(&enabled_id, json!({"enabled": enabled}), cx)
@@ -610,6 +659,9 @@ impl SettingsView {
     /// `describeScreenTarget`.
     pub(super) fn describe_target(&self, config: &Value, cx: &gpui::App) -> String {
         let t = *cx.global::<Translator>();
+        if config["disabled"] == true {
+            return t.t("screenSettings.disabled");
+        }
         if config["enabled"] != json!(true) {
             return t.t("common.off");
         }

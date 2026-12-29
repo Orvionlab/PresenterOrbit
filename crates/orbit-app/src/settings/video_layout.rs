@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::output::windows::apply_config;
 
 use super::{
-    video::{group_entries, update_mutation, OUTPUT_FORMATS},
+    video::{group_entries, group_on, update_mutation, OUTPUT_FORMATS},
     view::SettingsView,
 };
 
@@ -1327,6 +1327,7 @@ impl SettingsView {
                         }),
                     )),
             )
+            .child(self.disabled_checkbox(id, config, cx))
             .child(
                 div()
                     .debug_selector(|| "output-screen-color-enabled".into())
@@ -1521,9 +1522,7 @@ impl SettingsView {
             .border_color(theme.colors.border)
             .bg(theme.colors.panel_bg_strong);
         for (group, label) in [("audience", "common.audience"), ("stage", "common.stage")] {
-            let all_on = group_entries(&configs, group)
-                .iter()
-                .all(|(_, screen)| screen["enabled"] == true);
+            let all_on = group_on(&configs, group);
             let weak = cx.weak_entity();
             sidebar = sidebar.child(
                 PanelHeader::new(t.t(label))
@@ -1560,12 +1559,14 @@ impl SettingsView {
                 });
                 let weak = cx.weak_entity();
                 let enabled = config["enabled"] == true;
+                let disabled = config["disabled"] == true;
                 let toggle = ToggleSwitch::new(
                     SharedString::from(format!("output-enabled-{id}")),
                     t.t("screenSettings.output"),
                     enabled,
                 )
                 .bare()
+                .disabled(disabled)
                 .on_change(move |enabled, _, cx| {
                     weak.update(cx, |view, cx| {
                         view.update_screen(&owner, json!({"enabled": enabled}), cx)
@@ -1575,7 +1576,11 @@ impl SettingsView {
                 let row = Self::sidebar_item(
                     id.clone(),
                     name,
-                    self.destination_names(&id, &config, cx),
+                    if disabled {
+                        t.t("screenSettings.disabled")
+                    } else {
+                        self.destination_names(&id, &config, cx)
+                    },
                     enabled,
                     false,
                     toggle,
@@ -1603,7 +1608,7 @@ impl SettingsView {
                                 cx.notify();
                             }),
                         )
-                        .child(row),
+                        .child(div().when(disabled, |this| this.opacity(0.55)).child(row)),
                 );
             }
         }

@@ -73,6 +73,10 @@ pub fn validate_screens(value: &Value) -> Result<(), String> {
         {
             return Err("Key/fill outputs must be enabled or disabled together.".into());
         }
+        let disabled = |screen: &Value| screen.get("disabled") == Some(&Value::Bool(true));
+        if disabled(source) != disabled(key) {
+            return Err("Key/fill outputs must be enabled or disabled together.".into());
+        }
         if let Some(transport @ ("display" | "ndi")) =
             source.get("targetType").and_then(Value::as_str)
         {
@@ -214,16 +218,21 @@ pub fn mirror_activation(
     if mutation.get("type").and_then(Value::as_str) != Some("update") {
         return Ok(());
     }
-    let Some(enabled) = mutation.get("patch").and_then(|patch| patch.get("enabled")) else {
+    let Some(patch) = mutation.get("patch") else {
         return Ok(());
     };
-    let enabled = enabled
-        .as_bool()
-        .ok_or("Screen activation must be a boolean.")?;
+    if patch.get("enabled").is_none() && patch.get("disabled").is_none() {
+        return Ok(());
+    }
     let id = mutation
         .get("screenId")
         .and_then(Value::as_str)
         .ok_or("Screen ID is unavailable.")?;
+    let screen = screens.get(id).ok_or("Screen is unavailable.")?;
+    let enabled = screen["enabled"]
+        .as_bool()
+        .ok_or("Screen activation must be a boolean.")?;
+    let disabled = screen.get("disabled").cloned();
     let mut partners = Vec::new();
     for (source_id, screen) in screens.iter() {
         if let Some(pair) = parse_optional(screen.get("keyFill"))? {
@@ -235,10 +244,13 @@ pub fn mirror_activation(
         }
     }
     for partner in partners {
-        screens
+        let screen = screens
             .get_mut(&partner)
-            .ok_or("Key/fill activation partner is unavailable.")?["enabled"] =
-            Value::Bool(enabled);
+            .ok_or("Key/fill activation partner is unavailable.")?;
+        screen["enabled"] = Value::Bool(enabled);
+        if let Some(disabled) = &disabled {
+            screen["disabled"] = disabled.clone();
+        }
     }
     Ok(())
 }

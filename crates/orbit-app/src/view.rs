@@ -1931,6 +1931,7 @@ impl AppView {
                     let enabled = config["enabled"] == true;
                     MenuItem::new(config["label"].as_str().unwrap_or(&id).to_string())
                         .checked(enabled)
+                        .disabled(config["disabled"] == true)
                         .on_click(move |_, _, cx| {
                             crate::output::windows::set_enabled(&runtime, id.clone(), !enabled, cx)
                         })

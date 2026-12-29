@@ -1527,6 +1527,7 @@ fn mutation_requires_runtime_apply(mutation: &Value) -> bool {
                     matches!(
                         key.as_str(),
                         "enabled"
+                            | "disabled"
                             | "outputLayout"
                             | "keyFill"
                             | "targetType"

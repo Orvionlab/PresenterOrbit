@@ -279,6 +279,12 @@ pub fn mutate_screen_config_value(
                 .get("outputLayout")
                 .is_some_and(|value| !value.is_null());
             screen.extend(patch.clone());
+            if screen_disabled(screen) {
+                if patch.get("enabled") == Some(&Value::Bool(true)) {
+                    return Err(format!("Screen '{screen_id}' is disabled."));
+                }
+                screen.insert("enabled".to_string(), Value::Bool(false));
+            }
             if patch.contains_key("outputLayout") {
                 if screen
                     .get("outputLayout")
@@ -305,7 +311,7 @@ pub fn mutate_screen_config_value(
                 .and_then(Value::as_str)
                 .filter(|screen_type| matches!(*screen_type, "audience" | "stage"))
                 .ok_or_else(|| "Screen configuration toggle group type is invalid.".to_string())?;
-            let group_ids = screens
+            let mut group_ids = screens
                 .iter()
                 .filter(|(screen_id, screen)| screen_entry_type(screen_id, screen) == screen_type)
                 .map(|(screen_id, _)| screen_id.clone())
@@ -315,6 +321,7 @@ pub fn mutate_screen_config_value(
                     "Screen configuration group '{screen_type}' was not found."
                 ));
             }
+            group_ids.retain(|id| !screens[id].as_object().is_some_and(screen_disabled));
             let enabled = !group_ids.iter().all(|screen_id| {
                 screens
                     .get(screen_id)
@@ -406,7 +413,8 @@ pub fn mutate_screen_config_value(
                 let enabled = enabled_by_screen
                     .and_then(|activation| activation.get(&screen_id))
                     .and_then(Value::as_bool)
-                    .unwrap_or(enabled);
+                    .unwrap_or(enabled)
+                    && !screen_disabled(screen);
                 screen.insert("enabled".to_string(), Value::Bool(enabled));
                 if let Some(layers) = live_layers.and_then(|layers| layers.get(&screen_id)) {
                     screen.insert("lookLayers".to_string(), layers.clone());
@@ -576,6 +584,12 @@ fn validate_screen_mutation_keys(
 }
 
 fn validate_screen_patch(patch: &Map<String, Value>) -> Result<(), String> {
+    if patch
+        .get("disabled")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("Screen disabled state must be a boolean.".into());
+    }
     crate::key_fill::parse_optional(patch.get("keyFill"))?;
     crate::output_delay::frames(patch.get("videoDelay"))?;
     crate::projector_correction::parse_optional(patch.get("projectorCorrection"))?;
@@ -624,6 +638,11 @@ fn required_screen_mutation_string<'a>(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("Screen configuration mutation {key} must not be empty."))
+}
+
+/// A disabled screen keeps its settings but never goes on air, also not with its group.
+fn screen_disabled(screen: &Map<String, Value>) -> bool {
+    screen.get("disabled") == Some(&Value::Bool(true))
 }
 
 fn screen_entry_type<'a>(screen_id: &str, screen: &'a Value) -> &'a str {
