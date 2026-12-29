@@ -274,6 +274,14 @@ pub struct CueView {
     workspace: String,
     playlist_rows: Vec<PlaylistRow>,
     playlist_scroll: ListState,
+    /// The playlist row whose heading stays at the top of the list.
+    pinned_heading: Option<usize>,
+    /// The entry and measured height of the pinned heading, including its open panels.
+    pinned_size: Rc<RefCell<Option<(String, Pixels)>>>,
+    /// The entries with an open timeline, notes and arrangement panel.
+    open_panels: [Option<String>; 3],
+    /// The entry whose panel opened since the last render.
+    opened_panel: Option<String>,
     estimated_for: (bool, Pixels),
     /// The saved position, until the slides it belongs to are loaded.
     restored_top: Option<ListOffset>,
@@ -348,14 +356,12 @@ impl CueView {
                         if let Some(next) = next {
                             view.open_timeline(next, cx);
                         }
-                        view.playlist_scroll.remeasure();
                         cx.notify();
                     });
                 },
                 cx,
             )
         }));
-        self.playlist_scroll.remeasure();
         cx.notify();
     }
 
@@ -493,6 +499,10 @@ impl CueView {
             workspace: String::new(),
             playlist_rows: Vec::new(),
             playlist_scroll,
+            pinned_heading: None,
+            pinned_size: Default::default(),
+            open_panels: Default::default(),
+            opened_panel: None,
             estimated_for: Default::default(),
             restored_top: None,
             view_anchor: None,
@@ -820,7 +830,13 @@ impl CueView {
                 PlaylistRow::EndSpace => false,
             })
         });
-        let scroll = anchor_index.map_or(scroll, at_row);
+        let scroll = anchor_index.map_or(scroll, |item_ix| ListOffset {
+            item_ix,
+            offset_in_item: match self.playlist_rows[item_ix] {
+                PlaylistRow::Cues(row) => -self.heading_height(row, cx),
+                PlaylistRow::Marker(..) | PlaylistRow::EndSpace => px(0.),
+            },
+        });
         self.playlist_scroll
             .reset_with_uniform_height(self.playlist_rows.len(), height);
         if scroll.item_ix < self.playlist_rows.len() {
@@ -1302,7 +1318,7 @@ impl CueView {
                     .iter()
                     .position(|(doc, start, end)| *doc == document && next >= *start && next < *end)
                 {
-                    self.reveal_cues(row);
+                    self.reveal_cues(row, cx);
                 }
                 cx.notify();
             }
@@ -2533,8 +2549,17 @@ impl CueView {
         });
         cx.notify();
     }
+    /// The height the pinned heading covers above a slide row. Another entry's panels are added once measured.
+    fn heading_height(&self, row: usize, cx: &App) -> Pixels {
+        let entry = &self.documents[self.rows[row].0].entry;
+        self.pinned_size
+            .borrow()
+            .as_ref()
+            .filter(|(pinned, _)| pinned == entry)
+            .map_or(cx.theme().metrics.header_height, |(_, height)| *height)
+    }
     /// Reveals the row together with the one after it, so the upcoming slide is visible.
-    fn reveal_cues(&self, row: usize) {
+    fn reveal_cues(&self, row: usize, cx: &App) {
         // The row itself goes last: it wins when both do not fit.
         for row in [row + 1, row] {
             if self.continuous {
@@ -2543,10 +2568,10 @@ impl CueView {
                     .iter()
                     .position(|entry| matches!(entry, PlaylistRow::Cues(index) if *index == row))
                 {
-                    reveal_row(&self.playlist_scroll, index);
+                    reveal_row(&self.playlist_scroll, index, self.heading_height(row, cx));
                 }
             } else if row < self.rows.len() {
-                reveal_row(&self.scroll, row);
+                reveal_row(&self.scroll, row, px(0.));
             }
         }
     }
@@ -2927,6 +2952,140 @@ impl CueView {
             .into_any_element()
     }
 
+    /// The entries whose timeline, notes and arrangement panels are open below their heading.
+    fn panel_entries(&self, cx: &App) -> [Option<String>; 3] {
+        let arrangement = self
+            .runtime
+            .ui
+            .read(cx)
+            .arrangement_editor
+            .as_ref()
+            .and_then(|editor| {
+                self.arrangement_document(cx)
+                    .filter(|document| document.item.id == editor.item_id)
+            });
+        [
+            self.timeline
+                .as_ref()
+                .map(|timeline| timeline.read(cx).target.entry.clone()),
+            self.notes.as_ref().map(|notes| notes.entry.clone()),
+            arrangement.map(|document| document.entry),
+        ]
+    }
+
+    fn sync_pinned_heading(&mut self, cx: &App) {
+        self.pinned_heading = (0..self.playlist_rows.len())
+            .take(self.playlist_scroll.logical_scroll_top().item_ix + 1)
+            .rev()
+            .find(|row| matches!(self.playlist_rows[*row], PlaylistRow::Marker(..)));
+        let panels = self.panel_entries(cx);
+        self.opened_panel = panels
+            .iter()
+            .zip(&self.open_panels)
+            .find(|(now, before)| now.is_some() && now != before)
+            .and_then(|(now, _)| now.clone());
+        if panels != self.open_panels {
+            self.open_panels = panels;
+            self.playlist_scroll
+                .remeasure_items(0..self.playlist_rows.len());
+        }
+    }
+
+    /// The heading and open panels of the entry at the top of the list, pushed up by the next heading.
+    /// The first element goes before the list and measures them, the second goes after it and draws them.
+    fn pinned_heading_elements(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<[AnyElement; 2]> {
+        let row = self.pinned_heading?;
+        let Some(PlaylistRow::Marker(entry, index)) = self.playlist_rows.get(row) else {
+            return None;
+        };
+        let (entry, index) = (entry.as_ref().clone(), *index);
+        let next = self.playlist_rows[row + 1..]
+            .iter()
+            .position(|row| matches!(row, PlaylistRow::Marker(..)))
+            .map(|offset| row + 1 + offset);
+        let theme = *cx.theme();
+        let entry_id = entry.id.clone();
+        let heading = Rc::new(RefCell::new(
+            div()
+                .w_full()
+                .bg(theme.colors.panel_bg)
+                .block_mouse_except_scroll()
+                .child(self.playlist_heading(entry, index, window, cx))
+                .into_any_element(),
+        ));
+        let space = |bounds: gpui::Bounds<Pixels>| {
+            gpui::size(
+                gpui::AvailableSpace::Definite(bounds.size.width),
+                gpui::AvailableSpace::MinContent,
+            )
+        };
+        let layer = |canvas: AnyElement| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right(theme.metrics.scrollbar_width())
+                .overflow_hidden()
+                .child(canvas)
+                .into_any_element()
+        };
+        let measured = heading.clone();
+        let pinned_size = self.pinned_size.clone();
+        let list = self.playlist_scroll.clone();
+        let measure = gpui::canvas(
+            move |bounds, window, cx| {
+                let height = measured
+                    .borrow_mut()
+                    .layout_as_root(space(bounds), window, cx)
+                    .height;
+                let previous = pinned_size.replace(Some((entry_id.clone(), height)));
+                let top = list.logical_scroll_top();
+                // While the heading's own row is at the top, the list already moves the slides itself.
+                if top.item_ix <= row {
+                    return;
+                }
+                let before = match previous {
+                    Some((entry, before)) if entry == entry_id => before,
+                    // Only a slide aligned below a heading has a negative offset.
+                    _ if top.offset_in_item < px(0.) => theme.metrics.header_height,
+                    _ => return,
+                };
+                if height != before {
+                    list.scroll_to(ListOffset {
+                        offset_in_item: top.offset_in_item - (height - before),
+                        ..top
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .size_full()
+        .into_any_element();
+        let list = self.playlist_scroll.clone();
+        let draw = gpui::canvas(
+            move |bounds, window, cx| {
+                let mut element = heading.borrow_mut();
+                let height = element.layout_as_root(space(bounds), window, cx).height;
+                let mut origin = bounds.origin;
+                if let Some(next) = next.and_then(|row| list.bounds_for_item(row)) {
+                    origin.y = origin.y.min(next.top() - height);
+                }
+                element.prepaint_as_root(origin, space(bounds), window, cx);
+                drop(element);
+                heading
+            },
+            |_, heading, window, cx| heading.borrow_mut().paint(window, cx),
+        )
+        .size_full()
+        .into_any_element();
+        Some([layer(measure), layer(draw)])
+    }
+
     fn playlist_row(
         &mut self,
         index: usize,
@@ -2942,8 +3101,40 @@ impl CueView {
                 );
                 self.cue_row(row, before_heading, cx)
             }
+            Some(PlaylistRow::Marker(..)) if self.pinned_heading == Some(index) => {
+                let height = self
+                    .pinned_size
+                    .borrow()
+                    .as_ref()
+                    .map_or(px(0.), |(_, height)| *height);
+                div().h(height).into_any_element()
+            }
             Some(PlaylistRow::Marker(entry, index)) => {
-                self.playlist_heading(entry.as_ref().clone(), *index, window, cx)
+                let (entry, index) = (entry.as_ref().clone(), *index);
+                let opened = self.opened_panel.as_ref() == Some(&entry.id);
+                let heading = self.playlist_heading(entry, index, window, cx);
+                if !opened {
+                    return heading;
+                }
+                let owner = cx.weak_entity();
+                div()
+                    .relative()
+                    .child(heading)
+                    .child(
+                        gpui::canvas(
+                            move |bounds, window, cx| {
+                                window.request_autoscroll(bounds);
+                                // Another heading can be at the top after this scroll.
+                                cx.defer(move |cx| {
+                                    owner.update(cx, |_, cx| cx.notify()).ok();
+                                });
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .into_any_element()
             }
             Some(PlaylistRow::EndSpace) => {
                 let viewport = self
@@ -4858,7 +5049,7 @@ impl Render for CueView {
                 if !announced {
                     self.prepare_next_media(row, cx);
                 }
-                self.reveal_cues(row);
+                self.reveal_cues(row, cx);
             }
         }
         self.reveal_playlist_selection(cx);
@@ -4900,15 +5091,7 @@ impl Render for CueView {
                             },
                         )
                 })
-                .unwrap_or_else(|| {
-                    self.runtime
-                        .content
-                        .read(cx)
-                        .playlist(&self.runtime.ui.read(cx).selected_playlist_id)
-                        .filter(|_| self.continuous)
-                        .map(|playlist| playlist.title.clone())
-                        .unwrap_or_default()
-                }),
+                .unwrap_or_default(),
         );
         let header = if let Some((index, entry)) = marker {
             self.playlist_heading(entry, index, window, cx)
@@ -4919,6 +5102,11 @@ impl Render for CueView {
             header.into_any_element()
         };
         self.drop_hidden_previews();
+        self.sync_pinned_heading(cx);
+        let (measure_pinned, pinned) = self
+            .pinned_heading_elements(window, cx)
+            .map(|[measure, draw]| (measure, draw))
+            .unzip();
         let gutter = theme.metrics.scrollbar_width();
         let body = if self.rows.is_empty() && (!self.continuous || self.playlist_rows.is_empty()) {
             self.visible.clear();
@@ -4968,7 +5156,9 @@ impl Render for CueView {
                     }
                 }),
             )
+            .children(measure_pinned)
             .child(body)
+            .children(pinned)
             .child(orbit_ui::controls::Marquee::overlay(
                 self.marquee,
                 cx,
@@ -5208,7 +5398,7 @@ impl Render for CueView {
                                 .any(|cue| target.is_some_and(|target| cue["id"] == target["id"]))
                     });
                     if let Some(row) = row {
-                        reveal_row(&view.scroll, (row + 1).min(view.rows.len() - 1));
+                        reveal_row(&view.scroll, (row + 1).min(view.rows.len() - 1), px(0.));
                         cx.notify();
                     }
                 }
@@ -5225,7 +5415,7 @@ impl Render for CueView {
                     view.finish_drag(event.position, cx)
                 }),
             )
-            .child(header)
+            .when(!self.continuous, |el| el.child(header))
             .children(arrangement)
             .children(timeline)
             .children(notes)
@@ -5301,8 +5491,22 @@ fn join_content(first: &str, second: &str) -> String {
         format!("{first}\n{second}")
     }
 }
-/// Scrolls only when the row is not fully in view.
-fn reveal_row(list: &ListState, row: usize) {
+/// Scrolls only when the row is not fully in view below the `covered` top edge.
+fn reveal_row(list: &ListState, row: usize, covered: Pixels) {
+    scroll_row_into_view(list, row);
+    if covered > px(0.)
+        && list
+            .bounds_for_item(row)
+            .is_none_or(|bounds| bounds.top() < list.viewport_bounds().top() + covered)
+    {
+        list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: -covered,
+        });
+    }
+}
+
+fn scroll_row_into_view(list: &ListState, row: usize) {
     let before = list.logical_scroll_top();
     let measured = list.bounds_for_item(row).is_some();
     list.scroll_to_reveal_item(row);
