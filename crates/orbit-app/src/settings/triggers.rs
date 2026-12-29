@@ -536,9 +536,8 @@ impl SettingsView {
         let t = *cx.global::<Translator>();
         let settings = self.settings(cx);
         let remote = &settings["remoteSettings"];
-        let network = remote["enabled"] == json!(true);
         let osc = remote["oscEnabled"] == json!(true);
-        let status = if !network || !osc {
+        let status = if !osc {
             t.t("automation.bindings.oscOff")
         } else if let Some(error) = settings["oscError"].as_str() {
             error.to_string()
@@ -555,28 +554,18 @@ impl SettingsView {
                 None => t.t("settings.remote.addressLoading"),
             }
         };
-        let failed = network && osc && settings["oscError"].is_string();
+        let failed = osc && settings["oscError"].is_string();
         let warning = cx.theme().colors.warning;
         stack(cx)
             .id("settings-osc")
             .child(heading(t.t("settings.remote.osc.title"), cx))
             .child(self.remote_toggle(
-                "osc-network-enabled",
-                t.t("settings.remote.networkEnabled"),
-                network,
-                "enabled",
+                "osc-enabled",
+                t.t("settings.remote.osc.enabled"),
+                osc,
+                "oscEnabled",
                 cx,
             ))
-            .child(
-                self.remote_toggle(
-                    "osc-enabled",
-                    t.t("settings.remote.osc.enabled"),
-                    osc,
-                    "oscEnabled",
-                    cx,
-                )
-                .disabled(!network),
-            )
             .child(self.number_field(
                 "osc-port",
                 t.t("settings.remote.port"),
@@ -790,29 +779,43 @@ impl SettingsView {
         {
             self.triggers.midi_status = Some(status);
         }
+        let midi = self.settings(cx)["remoteSettings"]["midiEnabled"] == json!(true);
         let panel = stack(cx)
             .id("settings-triggers")
             .child(heading(t.t("automation.bindings.title"), cx))
-            .children(self.triggers.midi_status.clone().map(|status| {
-                let devices: Vec<&str> = status["devices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|d| d.as_str())
-                    .collect();
-                let state = if status["enabled"] != json!(true) {
-                    t.t("automation.bindings.midiOff")
-                } else if devices.is_empty() {
-                    t.t("automation.bindings.midiNoDevices")
-                } else {
-                    devices.join(", ")
-                };
-                div().id("trigger-midi-status").child(format!(
-                    "{}: {state} {}",
-                    t.t("automation.bindings.midiInputs"),
-                    status["error"].as_str().unwrap_or("")
-                ))
-            }))
+            .child(self.remote_toggle(
+                "midi-enabled",
+                t.t("settings.remote.midi.enabled"),
+                midi,
+                "midiEnabled",
+                cx,
+            ))
+            .children(
+                self.triggers
+                    .midi_status
+                    .clone()
+                    .filter(|_| midi)
+                    .map(|status| {
+                        let devices: Vec<&str> = status["devices"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|d| d.as_str())
+                            .collect();
+                        let state = if status["enabled"] != json!(true) {
+                            t.t("automation.bindings.midiOff")
+                        } else if devices.is_empty() {
+                            t.t("automation.bindings.midiNoDevices")
+                        } else {
+                            devices.join(", ")
+                        };
+                        div().id("trigger-midi-status").child(format!(
+                            "{}: {state} {}",
+                            t.t("automation.bindings.midiInputs"),
+                            status["error"].as_str().unwrap_or("")
+                        ))
+                    }),
+            )
             .children(received_line(
                 "midi-received",
                 |inputs| &inputs.last_midi,

@@ -689,7 +689,7 @@ Connections are limited to eight, messages to 64 KiB, partial frames to five sec
 
 ## OSC
 
-Enable OSC under Remote control > MIDI & OSC and choose its UDP port (default 49324). The master Network switch controls this listener too. It is opt-in and unauthenticated. A port that is in use is reported in the settings and does not prevent startup.
+Enable OSC under Remote control > MIDI & OSC and choose its UDP port (default 49324). It has its own switch and works independently of the master Network switch. It is opt-in and unauthenticated. A port that is in use is reported in the settings and does not prevent startup.
 
 OSC input runs the trigger bindings of the open workspace. A binding stores a literal address in `osc`, such as `/macro/start`, may have a `title`, and can target a macro or any other trigger binding target. Other addresses are ignored. The settings show the last received message, its sender and what happened with it. The log records when the listener starts or fails and the first packet after that.
 

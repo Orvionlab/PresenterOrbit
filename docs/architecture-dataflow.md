@@ -165,10 +165,10 @@ is the host's `OutputRole::Controller` and is the only writer of workspace and s
   exact native-resolved slide and arrangement-occurrence ids; the UI
   receives secondary cue actions exactly once per activation, consumes those
   typed due events, and applies their interactive store effects. Native MIDI
-  input (`midi_input.rs`) opens only while a binding has a MIDI note or the
-  binding editor is learning an input, and emits
+  input (`midi_input.rs`) opens only while MIDI is enabled in the settings and
+  a binding has a MIDI note or the binding editor is learning an input, and emits
   note-on events that the UI dispatches through the binding runtime. OSC input
-  (`remote_osc.rs`) is a UDP listener of the remote server; it emits
+  (`remote_osc.rs`) is a UDP listener with its own switch, independent of Network; it emits
   `osc-message` events that take the same route. Input that cannot run a binding
   arrives as `trigger-input-ignored`, so the settings can show the last input.
   External-presentation actions start through `external_presentation.rs`,

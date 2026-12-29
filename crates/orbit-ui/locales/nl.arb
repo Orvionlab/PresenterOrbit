@@ -832,6 +832,7 @@
   "settings.remote.browser.qrError": "Kan de QR-code niet maken. Open het webadres op je telefoon.",
   "settings.remote.tcp.help": "Laat TCP/IP uit voor de webbediening. Schakel het alleen in voor software die rechtstreeks opdrachten naar deze aparte poort stuurt. Iedereen op het netwerk kan dan Orbit zonder wachtwoord bedienen.",
   "settings.remote.tcp.title": "TCP/IP",
+  "settings.remote.midi.enabled": "MIDI inschakelen",
   "settings.remote.osc.enabled": "OSC inschakelen",
   "settings.remote.osc.help": "Ontvangt OSC-berichten via UDP, over kabel of wifi. Stel het adres van elke macro in onder Triggerkoppelingen. Iedereen op het netwerk kan deze koppelingen dan zonder wachtwoord uitvoeren.",
   "settings.remote.osc.title": "OSC",
@@ -3446,7 +3447,7 @@
   "@automation.bindings.oscInput": {
     "description": "OSC trigger input status label."
   },
-  "automation.bindings.oscOff": "Uit. Schakel Netwerk en OSC in.",
+  "automation.bindings.oscOff": "Uit.",
   "@automation.bindings.oscOff": {
     "description": "OSC trigger input status while the listener is off."
   },

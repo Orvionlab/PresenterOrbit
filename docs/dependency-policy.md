@@ -129,7 +129,7 @@ https://github.com/Boddlnagg/midir. It uses WinMM on Windows (through the
 macOS, and ALSA through the `alsa` crate already used by the audio backend
 on Linux. WKWebView and WebKitGTK provide no Web MIDI, so a native adapter
 is required for MIDI bindings on every release platform. Input ports open
-only while a trigger binding has a MIDI note; only note-on messages reach
+only while MIDI is enabled and a trigger binding has a MIDI note; only note-on messages reach
 the renderer. No JavaScript permissions are granted. The native host
 maintainer owns upgrades and security review.
 

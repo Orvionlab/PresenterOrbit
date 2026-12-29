@@ -44,13 +44,19 @@ pub struct Commands {
 impl Global for Commands {}
 pub fn start(runtime: &Runtime, cx: &mut App) {
     cx.set_global(Inputs::default());
-    let runtime = runtime.clone();
-    cx.observe(&runtime.content.clone(), move |_, cx| {
-        synchronize(&runtime, cx)
+    let content_runtime = runtime.clone();
+    cx.observe(&runtime.content, move |_, cx| {
+        synchronize(&content_runtime, cx)
+    })
+    .detach();
+    let output_runtime = runtime.clone();
+    cx.observe(&runtime.output, move |_, cx| {
+        synchronize(&output_runtime, cx)
     })
     .detach();
 }
 fn synchronize(runtime: &Runtime, cx: &mut App) {
+    let enabled = runtime.output.read(cx).settings["remoteSettings"]["midiEnabled"] == json!(true);
     let required = runtime.content.read(cx).workspace["triggerBindings"]
         .as_array()
         .is_some_and(|list| {
@@ -58,7 +64,7 @@ fn synchronize(runtime: &Runtime, cx: &mut App) {
                 .any(|b| b["midi"].is_object() && b["targetId"].is_string())
         });
     let state = cx.global_mut::<Inputs>();
-    let mut required = required || state.learner.is_some();
+    let mut required = enabled && (required || state.learner.is_some());
     if state.midi == required {
         return;
     }

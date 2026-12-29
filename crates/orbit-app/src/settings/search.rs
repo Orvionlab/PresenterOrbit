@@ -127,6 +127,7 @@ const SETTINGS: &[(&str, &[&str])] = &[
         super::TRIGGERS_PANEL,
         &[
             "settings.remote.osc.enabled",
+            "settings.remote.midi.enabled",
             "automation.bindings.title",
             "automation.bindings.midiInputs",
             "automation.bindings.osc",

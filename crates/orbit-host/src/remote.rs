@@ -71,6 +71,7 @@ struct RemoteSettings {
     tcp_port: u16,
     osc_enabled: bool,
     osc_port: u16,
+    midi_enabled: bool,
 }
 
 impl Default for RemoteSettings {
@@ -85,6 +86,7 @@ impl Default for RemoteSettings {
             tcp_port: 49323,
             osc_enabled: false,
             osc_port: DEFAULT_OSC_PORT,
+            midi_enabled: true,
         }
     }
 }
@@ -716,10 +718,8 @@ impl RemoteServer {
                 .map_err(|_| "Remote server state is unavailable.")?;
             shared.settings = next.clone();
         }
-        self.osc.configure(
-            (next.enabled && next.osc_enabled).then_some(next.osc_port),
-            app,
-        );
+        self.osc
+            .configure(next.osc_enabled.then_some(next.osc_port), app);
         if restart_network {
             self.pro7.stop();
             self.tcp.stop();
@@ -888,6 +888,10 @@ fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         osc_port: port_setting(object, "oscPort", DEFAULT_OSC_PORT),
+        midi_enabled: object
+            .and_then(|value| value.get("midiEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     })
 }
 
@@ -950,6 +954,7 @@ pub fn normalize_settings_value(value: &Value) -> Result<Value, String> {
         "tcpPort": settings.tcp_port,
         "oscEnabled": settings.osc_enabled,
         "oscPort": settings.osc_port,
+        "midiEnabled": settings.midi_enabled,
         "proPresenterStagePassword": settings.pro7.stage_password,
     }))
 }

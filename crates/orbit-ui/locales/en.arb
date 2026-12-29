@@ -1704,6 +1704,10 @@
   "@settings.remote.tcp.title": {
     "description": "Direct TCP/IP control section title."
   },
+  "settings.remote.midi.enabled": "Enable MIDI",
+  "@settings.remote.midi.enabled": {
+    "description": "MIDI trigger input toggle in the MIDI and OSC settings."
+  },
   "settings.remote.osc.enabled": "Enable OSC",
   "@settings.remote.osc.enabled": {
     "description": "OSC input toggle in the network settings panel."
@@ -8902,7 +8906,7 @@
   "@automation.bindings.oscInput": {
     "description": "OSC trigger input status label."
   },
-  "automation.bindings.oscOff": "Off. Turn on Network and OSC.",
+  "automation.bindings.oscOff": "Off.",
   "@automation.bindings.oscOff": {
     "description": "OSC trigger input status while the listener is off."
   },
