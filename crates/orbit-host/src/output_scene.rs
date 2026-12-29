@@ -899,7 +899,24 @@ pub(super) fn build_stage_editor_scene(value: &Value, slide: &Value) -> Result<V
     )?;
     let mut scene = crate::native_compositor::stage_preview_content(slide, Value::Object(context))?;
     build_output_scene_state_from_input(&input, Some(&mut scene))?;
+    crate::native_compositor::fill_stage_samples(&mut scene);
     Ok(scene)
+}
+
+/// The live state for an editor still of `slide`. Screen previews stay empty, so a still never opens the
+/// video sources of an output.
+pub(super) fn build_still_context(value: &Value, slide: &Value) -> Result<Value, String> {
+    let input = scene_state_input(value)?;
+    let mut context = build_linked_text_context(
+        &input,
+        next_enabled_slide_for_live_item(&input).as_ref(),
+        next_arrangement_slide_for_live_item(&input).as_ref(),
+    )?;
+    context.insert(
+        "stageSceneResources".into(),
+        stage_scene_resources::still_resources(&input, slide)?,
+    );
+    Ok(Value::Object(context))
 }
 
 fn scene_state_input(value: &Value) -> Result<OutputSceneStateInput<'_>, String> {

@@ -223,8 +223,119 @@ pub fn render_stage_layout_still(
     width: usize,
     height: usize,
 ) -> Result<NativeFrame, String> {
-    render_scene_still(&stage_preview_content(slide, Value::Null)?, width, height)
+    let mut content = stage_preview_content(slide, Value::Null)?;
+    fill_stage_samples(&mut content);
+    render_scene_still(&content, width, height)
 }
+
+/// A still whose linked text and slide images follow the live state, as on the editor canvas. Without
+/// `background` scene fields the slide is a stage layout. `dynamic_media` asks for a refresh of its clocks.
+pub fn render_linked_still(
+    slide: &Value,
+    background: Option<&Value>,
+    snapshot: &Value,
+    width: usize,
+    height: usize,
+) -> Result<NativeFrame, String> {
+    let context = crate::output_scene::build_still_context(snapshot, slide)?;
+    // A still opens its decoders again each time, so clocks over video follow only the live state.
+    let refresh = content_has_dynamic_linked_text(slide)
+        && ![slide, &context["stageSceneResources"]]
+            .into_iter()
+            .chain(background)
+            .any(content_has_video);
+    let content = match background {
+        Some(background) => {
+            let mut content = slide_still_content(slide, background)?;
+            content["linkedTextContext"] = context;
+            content
+        }
+        None => {
+            let mut content = stage_preview_content(slide, context)?;
+            fill_stage_samples(&mut content);
+            content
+        }
+    };
+    let wait = if refresh {
+        std::time::Duration::ZERO
+    } else {
+        STILL_WAIT
+    };
+    let mut frame =
+        StillRenderer::with_idle(|renderer| renderer.scene_within(&content, width, height, wait))?;
+    frame.dynamic_media = refresh;
+    Ok(frame)
+}
+
+/// Whether a slide shows text, colors, images, or objects that depend on the live state.
+pub fn content_uses_live_state(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            let field = |key: &str| object.get(key).and_then(Value::as_str);
+            (object.get("linkedTextEnabled") != Some(&json!(false))
+                && field("linkedTextSource")
+                    .is_some_and(|source| !matches!(source, "" | "None" | "Object")))
+                || object.get("visibilityLink").is_some_and(Value::is_object)
+                || matches!(
+                    field("fillType"),
+                    Some(
+                        "group-color"
+                            | "label-color"
+                            | "chord-chart"
+                            | "current-slide-image"
+                            | "next-slide-image"
+                    )
+                )
+                || object.values().any(content_uses_live_state)
+        }
+        Value::Array(values) => values.iter().any(content_uses_live_state),
+        _ => false,
+    }
+}
+
+pub(crate) fn sample_stage_resources(slides: &Value) -> Result<Value, String> {
+    native_stage_previews::sample_registry(slides)
+}
+
+/// Shows slide images and media countdowns in the stage editor while nothing is live or playing.
+pub(super) fn fill_stage_samples(content: &mut Value) {
+    let context = &mut content["linkedTextContext"];
+    for (key, text) in [
+        ("currentSlide", "Current Slide Text"),
+        ("nextSlide", "Next Slide Text"),
+    ] {
+        let resource = &mut context["stageSceneResources"][key];
+        if resource.is_null() {
+            *resource = json!({"width":1920,"height":1080,"scene":{
+                "backgroundCss":"#000000",
+                "text":text,
+                "presentationThemeSlide":{"id":"sample","width":1920,"height":1080,"layers":[{
+                    "id":"sample-text","name":"Text","type":"Text","text":text,
+                    "bounds":{"x":0,"y":0,"width":1920,"height":1080},
+                    "textStyle":{"fontFamily":"Arial","fontSize":160,"textColor":"#ffffff","textHorizontalAlign":"center","textVerticalAlign":"middle"}
+                }]}
+            }});
+        }
+    }
+    let playback = json!({
+        "status":"paused","currentTime":0,"duration":300,
+        "markers":[{"timeSeconds":0},{"timeSeconds":60}]
+    });
+    for path in [
+        "/videoCountdowns/presentation",
+        "/videoCountdowns/announcements",
+    ] {
+        if let Some(source) = context.pointer_mut(path).filter(|source| source.is_null()) {
+            *source = playback.clone();
+        }
+    }
+    if context["audioCountdown"].is_null() {
+        context["audioCountdown"] = playback;
+    }
+}
+
+/// How long a still waits for the decoders of its videos.
+const STILL_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
 
 pub use crate::test_pattern::anchor_pattern_motion;
 
@@ -329,6 +440,23 @@ pub fn render_scene_still(
     StillRenderer::with_idle(|renderer| renderer.scene(content, width, height))
 }
 
+fn slide_still_content(slide: &Value, background: &Value) -> Result<Value, String> {
+    if !slide.is_object() {
+        return Err("Slide stills require a slide object.".into());
+    }
+    let mut content = json!({ "backgroundCss": "#000000", "presentationThemeSlide": slide });
+    if let Some(fields) = background.as_object() {
+        content
+            .as_object_mut()
+            .ok_or("Slide still content must be an object.")?
+            .extend(fields.clone());
+    }
+    if let Some(text) = slide.get("content") {
+        content["text"] = text.clone();
+    }
+    Ok(content)
+}
+
 /// Renders a series of stills with one image cache, so media shared by the stills is decoded once.
 pub struct StillRenderer {
     compositor: NativeCompositor,
@@ -384,25 +512,12 @@ impl StillRenderer {
         width: usize,
         height: usize,
     ) -> Result<NativeFrame, String> {
-        if !slide.is_object() {
-            return Err("Slide stills require a slide object.".into());
-        }
         if !frame_dimensions_allowed(width as u64, height as u64) {
             return Err(format!(
             "Slide stills must be between 1 and {MAX_FRAME_EDGE} pixels on each side and contain at most {MAX_FRAME_PIXELS} pixels."
         ));
         }
-        let mut content = json!({ "backgroundCss": "#000000", "presentationThemeSlide": slide });
-        if let Some(fields) = background.as_object() {
-            content
-                .as_object_mut()
-                .ok_or("Slide still content must be an object.")?
-                .extend(fields.clone());
-        }
-        if let Some(text) = slide.get("content") {
-            content["text"] = text.clone();
-        }
-        self.scene(&content, width, height)
+        self.scene(&slide_still_content(slide, background)?, width, height)
     }
 
     /// See [`render_scene_still`].
@@ -411,6 +526,16 @@ impl StillRenderer {
         content: &Value,
         width: usize,
         height: usize,
+    ) -> Result<NativeFrame, String> {
+        self.scene_within(content, width, height, STILL_WAIT)
+    }
+
+    fn scene_within(
+        &mut self,
+        content: &Value,
+        width: usize,
+        height: usize,
+        wait: std::time::Duration,
     ) -> Result<NativeFrame, String> {
         if !content.is_object() || !frame_dimensions_allowed(width as u64, height as u64) {
             return Err("A scene still requires an object and valid preview dimensions.".into());
@@ -421,7 +546,7 @@ impl StillRenderer {
         if content["videoInputSlide"].is_object() {
             compositor.renderer.camera_preview = Some(crate::CameraPreview::default());
         }
-        let deadline = Instant::now() + std::time::Duration::from_millis(1000);
+        let deadline = Instant::now() + wait;
         loop {
             let frame =
                 compositor.try_render_preview_for("slide-still", &content, width, height)?;
@@ -950,7 +1075,11 @@ impl NativeCompositor {
         let mut content = match kind {
             CanvasRenderKind::Stage => match snapshot {
                 Some(snapshot) => crate::output_scene::build_stage_editor_scene(snapshot, &slide)?,
-                None => stage_preview_content(&slide, Value::Null)?,
+                None => {
+                    let mut content = stage_preview_content(&slide, Value::Null)?;
+                    fill_stage_samples(&mut content);
+                    content
+                }
             },
             CanvasRenderKind::Mask => mask_preview_content(&slide),
             CanvasRenderKind::Presentation | CanvasRenderKind::Ccli => {

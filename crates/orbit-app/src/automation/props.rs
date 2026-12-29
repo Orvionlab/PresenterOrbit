@@ -516,6 +516,12 @@ impl PropsPanel {
             .workspace_path
             .hash(&mut hasher);
         slide.hash(&mut hasher);
+        let source = Source::Still {
+            key: format!("prop:{:x}", hasher.finish()),
+            slide: Arc::new(slide.clone()),
+            transparent: true,
+        }
+        .linked(self.runtime.output.read(cx).snapshot.as_ref());
         let preview = self
             .previews
             .entry(id.to_owned())
@@ -526,16 +532,7 @@ impl PropsPanel {
             })
             .clone();
         preview.update(cx, |preview, cx| {
-            preview.set_source(
-                Some(Source::Still {
-                    key: format!("prop:{:x}", hasher.finish()),
-                    slide: Arc::new(slide.clone()),
-                    transparent: true,
-                }),
-                Some(size),
-                0,
-                cx,
-            );
+            preview.set_source(Some(source), Some(size), 0, cx);
         });
         Some(preview)
     }

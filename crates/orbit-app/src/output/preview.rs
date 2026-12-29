@@ -23,6 +23,8 @@ const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
 // Sample faster than a 30 fps source so timer and presentation jitter do not skip source frames.
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+// Timers and clocks in editor stills show whole seconds.
+const LINKED_INTERVAL: Duration = Duration::from_secs(1);
 // A stalled UI thread paints nothing either. Only a preview unpainted for this
 // long is hidden; a shorter stall must not tear down and reconnect the stream.
 const MONITOR_HIDDEN_AFTER: Duration = Duration::from_secs(2);
@@ -48,6 +50,14 @@ pub enum Source {
         key: String,
         slide: Arc<Value>,
     },
+    /// A still that follows the live state; see [`Source::linked`].
+    Linked {
+        key: String,
+        slide: Arc<Value>,
+        /// Scene fields behind a slide, or `None` for a stage layout.
+        background: Option<Arc<Value>>,
+        snapshot: Arc<Value>,
+    },
     Pattern {
         key: String,
         draft: Arc<Value>,
@@ -72,6 +82,40 @@ pub enum Source {
 }
 
 impl Source {
+    /// Lets a still that shows timers or live slides follow the output state, as the open editor canvas does.
+    pub fn linked(self, snapshot: Option<&Arc<Value>>) -> Self {
+        let Some(snapshot) = snapshot else {
+            return self;
+        };
+        let (key, slide, background) = match &self {
+            Self::StageLayout { key, slide } => (key, slide, None),
+            Self::Still {
+                key,
+                slide,
+                transparent: true,
+            } => (
+                key,
+                slide,
+                Some(Arc::new(serde_json::json!({"backgroundCss":"transparent"}))),
+            ),
+            // A camera still keeps its own path, which never takes a camera that is on air.
+            Self::MediaSlide { key, slide, media } if !media["videoInputSlide"].is_object() => {
+                (key, slide, Some(media.clone()))
+            }
+            _ => return self,
+        };
+        if !orbit_host::native_compositor::content_uses_live_state(slide) {
+            return self;
+        }
+        Self::Linked {
+            // The source keeps its snapshot alive, so no other snapshot can have this address meanwhile.
+            key: format!("{key}:{:p}", Arc::as_ptr(snapshot)),
+            slide: slide.clone(),
+            background,
+            snapshot: snapshot.clone(),
+        }
+    }
+
     pub fn output(id: &str, output: &super::scene::Output) -> Self {
         // Use the committed scene so switching calibration on or off also invalidates in-flight frames.
         if output
@@ -445,6 +489,7 @@ impl Preview {
                 Source::Still { .. }
                 | Source::MediaSlide { .. }
                 | Source::StageLayout { .. }
+                | Source::Linked { .. }
                 | Source::Mask { .. } => Some(frames.still_lane.lock().await),
                 Source::Output(_) | Source::Calibration(_) | Source::Pattern { .. } => None,
             };
@@ -571,7 +616,11 @@ impl Preview {
                             cx.notify();
                         }
                         if rendered.dynamic && !changed {
-                            view.schedule(started + FRAME_INTERVAL, version, revision, cx);
+                            let interval = match view.source {
+                                Some(Source::Linked { .. }) => LINKED_INTERVAL,
+                                _ => FRAME_INTERVAL,
+                            };
+                            view.schedule(started + interval, version, revision, cx);
                         }
                     }
                     Ok(Delivery::Offline) => {}
@@ -707,6 +756,7 @@ fn source_id(source: Option<&Source>) -> Option<(u8, &str)> {
         Source::StageLayout { key, .. } => Some((4, key)),
         Source::Mask { key, .. } => Some((5, key)),
         Source::MediaSlide { key, .. } => Some((6, key)),
+        Source::Linked { key, .. } => Some((8, key)),
     }
 }
 
@@ -801,6 +851,18 @@ fn render(
                 size.height as usize,
             )?
         }
+        Source::Linked {
+            slide,
+            background,
+            snapshot,
+            ..
+        } => orbit_host::native_compositor::render_linked_still(
+            slide,
+            background.as_deref(),
+            snapshot,
+            size.width as usize,
+            size.height as usize,
+        )?,
         Source::Pattern {
             draft,
             label,
@@ -909,6 +971,7 @@ impl Render for Preview {
             Some(
                 Source::Mask { .. }
                     | Source::StageLayout { .. }
+                    | Source::Linked { .. }
                     | Source::Still {
                         transparent: true,
                         ..
@@ -1001,7 +1064,7 @@ impl Render for Preview {
                     && !transparent
                     && !matches!(
                         self.source,
-                        Some(Source::Cue { .. } | Source::StageLayout { .. } | Source::Pattern { .. })
+                        Some(Source::Cue { .. } | Source::StageLayout { .. } | Source::Linked { .. } | Source::Pattern { .. })
                     )
                     && self.visual.is_none()
                     && !matches!(&self.source, Some(Source::Still { key, .. } | Source::MediaSlide { key, .. }) if key.starts_with("editor-thumb:") || key.starts_with("video-action:"))

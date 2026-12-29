@@ -67,7 +67,11 @@ pub struct StagePanel {
     message: Option<(Entity<TextareaState>, Subscription)>,
 }
 
-pub(crate) fn stage_source(layout: &Value, workspace_path: &str) -> Option<(Source, FrameSize)> {
+pub(crate) fn stage_source(
+    layout: &Value,
+    workspace_path: &str,
+    snapshot: Option<&Arc<Value>>,
+) -> Option<(Source, FrameSize)> {
     let slide = layout["slide"].clone();
     let size = FrameSize {
         width: slide["width"].as_f64().filter(|w| *w >= 1.)?.ceil() as u32,
@@ -84,7 +88,8 @@ pub(crate) fn stage_source(layout: &Value, workspace_path: &str) -> Option<(Sour
             hasher.finish()
         ),
         slide: Arc::new(slide),
-    };
+    }
+    .linked(snapshot);
     Some((source, size))
 }
 
@@ -436,7 +441,11 @@ impl StagePanel {
         if cfg!(test) {
             return None;
         }
-        let (source, size) = stage_source(layout, &self.runtime.content.read(cx).workspace_path)?;
+        let (source, size) = stage_source(
+            layout,
+            &self.runtime.content.read(cx).workspace_path,
+            self.runtime.output.read(cx).snapshot.as_ref(),
+        )?;
         let (host, frames) = (self.runtime.host.clone(), self.frames.clone());
         let preview = self
             .previews

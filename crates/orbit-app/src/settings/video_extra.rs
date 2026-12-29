@@ -202,7 +202,11 @@ impl SettingsView {
                     let option =
                         SelectOption::new(id.to_string(), layout["title"].as_str()?.to_string());
                     let path = &self.runtime.content.read(cx).workspace_path;
-                    let sample = crate::automation::stage::stage_source(layout, path);
+                    let sample = crate::automation::stage::stage_source(
+                        layout,
+                        path,
+                        self.runtime.output.read(cx).snapshot.as_ref(),
+                    );
                     Some(match sample {
                         Some((source, size)) => option.thumbnail(self.video_sample(
                             format!("stage-{screen}-{id}"),

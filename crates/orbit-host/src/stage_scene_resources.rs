@@ -67,6 +67,23 @@ fn slide_scene(input: &OutputSceneStateInput, next: bool) -> Result<Value, Strin
     )
 }
 
+pub(super) fn still_resources(
+    input: &OutputSceneStateInput,
+    slide: &Value,
+) -> Result<Value, String> {
+    let mut images = [false; 2];
+    requests(slide, &mut BTreeSet::new(), &mut images)?;
+    let slides = if images.contains(&true) {
+        json!([slide_scene(input, false)?, slide_scene(input, true)?])
+    } else {
+        json!([null, null])
+    };
+    let mut resources = crate::native_compositor::sample_stage_resources(&json!([slide, slides]))?;
+    resources["currentSlide"] = slides[0].clone();
+    resources["nextSlide"] = slides[1].clone();
+    Ok(resources)
+}
+
 pub(super) fn attach(
     input: &OutputSceneStateInput,
     scenes: &mut Map<String, Value>,

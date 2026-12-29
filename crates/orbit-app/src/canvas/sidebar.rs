@@ -58,8 +58,10 @@ struct SlideRename {
 }
 
 type Tiles = Rc<RefCell<HashMap<(Lane, usize), Bounds<Pixels>>>>;
-/// A thumbnail's content generation, its preview, and the slide's aspect ratio.
-type Thumb = ((u64, u64, Option<u64>, Value), Entity<Preview>, f32);
+/// The content and live state a thumbnail was made from.
+type ThumbGeneration = (u64, u64, Option<u64>, Option<*const Value>, Value);
+/// A thumbnail's generation, its preview, and the slide's aspect ratio.
+type Thumb = (ThumbGeneration, Entity<Preview>, f32);
 
 #[derive(Default)]
 pub struct Rows {
@@ -397,6 +399,12 @@ impl SlideCanvas {
             content.load_generation,
             content.items_generation,
             preview_revision,
+            self.runtime
+                .output
+                .read(cx)
+                .snapshot
+                .as_ref()
+                .map(Arc::as_ptr),
             self.runtime.output.read(cx).live["liveVideoInputId"].clone(),
         );
         let workspace = content.workspace_path.clone();
@@ -455,7 +463,8 @@ impl SlideCanvas {
                     transparent: true,
                 },
             }
-        };
+        }
+        .linked(self.runtime.output.read(cx).snapshot.as_ref());
         let preview = match existing {
             Some((_, preview, _)) => preview,
             None => {
