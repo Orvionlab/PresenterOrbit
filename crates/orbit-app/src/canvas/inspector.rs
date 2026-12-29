@@ -3177,13 +3177,7 @@ impl SlideCanvas {
             }
             "duplicate" => self.insert_theme_slide(id, Some(slide), window, cx),
             // A theme without slides cannot be opened, so the last slide stays.
-            "delete" if self.layout_choices(cx).len() > 1 => {
-                self.open_dialog(
-                    &format!("delete-slide:{id}"),
-                    input_state("", window, cx),
-                    cx,
-                );
-            }
+            "delete" if self.layout_choices(cx).len() > 1 => self.delete_theme_slide(id, cx),
             "copy-style" => {
                 self.editor.style_clipboard = Some(editing::slide_text_style(&slide));
             }
@@ -3358,11 +3352,6 @@ impl SlideCanvas {
                     self.draft(slide, cx);
                 }
             }
-            return;
-        }
-        if let Some(id) = action.strip_prefix("delete-slide:") {
-            self.editor.dialog = None;
-            self.delete_theme_slide(id, cx);
             return;
         }
         if action.starts_with("delete-") {
@@ -3563,14 +3552,7 @@ impl SlideCanvas {
                     .child(Scrollbar::vertical("theme-media-picker-scrollbar", &scroll)),
             );
         } else {
-            if let Some(id) = action.strip_prefix("delete-slide:") {
-                let slides = self.layout_choices(cx);
-                let slide = slides.iter().find(|slide| slide.value == id)?;
-                dialog = dialog.child(t.format(
-                    "theme.confirmDeleteObject",
-                    &[("name", slide.label.as_ref())],
-                ));
-            } else if action.starts_with("delete-") {
+            if action.starts_with("delete-") {
                 dialog = dialog.child(t.t("common.delete"));
             } else if action == "prop-auto-clear" {
                 let label = t.t("gpui.editor.autoClearSeconds");

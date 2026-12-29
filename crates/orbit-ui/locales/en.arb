@@ -5875,10 +5875,6 @@
   "@screenSettings.groupEnabledSummary": {
     "description": "User-facing group enabled summary text in the screen settings interface."
   },
-  "theme.confirmDeleteObject": "Delete \"{name}\"?",
-  "@theme.confirmDeleteObject": {
-    "description": "User-facing confirm delete object text in the theme interface."
-  },
   "common.newName": "New name",
   "@common.newName": {
     "description": "User-facing new name text in the common interface."

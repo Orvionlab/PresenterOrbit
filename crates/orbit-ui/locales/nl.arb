@@ -1951,7 +1951,6 @@
   "screenSettings.ndiRuntimeWithoutSender": "NDI-runtime gevonden, maar er is nog geen zendermodule gekoppeld.",
   "screenSettings.ndiRuntimeMissing": "NDI-runtime niet gevonden.",
   "screenSettings.groupEnabledSummary": "{enabled} van {total} aan",
-  "theme.confirmDeleteObject": "\"{name}\" verwijderen?",
   "common.newName": "Nieuwe naam",
   "screenSettings.displayLayoutUnavailable": "Schermopstelling niet beschikbaar",
   "screenSettings.stage": "Podium",
