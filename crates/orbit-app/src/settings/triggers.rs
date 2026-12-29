@@ -242,8 +242,10 @@ fn received_line(
 
 #[derive(Default)]
 pub struct Triggers {
-    /// The expanded binding, including an edit that is not valid yet and therefore not saved.
-    pub draft: Option<Value>,
+    /// The id of the expanded binding.
+    open: Option<String>,
+    /// New and edited bindings that are not saved, oldest first, each with its workspace path.
+    drafts: Vec<(String, Value)>,
     pub query: String,
     pub conflicts_only: bool,
     pub error: Option<String>,
@@ -272,29 +274,69 @@ impl SettingsView {
 
     /// Changes one binding. A field can commit after another binding was expanded, so the id decides which one.
     fn trigger_edit(&mut self, id: &str, change: impl FnOnce(&mut Value), cx: &mut Context<Self>) {
-        let expanded = self.triggers.draft.as_mut().filter(|d| d["id"] == id);
-        let binding = match expanded {
-            Some(draft) => {
-                change(draft);
-                draft.clone()
-            }
-            None => {
-                let saved = self.trigger_bindings(cx);
-                let Some(mut binding) = saved.into_iter().find(|b| b["id"] == id) else {
-                    return;
-                };
-                change(&mut binding);
-                binding
-            }
+        let rows = self.trigger_rows(cx);
+        let Some(mut binding) = rows.into_iter().find(|b| b["id"] == id) else {
+            return;
         };
+        change(&mut binding);
+        self.trigger_draft(binding.clone(), cx);
         self.trigger_save(binding, cx);
     }
 
-    /// Expands one binding, or none. A valid edit is already saved.
-    fn trigger_open(&mut self, draft: Option<Value>, cx: &mut Context<Self>) {
-        self.triggers.draft = draft;
+    /// Expands one binding, or none.
+    fn trigger_open(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.triggers.open = id;
         self.triggers.error = None;
         self.trigger_learn(false, cx);
+    }
+
+    fn trigger_draft(&mut self, binding: Value, cx: &gpui::App) {
+        let path = self.runtime.content.read(cx).workspace_path.clone();
+        let drafts = &mut self.triggers.drafts;
+        match drafts.iter_mut().find(|(_, d)| d["id"] == binding["id"]) {
+            Some((_, slot)) => *slot = binding,
+            None => drafts.push((path, binding)),
+        }
+        self.trigger_drop_saved_drafts(cx);
+    }
+
+    fn trigger_drop_saved_drafts(&mut self, cx: &gpui::App) {
+        let content = self.runtime.content.read(cx);
+        let saved = content.workspace["triggerBindings"].as_array();
+        self.triggers.drafts.retain(|(path, draft)| {
+            *path != content.workspace_path || !saved.is_some_and(|list| list.contains(draft))
+        });
+    }
+
+    /// Saves a draft that became valid because another binding released its input. Each save starts the next.
+    fn trigger_save_ready_draft(&mut self, cx: &mut Context<Self>) {
+        if self.triggers.saves > 0 {
+            return;
+        }
+        let (workspace, groups, keys) = self.trigger_context(cx);
+        let path = self.runtime.content.read(cx).workspace_path.clone();
+        let saved = self.trigger_bindings(cx);
+        let ready = self.triggers.drafts.iter().find(|(p, draft)| {
+            *p == path
+                && !saved.contains(draft)
+                && validation_error(&workspace, &groups, &keys, draft).is_none()
+        });
+        if let Some((_, draft)) = ready.cloned() {
+            self.trigger_save(draft, cx);
+        }
+    }
+
+    /// The saved bindings with the drafts of this workspace over them; a new binding is on top.
+    fn trigger_rows(&self, cx: &gpui::App) -> Vec<Value> {
+        let path = &self.runtime.content.read(cx).workspace_path;
+        let mut rows = self.trigger_bindings(cx);
+        for (_, draft) in self.triggers.drafts.iter().filter(|(p, _)| p == path) {
+            match rows.iter_mut().find(|b| b["id"] == draft["id"]) {
+                Some(slot) => *slot = draft.clone(),
+                None => rows.insert(0, draft.clone()),
+            }
+        }
+        rows
     }
 
     fn trigger_bindings(&self, cx: &gpui::App) -> Vec<Value> {
@@ -309,12 +351,7 @@ impl SettingsView {
     }
 
     fn trigger_learn(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.triggers.learning = self
-            .triggers
-            .draft
-            .as_ref()
-            .filter(|_| on)
-            .and_then(|draft| draft["id"].as_str().map(str::to_string));
+        self.triggers.learning = self.triggers.open.clone().filter(|_| on);
         let learner = self.triggers.learning.is_some().then(|| cx.weak_entity());
         crate::automation::inputs::set_learner(&self.runtime, learner, cx);
         cx.notify();
@@ -330,18 +367,24 @@ impl SettingsView {
         let learning = self.triggers.learning.take();
         cx.notify();
         let visible = self.inputs_visible && self.panel == "remote" && self.show_triggers;
-        let Some(draft) = self.triggers.draft.as_mut().filter(|draft| {
-            visible && learning.is_some() && draft["id"].as_str() == learning.as_deref()
+        let Some(id) = learning.filter(|id| {
+            visible
+                && self.triggers.open.as_ref() == Some(id)
+                && self.trigger_rows(cx).iter().any(|b| b["id"] == *id)
         }) else {
             return false;
         };
-        if event == "midi-note" {
-            draft["midi"] = payload.clone();
-        } else {
-            draft["osc"] = payload["address"].clone();
-        }
-        let binding = draft.clone();
-        self.trigger_save(binding, cx);
+        self.trigger_edit(
+            &id,
+            |binding| {
+                if event == "midi-note" {
+                    binding["midi"] = payload.clone();
+                } else {
+                    binding["osc"] = payload["address"].clone();
+                }
+            },
+            cx,
+        );
         true
     }
 
@@ -390,6 +433,8 @@ impl SettingsView {
                             content.apply_canonical(snapshot);
                             cx.notify();
                         });
+                        view.trigger_drop_saved_drafts(cx);
+                        view.trigger_save_ready_draft(cx);
                     }
                     Ok(_) => {}
                     Err(error) => view.triggers.error = Some(error),
@@ -434,9 +479,11 @@ impl SettingsView {
     }
 
     pub(super) fn trigger_delete(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.triggers.draft.as_ref().is_some_and(|d| d["id"] == id) {
+        if self.triggers.open.as_deref() == Some(id) {
             self.trigger_open(None, cx);
         }
+        self.triggers.drafts.retain(|(_, d)| d["id"] != id);
+        cx.notify();
         let mut list = self.trigger_bindings(cx);
         let count = list.len();
         list.retain(|b| b["id"] != id);
@@ -585,6 +632,7 @@ impl SettingsView {
         let (type_id, target_id, midi_id) = (id.clone(), id.clone(), id.clone());
         let (type_weak, target_weak, midi_weak) =
             (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let learning = self.triggers.learning.as_ref() == Some(&id);
         let mut editor = stack(cx)
             .child(Field::new(
                 t.t("automation.macros.type"),
@@ -632,19 +680,7 @@ impl SettingsView {
                         })
                         .ok();
                 }),
-            ));
-        let remove_id = id.clone();
-        let remove = ActionButton::new("trigger-remove", t.t("automation.macros.remove"))
-            .variant(ButtonVariant::Danger)
-            .on_click(cx.listener(move |v, _, _, cx| v.trigger_delete(&remove_id, cx)));
-        // A binding without a target is not saved, so its inputs follow once there is one.
-        if draft["targetId"].as_str().is_none_or(str::is_empty) {
-            return editor
-                .child(action_row(cx).child(remove))
-                .into_any_element();
-        }
-        let learning = self.triggers.learning.as_ref() == Some(&id);
-        editor = editor
+            ))
             .child(
                 action_row(cx)
                     .child(
@@ -702,6 +738,10 @@ impl SettingsView {
                         .ok();
                 }),
             );
+        let remove_id = id.clone();
+        let remove = ActionButton::new("trigger-remove", t.t("automation.macros.remove"))
+            .variant(ButtonVariant::Danger)
+            .on_click(cx.listener(move |v, _, _, cx| v.trigger_delete(&remove_id, cx)));
         if draft["midi"].is_object() {
             for (key, label, min, max) in [
                 ("channel", "automation.bindings.channel", 1., 16.),
@@ -798,7 +838,8 @@ impl SettingsView {
                             .variant(ButtonVariant::Primary)
                             .on_click(cx.listener(|v, _, _, cx| {
                                 let id = uuid::Uuid::new_v4().to_string();
-                                v.trigger_open(Some(json!({"id": id, "type": "macro"})), cx);
+                                v.trigger_draft(json!({"id": id, "type": "macro"}), cx);
+                                v.trigger_open(Some(id), cx);
                             })),
                     )
                     .child(

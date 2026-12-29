@@ -153,11 +153,7 @@ impl SettingsView {
     ) -> AnyElement {
         let theme = *cx.theme();
         let id = binding["id"].as_str().unwrap_or("").to_string();
-        let selected = self
-            .triggers
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft["id"] == id);
+        let selected = self.triggers.open.as_ref() == Some(&id);
         let editing = self.triggers.renaming.as_ref().filter(|r| r.id == id);
         let key = SharedString::from(format!("trigger-row-{index}"));
         let label = SharedString::from(line.title.clone());
@@ -183,7 +179,7 @@ impl SettingsView {
                 .font_weight(FontWeight::SEMIBOLD)
                 .into_any_element(),
         };
-        let (opened, menu_id, target) = (binding.clone(), id.clone(), id.clone());
+        let (opened, menu_id, target) = (id.clone(), id.clone(), id.clone());
         let row = list_row(key.clone(), selected, cx)
             .debug_selector(move || key.to_string())
             .aria_label(label.clone())
@@ -200,10 +196,9 @@ impl SettingsView {
         }
         row.on_click(
             cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                let id = opened["id"].as_str().unwrap_or("");
                 if event.click_count() >= 2 {
-                    view.begin_trigger_rename(id, line.title.clone(), window, cx);
-                } else if view.triggers.draft.as_ref().is_none_or(|d| d["id"] != id) {
+                    view.begin_trigger_rename(&opened, line.title.clone(), window, cx);
+                } else if view.triggers.open.as_ref() != Some(&opened) {
                     view.trigger_open(Some(opened.clone()), cx);
                 }
             }),
@@ -307,17 +302,10 @@ impl SettingsView {
         let theme = *cx.theme();
         let (workspace, groups, keys) = self.trigger_context(cx);
         let query = self.triggers.query.to_lowercase();
-        let mut bindings = self.trigger_bindings(cx);
-        let draft = self.triggers.draft.clone();
-        if let Some(draft) = &draft {
-            match bindings.iter_mut().find(|b| b["id"] == draft["id"]) {
-                Some(slot) => *slot = draft.clone(),
-                None => bindings.insert(0, draft.clone()),
-            }
-        }
+        let bindings = self.trigger_rows(cx);
         let (mut rows, mut titles, mut editor) = (Vec::new(), Vec::new(), None);
         for (index, binding) in bindings.iter().enumerate() {
-            let open = draft.as_ref().is_some_and(|d| d["id"] == binding["id"]);
+            let open = self.triggers.open.as_deref() == binding["id"].as_str();
             let error = validation_error(&workspace, &groups, &keys, binding);
             let targets =
                 target_options(&workspace, &groups, binding["type"].as_str().unwrap_or(""));

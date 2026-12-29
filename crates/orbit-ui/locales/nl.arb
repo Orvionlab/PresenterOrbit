@@ -3413,9 +3413,9 @@
   "@automation.bindings.conflict": {
     "description": "Parity authoring and output controls."
   },
-  "automation.bindings.chooseTarget": "Kies eerst een doel. Wijs daarna een sneltoets, MIDI-noot of OSC-adres toe.",
+  "automation.bindings.chooseTarget": "Nog niet opgeslagen. Kies een doel.",
   "@automation.bindings.chooseTarget": {
-    "description": "Shown under a new trigger binding that has no target yet. Its input fields appear once a target is chosen."
+    "description": "Shown under a trigger binding that has no target yet, which is therefore not saved."
   },
   "automation.bindings.empty": "Nog geen koppelingen.",
   "@automation.bindings.empty": {
