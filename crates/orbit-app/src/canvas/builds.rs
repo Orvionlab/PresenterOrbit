@@ -1,296 +1,404 @@
+//! The build order of a slide: every object, or part of its text, that appears or disappears.
+use orbit_host::native_transitions::CUT_ID;
 use serde_json::{json, Value};
-pub(super) const CUT: &str = "AB29D07B-E9E2-4E0A-93BD-AD3EA58120FA";
-pub(super) const DISSOLVE: &str = "EC52A828-AD85-4602-B70C-1DEE7C904DB6";
-fn step(value: &Value) -> Option<u64> {
-    value
-        .as_f64()
-        .filter(|n| n.fract() == 0. && *n > 0. && *n <= 9_007_199_254_740_991.)
-        .map(|n| n as u64)
+
+pub const ON_CLICK: &str = "on-click";
+pub const WITH_PREVIOUS: &str = "with-previous";
+pub const AFTER_PREVIOUS: &str = "after-previous";
+pub const WITH_SLIDE: &str = "with-slide";
+pub const ORDER_INVALID: &str = "build.orderInvalid";
+
+/// The builds of one object, in the order in which they can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot {
+    In,
+    /// A position in the text reveal's children.
+    Part(usize),
+    Out,
 }
-fn last(layer: &Value) -> u64 {
+
+/// One row of the build order.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: String,
+    pub layer: usize,
+    pub slot: Slot,
+    pub start: &'static str,
+    pub delay: f64,
+}
+
+fn step(build: &Value) -> Option<u64> {
+    build["step"]
+        .as_f64()
+        .filter(|step| step.fract() == 0. && (0. ..=9_007_199_254_740_991.).contains(step))
+        .map(|step| step as u64)
+}
+
+fn parts_of(layer: &Value) -> &[Value] {
     layer["textReveal"]["children"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+fn slots(layer: &Value) -> impl Iterator<Item = (Slot, &Value)> {
+    std::iter::once((Slot::In, &layer["build"]))
+        .chain(
+            parts_of(layer)
+                .iter()
+                .enumerate()
+                .map(|(index, part)| (Slot::Part(index), part)),
+        )
+        .chain([(Slot::Out, &layer["buildOut"])])
+        .filter(|(_, build)| build.is_object())
+}
+
+fn build_mut(slide: &mut Value, layer: usize, slot: Slot) -> &mut Value {
+    let layer = &mut slide["layers"][layer];
+    match slot {
+        Slot::In => &mut layer["build"],
+        Slot::Part(index) => &mut layer["textReveal"]["children"][index],
+        Slot::Out => &mut layer["buildOut"],
+    }
+}
+
+fn entry(layer: &Value, index: usize, slot: Slot, build: &Value) -> Entry {
+    Entry {
+        id: format!("{}/{slot:?}", layer["id"].as_str().unwrap_or("")),
+        layer: index,
+        slot,
+        start: match build["start"].as_str() {
+            Some(AFTER_PREVIOUS) => AFTER_PREVIOUS,
+            Some(WITH_PREVIOUS) => WITH_PREVIOUS,
+            Some(WITH_SLIDE) => WITH_SLIDE,
+            _ => ON_CLICK,
+        },
+        delay: build["delaySeconds"].as_f64().unwrap_or(0.),
+    }
+}
+
+/// The builds of a slide in running order. Builds that share a step run with the first one.
+pub fn order(slide: &Value) -> Vec<Entry> {
+    let mut rows = Vec::new();
+    for (index, layer) in slide["layers"].as_array().into_iter().flatten().enumerate() {
+        for (slot, build) in slots(layer) {
+            if let Some(step) = step(build) {
+                rows.push((step, entry(layer, index, slot, build)));
+            }
+        }
+    }
+    rows.sort_by_key(|(step, entry)| {
+        let rank = match entry.start {
+            WITH_PREVIOUS => 2,
+            AFTER_PREVIOUS => 1,
+            _ => 0,
+        };
+        (*step, rank)
+    });
+    let mut previous = 0;
+    rows.into_iter()
+        .map(|(step, mut entry)| {
+            if step == 0 {
+                entry.start = WITH_SLIDE;
+            } else if step == previous {
+                entry.start = WITH_PREVIOUS;
+            } else if entry.start != AFTER_PREVIOUS {
+                entry.start = ON_CLICK;
+            }
+            previous = step;
+            entry
+        })
+        .collect()
+}
+
+/// Whether every object appears before its text parts, and those before it disappears.
+fn runs_forward(slide: &Value) -> bool {
+    slide["layers"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|child| step(&child["step"]))
-        .chain(step(&layer["build"]["step"]))
-        .max()
-        .unwrap_or(0)
+        .all(|layer| {
+            slots(layer)
+                .filter_map(|(_, build)| step(build))
+                .is_sorted()
+        })
 }
-fn reconcile_out(layer: &mut Value) {
-    if step(&layer["buildOut"]["step"]).is_some_and(|s| s <= last(layer)) {
-        layer["buildOut"]["step"] = json!(last(layer) + 1);
+
+fn write(slide: &Value, mut order: Vec<Entry>) -> Result<Value, String> {
+    let mut next = slide.clone();
+    order.sort_by_key(|entry| entry.start != WITH_SLIDE);
+    let mut step = 0;
+    for entry in &order {
+        let start = match entry.start {
+            ON_CLICK | AFTER_PREVIOUS => {
+                step += 1;
+                entry.start
+            }
+            _ if step == 0 => WITH_SLIDE,
+            _ => WITH_PREVIOUS,
+        };
+        let build = build_mut(&mut next, entry.layer, entry.slot);
+        build["step"] = json!(step);
+        build["start"] = json!(start);
+        build["delaySeconds"] = super::editing::numeric(entry.delay);
     }
-}
-pub fn patch(layer: &Value, slide: &Value, field: &str, value: Value) -> Result<Value, String> {
-    let mut next = layer.clone();
-    if field == "buildDelivery" {
-        let mode = value.as_str().ok_or("Choose text delivery.")?;
-        if !super::editing::is_text(layer)
-            || !matches!(mode, "whole-object" | "paragraph" | "underline")
-        {
-            return Err("Text delivery requires a text object.".into());
-        }
-        if mode == "whole-object" {
-            next["textReveal"] = Value::Null;
-            if next["buildOut"].is_object() {
-                next["buildOut"]["step"] = json!(last(&next) + 1);
-            }
-            return Ok(next);
-        }
-        if layer["textReveal"]["mode"] == mode {
-            reconcile_out(&mut next);
-            return Ok(next);
-        }
-        let layers = slide["layers"].as_array();
-        let primary = layers
-            .and_then(|layers| {
-                layers
-                    .iter()
-                    .find(|candidate| candidate["id"] == slide["primaryTextLayerId"])
-            })
-            .or_else(|| {
-                layers.and_then(|layers| {
-                    layers.iter().find(|candidate| {
-                        matches!(candidate["role"].as_str(), Some("primary" | "slide-text"))
-                    })
-                })
-            })
-            .or_else(|| {
-                layers.and_then(|layers| {
-                    layers
-                        .iter()
-                        .find(|candidate| super::editing::is_text(candidate))
-                })
-            });
-        let primary = primary.is_some_and(|primary| primary["id"] == layer["id"]);
-        let raw = if primary {
-            slide["content"]
-                .as_str()
-                .or_else(|| slide["text"].as_str())
-                .or_else(|| layer["text"].as_str())
-                .unwrap_or("")
-        } else {
-            layer["text"].as_str().unwrap_or("")
-        };
-        let style = super::editing::style(slide, Some(layer));
-        let text = super::editing::display_text(raw, &style);
-        let count = if mode == "paragraph" {
-            super::editing::paragraphs(&text)
-                .iter()
-                .filter(|line| !line.is_empty())
-                .count()
-                .saturating_sub(1)
-        } else if text.is_empty() {
-            0
-        } else if style["underline"] == true {
-            1
-        } else {
-            let runs = if primary {
-                slide["contentRuns"]
-                    .as_array()
-                    .or_else(|| layer["textRuns"].as_array())
-            } else {
-                layer["textRuns"].as_array()
-            };
-            if let Some(runs) = runs.filter(|runs| {
-                runs.iter()
-                    .filter_map(|run| run["text"].as_str())
-                    .collect::<String>()
-                    == text
-            }) {
-                let mut count = 0;
-                let mut previous = false;
-                for run in runs {
-                    let nonempty = run["text"].as_str().is_some_and(|text| !text.is_empty());
-                    let underline = run["style"]["underline"] == true;
-                    if nonempty {
-                        if underline && !previous {
-                            count += 1;
-                        }
-                        previous = underline;
-                    }
-                }
-                count
-            } else {
-                0
-            }
-        };
-        let prefix = if mode == "paragraph" {
-            "orbit-paragraph-build:"
-        } else {
-            "orbit-underline-build:"
-        };
-        let start = step(&layer["build"]["step"]).unwrap_or(0);
-        if start + count as u64 > 9_007_199_254_740_991 {
-            return Err("Text reveal build step exceeds the supported range.".into());
-        }
-        let id = layer["id"].as_str().ok_or("Object identity is required.")?;
-        next["textReveal"] = json!({"mode":mode,"fromIndex":0,"children":(0..count).map(|index|json!({"id":format!("{prefix}{id}:{index}"),"index":index,"step":start+index as u64+1,"start":"on-click","delaySeconds":0})).collect::<Vec<_>>()});
-        reconcile_out(&mut next);
-        return Ok(next);
-    }
-    let (key, prefix) = if field.starts_with("buildOut") {
-        ("buildOut", "buildOut")
-    } else {
-        ("build", "build")
-    };
-    let suffix = field
-        .strip_prefix(prefix)
-        .ok_or("Unsupported build field.")?;
-    if suffix == "Enabled" {
-        if !value.is_boolean() {
-            return Err("Build enabled state must be a boolean.".into());
-        }
-        next[key] = if value == true {
-            json!({"step":if key=="buildOut"{last(layer)+1}else{1},"start":"on-click","delaySeconds":0})
-        } else {
-            Value::Null
-        };
-    } else {
-        if !next[key].is_object() {
-            return Err("Enable the build before editing its fields.".into());
-        }
-        match suffix {
-            "Step" => {
-                let step = step(&value).ok_or("Build steps must be positive integers.")?;
-                if key == "buildOut" && step <= last(layer) {
-                    return Err("Build out must follow build in and text reveal.".into());
-                }
-                next[key]["step"] = json!(step);
-                if next[key]["start"] == "with-slide" {
-                    next[key]["start"] = json!("on-click");
-                }
-            }
-            "Start" => {
-                if !matches!(value.as_str(), Some("on-click" | "after-previous")) {
-                    return Err("Invalid build start.".into());
-                }
-                if step(&next[key]["step"]).is_none() {
-                    if !next[key]["step"].is_null() && next[key]["step"] != 0 {
-                        return Err(
-                            "Object build step must be repaired before changing its start.".into(),
-                        );
-                    }
-                    next[key]["step"] = json!(if key == "buildOut" {
-                        last(layer) + 1
-                    } else {
-                        1
-                    });
-                }
-                next[key]["start"] = value;
-            }
-            "Delay" => {
-                let n = super::editing::number(&value)?;
-                if n < 0. {
-                    return Err("Build delay must be nonnegative.".into());
-                }
-                next[key]["delaySeconds"] = value;
-            }
-            "Transition" => {
-                if value.is_object() {
-                    validate_transition(&value)?;
-                    next[key]["transition"] = value;
-                } else {
-                    let effect = match value.as_str().ok_or("Choose a transition.")? {
-                        "cut" => CUT.to_string(),
-                        "dissolve" => DISSOLVE.to_string(),
-                        id => id.to_uppercase(),
-                    };
-                    if effect == CUT {
-                        next[key]["transition"] = json!({"effectId":CUT,"durationSeconds":0});
-                    } else if next[key]["transition"]["effectId"] != effect {
-                        let duration = if next[key]["transition"]["effectId"] != CUT {
-                            next[key]["transition"]["durationSeconds"]
-                                .as_f64()
-                                .filter(|n| *n >= 0. && *n <= 10.)
-                                .unwrap_or(0.6)
-                        } else {
-                            0.6
-                        };
-                        next[key]["transition"] =
-                            json!({"effectId":effect,"durationSeconds":duration});
-                    }
-                    validate_transition(&next[key]["transition"])?;
-                }
-            }
-            "TransitionDuration" => {
-                if next[key]["transition"]["effectId"].is_null()
-                    || next[key]["transition"]["effectId"] == CUT
-                {
-                    return Err("Choose an effect before its duration.".into());
-                }
-                next[key]["transition"]["durationSeconds"] = value;
-                validate_transition(&next[key]["transition"])?;
-            }
-            "TransitionDirection" => next[key]["transition"]["direction"] = value,
-            _ => return Err("Unsupported build field.".into()),
-        }
-    }
-    if key == "build" && matches!(suffix, "Enabled" | "Step" | "Start") {
-        let old = step(&layer[key]["step"]).unwrap_or(0);
-        let new = step(&next[key]["step"]).unwrap_or(0);
-        let id = layer["id"].as_str().unwrap_or("");
-        let mode = next["textReveal"]["mode"].as_str().unwrap_or("");
-        let generated_prefix = match mode {
-            "paragraph" => Some(format!("orbit-paragraph-build:{id}:")),
-            "underline" => Some(format!("orbit-underline-build:{id}:")),
-            _ => None,
-        };
-        if let Some((prefix, children)) = generated_prefix
-            .as_deref()
-            .zip(next["textReveal"]["children"].as_array_mut())
-        {
-            let generated = children.iter().all(|child| {
-                child["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with(prefix))
-            });
-            for child in children {
-                let child_step = step(&child["step"]);
-                if generated {
-                    let child_step = child_step.ok_or("Text reveal step is invalid.")?;
-                    let shifted = child_step as i64 + new as i64 - old as i64;
-                    if shifted <= 0 || shifted > 9_007_199_254_740_991 {
-                        return Err("Text reveal step is out of range.".into());
-                    }
-                    child["step"] = json!(shifted);
-                } else if child_step.is_some_and(|step| step <= new) {
-                    return Err("Build in must precede imported reveal steps.".into());
-                }
-            }
-        }
-        reconcile_out(&mut next);
-    }
-    if next["buildOut"]["step"]
-        .as_u64()
-        .is_some_and(|step| step > 9_007_199_254_740_991)
-    {
-        return Err("Build out step exceeds the supported range.".into());
+    // An imported order that already runs backwards stays editable.
+    if runs_forward(slide) && !runs_forward(&next) {
+        return Err(ORDER_INVALID.into());
     }
     Ok(next)
 }
-pub fn validate_transition(value: &Value) -> Result<(), String> {
-    let id = value["effectId"]
-        .as_str()
-        .ok_or("A transition effect identity is required.")?;
-    let parts = id.split('-').collect::<Vec<_>>();
-    if parts.len() != 5
-        || parts
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .any(|(part, len)| part.len() != len || !part.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err("Invalid transition effect identity.".into());
+
+/// Gives the builds of an object that have no step yet a place in the order.
+fn place(slide: &Value, index: usize) -> Result<Value, String> {
+    let mut order = order(slide);
+    let layer = &slide["layers"][index];
+    let from = layer["textReveal"]["fromIndex"].as_u64().unwrap_or(0);
+    for (slot, build) in slots(layer) {
+        // Text before the first animated paragraph is on the slide from the start.
+        let shown = match slot {
+            Slot::In => from > 0,
+            Slot::Part(_) => build["index"].as_u64().is_some_and(|part| part + 1 < from),
+            Slot::Out => false,
+        };
+        if shown || step(build).is_some() {
+            continue;
+        }
+        let own = |entry: &Entry| entry.layer == index;
+        let at = match slot {
+            Slot::In => order.iter().position(own),
+            Slot::Part(_) => order
+                .iter()
+                .rposition(|entry| own(entry) && entry.slot < slot)
+                .map(|at| {
+                    let followers = order[at + 1..]
+                        .iter()
+                        .take_while(|entry| matches!(entry.start, WITH_PREVIOUS | WITH_SLIDE));
+                    at + 1 + followers.count()
+                })
+                .or_else(|| order.iter().position(own)),
+            Slot::Out => None,
+        };
+        let mut entry = entry(layer, index, slot, build);
+        entry.start = ON_CLICK;
+        order.insert(at.unwrap_or(order.len()), entry);
     }
-    let duration = super::editing::number(&value["durationSeconds"])?;
-    if !(0. ..=10.).contains(&duration) {
-        return Err("Transition duration must be between 0 and 10 seconds.".into());
+    write(slide, order)
+}
+
+pub fn set_start(slide: &Value, ids: &[String], start: &str) -> Result<Value, String> {
+    let start = [ON_CLICK, WITH_PREVIOUS, AFTER_PREVIOUS, WITH_SLIDE]
+        .into_iter()
+        .find(|known| *known == start)
+        .ok_or("Invalid build start.")?;
+    let mut order = order(slide);
+    for entry in order.iter_mut().filter(|entry| ids.contains(&entry.id)) {
+        entry.start = start;
     }
-    if id == CUT
-        && (duration != 0. || value.get("direction").is_some() || value.get("variables").is_some())
-    {
-        return Err("Cut transitions cannot have a duration or variables.".into());
+    write(slide, order)
+}
+
+pub fn set_delay(slide: &Value, ids: &[String], delay: &Value) -> Result<Value, String> {
+    let delay = super::editing::number(delay)?;
+    if delay < 0. {
+        return Err("Build delay must be nonnegative.".into());
     }
-    Ok(())
+    let mut order = order(slide);
+    for entry in order.iter_mut().filter(|entry| ids.contains(&entry.id)) {
+        entry.delay = delay;
+    }
+    write(slide, order)
+}
+
+/// Moves rows to the place of `target`: below it when they come from above.
+pub fn reorder(slide: &Value, ids: &[String], target: &str) -> Result<Value, String> {
+    let order = order(slide);
+    let place = |rows: &[Entry], id: &str| rows.iter().position(|entry| entry.id == id);
+    let first = order.iter().position(|entry| ids.contains(&entry.id));
+    let (Some(first), Some(at)) = (first, place(&order, target)) else {
+        return Err("The build no longer exists.".into());
+    };
+    let (moved, mut rest): (Vec<_>, Vec<_>) =
+        order.into_iter().partition(|entry| ids.contains(&entry.id));
+    if let Some(at_rest) = place(&rest, target) {
+        let at = at_rest + usize::from(first < at);
+        rest.splice(at..at, moved);
+        return write(slide, rest);
+    }
+    Ok(slide.clone())
+}
+
+/// The texts of an object that its delivery shows one after another.
+pub fn text_parts(slide: &Value, layer: &Value, mode: &str) -> Vec<String> {
+    let layers = || slide["layers"].as_array().into_iter().flatten();
+    let primary = layers()
+        .find(|candidate| candidate["id"] == slide["primaryTextLayerId"])
+        .or_else(|| {
+            layers().find(|candidate| {
+                matches!(candidate["role"].as_str(), Some("primary" | "slide-text"))
+            })
+        })
+        .or_else(|| layers().find(|candidate| super::editing::is_text(candidate)))
+        .is_some_and(|primary| primary["id"] == layer["id"]);
+    let raw = if primary {
+        slide["content"]
+            .as_str()
+            .or_else(|| slide["text"].as_str())
+            .or_else(|| layer["text"].as_str())
+            .unwrap_or("")
+    } else {
+        layer["text"].as_str().unwrap_or("")
+    };
+    if mode != "underline" {
+        return super::editing::paragraphs(raw)
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+    }
+    let style = super::editing::style(slide, Some(layer));
+    let text = super::editing::display_text(raw, &style);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if style["underline"] == true {
+        return vec![raw.to_string()];
+    }
+    let runs = if primary {
+        slide["contentRuns"]
+            .as_array()
+            .or_else(|| layer["textRuns"].as_array())
+    } else {
+        layer["textRuns"].as_array()
+    };
+    let runs = runs.filter(|runs| {
+        runs.iter()
+            .filter_map(|run| run["text"].as_str())
+            .collect::<String>()
+            == text
+    });
+    let mut parts: Vec<String> = Vec::new();
+    let mut underlined = false;
+    for run in runs.into_iter().flatten() {
+        let Some(text) = run["text"].as_str().filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        let previous = underlined;
+        underlined = run["style"]["underline"] == true;
+        match parts.last_mut() {
+            Some(part) if underlined && previous => part.push_str(text),
+            _ if underlined => parts.push(text.to_string()),
+            _ => {}
+        }
+    }
+    parts
+}
+
+/// What a row of the build order shows: the text that it reveals, or else the object's name.
+pub fn title(slide: &Value, entry: &Entry) -> String {
+    let layer = &slide["layers"][entry.layer];
+    let reveal = &layer["textReveal"];
+    let mode = reveal["mode"].as_str().unwrap_or("");
+    let text = super::editing::is_text(layer).then(|| {
+        let parts = text_parts(slide, layer, if mode == "underline" { mode } else { "" });
+        match entry.slot {
+            Slot::Part(part) => {
+                let index = reveal["children"][part]["index"].as_u64().unwrap_or(0) as usize;
+                // The object itself brings the first paragraph.
+                parts
+                    .get(index + usize::from(mode == "paragraph"))
+                    .cloned()
+                    .unwrap_or_default()
+            }
+            _ => text_parts(slide, layer, "").join(" "),
+        }
+    });
+    text.filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| layer["name"].as_str().unwrap_or("").to_string())
+}
+
+/// Changes a build field of an object and returns the slide with its updated build order.
+pub fn patch(slide: &Value, index: usize, field: &str, value: Value) -> Result<Value, String> {
+    let mut next = slide.clone();
+    let layer = next["layers"]
+        .get_mut(index)
+        .ok_or("The object no longer exists.")?;
+    let (key, suffix) = match field.strip_prefix("buildOut") {
+        Some(suffix) => ("buildOut", suffix),
+        None => (
+            "build",
+            field
+                .strip_prefix("build")
+                .ok_or("Unsupported build field.")?,
+        ),
+    };
+    match suffix {
+        "Delivery" => {
+            let mode = value.as_str().ok_or("Choose text delivery.")?;
+            if !super::editing::is_text(layer)
+                || !matches!(mode, "whole-object" | "paragraph" | "underline")
+            {
+                return Err("Text delivery requires a text object.".into());
+            }
+            layer["textReveal"] = if mode == "whole-object" {
+                Value::Null
+            } else {
+                let count = text_parts(slide, layer, mode)
+                    .len()
+                    .saturating_sub(usize::from(mode == "paragraph"));
+                let id = layer["id"].as_str().ok_or("Object identity is required.")?;
+                json!({"mode": mode, "fromIndex": 0, "children": (0..count).map(|index| json!({
+                    "id": format!("orbit-{mode}-build:{id}:{index}"), "index": index,
+                    "start": ON_CLICK, "delaySeconds": 0,
+                })).collect::<Vec<_>>()})
+            };
+        }
+        "From" => {
+            let from = value
+                .as_str()
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or("Choose a paragraph.")?;
+            layer["textReveal"]["fromIndex"] = json!(from);
+            if from > 0 {
+                if let Some(build) = layer["build"].as_object_mut() {
+                    build.remove("step");
+                }
+            }
+            for part in layer["textReveal"]["children"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if part["index"].as_u64().is_some_and(|part| part + 1 < from) {
+                    if let Some(part) = part.as_object_mut() {
+                        part.remove("step");
+                    }
+                }
+            }
+        }
+        "Transition" if value.is_null() => {
+            layer[key] = Value::Null;
+            if key == "build" {
+                layer["textReveal"] = Value::Null;
+            }
+        }
+        "Transition" => {
+            if !layer[key].is_object() {
+                layer[key] = json!({"start": ON_CLICK, "delaySeconds": 0});
+            }
+            layer[key]["transition"] = value;
+        }
+        "TransitionDirection" => layer[key]["transition"]["direction"] = value,
+        _ => return Err("Unsupported build field.".into()),
+    }
+    place(&next, index)
+}
+
+/// The transition of a build that can be edited, or null when the object has none.
+pub fn transition(build: &Value) -> Value {
+    if !build.is_object() {
+        Value::Null
+    } else if build["transition"].is_object() {
+        build["transition"].clone()
+    } else {
+        json!({"effectId": CUT_ID, "durationSeconds": 0})
+    }
 }

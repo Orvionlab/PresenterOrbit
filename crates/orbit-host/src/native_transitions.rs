@@ -137,12 +137,12 @@ pub const CATALOG: &[CatalogEntry] = &[
 // slide transition picker. UUIDs and direction masks come from effect metadata.
 #[rustfmt::skip]
 const TEXT_ANIMATIONS: &[CatalogEntry] = &[
-    entry("1F5074C8-6F81-45F6-ABC9-BF6EDBEDF1A2", "Mask Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Mask), ALL_EDGES, 128),
-    entry("8448FC67-6E70-4B7F-AC7A-A423952E69FC", "Blur Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Blur), 56, 8),
-    entry("E33DBC2C-502B-4D1E-8C97-95B51D1E9E60", "Blur Reveal Random", "TextAnimation", TransitionKind::TextReveal(TextEffect::RandomBlur), 0, 0),
-    entry("D455B154-7036-4F88-8242-0D6B9B4F9418", "Fade Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Fade), 56, 8),
-    entry("FD363A7E-3204-46BD-B2DB-43F8BD842091", "Zoom Blur Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::ZoomBlur), 0, 0),
-    entry("4CD58DE3-5427-477E-A549-F88B09C025B8", "Zoom Reveal", "TextAnimation", TransitionKind::TextReveal(TextEffect::Zoom), 0, 0),
+    entry("1F5074C8-6F81-45F6-ABC9-BF6EDBEDF1A2", "Mask Reveal", "Text", TransitionKind::TextReveal(TextEffect::Mask), ALL_EDGES, 128),
+    entry("8448FC67-6E70-4B7F-AC7A-A423952E69FC", "Blur Reveal", "Text", TransitionKind::TextReveal(TextEffect::Blur), 56, 8),
+    entry("E33DBC2C-502B-4D1E-8C97-95B51D1E9E60", "Blur Reveal Random", "Text", TransitionKind::TextReveal(TextEffect::RandomBlur), 0, 0),
+    entry("D455B154-7036-4F88-8242-0D6B9B4F9418", "Fade Reveal", "Text", TransitionKind::TextReveal(TextEffect::Fade), 56, 8),
+    entry("FD363A7E-3204-46BD-B2DB-43F8BD842091", "Zoom Blur Reveal", "Text", TransitionKind::TextReveal(TextEffect::ZoomBlur), 0, 0),
+    entry("4CD58DE3-5427-477E-A549-F88B09C025B8", "Zoom Reveal", "Text", TransitionKind::TextReveal(TextEffect::Zoom), 0, 0),
 ];
 
 /// ProPresenter's `EffectDirection` bitmask values and their Orbit names.
@@ -289,13 +289,16 @@ pub fn variable_json(variable: &VariableSpec, value: [f64; 3]) -> Value {
     }
 }
 
-/// The catalogue as the renderer lists it.
+/// The catalogue as the pickers list it.
 pub fn catalog_value() -> Value {
     Value::Array(
         CATALOG
             .iter()
+            .chain(TEXT_ANIMATIONS)
             .map(|entry| {
                 json!({
+                    // Only text object builds can use these effects.
+                    "textOnly": matches!(entry.kind, TransitionKind::TextReveal(_)),
                     "id": entry.id,
                     "name": entry.name,
                     "category": entry.category,

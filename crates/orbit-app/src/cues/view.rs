@@ -855,7 +855,7 @@ impl CueView {
         match command {
             "takeCue" => {
                 if let Some((document, index)) = self.current(cx) {
-                    self.take(document, index, cx);
+                    self.take(document, index, false, cx);
                 }
             }
             "nextSlide" => actions::navigate(&self.runtime, 1, cx),
@@ -1142,13 +1142,14 @@ impl CueView {
                     .map(|(index, _)| (index, 0))
             })
     }
-    fn take(&self, document: usize, index: usize, cx: &mut App) {
+    fn take(&self, document: usize, index: usize, advance_builds: bool, cx: &mut App) {
         let document = &self.documents[document];
         actions::take(
             &self.runtime,
             document,
             index,
             self.pending_reorders.contains_key(&document.item.id),
+            advance_builds,
             cx,
         );
     }
@@ -1213,7 +1214,7 @@ impl CueView {
                     }
                 });
             }
-            self.take(document, index, cx);
+            self.take(document, index, true, cx);
         }
         cx.notify();
     }
@@ -1238,7 +1239,7 @@ impl CueView {
         }) else {
             return false;
         };
-        self.take(document, index, cx);
+        self.take(document, index, false, cx);
         true
     }
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1265,7 +1266,7 @@ impl CueView {
             return;
         };
         match key {
-            "enter" => self.take(document, current, cx),
+            "enter" => self.take(document, current, false, cx),
             "up" | "down" => {
                 let step = if self.mode == Mode::Table {
                     1
@@ -1717,6 +1718,7 @@ impl CueView {
         let output = &self.runtime.output.read(cx).live;
         let live = model::is_presentation_live(output, &item, &cue);
         let announcement_live = model::is_announcement_live(output, &item, &cue);
+        let current_build = output["liveBuildStep"].as_u64().unwrap_or(0);
         let selected = self.selection_item == item.item.id
             && self.selection_entry == item.entry
             && self.selected.iter().any(|id| cue["id"] == *id);
@@ -2280,6 +2282,54 @@ impl CueView {
                 .right(inset)
                 .border(width)
         };
+        let build_steps = {
+            let workspace = &self.runtime.content.read(cx).workspace;
+            let layout = orbit_host::authoring::slide_theme_ref(workspace, &cue);
+            orbit_host::slide_build_steps(&cue, layout)
+        };
+        let builds = (!build_steps.is_empty()).then(|| {
+            let done = |step: u64| live && step <= current_build;
+            let shown = build_steps.iter().filter(|step| done(**step)).count();
+            let label = t.format(
+                "build.progress",
+                &[
+                    ("current", &shown.to_string()),
+                    ("total", &build_steps.len().to_string()),
+                ],
+            );
+            let size = metrics.space_md;
+            div()
+                .id("cue-builds")
+                .debug_selector(move || format!("cue-builds-{index}"))
+                .aria_label(label)
+                .absolute()
+                .bottom(if table { thickness } else { -size / 2. })
+                .left(if table {
+                    metrics.tabbar_height
+                } else {
+                    Pixels::ZERO
+                })
+                .when(!table, |dots| dots.right_0())
+                .when(table, |dots| dots.w(row_height * (16. / 9.)))
+                .px(metrics.space_xs)
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(metrics.space_2xs)
+                .children(build_steps.iter().map(|step| {
+                    div()
+                        .flex_none()
+                        .size(size)
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.colors.border_strong)
+                        .bg(if done(*step) {
+                            theme.colors.output_live
+                        } else {
+                            theme.colors.border
+                        })
+                }))
+        });
         let show_selection = selected && self.show_selection;
         let live_width = if live { thickness } else { Pixels::ZERO };
         let announcement_width = if announcement_live {
@@ -2319,6 +2369,7 @@ impl CueView {
                     .debug_selector(move || format!("cue-selection-{index}")),
                 )
             })
+            .children(builds)
             .when(before || after, |el| {
                 el.child(
                     div()

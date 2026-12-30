@@ -21,6 +21,7 @@ use orbit_ui::{ActiveTheme, Translator};
 use serde_json::{json, Value};
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
+mod build;
 mod fill;
 mod object;
 mod visibility;
@@ -79,7 +80,12 @@ pub struct Editor {
     subscriptions: Vec<Subscription>,
     pub(super) dialog: Option<(String, Entity<InputState>)>,
     custom_size: Option<Entity<crate::resolution::SizeDialog>>,
-    pub(super) favorites: HashMap<String, String>,
+    build_transitions: HashMap<&'static str, Entity<crate::transitions::TransitionDefaults>>,
+    build_selection: Vec<String>,
+    build_anchor: Option<usize>,
+    /// The canvas selection that the selected builds belong to.
+    build_scope: String,
+    build_scroll: gpui::ScrollHandle,
     paragraph: Option<(usize, usize)>,
     pub(super) notes: super::notes::Preview,
     pub(super) shape_menu: bool,
@@ -162,7 +168,6 @@ impl Editor {
             self.tab = "shape".into();
         }
         self.previews.clear();
-        self.favorites.clear();
         self.rows.reset();
     }
 }
@@ -365,44 +370,7 @@ impl SlideCanvas {
                 .selected
                 .ok_or("Select an object.".to_string())
                 .and_then(|index| editing::patch_shape(&self.slide, index, &spec.key, value)),
-            Target::Build => self
-                .selected
-                .ok_or("Select an object.".to_string())
-                .and_then(|index| {
-                    let layer = &self.slide["layers"][index];
-                    let mut next = if let Some((prefix, name)) = spec.key.split_once("Variable:") {
-                        let mut next = layer.clone();
-                        if !next[prefix]["transition"]["variables"].is_object() {
-                            next[prefix]["transition"]["variables"] = json!({});
-                        }
-                        next[prefix]["transition"]["variables"][name] = value;
-                        Ok(next)
-                    } else {
-                        super::builds::patch(layer, &self.slide, &spec.key, value)
-                    }?;
-                    if let Some(prefix) = spec.key.strip_suffix("Transition") {
-                        if next[prefix]["transition"]["effectId"]
-                            != layer[prefix]["transition"]["effectId"]
-                        {
-                            if let Some(direction) = self
-                                .editor
-                                .transitions
-                                .as_array()
-                                .and_then(|catalog| {
-                                    catalog.iter().find(|effect| {
-                                        effect["id"] == next[prefix]["transition"]["effectId"]
-                                    })
-                                })
-                                .and_then(|effect| effect["defaultDirection"].as_str())
-                            {
-                                next[prefix]["transition"]["direction"] = json!(direction);
-                            }
-                        }
-                    }
-                    let mut slide = (*self.slide).clone();
-                    slide["layers"][index] = next;
-                    Ok(slide)
-                }),
+            Target::Build => self.patch_build(&spec.key, value, cx),
             Target::Bounds => self
                 .selected
                 .ok_or("Select an object.".to_string())
@@ -429,28 +397,6 @@ impl SlideCanvas {
                         slide["layers"][index][&spec.key] = value;
                     }
                 } else {
-                    if spec.key.starts_with("slideTransition")
-                        || spec.key.starts_with("slideVariable:")
-                    {
-                        if spec.key == "slideTransition" && value == "" {
-                            slide.as_object_mut().unwrap().remove("transition");
-                            return Ok(slide);
-                        }
-                        let layer = json!({"id":"transition","type":"Shape","build":{"step":1,"start":"on-click","delaySeconds":0,"transition":slide["transition"]}});
-                        let field = spec.key.replacen("slide", "build", 1);
-                        let next = if let Some(name) = field.strip_prefix("buildVariable:") {
-                            let mut next = layer.clone();
-                            if !next["build"]["transition"]["variables"].is_object() {
-                                next["build"]["transition"]["variables"] = json!({});
-                            }
-                            next["build"]["transition"]["variables"][name] = value;
-                            next
-                        } else {
-                            super::builds::patch(&layer, &slide, &field, value)?
-                        };
-                        slide["transition"] = next["build"]["transition"].clone();
-                        return Ok(slide);
-                    }
                     match spec.key.as_str() {
                         "slideName" => slide["name"] = value,
                         "size" => {
@@ -1395,9 +1341,6 @@ impl SlideCanvas {
                 }
             }
         }
-        if self.editor.tab == "build" && section == "build" {
-            body = body.child(self.transition_favorites(cx));
-        }
         body.into_any_element()
     }
     fn video_input_field(
@@ -1992,6 +1935,7 @@ impl SlideCanvas {
         let compact_control = (spec.target == Target::Note
             && matches!(spec.key.as_str(), "fontFamily" | "fontWeight" | "fontSize"))
             || (spec.target == Target::Object && spec.key.starts_with("visibility"))
+            || matches!(spec.key.as_str(), "buildStart" | "buildDelay")
             || (self.selected.is_some()
                 && spec.target != Target::Note
                 && matches!(
@@ -3333,10 +3277,6 @@ impl SlideCanvas {
             }
             return;
         }
-        if let Some(prefix) = action.strip_prefix("preset:") {
-            self.save_transition_favorite(prefix, &name, None, cx);
-            return;
-        }
         if action == "delete-object" {
             self.editor.dialog = None;
             if let Some(index) = self.selected {
@@ -3484,8 +3424,6 @@ impl SlideCanvas {
                 "common.delete"
             } else if action == "prop-auto-clear" {
                 "props.autoClear.title"
-            } else if action.starts_with("preset:") {
-                "transition.favoriteName"
             } else if action == "new-theme" {
                 "theme.collections.new"
             } else {
@@ -3562,11 +3500,7 @@ impl SlideCanvas {
                 ));
             } else {
                 dialog = dialog.close_on_enter(false).child(Field::new(
-                    t.t(if action.starts_with("preset:") {
-                        "transition.favoriteName"
-                    } else {
-                        "theme.name"
-                    }),
+                    t.t("theme.name"),
                     div()
                         .debug_selector(|| "canvas-document-name".into())
                         .child(TextInput::new("theme-document-name", &input)),

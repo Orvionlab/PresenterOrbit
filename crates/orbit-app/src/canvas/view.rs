@@ -31,7 +31,7 @@ pub struct SlideCanvas {
     scrollbars: CanvasScrollbars,
     pub(super) gesture: Gesture,
     pub(super) selected: Option<usize>,
-    additional_selection: Vec<String>,
+    pub(super) additional_selection: Vec<String>,
     selection_anchor: Option<String>,
     pub(super) frames: Vec<Entity<FrameView>>,
     pub(super) planes: bool,

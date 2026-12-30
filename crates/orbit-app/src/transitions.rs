@@ -9,8 +9,8 @@ use gpui::{
 use orbit_host::native_transitions::{CUT_ID, DISSOLVE_ID, LIBRARY_DURATION_SECONDS};
 use orbit_ui::{
     controls::{
-        range_state, ActionButton, ButtonVariant, Popover, RangeInput, SegmentedControl,
-        SegmentedOption, SliderEvent, SliderState,
+        range_state, ActionButton, ButtonVariant, IconButton, Popover, RangeInput,
+        SegmentedControl, SegmentedOption, SliderEvent, SliderState,
     },
     i18n::Translator,
     ActiveTheme,
@@ -21,6 +21,7 @@ use crate::state::runtime::Runtime;
 
 mod picker;
 
+const SLIDER_SECONDS: f64 = 5.;
 const LIBRARY_DURATION: f32 = LIBRARY_DURATION_SECONDS as f32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,7 +131,15 @@ fn effect_transition(effect: &Effect, seconds: f64) -> Value {
     next
 }
 
-type InspectorChange = std::rc::Rc<dyn Fn(Value, &mut App)>;
+/// Set on an instance that edits a build of a slide object, where no transition means no build.
+#[derive(Clone)]
+struct Build {
+    label: String,
+    text: bool,
+    disabled: bool,
+}
+
+pub(crate) type InspectorChange = std::rc::Rc<dyn Fn(Value, &mut App)>;
 
 pub struct TransitionDefaults {
     kind: Kind,
@@ -142,6 +151,7 @@ pub struct TransitionDefaults {
     prop_id: Option<String>,
     media_id: Option<String>,
     media_value: Value,
+    build: Option<Build>,
     pub inspector: bool,
     pub preview: Option<Value>,
     preview_workspace: Option<String>,
@@ -161,7 +171,7 @@ fn seconds_of(slider: &Entity<SliderState>, cx: &App) -> f64 {
 
 impl TransitionDefaults {
     pub fn new(kind: Kind, runtime: Runtime, cx: &mut Context<Self>) -> Self {
-        let duration = range_state(0., 5., 0.1, LIBRARY_DURATION, cx);
+        let duration = range_state(0., SLIDER_SECONDS as f32, 0.1, LIBRARY_DURATION, cx);
         let duration_events = cx.subscribe(&duration, |this, slider, event: &SliderEvent, cx| {
             let seconds = seconds_of(&slider, cx);
             match event {
@@ -187,10 +197,12 @@ impl TransitionDefaults {
                 .await;
             let _ = this.update(cx, |this, cx| match catalog {
                 Ok(catalog) => {
+                    let text = this.build.as_ref().is_some_and(|build| build.text);
                     this.effects = catalog
                         .as_array()
                         .into_iter()
                         .flatten()
+                        .filter(|entry| text || entry["textOnly"] != true)
                         .filter_map(|entry| {
                             Some(Effect {
                                 id: entry["id"].as_str()?.to_string(),
@@ -217,6 +229,7 @@ impl TransitionDefaults {
             prop_id: None,
             media_id: None,
             media_value: Value::Null,
+            build: None,
             inspector: false,
             preview: None,
             preview_workspace: None,
@@ -251,10 +264,38 @@ impl TransitionDefaults {
             .ok()
             .flatten()
             .unwrap_or(Value::Null);
+        self.sync_value(next, cx);
+    }
+
+    fn sync_value(&mut self, next: Value, cx: &mut Context<Self>) {
         if self.media_value != next {
             self.media_value = next;
             cx.notify();
         }
+    }
+
+    pub fn for_build(
+        runtime: Runtime,
+        id: String,
+        label: String,
+        text: bool,
+        on_change: InspectorChange,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut picker = Self::for_media(runtime, id, on_change, cx);
+        picker.build = Some(Build {
+            label,
+            text,
+            disabled: false,
+        });
+        picker
+    }
+
+    pub fn sync_build(&mut self, value: Value, disabled: bool, cx: &mut Context<Self>) {
+        if let Some(build) = &mut self.build {
+            build.disabled = disabled;
+        }
+        self.sync_value(value, cx);
     }
 
     /// The transition being edited: the presentation's own (`Null` is the global default) or the default of this kind.
@@ -380,6 +421,209 @@ impl TransitionDefaults {
         }
     }
 
+    fn duration_controls(
+        &mut self,
+        transition: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [gpui::AnyElement; 2] {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let label = t.t("transition.picker.duration");
+        let input = self.duration_input(window, cx);
+        // The slider ends at five seconds, but imported durations can be longer.
+        let seconds = transition["durationSeconds"]
+            .as_f64()
+            .unwrap_or_else(|| seconds_of(&self.duration, cx));
+        if !input.focus_handle(cx).is_focused(window) {
+            let value = format!("{seconds:.1}");
+            if input.read(cx).value().as_ref() != value {
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
+        let owner = cx.weak_entity();
+        [
+            orbit_ui::controls::Field::new(
+                label.clone(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.metrics.space_xs)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "media-transition-duration".into())
+                            .child(RangeInput::new(&self.duration).label(label)),
+                    )
+                    .child(
+                        div().w(theme.metrics.control_height * 2.).child(
+                            orbit_ui::controls::NumberInput::new(
+                                "media-transition-seconds",
+                                &input,
+                            )
+                            .label(t.t("transition.picker.durationValue"))
+                            .range(
+                                0.,
+                                if self.build.is_some() {
+                                    10.
+                                } else {
+                                    SLIDER_SECONDS
+                                },
+                            )
+                            .step(0.1)
+                            .stepper()
+                            .on_step(move |value, window, cx| {
+                                let _ = owner
+                                    .update(cx, |this, cx| this.set_duration(value, window, cx));
+                            }),
+                        ),
+                    ),
+            )
+            .inline()
+            .into_any_element(),
+            ActionButton::new(
+                "media-transition-duration-reset",
+                t.t("transition.picker.reset"),
+            )
+            .compact()
+            .variant(ButtonVariant::Ghost)
+            .disabled((seconds - LIBRARY_DURATION_SECONDS).abs() < 0.05)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.set_duration(LIBRARY_DURATION_SECONDS, window, cx)
+            }))
+            .into_any_element(),
+        ]
+    }
+
+    /// The transition of an object build: its preview, name and duration, or only a button that adds one.
+    fn build_panel(
+        &mut self,
+        build: &Build,
+        transition: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = *cx.global::<Translator>();
+        let theme = *cx.theme();
+        let active = mode(transition);
+        let missing = transition.is_null();
+        let button = ActionButton::new(
+            "build-transition",
+            t.t(if missing {
+                "theme.inspector.addBuild"
+            } else {
+                "build.change"
+            }),
+        )
+        .compact()
+        .disabled(build.disabled)
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)));
+        let owner = cx.weak_entity();
+        let mut popover =
+            Popover::new("build-transition-picker", button).on_dismiss(move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| this.close_picker(cx));
+            });
+        if self.picker.open {
+            popover = popover.content(self.picker_panel(active, window, cx));
+        }
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(theme.metrics.space_xs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(build.label.clone()),
+            );
+        if missing {
+            return header.child(popover).into_any_element();
+        }
+        self.start_thumbs(cx);
+        let effect = transition["effectId"].as_str().unwrap_or(CUT_ID);
+        let name = if active == Mode::Cut {
+            t.t("transition.default.cut").into()
+        } else {
+            self.effects
+                .iter()
+                .find(|known| known.id.eq_ignore_ascii_case(effect))
+                .map_or_else(|| effect.to_owned().into(), |known| known.name.clone())
+        };
+        let starred = self.runtime.content.read(cx).workspace["transitionPresets"]
+            .as_array()
+            .is_some_and(|presets| {
+                presets
+                    .iter()
+                    .any(|preset| preset["transition"] == *transition)
+            });
+        let image = self.picker.thumbs.get(&effect.to_uppercase()).cloned();
+        let (favorite, favorite_name) = (transition.clone(), name.clone());
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(theme.metrics.space_xs)
+            .child(
+                header
+                    .child(
+                        IconButton::new(
+                            "build-transition-favorite",
+                            "star",
+                            t.t(if starred {
+                                "transition.picker.removeFavorite"
+                            } else {
+                                "transition.picker.addFavorite"
+                            }),
+                        )
+                        .selected(starred)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_favorite(favorite.clone(), &favorite_name, cx)
+                        })),
+                    )
+                    .child(
+                        IconButton::new("build-transition-remove", "trash", t.t("common.remove"))
+                            .disabled(build.disabled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_picker(cx);
+                                this.save(Value::Null, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.metrics.space_sm)
+                    .child(
+                        div()
+                            .w_1_2()
+                            .flex_none()
+                            .aspect_ratio(16. / 9.)
+                            .bg(theme.colors.preview_matte_bg)
+                            .children(image.map(|image| {
+                                gpui::img(image)
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Contain)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_col()
+                            .gap(theme.metrics.space_xs)
+                            .child(div().truncate().child(name))
+                            .child(popover),
+                    ),
+            );
+        if shows_duration(active) {
+            panel = panel.children(self.duration_controls(transition, window, cx));
+        }
+        panel.into_any_element()
+    }
+
     /// Saves a new duration for the current default; a cut has none, so the value only waits for the next pick.
     fn save_duration(&mut self, seconds: f64, cx: &mut Context<Self>) {
         let mut next = self.transition(cx);
@@ -399,6 +643,7 @@ impl Render for TransitionDefaults {
         if let Some(stored) = transition["durationSeconds"]
             .as_f64()
             .filter(|_| active != Mode::Cut)
+            .map(|stored| stored.min(SLIDER_SECONDS))
         {
             if (stored - seconds_of(&self.duration, cx)).abs() > 0.05 {
                 self.duration
@@ -407,6 +652,9 @@ impl Render for TransitionDefaults {
         }
         if self.prop_id.is_some() || self.slide_id.is_some() && !self.inspector {
             return self.picker_panel(active, window, cx).into_any_element();
+        }
+        if let Some(build) = self.build.clone() {
+            return self.build_panel(&build, &transition, window, cx);
         }
         if self.media_id.is_some() {
             let effect = transition["effectId"].as_str().unwrap_or_default();
@@ -449,67 +697,7 @@ impl Render for TransitionDefaults {
                     );
                 }
                 if shows_duration(active) && !self.picker.open {
-                    let label = t.t("transition.picker.duration");
-                    let input = self.duration_input(window, cx);
-                    let seconds = seconds_of(&self.duration, cx);
-                    if !input.focus_handle(cx).is_focused(window) {
-                        let value = format!("{seconds:.1}");
-                        if input.read(cx).value().as_ref() != value {
-                            input.update(cx, |input, cx| input.set_value(value, window, cx));
-                        }
-                    }
-                    let owner = cx.weak_entity();
-                    controls = controls
-                        .child(
-                            orbit_ui::controls::Field::new(
-                                label.clone(),
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme.metrics.space_xs)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .debug_selector(|| "media-transition-duration".into())
-                                            .child(RangeInput::new(&self.duration).label(label)),
-                                    )
-                                    .child(
-                                        div().w(theme.metrics.control_height * 2.).child(
-                                            orbit_ui::controls::NumberInput::new(
-                                                "media-transition-seconds",
-                                                &input,
-                                            )
-                                            .label(t.t("transition.picker.durationValue"))
-                                            .range(0., 5.)
-                                            .step(0.1)
-                                            .stepper()
-                                            .on_step(
-                                                move |value, window, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.set_duration(value, window, cx)
-                                                    });
-                                                },
-                                            ),
-                                        ),
-                                    ),
-                            )
-                            .inline(),
-                        )
-                        .child(
-                            ActionButton::new(
-                                "media-transition-duration-reset",
-                                t.t("transition.picker.reset"),
-                            )
-                            .compact()
-                            .variant(ButtonVariant::Ghost)
-                            .disabled((seconds - LIBRARY_DURATION_SECONDS).abs() < 0.05)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.set_duration(LIBRARY_DURATION_SECONDS, window, cx)
-                                },
-                            )),
-                        );
+                    controls = controls.children(self.duration_controls(&transition, window, cx));
                 }
                 controls = controls.child(
                     orbit_ui::controls::IconButton::new(

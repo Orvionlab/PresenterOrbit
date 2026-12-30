@@ -63,6 +63,7 @@ pub fn take(
     document: &Document,
     index: usize,
     reorder_pending: bool,
+    advance_builds: bool,
     cx: &mut App,
 ) {
     if document.cues.get(index).is_none() {
@@ -86,6 +87,7 @@ pub fn take(
         .library_id_for_item(&document.item.id)
         .to_string();
     let (command, mut payload) = cue_payload(document, index, &library);
+    payload["advanceBuilds"] = json!(advance_builds);
     let timing = if reorder_pending {
         // Master cues are unique by slide ID. Their playlist occurrence IDs contain a position.
         if document.arrangement.is_empty() {
@@ -593,7 +595,7 @@ fn take_document_edge(
                             .rposition(|cue| cue["disabled"] != true)
                     };
                     if let Some(index) = index {
-                        take(&runtime, &document, index, false, cx);
+                        take(&runtime, &document, index, false, false, cx);
                     } else if header_step {
                         if let Some((playlist, index)) = &occurrence {
                             reveal_next_playlist_header(&runtime, playlist, *index, cx);

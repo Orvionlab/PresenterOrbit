@@ -1089,35 +1089,6 @@ impl SlideCanvas {
                 .named("theme.objectLink.labelColor"),
             );
         }
-        if self.kind == DocumentKind::Slide && tab == "build" {
-            let fake = json!({"layers":[{"id":"transition","type":"Shape","build":{"step":1,"start":"on-click","delaySeconds":0,"transition":self.slide["transition"]}}]});
-            for mut field in
-                super::catalog::fields("build", &fake, Some(0), None, &self.editor.transitions)
-            {
-                if field.key.starts_with("buildTransition")
-                    || field.key.starts_with("buildVariable:")
-                {
-                    field.key = field.key.replacen("build", "slide", 1);
-                    field.target = Target::Slide;
-                    if field.key == "slideTransition" {
-                        field.label = "transition.effect".into();
-                        if let Kind::Choice(options) = &mut field.kind {
-                            options.insert(
-                                0,
-                                (
-                                    String::new(),
-                                    cx.global::<Translator>().t("transition.none"),
-                                ),
-                            );
-                        }
-                        if self.slide["transition"].is_null() {
-                            field.value = json!("");
-                        }
-                    }
-                    fields.push(field);
-                }
-            }
-        }
         fields
     }
     pub(super) fn document_tabs(&self) -> bool {

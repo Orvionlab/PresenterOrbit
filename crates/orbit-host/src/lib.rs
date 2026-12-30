@@ -5483,6 +5483,46 @@ fn execute_native_remote_slide_navigation(
     }))
 }
 
+/// Starts the next build of the slide on air, or returns nothing when all of its builds have run.
+pub(crate) fn advance_live_build(
+    snapshot: &Value,
+    live_slide: &Value,
+) -> Result<Option<(Value, Value)>, String> {
+    let live_build_step = media_action_number_value(&snapshot["liveBuildStep"]).unwrap_or(0.0);
+    let theme = native_automation::resolve_live_theme(snapshot, live_slide)?;
+    let Some(next_step) = slide_build_steps(live_slide, theme.as_ref())
+        .into_iter()
+        .find(|step| *step as f64 > live_build_step)
+    else {
+        return Ok(None);
+    };
+    let started_at_ms = Utc::now().timestamp_millis();
+    let timeline_started_at_ms = snapshot["timelineStartedAtMs"]
+        .as_i64()
+        .filter(|value| *value > 0)
+        .unwrap_or(started_at_ms);
+    let patch = json!({
+        "liveBuildStep": next_step,
+        "timelineStartedAtMs": timeline_started_at_ms,
+        "liveBuildStepStartedAtMsByStep": add_remote_build_step_clock(
+            snapshot.get("liveBuildStepStartedAtMsByStep"),
+            next_step,
+            timeline_started_at_ms,
+            started_at_ms,
+        ),
+    });
+    let mut next = snapshot.clone();
+    next.as_object_mut()
+        .ok_or("Cached output snapshot must be an object.")?
+        .extend(
+            patch
+                .as_object()
+                .expect("a build patch is an object")
+                .clone(),
+        );
+    Ok(Some((next, patch)))
+}
+
 fn navigate_remote_slide_in_output_snapshot(
     snapshot: &Value,
     direction: i8,
@@ -5528,39 +5568,8 @@ fn navigate_remote_slide_in_output_snapshot(
             .get("liveSlide")
             .filter(|_| current_index.is_some_and(|index| enabled(&slides[index])))
         {
-            let live_build_step = snapshot_object
-                .get("liveBuildStep")
-                .and_then(media_action_number_value)
-                .unwrap_or(0.0);
-            if let Some(next_step) = remote_slide_next_build_step(current, live_build_step) {
-                let started_at_ms = Utc::now().timestamp_millis();
-                let mut next = snapshot.clone();
-                let next_object = next.as_object_mut().expect("validated snapshot object");
-                let timeline_started_at_ms = snapshot_object
-                    .get("timelineStartedAtMs")
-                    .and_then(Value::as_i64)
-                    .filter(|value| *value > 0)
-                    .unwrap_or(started_at_ms);
-                next_object.insert("liveBuildStep".to_string(), json!(next_step));
-                next_object.insert(
-                    "timelineStartedAtMs".to_string(),
-                    json!(timeline_started_at_ms),
-                );
-                next_object.insert(
-                    "liveBuildStepStartedAtMsByStep".to_string(),
-                    add_remote_build_step_clock(
-                        snapshot_object.get("liveBuildStepStartedAtMsByStep"),
-                        next_step as u64,
-                        timeline_started_at_ms,
-                        started_at_ms,
-                    ),
-                );
-                let patch = json!({
-                    "liveBuildStep": next_step,
-                    "timelineStartedAtMs": timeline_started_at_ms,
-                    "liveBuildStepStartedAtMsByStep": next["liveBuildStepStartedAtMsByStep"]
-                });
-                return Ok(Some((next, patch)));
+            if let Some(step) = advance_live_build(snapshot, current)? {
+                return Ok(Some(step));
             }
         }
     }
@@ -5786,47 +5795,33 @@ fn add_remote_build_step_clock(
     Value::Object(clock)
 }
 
-fn remote_slide_next_build_step(slide: &Value, current: f64) -> Option<f64> {
-    let mut next = f64::INFINITY;
-    for layer in slide
-        .get("layers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if layer.get("hidden").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        for key in ["build", "buildOut"] {
-            if let Some(step) = layer
-                .get(key)
-                .and_then(|build| build.get("step"))
-                .and_then(media_action_number_value)
-                .filter(|step| {
-                    *step > 0.0 && step.fract() == 0.0 && *step <= 9_007_199_254_740_991.0
-                })
-            {
-                if step > current {
-                    next = next.min(step);
-                }
-            }
-        }
-        for step in layer
-            .get("textReveal")
-            .and_then(|reveal| reveal.get("children"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|child| child.get("step"))
-            .filter_map(media_action_number_value)
-            .filter(|step| *step > 0.0 && step.fract() == 0.0 && *step <= 9_007_199_254_740_991.0)
-        {
-            if step > current {
-                next = next.min(step);
-            }
-        }
+/// The steps that a stored slide runs through before the next slide, in order.
+pub fn slide_build_steps(slide: &Value, theme: Option<&Value>) -> std::collections::BTreeSet<u64> {
+    fn layers(source: &Value) -> &[Value] {
+        source["layers"].as_array().map_or(&[], Vec::as_slice)
     }
-    next.is_finite().then_some(next)
+    let base = theme.map_or(&[][..], layers);
+    let overrides = &slide["themeLayerOverrides"];
+    let local = layers(slide)
+        .iter()
+        .filter(|layer| !base.iter().any(|base| base["id"] == layer["id"]))
+        .map(|layer| (layer, &Value::Null));
+    base.iter()
+        .map(|layer| (layer, &overrides[layer["id"].as_str().unwrap_or("")]))
+        .chain(local)
+        .filter_map(|(layer, patch)| {
+            let field = |key: &str| patch.get(key).unwrap_or(&layer[key]);
+            (field("hidden") != true)
+                .then(|| [field("build"), field("buildOut"), field("textReveal")])
+        })
+        .flat_map(|[build, out, reveal]| {
+            let parts = reveal["children"].as_array();
+            [build, out].into_iter().chain(parts.into_iter().flatten())
+        })
+        .filter_map(|build| media_action_number_value(&build["step"]))
+        .filter(|step| *step > 0.0 && step.fract() == 0.0 && *step <= 9_007_199_254_740_991.0)
+        .map(|step| step as u64)
+        .collect()
 }
 
 fn show_output_snapshot_look_layer(

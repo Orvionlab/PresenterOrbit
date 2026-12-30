@@ -228,6 +228,9 @@ pub(super) fn decode_builds(
             }
             if let Some(step) = uuid(&build, 1).and_then(|id| steps.get(&id).copied()) {
                 value.insert("step".into(), json!(step));
+                if step == 0 {
+                    value.insert("start".into(), json!("with-slide"));
+                }
             }
             if value.contains_key("step")
                 && value
@@ -264,6 +267,9 @@ pub(super) fn decode_builds(
             }
             if let Some(step) = steps.get(&id) {
                 value["step"] = json!(step);
+                if *step == 0 {
+                    value["start"] = json!("with-slide");
+                }
             } else if varint_field(&child, 4).unwrap_or(0) >= skipped_children {
                 unsupported.push("child build missing from element build order".into());
             }

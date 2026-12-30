@@ -47,10 +47,7 @@ impl Field {
             value,
             disabled: false,
             integer: target == Target::Bounds
-                || matches!(
-                    key,
-                    "buildStep" | "buildOutStep" | "textListLevel" | "textListStart" | "inputIndex"
-                ),
+                || matches!(key, "textListLevel" | "textListStart" | "inputIndex"),
         }
     }
     pub fn named(mut self, label: &str) -> Self {
@@ -450,88 +447,38 @@ pub fn fields(
             }
         }
         "build" => {
-            if editing::is_text(layer) {
+            if editing::is_text(layer)
+                && (layer["build"].is_object() || layer["textReveal"].is_object())
+            {
+                let mode = layer["textReveal"]["mode"]
+                    .as_str()
+                    .unwrap_or("whole-object");
                 out.push(Field::new(
                     "buildDelivery",
                     Target::Build,
                     choices(&["whole-object", "paragraph", "underline"]),
-                    layer["textReveal"]
-                        .get("mode")
-                        .cloned()
-                        .unwrap_or(json!("whole-object")),
+                    json!(mode),
                 ));
+                if mode == "paragraph" {
+                    let options = super::builds::text_parts(slide, layer, mode)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, text)| (index.to_string(), text))
+                        .collect();
+                    let from = layer["textReveal"]["fromIndex"].as_u64().unwrap_or(0);
+                    out.push(
+                        Field::new(
+                            "buildFrom",
+                            Target::Build,
+                            Kind::Choice(options),
+                            json!(from.to_string()),
+                        )
+                        .named("theme.inspector.buildFrom"),
+                    );
+                }
             }
             for prefix in ["build", "buildOut"] {
-                out.push(Field::new(
-                    &format!("{prefix}Enabled"),
-                    Target::Build,
-                    Kind::Bool,
-                    json!(layer[prefix].is_object()),
-                ));
                 if layer[prefix].is_object() {
-                    for (suffix, kind, value) in [
-                        (
-                            "Step",
-                            Kind::Number(1., 9_007_199_254_740_991.),
-                            layer[prefix]["step"].clone(),
-                        ),
-                        (
-                            "Start",
-                            choices(&["on-click", "after-previous"]),
-                            layer[prefix]["start"].clone(),
-                        ),
-                        (
-                            "Delay",
-                            Kind::Number(0., 100000.),
-                            layer[prefix]["delaySeconds"].clone(),
-                        ),
-                    ] {
-                        out.push(Field::new(
-                            &format!("{prefix}{suffix}"),
-                            Target::Build,
-                            kind,
-                            value,
-                        ));
-                    }
-                    let mut effects = vec![
-                        (
-                            super::builds::CUT.into(),
-                            "i18n:theme.gpui.option.cut".into(),
-                        ),
-                        (
-                            super::builds::DISSOLVE.into(),
-                            "i18n:theme.gpui.option.dissolve".into(),
-                        ),
-                    ];
-                    if let Some(catalog) = transitions.as_array() {
-                        for effect in catalog {
-                            if let (Some(id), Some(name)) =
-                                (effect["id"].as_str(), effect["name"].as_str())
-                            {
-                                effects.push((id.into(), name.into()));
-                            }
-                        }
-                    }
-                    out.push(Field::new(
-                        &format!("{prefix}Transition"),
-                        Target::Build,
-                        Kind::Choice(effects),
-                        layer[prefix]["transition"]
-                            .get("effectId")
-                            .cloned()
-                            .unwrap_or(json!(super::builds::CUT)),
-                    ));
-                    if layer[prefix]["transition"]["effectId"]
-                        .as_str()
-                        .is_some_and(|id| id != super::builds::CUT)
-                    {
-                        out.push(Field::new(
-                            &format!("{prefix}TransitionDuration"),
-                            Target::Build,
-                            Kind::Number(0., 10.),
-                            layer[prefix]["transition"]["durationSeconds"].clone(),
-                        ));
-                    }
                     if let Some(effect) = transitions.as_array().and_then(|effects| {
                         effects
                             .iter()

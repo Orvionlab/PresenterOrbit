@@ -286,7 +286,7 @@ impl SlideCanvas {
         )
     }
 
-    fn object_field(
+    pub(super) fn object_field(
         &mut self,
         field: Spec,
         window: &mut Window,
@@ -304,6 +304,8 @@ impl SlideCanvas {
             "width" => Some("theme.width"),
             "height" => Some("theme.height"),
             "rotation" => Some("theme.rotation"),
+            "buildStart" => Some("build.start"),
+            "buildDelay" => Some("build.delay"),
             _ => None,
         }
         .map(|key| cx.global::<Translator>().t(key));
@@ -980,64 +982,7 @@ impl SlideCanvas {
             body = body.child(styles);
         }
         if tab == "build" {
-            for (prefix, label) in [
-                ("build", "build.enabled"),
-                ("buildOut", "build.out.enabled"),
-            ] {
-                let enabled = take(&mut specs, &format!("{prefix}Enabled"));
-                let active = enabled.as_ref().is_some_and(|field| field.value == true);
-                let mut section = div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme.metrics.space_xs)
-                    .py(theme.metrics.space_xs)
-                    .border_b_1()
-                    .border_color(theme.colors.border);
-                if active {
-                    if let Some(field) = enabled {
-                        section = section.child(self.object_field(field, window, cx));
-                    }
-                } else if let Some(field) = enabled {
-                    section = section.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(t.t(label))
-                            .child(
-                                ActionButton::new(
-                                    SharedString::from(format!("{prefix}-add")),
-                                    t.t("theme.inspector.addBuild"),
-                                )
-                                .compact()
-                                .on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        view.patch_inspector(&field, json!(true), cx)
-                                    },
-                                )),
-                            ),
-                    );
-                }
-                let mut rest = Vec::new();
-                for field in specs {
-                    if field.key.starts_with(prefix)
-                        && (prefix == "buildOut" || !field.key.starts_with("buildOut"))
-                    {
-                        section = section.child(self.object_field(field, window, cx));
-                    } else {
-                        rest.push(field);
-                    }
-                }
-                specs = rest;
-                body = body.child(section);
-            }
-            for field in specs {
-                body = body.child(self.object_field(field, window, cx));
-            }
-            body = body
-                .child(self.build_order(cx))
-                .child(self.editor_collections("build", window, cx));
-            return body.into_any_element();
+            return self.build_inspector(body, specs, window, cx);
         }
         let sections: &[(&str, Option<&str>)] = if tab == "shape" {
             &[
@@ -1344,52 +1289,5 @@ impl SlideCanvas {
             }
             _ => true,
         }
-    }
-
-    fn build_order(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = *cx.global::<Translator>();
-        let mut entries = Vec::new();
-        for (index, layer) in self.slide["layers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            for (key, label) in [
-                ("build", "build.enabled"),
-                ("buildOut", "build.out.enabled"),
-            ] {
-                if let Some(step) = layer[key]["step"].as_u64() {
-                    entries.push((
-                        step,
-                        index,
-                        label,
-                        layer["name"].as_str().unwrap_or("").to_string(),
-                    ));
-                }
-            }
-        }
-        entries.sort_by_key(|(step, index, _, _)| (*step, *index));
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .min_h(cx.theme().metrics.row_height * 4.)
-            .child(PanelHeader::new(t.t("theme.inspector.buildOrder")));
-        for (step, index, label, name) in entries {
-            body = body.child(
-                list_row(
-                    SharedString::from(format!("build-order-{index}-{label}")),
-                    self.selected == Some(index),
-                    cx,
-                )
-                .child(format!("{step}. {name} · {}", t.t(label)))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.select_only(Some(index));
-                    view.editor.scope.clear();
-                    cx.notify();
-                })),
-            );
-        }
-        body.into_any_element()
     }
 }

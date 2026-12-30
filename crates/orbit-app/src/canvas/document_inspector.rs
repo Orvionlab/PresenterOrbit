@@ -404,6 +404,14 @@ impl SlideCanvas {
                     transition.inspector = true;
                 });
                 body = body.child(transition);
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .child(self.build_order(window, cx))
+                    .into_any_element();
             }
             _ => {}
         }

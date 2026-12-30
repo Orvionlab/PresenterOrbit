@@ -2186,12 +2186,20 @@
   "build.enabled": "Object laten verschijnen",
   "build.out.enabled": "Object laten verdwijnen",
   "build.delivery": "Weergave",
-  "build.delivery.wholeObject": "Hele object",
+  "build.delivery.wholeObject": "Alles tegelijk",
   "build.delivery.byParagraph": "Per alinea",
   "build.delivery.byUnderline": "Per onderstreping",
   "build.progress": "Opbouwstappen: {current} van {total}",
   "build.step": "Stap",
   "build.start": "Start",
+  "build.row.in": "In {effect}",
+  "build.row.out": "Uit {effect}",
+  "build.change": "Wijzigen",
+  "build.withPrevious": "Met vorige",
+  "build.withSlide": "Met dia",
+  "build.afterTransition": "Na overgang",
+  "build.orderInvalid": "Een object kan niet verdwijnen voordat het verschijnt.",
+  "theme.inspector.buildFrom": "Beginnen bij",
   "build.onClick": "Bij klik",
   "build.afterPrevious": "Na vorige",
   "build.start.imported": "Geïmporteerde start",
@@ -3769,12 +3777,7 @@
   "transition.catalogUnavailable": "De overgangsbibliotheek is niet beschikbaar.",
   "transition.workspaceRequired": "Open een werkruimte om overgangen op te slaan.",
   "transition.saveFailed": "De overgang kon niet worden opgeslagen.",
-  "transition.favorite": "Favoriet",
-  "transition.deleteFavorite": "Favoriet verwijderen",
-  "transition.favoriteName": "Naam van favoriet",
-  "transition.saveFavorite": "Opslaan als favoriet",
   "transition.favoriteNameRequired": "Geef de favoriet een naam.",
-  "transition.favoriteRemoved": "De favoriet is verwijderd voordat er werd opgeslagen.",
   "media.effectChain.title": "Effecten",
   "media.effectChain.add": "Effect toevoegen",
   "media.effectChain.choose": "Kies een effect",
@@ -4872,63 +4875,15 @@
   "@theme.gpui.dataFillSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.buildEnabled": "Build ingeschakeld",
-  "@theme.gpui.buildEnabled": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildStep": "Build stap",
-  "@theme.gpui.buildStep": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildStart": "Build begin",
-  "@theme.gpui.buildStart": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildDelay": "Build vertraging",
-  "@theme.gpui.buildDelay": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildTransition": "Build overgang",
-  "@theme.gpui.buildTransition": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildTransitionDuration": "Build overgang duur",
-  "@theme.gpui.buildTransitionDuration": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildTransitionDirection": "Build overgang richting",
+  "theme.gpui.buildTransitionDirection": "Richting",
   "@theme.gpui.buildTransitionDirection": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.buildOutEnabled": "Build uit ingeschakeld",
-  "@theme.gpui.buildOutEnabled": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutStep": "Build uit stap",
-  "@theme.gpui.buildOutStep": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutStart": "Build uit begin",
-  "@theme.gpui.buildOutStart": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutDelay": "Build uit vertraging",
-  "@theme.gpui.buildOutDelay": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutTransition": "Build uit overgang",
-  "@theme.gpui.buildOutTransition": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutTransitionDuration": "Build uit overgang duur",
-  "@theme.gpui.buildOutTransitionDuration": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutTransitionDirection": "Build uit overgang richting",
+  "theme.gpui.buildOutTransitionDirection": "Richting",
   "@theme.gpui.buildOutTransitionDirection": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.buildDelivery": "Build opbouw",
+  "theme.gpui.buildDelivery": "Weergave",
   "@theme.gpui.buildDelivery": {
     "description": "Theme inspector field label"
   },

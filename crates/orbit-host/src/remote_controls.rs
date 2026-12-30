@@ -427,14 +427,35 @@ fn execute_resolved(
         &committed
     };
     let mut staged = registry.clone();
-    let (mut next, mut patch) = match mutate(
-        &cached,
-        workspace,
-        &mut staged,
-        command,
-        payload,
-        operator.is_some(),
-        operator.as_ref().and_then(|cue| cue.presentation),
+    // A click on the slide on air runs its next build before the click takes the slide again.
+    let on_air = payload["advanceBuilds"] == true
+        && [
+            ("liveItemId", "presentationId"),
+            ("liveSlideId", "slideId"),
+            ("liveCueInstanceId", "cueInstanceId"),
+            ("livePlaylistEntryId", "playlistEntryId"),
+        ]
+        .iter()
+        .all(|(live, target)| cached[*live] == payload[*target]);
+    let build = if on_air {
+        crate::advance_live_build(&cached, &cached["liveSlide"])?
+    } else {
+        None
+    };
+    let advances_build = build.is_some();
+    let (mut next, mut patch) = match build.map_or_else(
+        || {
+            mutate(
+                &cached,
+                workspace,
+                &mut staged,
+                command,
+                payload,
+                operator.is_some(),
+                operator.as_ref().and_then(|cue| cue.presentation),
+            )
+        },
+        Ok,
     ) {
         Ok(value) => value,
         Err(error) => {
@@ -443,7 +464,10 @@ fn execute_resolved(
             )
         }
     };
-    if let Some(transition) = operator.and_then(|cue| cue.slide_transition) {
+    if let Some(transition) = operator
+        .filter(|_| !advances_build)
+        .and_then(|cue| cue.slide_transition)
+    {
         next["slideTransition"] = transition.clone();
     }
     let prop_auto_clear = if command == "prop" && payload["action"] == "show" {

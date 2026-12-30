@@ -383,7 +383,12 @@ impl TransitionDefaults {
         self.highlight(id.to_string(), cx);
     }
 
-    fn toggle_favorite(&mut self, transition: Value, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn toggle_favorite(
+        &mut self,
+        transition: Value,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mut presets) = self.runtime.content.read(cx).workspace["transitionPresets"]
             .as_array()
             .cloned()
@@ -430,7 +435,12 @@ impl TransitionDefaults {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let seconds = (seconds.clamp(MIN_SECONDS, MAX_SECONDS) * 10.).round() / 10.;
+        let longest = if self.build.is_some() {
+            10.
+        } else {
+            MAX_SECONDS
+        };
+        let seconds = (seconds.clamp(MIN_SECONDS, longest) * 10.).round() / 10.;
         self.duration.update(cx, |slider, cx| {
             slider.set_value(seconds as f32, window, cx)
         });
@@ -712,7 +722,7 @@ impl TransitionDefaults {
             .track_scroll(&self.picker.scroll)
             .px(theme.metrics.space_xs)
             .pb(theme.metrics.space_xs);
-        if self.has_override() {
+        if self.has_override() && self.build.is_none() {
             scroll = scroll.child(
                 div()
                     .id("transition-use-default")

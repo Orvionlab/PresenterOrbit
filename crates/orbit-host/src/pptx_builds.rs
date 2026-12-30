@@ -95,9 +95,6 @@ fn paragraph_reveal(
         lines.push(effect.map(|effect| &effect.build));
     }
     let shown = lines.iter().take_while(|build| build.is_none()).count();
-    if shown > 0 && !target.build["transition"].is_null() {
-        return None;
-    }
     let mut children = Vec::new();
     let mut previous = 0;
     for (line, build) in lines.iter().enumerate().skip(shown) {
@@ -116,7 +113,15 @@ fn paragraph_reveal(
             "start": build["start"].clone(),
         }));
     }
-    let build = (*lines.first()?).cloned();
+    let build = match lines.first()? {
+        Some(build) => Some((*build).clone()),
+        // The first lines are on the slide already. A build without a step only holds the
+        // transition of the lines that follow.
+        None if !target.build["transition"].is_null() => {
+            Some(json!({"start": "on-click", "transition": target.build["transition"]}))
+        }
+        None => None,
+    };
     let reveal = json!({"mode": "paragraph", "fromIndex": shown, "children": children});
     Some((index, build, reveal))
 }
@@ -168,7 +173,8 @@ fn read<'a>(
         let seconds = duration(effect);
         let kind = effect.attribute("nodeType").unwrap_or_default();
         let after = kind.starts_with("after");
-        if kind.starts_with("click") {
+        // An effect after another one is a step that starts by itself.
+        if kind.starts_with("click") || after && step > 0 {
             step += 1;
         }
         let (start, delay) = if step == 0 {
@@ -200,14 +206,27 @@ fn read<'a>(
             Some("12") => Some("bottom-left"),
             _ => None,
         };
-        let (name, same) = match effect.attribute("presetID").unwrap_or_default() {
-            "1" => (None, true),
-            "10" => (Some("Dissolve"), true),
-            "2" => (Some("Move In"), true),
-            "22" => (Some("Wipe"), true),
-            "9" => (Some("Random Pixels"), true),
-            "23" | "53" => (Some("Zoom In"), false),
-            _ => (Some("Dissolve"), false),
+        let (name, side, same) = match effect.attribute("presetID").unwrap_or_default() {
+            "1" => (None, None, true),
+            "10" => (Some("Dissolve"), None, true),
+            "2" => (Some("Move In"), side, true),
+            "22" => (Some("Wipe"), side, true),
+            "9" => (Some("Random Pixels"), None, true),
+            // Blinds and random bars have no equivalent that draws in strips.
+            "3" | "14" | "18" => (Some("Wipe"), side, false),
+            // Box, circle, diamond, plus, wedge and wheel.
+            "4" | "6" | "8" | "13" | "20" | "21" => (Some("Iris"), None, false),
+            "5" => (Some("Random Squares"), None, false),
+            // Crawl, peek, ease, credits, light speed, whip and glide.
+            "7" | "12" | "28" | "29" | "34" | "41" | "54" => (Some("Move In"), side, false),
+            "16" => (Some("Door"), None, false),
+            "19" | "45" | "56" => (Some("Flip"), None, false),
+            // Zooms, compress, expand, grow and turn, revolve and spinner.
+            "23" | "31" | "43" | "49" | "50" | "53" | "55" => (Some("Zoom In"), None, false),
+            // Float, rise up and ascend, and descend.
+            "30" | "37" | "42" => (Some("Move In"), Some("bottom"), false),
+            "47" => (Some("Move In"), Some("top"), false),
+            _ => (Some("Dissolve"), None, false),
         };
         if !same {
             lost.push("some animations are replaced by a similar one".into());

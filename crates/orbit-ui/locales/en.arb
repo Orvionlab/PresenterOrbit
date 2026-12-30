@@ -6626,7 +6626,7 @@
   "build.enabled": "Build in",
   "build.out.enabled": "Build out",
   "build.delivery": "Delivery",
-  "build.delivery.wholeObject": "Whole object",
+  "build.delivery.wholeObject": "All at once",
   "build.delivery.byParagraph": "By paragraph",
   "build.delivery.byUnderline": "By underline",
   "build.progress": "Builds: {current} of {total}",
@@ -6686,6 +6686,38 @@
   "build.transition.duration.invalid": "Enter a duration from 0 to 10 seconds.",
   "@build.transition.duration.invalid": {
     "description": "Validation message for an invalid imported object transition duration."
+  },
+  "build.row.in": "In {effect}",
+  "@build.row.in": {
+    "description": "Row of the build order: the transition with which an object appears."
+  },
+  "build.row.out": "Out {effect}",
+  "@build.row.out": {
+    "description": "Row of the build order: the transition with which an object disappears."
+  },
+  "build.change": "Change",
+  "@build.change": {
+    "description": "Button that chooses another transition for an object build."
+  },
+  "build.withPrevious": "With previous",
+  "@build.withPrevious": {
+    "description": "Start of an object build together with the build before it."
+  },
+  "build.withSlide": "With slide",
+  "@build.withSlide": {
+    "description": "Start of an object build together with the slide."
+  },
+  "build.afterTransition": "After transition",
+  "@build.afterTransition": {
+    "description": "Start of the first object build after the slide transition."
+  },
+  "build.orderInvalid": "An object cannot disappear before it appears.",
+  "@build.orderInvalid": {
+    "description": "Message when a change to the build order is refused."
+  },
+  "theme.inspector.buildFrom": "Build from",
+  "@theme.inspector.buildFrom": {
+    "description": "Theme inspector field: the paragraph at which a text object starts to build."
   },
   "build.onClick": "On click",
   "@build.onClick": {
@@ -9477,29 +9509,9 @@
   "@transition.saveFailed": {
     "description": "Slide transition authoring: saveFailed"
   },
-  "transition.favorite": "Favorite",
-  "@transition.favorite": {
-    "description": "Slide transition authoring: favorite"
-  },
-  "transition.deleteFavorite": "Delete favorite",
-  "@transition.deleteFavorite": {
-    "description": "Slide transition authoring: deleteFavorite"
-  },
-  "transition.favoriteName": "Favorite name",
-  "@transition.favoriteName": {
-    "description": "Slide transition authoring: favoriteName"
-  },
-  "transition.saveFavorite": "Save as favorite",
-  "@transition.saveFavorite": {
-    "description": "Slide transition authoring: saveFavorite"
-  },
   "transition.favoriteNameRequired": "Enter a name for the favorite.",
   "@transition.favoriteNameRequired": {
     "description": "Slide transition authoring: favoriteNameRequired"
-  },
-  "transition.favoriteRemoved": "The favorite was removed before saving.",
-  "@transition.favoriteRemoved": {
-    "description": "Slide transition authoring: favoriteRemoved"
   },
   "media.effectChain.title": "Effects",
   "@media.effectChain.title": {
@@ -11497,63 +11509,15 @@
   "@theme.gpui.dataFillSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.buildEnabled": "Build Enabled",
-  "@theme.gpui.buildEnabled": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildStep": "Build Step",
-  "@theme.gpui.buildStep": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildStart": "Build Start",
-  "@theme.gpui.buildStart": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildDelay": "Build Delay",
-  "@theme.gpui.buildDelay": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildTransition": "Build Transition",
-  "@theme.gpui.buildTransition": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildTransitionDuration": "Build Transition Duration",
-  "@theme.gpui.buildTransitionDuration": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildTransitionDirection": "Build Transition Direction",
+  "theme.gpui.buildTransitionDirection": "Direction",
   "@theme.gpui.buildTransitionDirection": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.buildOutEnabled": "Build Out Enabled",
-  "@theme.gpui.buildOutEnabled": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutStep": "Build Out Step",
-  "@theme.gpui.buildOutStep": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutStart": "Build Out Start",
-  "@theme.gpui.buildOutStart": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutDelay": "Build Out Delay",
-  "@theme.gpui.buildOutDelay": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutTransition": "Build Out Transition",
-  "@theme.gpui.buildOutTransition": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutTransitionDuration": "Build Out Transition Duration",
-  "@theme.gpui.buildOutTransitionDuration": {
-    "description": "Theme inspector field label"
-  },
-  "theme.gpui.buildOutTransitionDirection": "Build Out Transition Direction",
+  "theme.gpui.buildOutTransitionDirection": "Direction",
   "@theme.gpui.buildOutTransitionDirection": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.buildDelivery": "Build Delivery",
+  "theme.gpui.buildDelivery": "Delivery",
   "@theme.gpui.buildDelivery": {
     "description": "Theme inspector field label"
   },

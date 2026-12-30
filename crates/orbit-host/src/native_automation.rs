@@ -1061,7 +1061,9 @@ fn build_presentation_context(
         .get("liveSlide")
         .filter(|slide| slide.is_object())
         .unwrap_or(&Value::Null);
-    let has_authored_layers = live_slide.get("primaryTextLayerId").is_some();
+    // The same slides that the output scene composes with their theme.
+    let has_authored_layers = live_slide.get("primaryTextLayerId").is_some()
+        || live_slide.get("presentationThemeId").is_some();
     let mut cue_actions = build_cue_actions(live_slide)?;
     let inherit_media = !live_slide["mediaBackgroundId"]
         .as_str()
@@ -1077,17 +1079,7 @@ fn build_presentation_context(
     let theme = if has_authored_layers
         || inherit_media && !media.is_empty() && document.contains_key("themes")
     {
-        let input: crate::output_scene::OutputSceneStateInput =
-            crate::output_scene::parse_scene_state(snapshot)
-                .map_err(|error| format!("Invalid authored slide automation snapshot: {error}"))?;
-        live_slide
-            .get("presentationThemeSnapshot")
-            .cloned()
-            .or_else(|| {
-                crate::output_scene::resolve_content_theme_id(&input).and_then(|id| {
-                    crate::output_scene::resolve_look_theme_slide(&input.themes, &id)
-                })
-            })
+        resolve_live_theme(snapshot, live_slide)?
     } else {
         None
     };
@@ -1142,6 +1134,21 @@ fn build_presentation_context(
         completion,
         cue_actions,
     }))
+}
+
+/// The theme layout that contributes objects to the live slide.
+pub(crate) fn resolve_live_theme(
+    snapshot: &Value,
+    live_slide: &Value,
+) -> Result<Option<Value>, String> {
+    if let Some(theme) = live_slide.get("presentationThemeSnapshot") {
+        return Ok(Some(theme.clone()));
+    }
+    let input: crate::output_scene::OutputSceneStateInput =
+        crate::output_scene::parse_scene_state(snapshot)
+            .map_err(|error| format!("Invalid authored slide automation snapshot: {error}"))?;
+    Ok(crate::output_scene::resolve_content_theme_id(&input)
+        .and_then(|id| crate::output_scene::resolve_look_theme_slide(&input.themes, &id)))
 }
 
 fn build_cue_actions(slide: &Value) -> Result<Vec<Value>, String> {
@@ -1212,7 +1219,10 @@ fn build_relative_builds(slide: &Value, slide_transition: Option<&Value>) -> Res
         if build.get("start").and_then(Value::as_str) != Some("after-previous")
             || objects.iter().any(|(other, _)| {
                 safe_integer(other.get("step")) == Some(step)
-                    && other.get("start").and_then(Value::as_str) != Some("after-previous")
+                    && !matches!(
+                        other.get("start").and_then(Value::as_str),
+                        Some("after-previous" | "with-previous")
+                    )
             })
         {
             continue;

@@ -131,7 +131,7 @@ Use `TabList::equal_width()` when tabs divide the full panel width into equal se
 
 Transport icons use `IconButton::foreground_hover()` for a muted icon that brightens on hover. The emphasized play or pause action uses the strong foreground at rest. Use `.caption_above()` when a value and its icon belong to one button and share its hover state.
 Use `Field::label_width()` with a metrics value to align a group of inline inspector labels.
-Selected canvas objects have equal-width Shape and Text inspector tabs, plus Build in editors that support object builds. Position and size use paired compact fields; effect checkboxes reveal their settings. Keep source-specific media and linked-text controls in the owning fill or text section.
+Selected canvas objects have equal-width Shape and Text inspector tabs, plus Build in editors that support object builds. The Build tab keeps the slide's build order, with its start and delay fields, pinned below the scrolling object settings. Position and size use paired compact fields; effect checkboxes reveal their settings. Keep source-specific media and linked-text controls in the owning fill or text section.
 Pair the `AngleDial` with a degree input for pointer and keyboard rotation.
 Use `SelectOption::preview_icon` for graphical choices such as line patterns; retain descriptive accessible labels. `NumberInput::suffix` displays units without putting them into the editable numeric value. Feathering uses one amount slider and retains the imported style in the document.
 

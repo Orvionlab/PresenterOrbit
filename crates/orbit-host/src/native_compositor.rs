@@ -3588,6 +3588,8 @@ fn scene_layer_key_source(
             "fallback": fallback,
             "linkedTextContext": linked_text_context,
             "presentationText": use_presentation_text,
+            // Text that appears without an effect reads its visible paragraphs from the build step.
+            "textRevealStep": scene_layer.source.get("textReveal").and(slide.source.get("buildStep")),
         })
     } else {
         Value::Object(scene_layer.source.clone())
@@ -4899,10 +4901,7 @@ pub(crate) fn object_builds_require_live_composition(value: &Value) -> bool {
                         return has_pending_build_delay(build);
                     };
                     let needs_native_composition = match native_transitions::resolve(transition) {
-                        Ok(Some(spec)) => {
-                            spec.kind == native_transitions::TransitionKind::Dissolve
-                                && spec.duration_seconds > 0.0
-                        }
+                        Ok(Some(spec)) => spec.duration_seconds > 0.0,
                         Ok(None) => false,
                         Err(_) => true,
                     };
@@ -4938,12 +4937,9 @@ fn text_reveal_children_require_live_composition(layer: &Value) -> bool {
         .get("build")
         .and_then(Value::as_object)
         .and_then(|build| build.get("transition"));
-    let inherited_dissolve = match inherited_transition {
+    let inherited_effect = match inherited_transition {
         Some(transition) => match native_transitions::resolve(transition) {
-            Ok(Some(spec)) => {
-                spec.kind == native_transitions::TransitionKind::Dissolve
-                    && spec.duration_seconds > 0.0
-            }
+            Ok(Some(spec)) => spec.duration_seconds > 0.0,
             Ok(None) => false,
             Err(_) => true,
         },
@@ -4989,7 +4985,7 @@ fn text_reveal_children_require_live_composition(layer: &Value) -> bool {
         }) {
             return true;
         }
-        inherited_dissolve || has_pending_build_delay(child)
+        inherited_effect || has_pending_build_delay(child)
     })
 }
 
