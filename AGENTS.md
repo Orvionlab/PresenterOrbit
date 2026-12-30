@@ -132,9 +132,20 @@ npm run check
 npm run test:e2e
 ```
 
-`npm run verify` runs the whole gate. When agents share a checkout, assign one agent to run the full gate after integrating their changes. Run checks and E2E sequentially against the shared Cargo target to avoid build lock contention. Prefer internal E2E automation through GPUI's test platform; leave routine visual verification to the user. Use computer-use tools only when needed and requested. See `docs/e2e-testing.md` for suite boundaries. Output-window, media, audio, and NDI changes often need hands-on verification because they depend on local hardware/runtime capabilities. Tests must seed settings and use temp folders so they never reach the real data.
+`npm run verify` runs the whole gate. When agents share a checkout, assign one agent to run the full gate after integrating their changes. `npm run check` and `npm run test:e2e` may run at the same time: clippy builds in `target/lint`, the tests in `target/debug`. Prefer internal E2E automation through GPUI's test platform; leave routine visual verification to the user. Use computer-use tools only when needed and requested. See `docs/e2e-testing.md` for suite boundaries. Output-window, media, audio, and NDI changes often need hands-on verification because they depend on local hardware/runtime capabilities. Tests must seed settings and use temp folders so they never reach the real data.
 
 Do not leave known failing checks unexplained. If a check cannot be run because of local tooling, missing hardware, or environment limits, mention that explicitly.
+
+### Keep compile time low
+
+Compiling takes most of the gate's time; the tests themselves take seconds. Every Rust edit followed by a build costs up to two minutes.
+
+- Finish all edits first, then run the full gate once. Run it again only after a fix for something it reported.
+- While editing, use `cargo check -p <crate>` at most. Do not build or run tests after each small change.
+- Reason from the code first. Write a temporary test only when reading cannot settle the question. Use one test per task, put every question and measurement in it before the first build, and remove it before the final gate.
+- Do not benchmark, profile, or investigate beyond the request. Report it as a possible follow-up instead.
+- Give test commands a timeout, and let a test shut down its host and output child processes. A leftover child keeps the command hanging.
+- Do not scan `target/` (`du`, recursive listing or search). It is very large.
 
 ### Keep E2E coverage small
 
