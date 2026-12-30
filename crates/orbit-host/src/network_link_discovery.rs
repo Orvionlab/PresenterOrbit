@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 79, 66);
-const PORT: u16 = 49322;
+const PORT: u16 = 48322;
 const PROBE: &[u8] = b"orbit-link-discover/1";
 const LIMIT: usize = 2048;
 static STARTED: OnceLock<Result<(), String>> = OnceLock::new();

@@ -10,7 +10,7 @@ Network Link connects Presenter Orbit computers into a group. Any member can tri
 4. Connect additional computers to a member of the same group. Accepted commands propagate through the connected group while retaining the original sender and sequence. Replay protection prevents forwarding loops and repeated execution. Every member can take control; there is no fixed master.
 5. Refresh delivery status to inspect confirmation or an error. The individual connection list supports deliberate one-way/manual connections as well as removing outgoing connections. Disable Network Link to stop receiving and sending. To switch groups, disable the link and remove the old connections first.
 
-Discovery uses a bounded request/reply exchange on IPv4 multicast `239.255.79.66:49322`, limited to one network hop. Only computers with a running password-protected remote server advertise. A discovery reply is an untrusted address suggestion; connecting still requires authentication. A firewall, routed network or occupied discovery port can prevent automatic discovery; the manual host/port connection remains available. One advertising Orbit process per computer can use this discovery port.
+Discovery uses a bounded request/reply exchange on IPv4 multicast `239.255.79.66:48322`, limited to one network hop. Only computers with a running password-protected remote server advertise. A discovery reply is an untrusted address suggestion; connecting still requires authentication. A firewall, routed network or occupied discovery port can prevent automatic discovery; the manual host/port connection remains available. One advertising Orbit process per computer can use this discovery port.
 
 ## Corresponding content
 

@@ -1,6 +1,6 @@
 # Orbit HTTP API v1
 
-Enable Network and ProPresenter Remote in app settings, and set the network port and Remote password. The default network port is 49321 and is shared by the browser/HTTP API, current ProPresenter Remote and Stage App. Every Remote HTTP status and command request requires HTTP Basic authentication with username `presenter-orbit` and the Remote password. Disabling Network closes LAN access and mobile/TCP sessions and suspends Network Link delivery without erasing its configuration. Remote and Stage App can be switched independently. The services use the local network; use a trusted network. This HTTP API is an Orbit API; the separate [ProPresenter Remote and Stage Display WebSocket](#propresenter-remote-and-stage-display-websocket) paths support the current mobile clients.
+Enable Network and ProPresenter Remote in app settings, and set the network port and Remote password. The default network port is 48321 and is shared by the browser/HTTP API, current ProPresenter Remote and Stage App. Every Remote HTTP status and command request requires HTTP Basic authentication with username `presenter-orbit` and the Remote password. Disabling Network closes LAN access and mobile/TCP sessions and suspends Network Link delivery without erasing its configuration. Remote and Stage App can be switched independently. The services use the local network; use a trusted network. This HTTP API is an Orbit API; the separate [ProPresenter Remote and Stage Display WebSocket](#propresenter-remote-and-stage-display-websocket) paths support the current mobile clients.
 
 The native server handles one request per TCP connection and explicitly returns
 `Connection: close`. Clients must open another connection for subsequent
@@ -404,7 +404,7 @@ Orbit has no dedicated Companion module and does not emulate the ProPresenter 7 
 
 Connection:
 
-- Base URL `http://<orbit-host>:<port>`, default port 49321. Orbit listens on all interfaces and uses plain HTTP; there is no TLS.
+- Base URL `http://<orbit-host>:<port>`, default port 48321. Orbit listens on all interfaces and uses plain HTTP; there is no TLS.
 - Every request needs the header `Authorization: Basic <base64("presenter-orbit:<password>")>`. For the password `secret` the value is `Basic cHJlc2VudGVyLW9yYml0OnNlY3JldA==`. A missing or wrong header returns `401`.
 - Send action requests as `POST /api/v1/command` with a JSON body and `Content-Type: application/json` (the server parses the body as JSON and does not check the content type). The request must carry a `Content-Length`, and the whole request is limited to 64 KiB.
 - Orbit handles one connection at a time and closes it after each response. Do not poll faster than about once per second, and turn off connection reuse if the module offers that option.
@@ -544,7 +544,7 @@ were measured separately. The real-socket regression checks prompt notification
 and the retained periodic refresh; all 76 modern Remote tests passed. These are
 local samples, not a qualification of phone or physical-output latency.
 
-The Network Name defaults to `Presenter Orbit - <computer name>` until it is saved. The network listener is off by default and shares the configured network port (default 49321, 1024–65535) with the Orbit HTTP API. Remote and Stage App have independent enable switches and passwords. A disabled app or an empty password rejects connections to its endpoint.
+The Network Name defaults to `Presenter Orbit - <computer name>` until it is saved. The network listener is off by default and shares the configured network port (default 48321, 1024–65535) with the Orbit HTTP API. Remote and Stage App have independent enable switches and passwords. A disabled app or an empty password rejects connections to its endpoint.
 
 While enabled, the listener advertises `_proapiv1ws._tcp.local.` as
 the configured Network Name for the current app's server list. The SRV record
@@ -576,7 +576,7 @@ earlier output process still holds the executable open, the launcher warns
 that it is using a temporary path. A rule for the normal executable does
 not cover that copy. For a manual Remote connection, check the inbound TCP
 rule for the running executable and the configured network port (default
-49321). With the phone connected, that port should have an established
+48321). With the phone connected, that port should have an established
 connection in addition to the listening socket.
 
 Implemented routes cover libraries, nested playlists and presentation details,
@@ -679,7 +679,7 @@ Stage displays are pushed a new `fv` when the current or next slide, its notes o
 
 ## Direct TCP/IP
 
-Enable TCP/IP under Network settings and choose its separate port (default 49323). It must differ from the shared network port. The master Network switch controls this listener too. This is an opt-in, unauthenticated local-network socket; the mobile app passwords apply to Remote and Stage App, not TCP/IP.
+Enable TCP/IP under Network settings and choose its separate port (default 48323). It must differ from the shared network port. The master Network switch controls this listener too. This is an opt-in, unauthenticated local-network socket; the mobile app passwords apply to Remote and Stage App, not TCP/IP.
 
 Requests and responses are single-line JSON terminated by CRLF, following [Renewed Vision’s TCP/IP envelope](https://support.renewedvision.com/hc/en-us/articles/31606866768147-TCP-IP-Connections-with-ProPresenter-API):
 
@@ -695,7 +695,7 @@ Connections are limited to eight, messages to 64 KiB, partial frames to five sec
 
 ## OSC
 
-Enable OSC under Remote control > MIDI & OSC and choose its UDP port (default 49324). It has its own switch and works independently of the master Network switch. It is opt-in and unauthenticated. A port that is in use is reported in the settings and does not prevent startup.
+Enable OSC under Remote control > MIDI & OSC and choose its UDP port (default 48324). It has its own switch and works independently of the master Network switch. It is opt-in and unauthenticated. A port that is in use is reported in the settings and does not prevent startup.
 
 OSC input runs the trigger bindings of the open workspace. A binding stores a literal address in `osc`, such as `/macro/start`, may have a `title`, and can target a macro or any other trigger binding target. Other addresses are ignored. The settings show the last received message, its sender and what happened with it. The log records when the listener starts or fails and the first packet after that.
 

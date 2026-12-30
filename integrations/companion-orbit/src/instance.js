@@ -23,7 +23,7 @@ class OrbitInstance extends InstanceBase {
   getConfigFields() {
     return [
       { type: "textinput", id: "host", label: "Orbit host", width: 8, default: "127.0.0.1" },
-      { type: "number", id: "port", label: "Remote port", width: 4, default: 49321, min: 1, max: 65535 },
+      { type: "number", id: "port", label: "Remote port", width: 4, default: 48321, min: 1, max: 65535 },
       { type: "secret-text", id: "password", label: "Orbit Remote password", width: 12 },
       { type: "number", id: "pollInterval", label: "Poll interval (ms)", width: 6, default: 500, min: 250, max: 10000 },
     ];

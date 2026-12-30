@@ -12,7 +12,7 @@ Nothing below was rehearsed on two machines. Each step says whether it rests on 
 | Restart reopens the show file | The workspace path is saved in `settings.json` in the application data folder (`%APPDATA%\Orvionlab\OrbitPresenter\` on Windows) and reopened at launch. | `crates/orbit-host/src/lib.rs` |
 | Outputs return after a restart | At launch the renderer re-applies the saved activation of every screen (monitor and NDI) after the workspace has loaded. | `runtime-loaders.ts` `restoreStartupOutputs` |
 | Start without an operator | Launch-at-login, start-minimized and minimize-to-tray settings exist. | `desktop_lifecycle.rs` |
-| Monitoring | `GET /api/v1/status` (HTTP Basic, default port 49321) reports the accepted output state. | [remote-api.md](remote-api.md) |
+| Monitoring | `GET /api/v1/status` (HTTP Basic, default port 48321) reports the accepted output state. | [remote-api.md](remote-api.md) |
 | A downstream consumer for a backup picture | Each NDI output is a named NDI sender. A second machine's senders appear as separate sources, for example `STUDIO-PC (Orbit Restart 98076 1080p)`: the NDI Runtime prefixes the host name. | `ndi.rs`; source name observed in the restart measurement |
 | Move a show to another computer | Copy the workspace folder. | README, workspace format |
 
@@ -75,7 +75,7 @@ A minimal monitor, not run against a live Orbit (the request shape follows `remo
 $headers = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("presenter-orbit:<password>")) }
 foreach ($machine in "PRIMARY", "BACKUP") {
   try {
-    $status = Invoke-RestMethod "http://${machine}:49321/api/v1/status" -Headers $headers -TimeoutSec 3
+    $status = Invoke-RestMethod "http://${machine}:48321/api/v1/status" -Headers $headers -TimeoutSec 3
     "{0} ok workspace={1} slide={2}" -f $machine, $status.workspacePath, $status.currentSlide.id
   } catch { "{0} DOWN {1}" -f $machine, $_.Exception.Message }
 }

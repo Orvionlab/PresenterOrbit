@@ -15,10 +15,10 @@ use crate::{
     output_scene::{OutputSceneStateInput, OutputScreenConfigInput},
 };
 
-const DEFAULT_PORT: u16 = 49_321;
+const DEFAULT_PORT: u16 = 48_321;
 /// The longest name DNS-SD can advertise.
 const MAX_NETWORK_NAME_BYTES: usize = 63;
-const DEFAULT_OSC_PORT: u16 = 49_324;
+const DEFAULT_OSC_PORT: u16 = 48_324;
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_READ_CHUNK_BYTES: usize = 4096;
 const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
@@ -85,7 +85,7 @@ impl Default for RemoteSettings {
             mcp: remote_mcp::Settings::default(),
             pro7: Pro7Settings::default(),
             tcp_enabled: false,
-            tcp_port: 49323,
+            tcp_port: 48323,
             osc_enabled: false,
             osc_port: DEFAULT_OSC_PORT,
             midi_enabled: true,
@@ -900,7 +900,7 @@ fn normalize_settings(value: &Value) -> Result<RemoteSettings, String> {
             .and_then(|value| value.get("tcpEnabled"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        tcp_port: port_setting(object, "tcpPort", 49323),
+        tcp_port: port_setting(object, "tcpPort", 48323),
         osc_enabled: object
             .and_then(|value| value.get("oscEnabled"))
             .and_then(Value::as_bool)

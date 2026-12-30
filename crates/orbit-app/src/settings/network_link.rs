@@ -306,7 +306,7 @@ impl SettingsView {
                     let id = uuid::Uuid::new_v4().to_string();
                     v.link_edit(|s| {
                         if let Some(list) = s["peers"].as_array_mut() {
-                            list.push(json!({"id": id, "title": "", "host": "", "port": 49321, "password": ""}));
+                            list.push(json!({"id": id, "title": "", "host": "", "port": 48321, "password": ""}));
                         }
                     }, cx)
                 })))

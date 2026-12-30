@@ -27,7 +27,7 @@ impl Membership {
     /// `selectPeer`: fills the form from a discovered peer and clears the password.
     pub fn select_peer(&mut self, peer: &Value) {
         self.host = peer["host"].as_str().unwrap_or("").to_string();
-        self.port = peer["port"].as_u64().unwrap_or(49321);
+        self.port = peer["port"].as_u64().unwrap_or(48321);
         self.group = peer["group"].as_str().unwrap_or("").to_string();
         self.password.clear();
         self.joined = false;
@@ -107,7 +107,7 @@ impl SettingsView {
     ) -> AnyElement {
         let t = *cx.global::<Translator>();
         if self.membership.port == 0 {
-            self.membership.port = 49321;
+            self.membership.port = 48321;
         }
         let busy = self.membership.joining || self.link.saving;
         let mut body = stack(cx)

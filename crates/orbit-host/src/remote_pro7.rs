@@ -39,7 +39,7 @@ mod stage;
 #[path = "remote_tcp.rs"]
 pub(super) mod tcp;
 
-pub(super) const DEFAULT_PORT: u16 = 49_322;
+pub(super) const DEFAULT_PORT: u16 = 48_322;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
