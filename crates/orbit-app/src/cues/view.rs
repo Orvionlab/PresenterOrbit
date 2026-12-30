@@ -1808,11 +1808,8 @@ impl CueView {
             .unwrap_or_default()
             .to_string();
         let timer = timer_badge(&cue, cx);
-        let media_layers = if !text_view || options.show_media_and_colors {
-            slide_menu::connected_visual_layers(&self.runtime.content.read(cx).workspace, &cue)
-        } else {
-            [false; 3]
-        };
+        let media_layers =
+            slide_menu::connected_visual_layers(&self.runtime.content.read(cx).workspace, &cue);
         let media_missing =
             slide_menu::missing_media(&self.runtime.content.read(cx).workspace, &cue);
         let badge = cue_badge(index, t);
@@ -1886,15 +1883,8 @@ impl CueView {
                 .min_h_0()
                 .overflow_hidden()
                 .p(theme.metrics.space_sm)
-                .when(
-                    text_view
-                        && (!shortcut.is_empty()
-                            || timer.is_some()
-                            || media_layers[0]
-                            || media_layers[2]
-                            || media_missing),
-                    |el| el.pt(theme.metrics.row_height),
-                )
+                // Every tile reserves the badge row, so the text starts at the same height with or without badges.
+                .when(text_view, |el| el.pt(theme.metrics.font_xl))
                 .child(preview_text::text(
                     cue["content"].as_str().unwrap_or("").to_string(),
                     options,

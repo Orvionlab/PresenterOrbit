@@ -5208,9 +5208,9 @@
   "@cue.view.groupSlides": {
     "description": "Option to separate slide groups in the current view."
   },
-  "cue.view.mediaAndColors": "Show media actions and background colors",
+  "cue.view.mediaAndColors": "Show background colors",
   "@cue.view.mediaAndColors": {
-    "description": "Shows attached media indicators and slide background colors in text view."
+    "description": "Shows slide background colors in text view."
   },
   "cue.view.thumbnailColorHelp": "Only used in the thumbnail preview.",
   "@cue.view.thumbnailColorHelp": {
