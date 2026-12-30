@@ -148,7 +148,11 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
                 .set_title("Import presentation bundle")
                 .add_filter(
                     "Presentation bundle",
-                    &["orbitbundle", "probundle", "proplaylist", "pptx"],
+                    &[
+                        &["orbitbundle", "probundle", "proplaylist"],
+                        PowerPointMode::Presentation.extensions(),
+                    ]
+                    .concat(),
                 )
                 .pick_file()
             else {
@@ -157,12 +161,8 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
             source
         }
     };
-    let extension = source
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let bundle = if matches!(extension.as_str(), "probundle" | "proplaylist" | "pptx") {
+    let powerpoint = has_extension(&source, PowerPointMode::Presentation.extensions());
+    let bundle = if powerpoint || has_extension(&source, &["probundle", "proplaylist"]) {
         None
     } else {
         Some(portable_bundle::read(&source)?)
@@ -173,7 +173,7 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
                 .map(str::to_string)
                 .into_iter()
                 .collect(),
-            None if extension == "pptx" => vec![workspace::pptx_title(&source).to_string()],
+            None if powerpoint => vec![workspace::pptx_title(&source).to_string()],
             None => workspace::pro_presenter_archive_titles(&source)?,
         };
         let current = workspace::shared_workspace(&path)?;
@@ -200,7 +200,7 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
             &library_id,
             duplicate,
         )?),
-        None if extension == "pptx" => {
+        None if powerpoint => {
             let (saved, losses) = workspace::import_pptx(&path, &source, &library_id, duplicate)?;
             drop(saved);
             report = losses;
@@ -226,7 +226,7 @@ pub(super) fn import(state: &AppState, args: &[Value]) -> Result<Value, String> 
         );
         let more = report.len().saturating_sub(20);
         MessageDialog::new()
-            .set_title(if extension == "pptx" {
+            .set_title(if powerpoint {
                 "PowerPoint import report"
             } else {
                 "ProPresenter import report"

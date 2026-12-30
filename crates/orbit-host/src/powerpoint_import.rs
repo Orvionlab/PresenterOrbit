@@ -24,7 +24,7 @@ impl PowerPointMode {
     }
     pub(crate) fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Presentation => &["pptx", "ppsx"],
+            Self::Presentation => &["pptx", "pptm", "potx", "ppsx", "ppsm"],
             Self::Images => &["pptx", "ppt", "ppsx", "pps"],
         }
     }
