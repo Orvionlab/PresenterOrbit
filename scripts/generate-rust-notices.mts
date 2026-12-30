@@ -169,6 +169,24 @@ entries.push({
   files: [{ name: "SIMPLEX-NOISE-LICENSE.txt", textId: addText(noiseLicense, simplexNoise) }],
 });
 
+const presetShapes = "PowerPoint preset shape geometry (LibreOffice)";
+const presetShapesNotice = readFileSync(
+  new URL("../crates/orbit-host/assets/pptx-preset-shapes.txt", import.meta.url),
+  "utf8",
+)
+  .split("\n")
+  .filter((line) => line.startsWith("# "))
+  .map((line) => line.slice(2))
+  .join("\n");
+entries.push({
+  name: presetShapes,
+  version: "",
+  license: "MPL-2.0",
+  repository: "https://github.com/LibreOffice/core",
+  source: "https://github.com/LibreOffice/core/blob/master/oox/source/drawingml/customshapes/oox-drawingml-cs-presets",
+  files: [{ name: "NOTICE", textId: addText(presetShapesNotice, presetShapes) }],
+});
+
 const lines = [
   "Presenter Orbit: Third-party notices",
   "",

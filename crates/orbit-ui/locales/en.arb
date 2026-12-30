@@ -8188,7 +8188,7 @@
   "@portableBundle.title": {
     "description": "Portable presentation transfer interface."
   },
-  "portableBundle.description": "Transfer one presentation with its dependent local media and themes. Assets are limited to 64 MiB. Conflicting IDs are rejected; identical themes are reused. Import also opens ProPresenter .proBundle and .proPlaylist files and editable PowerPoint .pptx decks (text, pictures, backgrounds and notes; everything else is listed in an import report).",
+  "portableBundle.description": "Transfer one presentation with its dependent local media and themes. Assets are limited to 64 MiB. Conflicting IDs are rejected; identical themes are reused. Import also opens ProPresenter .proBundle and .proPlaylist files and editable PowerPoint .pptx decks (what cannot be imported is listed in an import report).",
   "@portableBundle.description": {
     "description": "Portable presentation transfer interface."
   },

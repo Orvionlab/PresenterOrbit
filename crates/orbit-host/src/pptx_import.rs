@@ -3,51 +3,95 @@
 //! represented is returned as an import report and stored in `importWarnings`.
 
 use super::pptx_fonts;
-use super::pptx_package::{parse, Package, Report, REL_NS};
+use super::pptx_package::{child, children, parse, real, related, Package, Report, REL_NS};
 use super::pptx_slide::{convert_slide, Deck, Media};
+use super::propresenter_archive::media_items;
 use super::{content_themes, read_workspace, safe_name, save_workspace, unique_id};
 use crate::workspace_import::{place, same_title, Duplicate};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 const MAX_IMPORT_WARNINGS: usize = 64;
 const PRESENTATION_PART: &str = "ppt/presentation.xml";
 
-/// Slide parts in presentation order plus the slide size in EMU.
-fn presentation(package: &mut Package) -> Result<(Vec<String>, f64, f64), String> {
+struct Outline {
+    /// Slide parts in presentation order, each with the name of its section.
+    slides: Vec<(String, Option<Section>)>,
+    /// Slide size in EMU.
+    width: f64,
+    height: f64,
+}
+
+#[derive(Clone)]
+struct Section {
+    id: String,
+    name: String,
+}
+
+fn presentation(package: &mut Package) -> Result<Outline, String> {
     let text = package.text(PRESENTATION_PART)?;
     let relationships = package.relationships(PRESENTATION_PART)?;
     let document = parse(&text)?;
-    let size = document
-        .descendants()
-        .find(|node| node.tag_name().name() == "sldSz");
+    let find = |name: &str| {
+        document
+            .descendants()
+            .find(|node| node.tag_name().name() == name)
+    };
+    let size = find("sldSz");
     let dimension = |name: &str| {
         size.and_then(|node| node.attribute(name))
-            .and_then(|value| value.parse::<f64>().ok())
+            .and_then(real)
             .filter(|value| *value > 0.0)
             .ok_or("PowerPoint presentation has no valid slide size.".to_string())
     };
     let (width, height) = (dimension("cx")?, dimension("cy")?);
-    let slides = document
-        .descendants()
-        .find(|node| node.tag_name().name() == "sldIdLst")
+    let mut sections = HashMap::new();
+    let lists = find("sectionLst")
+        .into_iter()
+        .flat_map(|list| children(list, "section"))
+        .collect::<Vec<_>>();
+    // One section for everything says nothing.
+    for section in lists.iter().filter(|_| lists.len() > 1) {
+        let (Some(id), Some(name)) = (section.attribute("id"), section.attribute("name")) else {
+            continue;
+        };
+        for slide in section.descendants() {
+            if let Some(slide) = slide.attribute("id").filter(|_| slide != *section) {
+                sections.insert(
+                    slide.to_string(),
+                    Section {
+                        id: id.trim_matches(['{', '}']).to_string(),
+                        name: name.to_string(),
+                    },
+                );
+            }
+        }
+    }
+    let slides = find("sldIdLst")
         .map(|list| {
             list.children()
                 .filter(|node| node.is_element())
                 .map(|node| {
-                    node.attribute((REL_NS, "id"))
+                    let part = node
+                        .attribute((REL_NS, "id"))
                         .and_then(|id| relationships.get(id))
                         .map(|relationship| relationship.target.clone())
-                        .ok_or("PowerPoint slide list references a missing slide.".to_string())
+                        .ok_or("PowerPoint slide list references a missing slide.".to_string())?;
+                    let section = node.attribute("id").and_then(|id| sections.get(id));
+                    Ok((part, section.cloned()))
                 })
-                .collect::<Result<Vec<_>, _>>()
+                .collect::<Result<Vec<_>, String>>()
         })
         .transpose()?
         .unwrap_or_default();
     if slides.is_empty() {
         return Err("PowerPoint presentation has no slides.".into());
     }
-    Ok((slides, width, height))
+    Ok(Outline {
+        slides,
+        width,
+        height,
+    })
 }
 
 /// Returns the saved workspace and the import report (also stored in the workspace).
@@ -110,9 +154,15 @@ pub fn import(
     content_themes::import_layouts(&mut items, &mut themes)?;
     let mut patch = workspace.clone();
     patch["themes"] = json!(themes);
+    let mut media = Vec::new();
     for item in items {
+        media_items(&item, &root, &workspace, &mut media);
         place(&mut patch, library_index, item)?;
     }
+    patch["media"]
+        .as_array_mut()
+        .ok_or("Media is invalid.")?
+        .extend(media);
     let warnings = patch["importWarnings"]
         .as_array_mut()
         .ok_or("Import warnings are required.")?;
@@ -134,19 +184,38 @@ pub(super) fn convert(
     progress: &dyn Fn(usize, usize) -> bool,
 ) -> Result<(Vec<Value>, Report), String> {
     let mut package = Package::open(source)?;
-    let (parts, width, height) = presentation(&mut package)?;
-    let deck = Deck::new(width, height, size);
+    let Outline {
+        slides: parts,
+        width,
+        height,
+    } = presentation(&mut package)?;
+    let mut deck = Deck::new(width, height, size);
+    deck.presentation = package.text(PRESENTATION_PART)?;
+    let relationships = package.relationships(PRESENTATION_PART)?;
+    if let Some(part) = related(&relationships, "/tableStyles") {
+        deck.table_styles = Some(package.text(part)?);
+    }
+    let mut repeats = false;
+    if let Some(part) = related(&relationships, "/presProps") {
+        let text = package.text(part)?;
+        let document = parse(&text)?;
+        if let Some(show) = child(document.root_element(), "showPr") {
+            deck.timings = !matches!(show.attribute("useTimings"), Some("0" | "false"));
+            repeats = matches!(show.attribute("loop"), Some("1" | "true"))
+                || child(show, "kiosk").is_some();
+        }
+    }
     let mut report = Report::default();
     let fonts = pptx_fonts::install(&mut package, PRESENTATION_PART, &mut report)?;
     let mut media = Media::new(root.to_owned(), fonts);
     if !progress(0, parts.len()) {
         return Err("PowerPoint import cancelled.".into());
     }
-    let slides = parts
+    let mut slides = parts
         .iter()
         .enumerate()
-        .map(|(index, part)| {
-            let slide = convert_slide(
+        .map(|(index, (part, section))| {
+            let mut slide = convert_slide(
                 &mut package,
                 part,
                 index + 1,
@@ -154,11 +223,20 @@ pub(super) fn convert(
                 &mut media,
                 &mut report,
             )?;
+            if let Some(section) = section {
+                slide["groupId"] = json!(crate::output_arrangement::local_group_id(&section.id));
+                slide["sectionId"] = json!(section.id);
+                slide["groupName"] = json!(section.name);
+            }
             if !progress(index + 1, parts.len()) {
                 return Err("PowerPoint import cancelled.".to_string());
             }
             Ok(slide)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let last = slides.iter_mut().rfind(|slide| slide["disabled"] != true);
+    if let Some(last) = last.filter(|last| repeats && last["completionTargetType"] == "NEXT") {
+        last["completionTargetType"] = json!("FIRST");
+    }
     Ok((slides, report))
 }

@@ -167,6 +167,14 @@ crate enters the lockfile. DTDs are rejected by its defaults, and parts larger
 than 64 MiB are refused before parsing. The native import maintainer owns
 upgrades and security review.
 
+`crates/orbit-host/assets/pptx-preset-shapes.txt` holds the geometry of the 187
+preset shapes of ECMA-376. It was converted from `oox-drawingml-cs-presets` of
+LibreOffice (MPL-2.0, https://www.libreoffice.org) and stays under that licence,
+which the file states. It is data, not a dependency. EMF and WMF pictures are
+drawn by Windows GDI through the `windows` crate; the feature
+`Win32_System_DataExchange` only adds the `METAFILEPICT` type and the WMF
+conversion. Other platforms report these pictures as not imported.
+
 ## ProPresenter WebSocket compatibility
 
 The native host uses `tungstenite` 0.28.0 (MIT OR Apache-2.0), from

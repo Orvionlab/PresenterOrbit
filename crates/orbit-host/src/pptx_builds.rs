@@ -1,6 +1,5 @@
-//! Click animations of a slide as Orbit object builds.
-use super::{child, is, number, pptx_text::paragraph_text, Node};
-use crate::native_transitions::DISSOLVE_ID;
+//! Animations of a slide as Orbit object builds.
+use super::{child, is, number, transition, Node};
 use serde_json::{json, Value};
 use std::{collections::HashMap, ops::Range};
 
@@ -9,32 +8,40 @@ struct Effect<'a> {
     layers: Range<usize>,
     /// First and last animated paragraph, or `None` for the whole shape.
     paragraphs: Option<(usize, usize)>,
+    exit: bool,
     build: Value,
 }
 
 /// Adds the builds to `layers`. `owners` holds the layers made from each shape ID.
-/// Returns false, with `layers` unchanged, when any animation has no equivalent.
+/// Returns what is lost.
 pub(super) fn apply(
     timing: Node,
     owners: &HashMap<String, Range<usize>>,
     layers: &mut [Value],
-) -> bool {
-    let Some(effects) = read(timing, owners) else {
-        return false;
-    };
+) -> Vec<String> {
+    let mut lost = Vec::new();
+    let effects = read(timing, owners, layers, &mut lost);
     let mut reveals = Vec::new();
     for (index, effect) in effects.iter().enumerate() {
-        let first = effects.iter().position(|other| other.shape == effect.shape);
-        if effect.paragraphs.is_some() && first == Some(index) {
-            let Some(reveal) = paragraph_reveal(timing, effect, &effects, layers) else {
-                return false;
-            };
-            reveals.push(reveal);
+        let first = effects
+            .iter()
+            .position(|other| other.shape == effect.shape && other.paragraphs.is_some());
+        if first != Some(index) {
+            continue;
+        }
+        match paragraph_reveal(effect, &effects, layers) {
+            Some(reveal) => reveals.push(reveal),
+            None => {
+                lost.push("text that appears in parts appears at once".into());
+                for layer in &mut layers[effect.layers.clone()] {
+                    layer["build"] = effect.build.clone();
+                }
+            }
         }
     }
     for effect in effects.iter().filter(|effect| effect.paragraphs.is_none()) {
         for layer in &mut layers[effect.layers.clone()] {
-            layer["build"] = effect.build.clone();
+            layer[if effect.exit { "buildOut" } else { "build" }] = effect.build.clone();
         }
     }
     for (index, build, reveal) in reveals {
@@ -43,13 +50,12 @@ pub(super) fn apply(
         }
         layers[index]["textReveal"] = reveal;
     }
-    true
+    lost
 }
 
 /// The text layer of an animated shape with its build and paragraph reveal. Orbit shows the first
 /// line with the object and the others from top to bottom, all with the transition of the object.
 fn paragraph_reveal(
-    timing: Node,
     target: &Effect,
     effects: &[Effect],
     layers: &[Value],
@@ -61,19 +67,9 @@ fn paragraph_reveal(
     let (index, None) = (texts.next()?, texts.next()) else {
         return None;
     };
-    let body = timing
-        .document()
-        .descendants()
-        .filter(|node| is(node, "sp"))
-        .find(|node| {
-            node.descendants()
-                .find(|node| is(node, "cNvPr"))
-                .is_some_and(|node| node.attribute("id") == Some(target.shape))
-        })
-        .and_then(|shape| child(shape, "txBody"))?;
     let effects = effects
         .iter()
-        .filter(|effect| effect.shape == target.shape)
+        .filter(|effect| effect.shape == target.shape && effect.paragraphs.is_some())
         .collect::<Vec<_>>();
     if effects
         .iter()
@@ -81,16 +77,9 @@ fn paragraph_reveal(
     {
         return None;
     }
-    // Orbit counts every line that is not empty, so a paragraph with line breaks spans several.
-    let paragraphs = body
-        .children()
-        .filter(|node| is(node, "p"))
-        .enumerate()
-        .flat_map(|(index, node)| {
-            std::iter::repeat_n(index, paragraph_text(node).matches('\n').count() + 1)
-        });
+    // Orbit counts every line that is not empty.
     let mut lines = Vec::new();
-    for (line, paragraph) in layers[index]["text"].as_str()?.split('\n').zip(paragraphs) {
+    for (paragraph, line) in layers[index]["text"].as_str()?.split('\n').enumerate() {
         if line.is_empty() {
             continue;
         }
@@ -103,18 +92,15 @@ fn paragraph_reveal(
         if found.next().is_some() {
             return None;
         }
-        lines.push((paragraph, effect.map(|effect| &effect.build)));
+        lines.push(effect.map(|effect| &effect.build));
     }
-    let shown = lines
-        .iter()
-        .take_while(|(_, build)| build.is_none())
-        .count();
+    let shown = lines.iter().take_while(|build| build.is_none()).count();
     if shown > 0 && !target.build["transition"].is_null() {
         return None;
     }
     let mut children = Vec::new();
     let mut previous = 0;
-    for (line, (paragraph, build)) in lines.iter().enumerate().skip(shown) {
+    for (line, build) in lines.iter().enumerate().skip(shown) {
         let build = (*build)?;
         let step = build["step"].as_u64()?;
         if step < previous {
@@ -124,100 +110,159 @@ fn paragraph_reveal(
         if line == 0 {
             continue;
         }
-        let continues = lines[line - 1].0 == *paragraph;
         children.push(json!({
             "id": format!("orbit-paragraph-build:{}:{}", layers[index]["id"].as_str()?, line - 1),
             "index": line - 1, "step": step, "delaySeconds": build["delaySeconds"],
-            "start": if continues { json!("with-previous") } else { build["start"].clone() },
+            "start": build["start"].clone(),
         }));
     }
-    let build = lines.first()?.1.cloned();
+    let build = (*lines.first()?).cloned();
     let reveal = json!({"mode": "paragraph", "fromIndex": shown, "children": children});
     Some((index, build, reveal))
+}
+
+/// Seconds that the behaviours of an effect take.
+fn duration(effect: Node) -> f64 {
+    effect
+        .descendants()
+        .filter(|node| is(node, "cTn"))
+        .filter_map(|node| number(Some(node), "dur"))
+        .fold(0.0, f64::max)
+        / 1000.0
 }
 
 fn read<'a>(
     timing: Node<'a, '_>,
     owners: &HashMap<String, Range<usize>>,
-) -> Option<Vec<Effect<'a>>> {
-    if timing
-        .descendants()
-        .any(|node| is(&node, "video") || is(&node, "audio"))
-    {
-        return None;
-    }
+    all: &[Value],
+    lost: &mut Vec<String>,
+) -> Vec<Effect<'a>> {
     let mut effects: Vec<Effect> = Vec::new();
     let mut step = 0;
+    // When the previous effect starts and ends on the clock of the slide, before the first click.
+    let mut clock = (0.0, 0.0);
     for effect in timing
         .descendants()
         .filter(|node| is(node, "cTn") && node.attribute("presetClass").is_some())
     {
+        let class = effect.attribute("presetClass").unwrap_or_default();
+        // Orbit starts recordings with their slide.
+        if class == "mediacall" {
+            if effect.attribute("nodeType") == Some("clickEffect") {
+                step += 1;
+            }
+            continue;
+        }
         let in_main_sequence = effect
             .ancestors()
             .any(|node| node.attribute("nodeType") == Some("mainSeq"));
-        let altered = ["repeatCount", "repeatDur", "autoRev", "spd"]
-            .iter()
-            .any(|name| effect.attribute(*name).is_some());
-        if !in_main_sequence
-            || altered
-            || child(effect, "iterate").is_some()
-            || effect.attribute("presetClass") != Some("entr")
-        {
-            return None;
+        if !in_main_sequence {
+            lost.push("animations that start by a click on an object are not imported".into());
+            continue;
         }
-        let start = match effect.attribute("nodeType")? {
-            "clickEffect" => {
-                step += 1;
-                "on-click"
-            }
-            "withEffect" if step > 0 => "with-previous",
-            _ => return None,
-        };
-        let delay = child(effect, "stCondLst").and_then(|list| child(list, "cond"));
-        let mut build = json!({
-            "step": step, "start": start, "delaySeconds": number(delay, "delay")? / 1000.0,
-        });
-        match effect.attribute("presetID")? {
-            "1" => {}
-            "10" => {
-                let fade = effect
-                    .descendants()
-                    .find(|node| is(node, "animEffect") && node.attribute("filter") == Some("fade"))
-                    .and_then(|fade| child(child(fade, "cBhvr")?, "cTn"));
-                let seconds = number(fade, "dur")? / 1000.0;
-                if !(0.0..=10.0).contains(&seconds) {
-                    return None;
-                }
-                build["transition"] = json!({"effectId": DISSOLVE_ID, "durationSeconds": seconds});
-            }
-            _ => return None,
+        let own_delay = child(effect, "stCondLst")
+            .and_then(|list| number(child(list, "cond"), "delay"))
+            .unwrap_or(0.0)
+            .max(0.0)
+            / 1000.0;
+        let seconds = duration(effect);
+        let kind = effect.attribute("nodeType").unwrap_or_default();
+        let after = kind.starts_with("after");
+        if kind.starts_with("click") {
+            step += 1;
         }
-        let target = effect.descendants().find(|node| is(node, "spTgt"))?;
-        let paragraphs = match target.children().find(Node::is_element) {
-            None => None,
-            Some(part) => {
-                let range = child(part, "pRg");
-                Some((
-                    number(range, "st")? as usize,
-                    number(range, "end")? as usize,
-                ))
-            }
+        let (start, delay) = if step == 0 {
+            let start = if after { clock.1 } else { clock.0 };
+            clock = (start, (start + own_delay + seconds).max(clock.1));
+            ("with-slide", start + own_delay)
+        } else if kind.starts_with("click") {
+            ("on-click", own_delay)
+        } else if after {
+            ("after-previous", own_delay)
+        } else {
+            ("with-previous", own_delay)
         };
-        let shape = target.attribute("spid")?;
-        let layers = owners.get(shape)?.clone();
-        if effects.iter().any(|other| {
-            other.layers.start < layers.end
+        let exit = class == "exit";
+        if !exit && class != "entr" {
+            lost.push("emphasis and motion path animations are not imported".into());
+            continue;
+        }
+        let mut build = json!({"step": step, "start": start, "delaySeconds": delay});
+        // Subtypes name the side of the slide that the object comes from.
+        let side = match effect.attribute("presetSubtype") {
+            Some("1") => Some("top"),
+            Some("2") => Some("right"),
+            Some("3") => Some("top-right"),
+            Some("4") => Some("bottom"),
+            Some("6") => Some("bottom-right"),
+            Some("8") => Some("left"),
+            Some("9") => Some("top-left"),
+            Some("12") => Some("bottom-left"),
+            _ => None,
+        };
+        let (name, same) = match effect.attribute("presetID").unwrap_or_default() {
+            "1" => (None, true),
+            "10" => (Some("Dissolve"), true),
+            "2" => (Some("Move In"), true),
+            "22" => (Some("Wipe"), true),
+            "9" => (Some("Random Pixels"), true),
+            "23" | "53" => (Some("Zoom In"), false),
+            _ => (Some("Dissolve"), false),
+        };
+        if !same {
+            lost.push("some animations are replaced by a similar one".into());
+        }
+        if let Some(value) = name.and_then(|name| transition::effect(name, side, seconds)) {
+            build["transition"] = value;
+        }
+        let target = effect.descendants().find(|node| is(node, "spTgt"));
+        let shape = target.and_then(|target| target.attribute("spid"));
+        let Some((shape, layers)) =
+            shape.and_then(|shape| Some((shape, owners.get(shape)?.clone())))
+        else {
+            // The object itself is already reported.
+            continue;
+        };
+        let range = target
+            .and_then(|target| child(target, "txEl"))
+            .and_then(|part| child(part, "pRg"));
+        let paragraphs = number(range, "st")
+            .zip(number(range, "end"))
+            .map(|(first, last)| (first as usize, last as usize));
+        if exit && paragraphs.is_some() {
+            lost.push("text that disappears in parts stays".into());
+            continue;
+        }
+        // The text of a shape is its last layer. Its box can have an effect of its own.
+        let text = layers.end.saturating_sub(1);
+        let has_text = !layers.is_empty() && all[text]["type"] == "Text";
+        let layers = if paragraphs.is_some() && has_text {
+            text..text + 1
+        } else if target.is_some_and(|target| child(target, "bg").is_some()) && has_text {
+            layers.start..text
+        } else {
+            layers
+        };
+        if layers.is_empty() {
+            continue;
+        }
+        let taken = effects.iter().any(|other| {
+            other.exit == exit
+                && other.layers.start < layers.end
                 && layers.start < other.layers.end
                 && (other.shape != shape || other.paragraphs.is_none() || paragraphs.is_none())
-        }) {
-            return None;
+        });
+        if taken {
+            lost.push("an object with several animations keeps the first one".into());
+            continue;
         }
         effects.push(Effect {
             shape,
             layers,
             paragraphs,
+            exit,
             build,
         });
     }
-    Some(effects)
+    effects
 }

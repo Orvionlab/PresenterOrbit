@@ -3104,7 +3104,7 @@
   "automation.macros.imageInvalid": "De macro-afbeelding is ongeldig of beschadigd.",
   "automation.macros.imageUnavailable": "Afbeelding niet beschikbaar",
   "portableBundle.title": "Overdraagbare presentatiebundels",
-  "portableBundle.description": "Verplaats één presentatie met de bijbehorende lokale media en thema's. Assets zijn beperkt tot 64 MiB. Conflicterende ID's worden geweigerd; identieke thema's worden hergebruikt. Importeren opent ook ProPresenter .proBundle- en .proPlaylist-bestanden en bewerkbare PowerPoint-presentaties (.pptx; tekst, afbeeldingen, achtergronden en notities; al het andere staat in een importrapport).",
+  "portableBundle.description": "Verplaats één presentatie met de bijbehorende lokale media en thema's. Assets zijn beperkt tot 64 MiB. Conflicterende ID's worden geweigerd; identieke thema's worden hergebruikt. Importeren opent ook ProPresenter .proBundle- en .proPlaylist-bestanden en bewerkbare PowerPoint-presentaties (.pptx; wat niet kan worden geïmporteerd, staat in een importrapport).",
   "portableBundle.busy": "Bundel valideren en overzetten…",
   "portableBundle.canceled": "Overdracht geannuleerd.",
   "portableBundle.exported": "Presentatiebundel geëxporteerd.",

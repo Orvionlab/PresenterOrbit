@@ -299,8 +299,8 @@ fn media_type(path: &Path) -> &'static str {
     }
 }
 
-/// Presentations that share a ProPresenter media action target share its workspace item.
-fn media_items(value: &Value, root: &Path, workspace: &Value, items: &mut Vec<Value>) {
+/// Presentations that share the target of an imported media action share its workspace item.
+pub(super) fn media_items(value: &Value, root: &Path, workspace: &Value, items: &mut Vec<Value>) {
     match value {
         Value::Object(object) => {
             if object.get("type").and_then(Value::as_str) == Some("media") {

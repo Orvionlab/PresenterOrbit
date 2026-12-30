@@ -1,7 +1,8 @@
 //! File picker formats and conversion into library presentations.
 use super::{
-    content_themes, pptx_import, propresenter_archive::Import, propresenter_assets, safe_name,
-    set_playlist_entries, unique_id, unique_presentation_entry_id,
+    content_themes, pptx_import,
+    propresenter_archive::{self, Import},
+    propresenter_assets, safe_name, set_playlist_entries, unique_id, unique_presentation_entry_id,
 };
 use crate::{
     workspace_import::{place, same_title, unique_import_title, Duplicate},
@@ -29,7 +30,10 @@ pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     ("PDF", &["pdf"]),
     ("Images", IMAGES),
     ("Video", VIDEOS),
-    ("PowerPoint", &["ppt", "pptx", "pps", "ppsx"]),
+    (
+        "PowerPoint",
+        &["ppt", "pptx", "pptm", "potx", "pps", "ppsx", "ppsm"],
+    ),
     ("ProPresenter presentations", DOCUMENTS),
     ("ProPresenter playlists", PLAYLISTS),
     ("ProPresenter themes and templates", THEMES),
@@ -161,7 +165,7 @@ pub(crate) fn prepare(
         let (root, mut destination) = propresenter_assets::reserve_staging(path)?;
         let slides = if has_extension(source, &["pdf"]) {
             pdf_slides(source, &root)?
-        } else if has_extension(source, &["pptx", "ppsx"])
+        } else if has_extension(source, crate::PowerPointMode::Presentation.extensions())
             && !powerpoint.is_some_and(|options| options.mode == crate::PowerPointMode::Images)
         {
             let (slides, report) = pptx_import::convert(source, &root, size, &*progress)?;
@@ -193,7 +197,7 @@ pub(crate) fn prepare(
             return Err("No slides found.".into());
         }
         let mut items = [json!({"id":id,"title":title,"libraryId":library_id,"slides":slides})];
-        let mut data = json!({"library":workspace["library"],"libraries":workspace["libraries"],"themes":workspace["themes"]});
+        let mut data = json!({"library":workspace["library"],"libraries":workspace["libraries"],"themes":workspace["themes"],"media":workspace["media"]});
         content_themes::import_layouts(
             &mut items,
             data["themes"].as_array_mut().ok_or("Missing themes.")?,
@@ -203,7 +207,13 @@ pub(crate) fn prepare(
             .and_then(|ls| ls.iter().position(|l| l["id"] == library_id))
             .ok_or("Missing library.")?;
         let [item] = items;
+        let mut media = Vec::new();
+        propresenter_archive::media_items(&item, &root, workspace, &mut media);
         place(&mut data, index, item)?;
+        data["media"]
+            .as_array_mut()
+            .ok_or("Missing media.")?
+            .extend(media);
         propresenter_assets::publish(path, &root, &mut destination, &mut data)?;
         assets = Some(destination);
         if let Value::Object(object) = data {
@@ -371,60 +381,7 @@ fn import_media(source: &Path, root: &Path) -> Result<Value, String> {
         target
     } else {
         let target = root.join(if video { "video.mp4" } else { "image.png" });
-        let mut command = if has_extension(source, &["eps", "wmf", "pcd"]) {
-            let mut cmd = Command::new("magick");
-            let mut first = source.as_os_str().to_owned();
-            first.push("[0]");
-            cmd.arg(first);
-            cmd
-        } else {
-            let mut cmd = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
-            cmd.args([
-                "-nostdin",
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-i",
-            ])
-            .arg(source);
-            if video {
-                cmd.args([
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "0:a:0?",
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-vf",
-                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    "-c:a",
-                    "aac",
-                ]);
-            } else {
-                cmd.args(["-frames:v", "1"]);
-            }
-            cmd
-        };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        let output = command.arg(&target).output().map_err(|e| {
-            format!(
-                "Cannot run {}: {e}",
-                command.get_program().to_string_lossy()
-            )
-        })?;
-        if !output.status.success() {
-            return Err(format!(
-                "Media conversion failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+        transcode(source, &target)?;
         target
     };
     crate::portable_bundle::validate_asset(&target)?;
@@ -434,6 +391,67 @@ fn import_media(source: &Path, root: &Path) -> Result<Value, String> {
         "",
         (1920, 1080),
     )
+}
+
+/// Converts media to the format that the name of `target` asks for.
+pub(crate) fn transcode(source: &Path, target: &Path) -> Result<(), String> {
+    let mut command = if has_extension(source, &["eps", "wmf", "pcd"]) {
+        let mut cmd = Command::new("magick");
+        let mut first = source.as_os_str().to_owned();
+        first.push("[0]");
+        cmd.arg(first);
+        cmd
+    } else {
+        let mut cmd = Command::new(ffmpeg_sidecar::paths::ffmpeg_path());
+        cmd.args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(source);
+        if has_extension(target, VIDEOS) {
+            cmd.args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-vf",
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-c:a",
+                "aac",
+            ]);
+        } else if has_extension(target, &["wav"]) {
+            cmd.args(["-map", "0:a:0", "-vn"]);
+        } else {
+            cmd.args(["-frames:v", "1"]);
+        }
+        cmd
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command.arg(target).output().map_err(|e| {
+        format!(
+            "Cannot run {}: {e}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
+    if !output.status.success() {
+        return Err(format!(
+            "Media conversion failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
 }
 
 fn lottie(source: &Path, target: &Path) -> Result<(), String> {
