@@ -350,11 +350,61 @@ pub fn with_raw_content(slide: &Value, content: &str) -> Result<Value, String> {
     );
     Ok(next)
 }
+fn is_linked_text(layer: &Value) -> bool {
+    let style = &layer["textStyle"];
+    style["linkedTextEnabled"] != false
+        && style["linkedTextSource"]
+            .as_str()
+            .is_some_and(|source| source != "None")
+}
+
+/// The slide text goes with its deleted text box. Composition always gives the slide text to some text box, so a
+/// remaining one becomes the slide text with its own words instead of losing them.
+fn release_deleted_text(edited: &mut Value, inherited: &[Value]) -> Result<(), String> {
+    let layers = edited["layers"].as_array().cloned().unwrap_or_default();
+    if layers
+        .iter()
+        .any(|layer| layer["id"] == edited["primaryTextLayerId"])
+    {
+        return Ok(());
+    }
+    let next = layers
+        .iter()
+        .filter(|layer| {
+            layer["type"]
+                .as_str()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("text"))
+                && !is_linked_text(layer)
+                // A hidden theme layer is one deleted from this slide.
+                && !(layer["hidden"] == true
+                    && inherited.iter().any(|base| base["id"] == layer["id"]))
+        })
+        .min_by_key(|layer| layer["hidden"] == true);
+    let fields = edited
+        .as_object_mut()
+        .ok_or("The edited slide must be an object.")?;
+    fields.remove("contentRuns");
+    fields.insert("content".into(), json!(""));
+    if let Some(next) = next {
+        fields.insert("primaryTextLayerId".into(), next["id"].clone());
+        fields.insert(
+            "content".into(),
+            json!(next["text"].as_str().unwrap_or_default()),
+        );
+        if let Some(runs) = next.get("textRuns") {
+            fields.insert("contentRuns".into(), runs.clone());
+        }
+    }
+    Ok(())
+}
+
 pub fn store(source: &Value, edited: &Value, theme: Option<&Value>) -> Result<Value, String> {
     let inherited = theme
         .and_then(|theme| theme["layers"].as_array())
         .cloned()
         .unwrap_or_default();
+    let mut edited = edited.clone();
+    release_deleted_text(&mut edited, &inherited)?;
     let layers = edited["layers"].as_array().cloned().unwrap_or_default();
     let mut overrides = Map::new();
     for base in &inherited {
@@ -402,6 +452,11 @@ pub fn store(source: &Value, edited: &Value, theme: Option<&Value>) -> Result<Va
                 .ok_or("The edited slide must be an object.")?
                 .clone(),
         );
+    if edited.get("contentRuns").is_none() {
+        if let Some(result) = result.as_object_mut() {
+            result.remove("contentRuns");
+        }
+    }
     result["themeLayerOverrides"] = Value::Object(overrides);
     result["themeLayerOrder"] = json!(layers
         .iter()
