@@ -1503,7 +1503,7 @@ pub fn convert_slide(
     if let Some(node) = slide.descendants().find(|node| is(node, "transition")) {
         if matches!(node.attribute("advClick"), Some("0" | "false")) {
             report.push(
-                "slides that PowerPoint does not advance on a click do advance on one here"
+                "some slides ignore clicks in PowerPoint; here a click always goes to the next slide"
                     .to_string(),
             );
         }
