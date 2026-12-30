@@ -376,7 +376,7 @@ pub(super) fn import_files(
     // The import adds to the workspace read under this lock and answers with all of it, so the caller's revision
     // may be behind. An unchanged answer repeats that revision, because it carries no content to catch up with.
     io.require_active(&path)?;
-    let original = workspace::read_workspace(&path)?;
+    let original = workspace::shared_workspace(&path)?;
     if !original["libraries"]
         .as_array()
         .into_iter()
@@ -412,7 +412,8 @@ pub(super) fn import_files(
         return Err("Invalid placeholder import destination.".into());
     }
     let mut current = original.clone();
-    let mut changed = std::collections::BTreeSet::new();
+    let mut changed = serde_json::Map::new();
+    let mut unchanged = true;
     let mut roots = Vec::new();
     let mut warnings = Vec::new();
     let mut failures = Vec::new();
@@ -459,6 +460,7 @@ pub(super) fn import_files(
                 break;
             }
             Ok(Import::Prepared {
+                records,
                 mut patch,
                 warnings: file_warnings,
                 assets,
@@ -480,11 +482,12 @@ pub(super) fn import_files(
                         }
                     }
                 }
-                changed.extend(patch.keys().cloned());
-                current
-                    .as_object_mut()
-                    .ok_or("Workspace must be an object.")?
-                    .extend(patch);
+                unchanged &= patch.is_empty() && records.is_empty();
+                for (key, value) in &patch {
+                    current.set_key(key, value.clone())?;
+                }
+                changed.extend(patch);
+                workspace::put_records(&mut current, records);
                 roots.extend(assets);
                 if request.powerpoint.is_some() {
                     let name = source
@@ -510,31 +513,27 @@ pub(super) fn import_files(
         "warnings": warnings,
         "failures": failures,
         "revision": revision,
-        "unchanged": changed.is_empty(),
+        "unchanged": unchanged,
     });
     if let Some(titles) = duplicates {
         answer["duplicates"] = json!(titles);
     }
-    if changed.is_empty() {
+    if unchanged {
         return Ok(answer);
     }
-    let patch = Value::Object(
-        changed
-            .into_iter()
-            .map(|key| {
-                let value = current[&key].take();
-                (key, value)
-            })
-            .collect(),
-    );
-    let saved = workspace::save_read_workspace(&path, original, &patch, &[])?;
+    let saved = workspace::save_read_document(&path, current, &Value::Object(changed))?;
     for root in roots {
         root.commit();
     }
+    let before = io.answer_base(&path, revision, original);
     let revision = io.advance_revision(&path);
     drop(io);
     answer["revision"] = json!(revision);
-    match workspace_snapshot(app, state, &path, Some((revision, saved))) {
+    if before.is_some() {
+        crate::answer_workspace(&mut answer, before, true, &saved);
+        return Ok(answer);
+    }
+    match workspace_snapshot(app, state, &path, Some((revision, saved.to_value()))) {
         Ok(mut snapshot) => {
             answer["revision"] = snapshot["revision"].take();
             answer["workspaceSnapshot"] = snapshot["workspace"].take();
@@ -546,7 +545,7 @@ pub(super) fn import_files(
 }
 
 fn prepare_text_import(
-    workspace: &Value,
+    workspace: &workspace_document::WorkspaceDocument,
     source: &Path,
     request: &PresentationFileImport,
     duplicate: Option<Duplicate>,
@@ -587,12 +586,13 @@ fn prepare_text_import(
     if duplicate.is_none() && same_title(workspace, &request.library_id, title).is_some() {
         return Ok(Import::Conflicts(vec![title.to_string()]));
     }
-    let patch = workspace::import_text_presentation(
+    let (item, patch) = workspace::import_text_presentation(
         workspace,
         &draft,
         duplicate.unwrap_or(Duplicate::KeepBoth),
     )?;
     Ok(Import::Prepared {
+        records: item.into_iter().map(|item| ("library", item)).collect(),
         patch,
         warnings: Vec::new(),
         assets: None,

@@ -1,4 +1,4 @@
-use crate::workspace_import::{place, same_title, Duplicate};
+use crate::workspace_import::{list_in_library, same_title, Duplicate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -726,13 +726,13 @@ pub fn import(
     duplicate: Duplicate,
 ) -> Result<crate::workspace_document::WorkspaceDocument, String> {
     validate(bundle)?;
-    let workspace = crate::workspace::read_workspace(path)?;
+    let workspace = crate::workspace::shared_workspace(path)?;
     let mut presentation = bundle.presentation.clone();
     match (
         title(bundle).and_then(|title| same_title(&workspace, library_id, title)),
         duplicate,
     ) {
-        (Some(_), Duplicate::UseExisting) => return crate::workspace::shared_workspace(path),
+        (Some(_), Duplicate::UseExisting) => return Ok(workspace),
         (Some(existing), Duplicate::Replace) => presentation["id"] = json!(existing),
         (Some(_), Duplicate::KeepBoth) => {
             let title = title(bundle).ok_or("Missing presentation title.")?;
@@ -743,9 +743,8 @@ pub fn import(
             presentation["id"] = json!(uuid::Uuid::new_v4().to_string());
         }
         (None, _) => {
-            if workspace["library"]
-                .as_array()
-                .ok_or("Workspace library is invalid.")?
+            if workspace
+                .presentations()
                 .iter()
                 .any(|entry| entry["id"] == presentation["id"])
             {
@@ -769,12 +768,10 @@ pub fn import(
         ("media", bundle.media.clone()),
         ("themes", bundle.themes.clone()),
     ] {
-        let existing = workspace[field]
-            .as_array()
-            .ok_or("Workspace collection is invalid.")?;
+        let existing = workspace.collection(field);
         for item in imported {
             if let Some(conflict) = existing.iter().find(|v| v["id"] == item["id"]) {
-                let mut conflict = conflict.clone();
+                let mut conflict = (**conflict).clone();
                 if field == "themes" {
                     conflict
                         .as_object_mut()
@@ -819,7 +816,7 @@ pub fn import(
             fs::write(&target, bytes).map_err(|e| e.to_string())?;
             validate_asset(&target)?;
         }
-        let mut patch = workspace.clone();
+        let mut libraries = workspace["libraries"].clone();
         let mut media = bundle.media.clone();
         let mut themes = bundle
             .themes
@@ -844,16 +841,17 @@ pub fn import(
             }
         }
         presentation["libraryId"] = json!(library_id);
-        place(&mut patch, library_index, presentation)?;
-        patch["media"]
-            .as_array_mut()
-            .ok_or("Media is invalid.")?
-            .extend(media);
-        patch["themes"]
-            .as_array_mut()
-            .ok_or("Themes are invalid.")?
-            .extend(themes);
-        crate::workspace::save_workspace(path, &patch)
+        list_in_library(&workspace, &mut libraries, library_index, &presentation)?;
+        let records = std::iter::once(("library", presentation))
+            .chain(media.into_iter().map(|item| ("media", item)))
+            .chain(themes.into_iter().map(|theme| ("themes", theme)))
+            .collect();
+        crate::workspace::save_with_records(
+            path,
+            workspace,
+            records,
+            &json!({ "libraries": libraries }),
+        )
     })();
     if result.is_err() {
         fs::remove_dir_all(&root)

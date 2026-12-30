@@ -120,7 +120,7 @@ pub(super) fn playlist(
     bytes: &[u8],
     name: &str,
     documents: &[(String, String)],
-    workspace: &Value,
+    workspace: &crate::workspace_document::WorkspaceDocument,
     library: &str,
 ) -> Result<(Value, Vec<String>), String> {
     let doc = xml(bytes)?;

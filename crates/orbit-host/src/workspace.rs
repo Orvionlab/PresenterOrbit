@@ -829,6 +829,12 @@ pub(crate) fn save_with_records(
     records: Vec<(&str, Value)>,
     patch: &Value,
 ) -> Result<WorkspaceDocument, String> {
+    put_records(&mut workspace, records);
+    save_read_document(path, workspace, patch)
+}
+
+/// Puts each record in place of the record with its id or appends it.
+pub(crate) fn put_records(workspace: &mut WorkspaceDocument, records: Vec<(&str, Value)>) {
     for (key, record) in records {
         let list = workspace.collection_mut(key);
         match list.iter().position(|entry| entry["id"] == record["id"]) {
@@ -836,7 +842,6 @@ pub(crate) fn save_with_records(
             None => list.push(Arc::new(record)),
         }
     }
-    save_read_document(path, workspace, patch)
 }
 
 /// The media and media libraries of the stored workspace as one small value, for edits that read only those.
@@ -3844,14 +3849,14 @@ pub fn mutate_presentation_library(
     })
 }
 
+/// The created presentation, unless an existing one is used, and the other keys to save.
 pub(crate) fn import_text_presentation(
-    workspace: &Value,
+    workspace: &WorkspaceDocument,
     draft: &Map<String, Value>,
     duplicate: crate::workspace_import::Duplicate,
-) -> Result<Map<String, Value>, String> {
-    let mut creation = prepare_presentation_document(workspace, draft, Some(duplicate))?;
-    creation.include_library(workspace)?;
-    Ok(creation.patch)
+) -> Result<(Option<Value>, Map<String, Value>), String> {
+    let creation = prepare_presentation_document(workspace, draft, Some(duplicate))?;
+    Ok((creation.item, creation.patch))
 }
 
 #[derive(serde::Deserialize)]
@@ -3888,25 +3893,6 @@ impl PreparedPresentation {
             }
         }
         next
-    }
-
-    // Previews need only the created item. Copy the full library only for a write.
-    fn include_library(&mut self, workspace: &Value) -> Result<(), String> {
-        let mut items = value_array(
-            workspace
-                .as_object()
-                .ok_or("Workspace must be an object.")?,
-            "library",
-        )?;
-        if let Some(item) = self.item.take() {
-            if let Some(existing) = items.iter_mut().find(|v| v["id"] == self.item_id) {
-                *existing = item;
-            } else {
-                items.push(item);
-            }
-        }
-        self.patch.insert("library".into(), Value::Array(items));
-        Ok(())
     }
 }
 

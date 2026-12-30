@@ -572,6 +572,17 @@ fn matching_imported_layout(slide: &Value, native: &[NativeLayout]) -> Option<St
     candidate.reference.clone()
 }
 
+/// [`import_layouts`] against the themes of a workspace, answering with only the added themes.
+pub(crate) fn import_layouts_into(
+    items: &mut [Value],
+    workspace: &crate::workspace_document::WorkspaceDocument,
+) -> Result<Vec<Value>, String> {
+    let stored = workspace.collection("themes");
+    let mut themes: Vec<Value> = stored.iter().map(|theme| (**theme).clone()).collect();
+    import_layouts(items, &mut themes)?;
+    Ok(themes.split_off(stored.len()))
+}
+
 pub fn import_layouts(items: &mut [Value], themes: &mut Vec<Value>) -> Result<(), String> {
     // Themes added below are never native, so this set stays valid for every item.
     let native = native_layouts(themes);

@@ -3,10 +3,11 @@
 use super::{
     content_themes,
     presentation_files::{has_extension, pro_presenter_extensions},
-    propresenter_assets, propresenter_legacy, propresenter_proto, read_workspace, safe_name,
-    save_read_workspace, unique_id, unique_presentation_entry_id,
+    propresenter_assets, propresenter_legacy, propresenter_proto, safe_name, save_with_records,
+    shared_workspace, unique_id, unique_presentation_entry_id,
 };
-use crate::workspace_import::{place, same_title, unique_import_title, Duplicate};
+use crate::workspace_document::WorkspaceDocument;
+use crate::workspace_import::{list_in_library, same_title, unique_import_title, Duplicate};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -300,7 +301,12 @@ fn media_type(path: &Path) -> &'static str {
 }
 
 /// Presentations that share the target of an imported media action share its workspace item.
-pub(super) fn media_items(value: &Value, root: &Path, workspace: &Value, items: &mut Vec<Value>) {
+pub(super) fn media_items(
+    value: &Value,
+    root: &Path,
+    workspace: &impl crate::WorkspaceRead,
+    items: &mut Vec<Value>,
+) {
     match value {
         Value::Object(object) => {
             if object.get("type").and_then(Value::as_str) == Some("media") {
@@ -365,7 +371,7 @@ fn file_name(path: &str) -> String {
 fn playlists(
     bytes: &[u8],
     documents: &[(String, String)],
-    workspace: &Value,
+    workspace: &WorkspaceDocument,
 ) -> Result<Vec<Value>, String> {
     let decoded = propresenter_proto::decode_playlists(bytes);
     if decoded.is_empty() {
@@ -474,9 +480,10 @@ pub fn import_archive(
     library_id: &str,
     playlist_id: Option<&str>,
     duplicate: Duplicate,
-) -> Result<(Value, Vec<String>), String> {
-    let workspace = read_workspace(workspace_path)?;
+) -> Result<(WorkspaceDocument, Vec<String>), String> {
+    let workspace = shared_workspace(workspace_path)?;
     let Import::Prepared {
+        records,
         patch,
         warnings,
         assets,
@@ -491,19 +498,34 @@ pub fn import_archive(
     else {
         unreachable!("An import choice was supplied");
     };
-    if patch.is_empty() {
+    if patch.is_empty() && records.is_empty() {
         return Ok((workspace, warnings));
     }
-    let saved = save_read_workspace(workspace_path, workspace, &Value::Object(patch), &[])?;
+    let saved = save_with_records(workspace_path, workspace, records, &Value::Object(patch))?;
     if let Some(assets) = assets {
         assets.commit();
     }
     Ok((saved, warnings))
 }
 
+/// The records of an object with a list for each record key.
+pub(super) fn record_list(mut lists: Value) -> Result<Vec<(&'static str, Value)>, String> {
+    let mut records = Vec::new();
+    for key in crate::workspace_document::RECORD_KEYS {
+        let Value::Array(list) = lists[key].take() else {
+            return Err(format!("Imported {key} must be an array."));
+        };
+        records.extend(list.into_iter().map(|record| (key, record)));
+    }
+    Ok(records)
+}
+
 pub(crate) enum Import {
     Conflicts(Vec<String>),
     Prepared {
+        /// Imported presentations, themes and media by record key; the workspace keeps its other records.
+        records: Vec<(&'static str, Value)>,
+        /// The other keys to save.
         patch: serde_json::Map<String, Value>,
         warnings: Vec<String>,
         assets: Option<crate::workspace_import::Destination>,
@@ -512,7 +534,7 @@ pub(crate) enum Import {
 
 pub(crate) fn prepare_import(
     workspace_path: &Path,
-    workspace: &Value,
+    workspace: &WorkspaceDocument,
     archive_path: &Path,
     library_id: &str,
     playlist_id: Option<&str>,
@@ -539,9 +561,8 @@ pub(crate) fn prepare_import(
                 .ok_or("Selected destination playlist is missing.")
         })
         .transpose()?;
-    let mut taken = workspace["library"]
-        .as_array()
-        .ok_or("Library is invalid.")?
+    let mut taken = workspace
+        .presentations()
         .iter()
         .filter_map(|item| item["id"].as_str().map(str::to_string))
         .collect::<Vec<_>>();
@@ -622,18 +643,13 @@ pub(crate) fn prepare_import(
     }
     if items.is_empty() && archive.playlist.is_none() && playlist_index.is_none() {
         return Ok(Import::Prepared {
+            records: Vec::new(),
             patch: Default::default(),
             warnings: Vec::new(),
             assets: None,
         });
     }
-    let mut themes = workspace["themes"]
-        .as_array()
-        .cloned()
-        .ok_or("Themes are invalid.")?;
-    let existing_themes = themes.len();
-    content_themes::import_layouts(&mut items, &mut themes)?;
-    let mut new_themes = themes.split_off(existing_themes);
+    let mut new_themes = content_themes::import_layouts_into(&mut items, workspace)?;
     let mut notices = Vec::new();
     if archive
         .documents
@@ -691,29 +707,14 @@ pub(crate) fn prepare_import(
         media_items(item, &root, workspace, &mut media);
     }
     let mut patch = Value::Object(
-        [
-            "library",
-            "libraries",
-            "media",
-            "themes",
-            "playlist",
-            "importWarnings",
-        ]
-        .into_iter()
-        .map(|key| (key.to_string(), workspace[key].clone()))
-        .collect(),
+        ["libraries", "playlist", "importWarnings"]
+            .into_iter()
+            .map(|key| (key.to_string(), workspace[key].clone()))
+            .collect(),
     );
-    for item in items {
-        place(&mut patch, library_index, item)?;
+    for item in &items {
+        list_in_library(workspace, &mut patch["libraries"], library_index, item)?;
     }
-    patch["media"]
-        .as_array_mut()
-        .ok_or("Media is invalid.")?
-        .extend(media);
-    patch["themes"]
-        .as_array_mut()
-        .ok_or("Themes are invalid.")?
-        .extend(new_themes);
     if let Some(index) = playlist_index {
         let playlist = &mut patch["playlist"][index];
         let entries = playlist["items"]
@@ -737,11 +738,13 @@ pub(crate) fn prepare_import(
         .as_array_mut()
         .ok_or("Import warnings are required.")?
         .extend(warnings.iter().map(|warning| json!(warning)));
-    propresenter_assets::publish(workspace_path, &root, &mut assets, &mut patch)?;
+    let mut records = json!({ "library": items, "themes": new_themes, "media": media });
+    propresenter_assets::publish(workspace_path, &root, &mut assets, &mut records)?;
     let Value::Object(patch) = patch else {
         return Err("Workspace import patch is invalid.".into());
     };
     Ok(Import::Prepared {
+        records: record_list(records)?,
         patch,
         warnings,
         assets: Some(assets),

@@ -5,9 +5,9 @@
 use super::pptx_fonts;
 use super::pptx_package::{child, children, parse, real, related, Package, Report, REL_NS};
 use super::pptx_slide::{convert_slide, Deck, Media};
-use super::propresenter_archive::media_items;
-use super::{content_themes, read_workspace, safe_name, save_workspace, unique_id};
-use crate::workspace_import::{place, same_title, Duplicate};
+use super::propresenter_archive::{media_items, record_list};
+use super::{content_themes, safe_name, save_with_records, shared_workspace, unique_id};
+use crate::workspace_import::{list_in_library, same_title, Duplicate};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path};
 
@@ -110,7 +110,7 @@ pub fn import(
     library_id: &str,
     duplicate: Duplicate,
 ) -> Result<(crate::workspace_document::WorkspaceDocument, Vec<String>), String> {
-    let workspace = read_workspace(workspace_path)?;
+    let workspace = shared_workspace(workspace_path)?;
     let library_index = workspace["libraries"]
         .as_array()
         .and_then(|libraries| {
@@ -119,19 +119,15 @@ pub fn import(
                 .position(|library| library["id"].as_str() == Some(library_id))
         })
         .ok_or("Selected destination library is missing.")?;
-    let taken = workspace["library"]
-        .as_array()
-        .ok_or("Library is invalid.")?
+    let taken = workspace
+        .presentations()
         .iter()
         .filter_map(|item| item["id"].as_str())
         .collect::<Vec<_>>();
     let mut title = title(source).to_string();
     let id = match (same_title(&workspace, library_id, &title), duplicate) {
         (Some(_), Duplicate::UseExisting) => {
-            return Ok((
-                crate::workspace::shared_workspace(workspace_path)?,
-                Vec::new(),
-            ))
+            return Ok((workspace, Vec::new()));
         }
         (Some(existing), Duplicate::Replace) => existing,
         _ => {
@@ -146,23 +142,20 @@ pub fn import(
     let (slides, report) = convert(source, &root, (1920, 1080), &|_, _| true)?;
     // Slide graphics live in theme layouts, as for every other imported presentation.
     let mut items =
-        vec![json!({ "id": id, "title": title, "libraryId": library_id, "slides": slides })];
-    let mut themes = workspace["themes"]
-        .as_array()
-        .cloned()
-        .ok_or("Themes are invalid.")?;
-    content_themes::import_layouts(&mut items, &mut themes)?;
-    let mut patch = workspace.clone();
-    patch["themes"] = json!(themes);
+        [json!({ "id": id, "title": title, "libraryId": library_id, "slides": slides })];
+    let themes = content_themes::import_layouts_into(&mut items, &workspace)?;
+    let mut patch = json!({
+        "libraries": workspace["libraries"],
+        "importWarnings": workspace["importWarnings"],
+    });
     let mut media = Vec::new();
-    for item in items {
-        media_items(&item, &root, &workspace, &mut media);
-        place(&mut patch, library_index, item)?;
-    }
-    patch["media"]
-        .as_array_mut()
-        .ok_or("Media is invalid.")?
-        .extend(media);
+    media_items(&items[0], &root, &workspace, &mut media);
+    list_in_library(
+        &workspace,
+        &mut patch["libraries"],
+        library_index,
+        &items[0],
+    )?;
     let warnings = patch["importWarnings"]
         .as_array_mut()
         .ok_or("Import warnings are required.")?;
@@ -171,8 +164,9 @@ pub fn import(
             warnings.push(json!(format!("library/{id}: {message}")));
         }
     }
-    super::propresenter_assets::publish(workspace_path, &root, &mut destination, &mut patch)?;
-    let saved = save_workspace(workspace_path, &patch)?;
+    let mut records = json!({ "library": items, "themes": themes, "media": media });
+    super::propresenter_assets::publish(workspace_path, &root, &mut destination, &mut records)?;
+    let saved = save_with_records(workspace_path, workspace, record_list(records)?, &patch)?;
     destination.commit();
     Ok((saved, report.0))
 }

@@ -174,9 +174,9 @@ pub fn same_title(
         .iter()
         .find(|library| library["id"].as_str() == Some(library_id))?;
     let title = title.trim().to_lowercase();
-    let matches: std::collections::HashSet<_> = workspace["library"]
-        .as_array()?
-        .iter()
+    let matches: std::collections::HashSet<_> = workspace
+        .presentation_records()?
+        .into_iter()
         .filter(|item| {
             item["title"]
                 .as_str()
@@ -192,20 +192,19 @@ pub fn same_title(
         .map(str::to_string)
 }
 
-/// Adds an imported presentation to the destination library, or overwrites the item that already has its id.
-pub fn place(patch: &mut Value, library_index: usize, item: Value) -> Result<(), String> {
-    let library = patch["library"]
-        .as_array_mut()
-        .ok_or("Library is invalid.")?;
-    if let Some(existing) = library.iter_mut().find(|value| value["id"] == item["id"]) {
-        *existing = item;
-        return Ok(());
+/// Lists an imported presentation in the destination library unless it replaces a stored one.
+pub(crate) fn list_in_library(
+    workspace: &crate::workspace_document::WorkspaceDocument,
+    libraries: &mut Value,
+    library_index: usize,
+    item: &Value,
+) -> Result<(), String> {
+    use crate::WorkspaceRead;
+    if workspace.presentation(&item["id"]).is_none() {
+        libraries[library_index]["itemIds"]
+            .as_array_mut()
+            .ok_or("Destination library item index is required.")?
+            .push(item["id"].clone());
     }
-    let id = item["id"].clone();
-    library.push(item);
-    patch["libraries"][library_index]["itemIds"]
-        .as_array_mut()
-        .ok_or("Destination library item index is required.")?
-        .push(id);
     Ok(())
 }

@@ -5,7 +5,8 @@ use super::{
     propresenter_assets, safe_name, set_playlist_entries, unique_id, unique_presentation_entry_id,
 };
 use crate::{
-    workspace_import::{place, same_title, unique_import_title, Duplicate},
+    workspace_document::WorkspaceDocument,
+    workspace_import::{list_in_library, same_title, unique_import_title, Duplicate},
     Host,
 };
 use serde_json::{json, Value};
@@ -121,7 +122,7 @@ pub(crate) struct ImportTarget<'a> {
 pub(crate) fn prepare(
     app: &Host,
     path: &Path,
-    workspace: &Value,
+    workspace: &WorkspaceDocument,
     source: &Path,
     library_id: &str,
     destination: ImportTarget<'_>,
@@ -139,6 +140,7 @@ pub(crate) fn prepare(
         .filter(|s| !s.trim().is_empty())
         .ok_or("Invalid presentation name.")?;
     let existing = same_title(workspace, library_id, title);
+    let mut records = Vec::new();
     let mut patch = serde_json::Map::new();
     let mut warnings = Vec::new();
     let mut assets = None;
@@ -152,9 +154,8 @@ pub(crate) fn prepare(
             });
             let id = unique_id(
                 &safe_name(&title, "presentation"),
-                workspace["library"]
-                    .as_array()
-                    .ok_or("Missing library.")?
+                workspace
+                    .presentations()
                     .iter()
                     .filter_map(|v| v["id"].as_str()),
             );
@@ -197,28 +198,21 @@ pub(crate) fn prepare(
             return Err("No slides found.".into());
         }
         let mut items = [json!({"id":id,"title":title,"libraryId":library_id,"slides":slides})];
-        let mut data = json!({"library":workspace["library"],"libraries":workspace["libraries"],"themes":workspace["themes"],"media":workspace["media"]});
-        content_themes::import_layouts(
-            &mut items,
-            data["themes"].as_array_mut().ok_or("Missing themes.")?,
-        )?;
-        let index = data["libraries"]
+        let themes = content_themes::import_layouts_into(&mut items, workspace)?;
+        let mut libraries = workspace["libraries"].clone();
+        let index = libraries
             .as_array()
             .and_then(|ls| ls.iter().position(|l| l["id"] == library_id))
             .ok_or("Missing library.")?;
         let [item] = items;
         let mut media = Vec::new();
         propresenter_archive::media_items(&item, &root, workspace, &mut media);
-        place(&mut data, index, item)?;
-        data["media"]
-            .as_array_mut()
-            .ok_or("Missing media.")?
-            .extend(media);
+        list_in_library(workspace, &mut libraries, index, &item)?;
+        let mut data = json!({"library":[item],"themes":themes,"media":media});
         propresenter_assets::publish(path, &root, &mut destination, &mut data)?;
         assets = Some(destination);
-        if let Value::Object(object) = data {
-            patch = object;
-        }
+        records = propresenter_archive::record_list(data)?;
+        patch.insert("libraries".into(), libraries);
     }
     if let Some(playlist_id) = playlist_id {
         let mut playlists = workspace["playlist"].clone();
@@ -237,6 +231,7 @@ pub(crate) fn prepare(
         patch.insert("playlist".into(), playlists);
     }
     Ok(Import::Prepared {
+        records,
         patch,
         warnings,
         assets,
@@ -246,7 +241,7 @@ pub(crate) fn prepare(
 // Each converter appends its presentation entries. Move only those entries before committing
 // the patch, so duplicate resolution and linking always use the same presentation IDs.
 pub(crate) fn position_import(
-    workspace: &Value,
+    workspace: &WorkspaceDocument,
     patch: &mut serde_json::Map<String, Value>,
     playlist_id: &str,
     placeholder_id: &str,
