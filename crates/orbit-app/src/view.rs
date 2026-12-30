@@ -1798,6 +1798,16 @@ impl AppView {
                 cx.notify();
             });
         }
+        let network_error = startup
+            .output_settings
+            .as_ref()
+            .and_then(|settings| settings["networkError"].as_str());
+        if let Some(error) = network_error {
+            let message = cx
+                .global::<Translator>()
+                .format("settings.remote.startError", &[("error", error)]);
+            crate::cues::actions::error(&self.runtime, cx, message);
+        }
         if let Some(error) = &self.host_error {
             self.status = Status::Failed(error.clone());
         }

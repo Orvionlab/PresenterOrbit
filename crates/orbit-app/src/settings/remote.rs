@@ -461,6 +461,11 @@ impl SettingsView {
                     .text_color(theme.colors.text_strong)
                     .child(t.t("settings.remote.title")),
             )
+            .children(settings["networkError"].as_str().map(|error| {
+                div()
+                    .text_color(theme.colors.warning)
+                    .child(t.format("settings.remote.startError", &[("error", error)]))
+            }))
             .child(panel(network_rows))
             .child(
                 div()

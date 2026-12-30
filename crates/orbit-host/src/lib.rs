@@ -998,6 +998,7 @@ fn save_settings_locked(
     if let Some(document) = merged.as_object_mut() {
         document.remove("settingsRevision");
         document.remove("localMcpError");
+        document.remove("networkError");
         document.remove("oscError");
     }
     let serialized = serde_json::to_string_pretty(&merged).map_err(|error| error.to_string())?;

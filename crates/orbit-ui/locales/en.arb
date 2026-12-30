@@ -1732,6 +1732,11 @@
   "@settings.remote.enabled": {
     "description": "User-facing enabled text in the settings interface."
   },
+  "settings.remote.startError": "Remote control is offline. Choose another port under Settings > Remote control. {error}",
+  "@settings.remote.startError": {
+    "description": "Warning at startup and in the network settings when the network listener fails to start.",
+    "placeholders": { "error": { "type": "String" } }
+  },
   "settings.remote.port": "Port",
   "@settings.remote.port": {
     "description": "User-facing port text in the settings interface."

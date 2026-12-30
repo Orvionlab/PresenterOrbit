@@ -839,6 +839,7 @@
   "settings.remote.title": "Remotebediening",
   "settings.remote.description": "Bedien Presenter Orbit en lees de live-status vanaf een ander apparaat in je lokale netwerk.",
   "settings.remote.enabled": "Remotebediening inschakelen",
+  "settings.remote.startError": "Remotebediening is offline. Kies een andere poort bij Instellingen > Remotebediening. {error}",
   "settings.remote.port": "Poort",
   "settings.remote.password": "Wachtwoord",
   "settings.remote.help": "Gebruik HTTP Basic-authenticatie met gebruikersnaam presenter-orbit. De API staat op /api/v1/status en /api/v1/command.",

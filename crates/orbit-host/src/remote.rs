@@ -190,6 +190,7 @@ pub struct RemoteServer {
     pro7: remote_pro7::Pro7Server,
     mcp: remote_pro7::Pro7Server,
     local_mcp_error: Option<String>,
+    network_error: Option<String>,
     tcp: remote_pro7::tcp::TcpServer,
     osc: remote_osc::OscServer,
 }
@@ -674,6 +675,7 @@ impl RemoteServer {
             pro7: remote_pro7::Pro7Server::new(),
             mcp: remote_pro7::Pro7Server::new(),
             local_mcp_error: None,
+            network_error: None,
             tcp: remote_pro7::tcp::TcpServer::new(),
             osc: remote_osc::OscServer::default(),
         }
@@ -727,13 +729,17 @@ impl RemoteServer {
             self.tcp.stop();
             self.hub.stop_streams();
         }
-        let network_result = if restart_network && next.enabled {
+        if restart_network || !next.enabled {
+            self.network_error = None;
+        }
+        if restart_network && next.enabled {
             if next.pro7.remote_enabled {
                 // Prepare thumbnail resources before the client starts requesting slides.
                 drop(crate::native_render::NativeRenderRuntime::new_static_preview());
             }
             let network = backend(None);
-            self.pro7
+            self.network_error = self
+                .pro7
                 .start(Arc::clone(&network), &next.pro7)
                 .and_then(|()| {
                     if next.tcp_enabled {
@@ -744,9 +750,8 @@ impl RemoteServer {
                     }
                     Ok(())
                 })
-        } else {
-            Ok(())
-        };
+                .err();
+        }
         if restart_mcp {
             self.local_mcp_error = if next.mcp.enabled {
                 let session = uuid::Uuid::new_v4();
@@ -760,7 +765,7 @@ impl RemoteServer {
                 None
             };
         }
-        network_result
+        Ok(())
     }
 
     pub(crate) fn mcp_status(&self, app: &Host) -> crate::mcp_setup::Status {
@@ -782,6 +787,7 @@ impl RemoteServer {
     /// Adds the listener errors that must not prevent the app from starting.
     pub fn report_errors(&self, settings: &mut Value) {
         settings["localMcpError"] = json!(self.local_mcp_error);
+        settings["networkError"] = json!(self.network_error);
         settings["oscError"] = json!(self.osc.error);
     }
 
