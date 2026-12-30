@@ -1838,6 +1838,9 @@ fn prepare_media_seek(state: &AppState, selection: &Value, fraction: f64) -> Res
                 && clock["shuttle"] != true
                 && content["backgroundPlayback"] == "loop",
             hardware_disabled: content["backgroundMediaHardwareDecoding"] == "disabled",
+            turned: native_compositor::quarter_turned(
+                content["backgroundMediaTransform"].get("mediaRotation"),
+            ),
         },
     )
 }

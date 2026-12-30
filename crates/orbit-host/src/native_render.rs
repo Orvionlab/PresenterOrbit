@@ -1122,14 +1122,14 @@ impl NativeRenderRuntime {
         &mut self,
         path: &Path,
         playback_state: Option<&Map<String, Value>>,
-        hardware_disabled: bool,
+        decoding: VideoDecoding,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
         let Some(clock) = playback_state else {
             let key = VideoDecoderKey::Media(path.to_path_buf());
-            return self.video_frame(path, &key, None, hardware_disabled, None);
+            return self.video_frame(path, &key, None, decoding, None);
         };
         let key = Self::playback_key(path, clock);
-        self.clocked_video_frame(path, &key, clock, hardware_disabled)
+        self.clocked_video_frame(path, &key, clock, decoding)
     }
 
     pub(crate) fn prop_video_frame(
@@ -1138,7 +1138,7 @@ impl NativeRenderRuntime {
         instance: &str,
         looping: bool,
         options: Option<crate::MediaLoop>,
-        hardware_disabled: bool,
+        decoding: VideoDecoding,
     ) -> Result<PropVideoFrame, String> {
         use crate::output_playback::{unix_time_millis, PlaybackStatus, PlaybackTrack};
 
@@ -1166,7 +1166,7 @@ impl NativeRenderRuntime {
         let state = state
             .as_object()
             .ok_or("Prop video clock must be an object.")?;
-        let image = self.clocked_video_frame(path, &key, state, hardware_disabled)?;
+        let image = self.clocked_video_frame(path, &key, state, decoding)?;
         Ok(PropVideoFrame { image, ended_for })
     }
 
@@ -1175,7 +1175,7 @@ impl NativeRenderRuntime {
         path: &Path,
         key: &VideoDecoderKey,
         clock: &Map<String, Value>,
-        hardware_disabled: bool,
+        decoding: VideoDecoding,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
         let revision = clock
             .get("clockRevision")
@@ -1191,14 +1191,14 @@ impl NativeRenderRuntime {
                 && warm.iteration == iteration
                 && warm.decoder.clock_revision == revision
                 && warm.decoder.latest.is_some()
-                && warm.decoder.hardware_disabled == hardware_disabled
+                && warm.decoder.hardware_disabled == decoding.hardware_disabled
         }) {
             if let Some(mut warm) = self.loop_video_decoders.remove(key) {
                 warm.decoder.selection_id = warm.selection;
                 self.video_decoders.insert(key.clone(), warm.decoder);
             }
         }
-        let frame = self.video_frame(path, key, Some(clock), hardware_disabled, None)?;
+        let frame = self.video_frame(path, key, Some(clock), decoding, None)?;
         let Some(soft_loop) = clock.get("softLoop") else {
             return Ok(frame);
         };
@@ -1209,7 +1209,7 @@ impl NativeRenderRuntime {
         ) else {
             return Ok(frame);
         };
-        let next = self.loop_video_frame(path, key, clock, start, time, hardware_disabled);
+        let next = self.loop_video_frame(path, key, clock, start, time, decoding);
         Ok(match (frame, next.filter(|_| progress > 0.)) {
             (Some(from), Some(to)) => Some(blend_loop_frames(from, &to, progress)),
             (frame, _) => frame,
@@ -1223,7 +1223,7 @@ impl NativeRenderRuntime {
         clock: &Map<String, Value>,
         start: f64,
         time: f64,
-        hardware_disabled: bool,
+        decoding: VideoDecoding,
     ) -> Option<Arc<DynamicImage>> {
         let revision = clock.get("clockRevision")?.as_u64()?.saturating_add(1);
         let iteration = clock.get("loopIteration")?.as_u64()?.saturating_add(1);
@@ -1232,7 +1232,7 @@ impl NativeRenderRuntime {
             warm.selection.as_ref() != selection
                 || warm.iteration != iteration
                 || warm.decoder.clock_revision != revision
-                || warm.decoder.hardware_disabled != hardware_disabled
+                || warm.decoder.hardware_disabled != decoding.hardware_disabled
         }) {
             self.loop_video_decoders.remove(key);
         }
@@ -1252,12 +1252,12 @@ impl NativeRenderRuntime {
                 self.video_frame_revision,
                 Arc::new(Mutex::new(None)),
                 VideoDecodeOptions {
-                    max_size: self.video_max_size,
-                    hardware_disabled,
+                    max_size: decoding.bounds(self.video_max_size),
+                    hardware_disabled: decoding.hardware_disabled,
                 },
             )
             .ok()?;
-            decoder.hardware_disabled = hardware_disabled;
+            decoder.hardware_disabled = decoding.hardware_disabled;
             self.loop_video_decoders.insert(
                 key.clone(),
                 LoopVideoDecoder {
@@ -1292,7 +1292,7 @@ impl NativeRenderRuntime {
         &mut self,
         path: &Path,
         playback_state: Option<&Map<String, Value>>,
-        hardware_disabled: bool,
+        decoding: VideoDecoding,
         elapsed: f64,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
         let selection = playback_state.and_then(|state| state.get("selectionId"));
@@ -1302,7 +1302,7 @@ impl NativeRenderRuntime {
             .get(&key)
             .is_some_and(|decoder| decoder.selection_id.as_ref() == selection);
         if !parked {
-            return self.video_frame(path, &key, playback_state, hardware_disabled, Some(elapsed));
+            return self.video_frame(path, &key, playback_state, decoding, Some(elapsed));
         }
 
         // A take can use the same file at a different position. Advance the old decoder
@@ -1312,7 +1312,7 @@ impl NativeRenderRuntime {
             .remove_entry(&key)
             .expect("outgoing decoder was checked");
         let incoming = self.video_decoders.insert(key.clone(), outgoing);
-        let frame = self.video_frame(path, &key, playback_state, hardware_disabled, Some(elapsed));
+        let frame = self.video_frame(path, &key, playback_state, decoding, Some(elapsed));
         if let Some(outgoing) = self.video_decoders.remove(&key) {
             self.outgoing_video_decoders.insert(key.clone(), outgoing);
         }
@@ -1327,7 +1327,7 @@ impl NativeRenderRuntime {
         path: &Path,
         key: &VideoDecoderKey,
         playback_state: Option<&Map<String, Value>>,
-        hardware_disabled: bool,
+        decoding: VideoDecoding,
         outgoing_elapsed: Option<f64>,
     ) -> Result<Option<Arc<DynamicImage>>, String> {
         video::available()?;
@@ -1416,7 +1416,7 @@ impl NativeRenderRuntime {
             missed_playback
                 || decoder.clock_revision != clock_revision
                 || decoder.selection_id != selection_id
-                || decoder.hardware_disabled != hardware_disabled
+                || decoder.hardware_disabled != decoding.hardware_disabled
         });
         if outgoing_elapsed.is_some() && (restart || !self.video_decoders.contains_key(key)) {
             return Ok(None);
@@ -1498,8 +1498,8 @@ impl NativeRenderRuntime {
                         path,
                         start,
                         loop_input,
-                        hardware_disabled,
-                        self.video_max_size,
+                        decoding.hardware_disabled,
+                        decoding.bounds(self.video_max_size),
                     )
                 });
             let prepared = if prepared_seek.is_some() {
@@ -1519,9 +1519,10 @@ impl NativeRenderRuntime {
                             start,
                             media_preload::StandbyOptions {
                                 loop_input,
-                                hardware_disabled,
+                                hardware_disabled: decoding.hardware_disabled,
+                                turned: decoding.turned,
                             },
-                            self.video_max_size,
+                            decoding.bounds(self.video_max_size),
                         )
                     })
                     .transpose()?
@@ -1541,7 +1542,7 @@ impl NativeRenderRuntime {
                     clock_revision,
                     self.video_frame_revision,
                     Arc::clone(&self.video_error),
-                    self.video_max_size,
+                    decoding.bounds(self.video_max_size),
                 )
             } else {
                 spawn_video_decoder(
@@ -1556,8 +1557,8 @@ impl NativeRenderRuntime {
                     self.video_frame_revision,
                     Arc::clone(&self.video_error),
                     VideoDecodeOptions {
-                        max_size: self.video_max_size,
-                        hardware_disabled,
+                        max_size: decoding.bounds(self.video_max_size),
+                        hardware_disabled: decoding.hardware_disabled,
                     },
                 )
             };
@@ -1570,7 +1571,7 @@ impl NativeRenderRuntime {
             };
             decoder.selection_id = selection_id;
             decoder.loop_base = loop_base;
-            decoder.hardware_disabled = hardware_disabled;
+            decoder.hardware_disabled = decoding.hardware_disabled;
             decoder.prepared = prepared.into();
             decoder.prepared_frame = !decoder.prepared.is_empty();
             decoder.latest = decoder
@@ -4497,6 +4498,28 @@ fn json_number(value: &Value) -> Option<f64> {
         _ => None,
     }?;
     parsed.is_finite().then_some(parsed)
+}
+
+/// How the place that shows a video wants it decoded.
+#[derive(Clone, Copy)]
+pub struct VideoDecoding {
+    pub hardware_disabled: bool,
+    /// The picture is shown a quarter turn round, so it has to fit the output on its side.
+    pub turned: bool,
+}
+
+impl VideoDecoding {
+    fn bounds(self, max_size: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        max_size.map(|size| turned_size(size, self.turned))
+    }
+}
+
+fn turned_size((width, height): (u32, u32), turned: bool) -> (u32, u32) {
+    if turned {
+        (height, width)
+    } else {
+        (width, height)
+    }
 }
 
 struct VideoDecodeOptions {

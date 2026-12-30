@@ -1,7 +1,8 @@
 //! Process-local, shared decoded media cache. Preparation never holds an output renderer lock.
 use super::{
-    decode_native_image_asset, image_file_stamp, prepare_video_frames, DecodedVideoFrame,
-    ImageFileStamp, NativeImageAsset, PreparedVideo, VideoDecoder, VIDEO_BUFFER_FRAMES,
+    decode_native_image_asset, image_file_stamp, prepare_video_frames, turned_size,
+    DecodedVideoFrame, ImageFileStamp, NativeImageAsset, PreparedVideo, VideoDecoder,
+    VIDEO_BUFFER_FRAMES,
 };
 use crate::native_audio::VideoAudio;
 use serde::Deserialize;
@@ -40,6 +41,7 @@ fn standby_output_size() -> Option<(u32, u32)> {
 pub(crate) struct StandbyOptions {
     pub loop_input: bool,
     pub hardware_disabled: bool,
+    pub turned: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -327,7 +329,9 @@ fn run(service: Arc<Service>) {
                     .ok_or("Video height is unavailable.")?;
                 let max_size = request
                     .standby
-                    .and(standby_output_size())
+                    .and_then(|options| {
+                        standby_output_size().map(|size| turned_size(size, options.turned))
+                    })
                     .filter(|&(w, h)| width > f64::from(w) || height > f64::from(h));
                 let frame_pixels = max_size.map_or(width * height, |(w, h)| {
                     (width * height).min(f64::from(w) * f64::from(h))

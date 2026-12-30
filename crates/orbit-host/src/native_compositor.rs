@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::native_media_effects::{for_each_row, lanes, whole, View};
 use crate::native_render::{
-    scrolling_is_active, CutOutBackdrop, NativeImageFrame, NativeRenderRuntime,
+    scrolling_is_active, CutOutBackdrop, NativeImageFrame, NativeRenderRuntime, VideoDecoding,
 };
 use crate::native_transitions;
 use crate::output_playback::scroll_content_key_for_value;
@@ -3301,6 +3301,11 @@ fn json_number(value: Option<&Value>) -> Option<f64> {
     parsed.is_finite().then_some(parsed)
 }
 
+/// Whether this `mediaRotation` swaps the sides of the picture.
+pub fn quarter_turned(rotation: Option<&Value>) -> bool {
+    json_number(rotation).is_some_and(|value| matches!(normalize_degrees(value), 90.0 | 270.0))
+}
+
 fn normalize_degrees(value: f64) -> f64 {
     let value = value % 360.0;
     if value < 0.0 {
@@ -4438,10 +4443,13 @@ fn background_video_frame(
     let playback = content
         .get("backgroundPlaybackState")
         .and_then(Value::as_object);
-    let software = content["backgroundMediaHardwareDecoding"] == "disabled";
+    let decoding = VideoDecoding {
+        hardware_disabled: content["backgroundMediaHardwareDecoding"] == "disabled",
+        turned: quarter_turned(content["backgroundMediaTransform"].get("mediaRotation")),
+    };
     match outgoing_elapsed {
-        Some(elapsed) => renderer.outgoing_video_frame(path, playback, software, elapsed),
-        None => renderer.video_frame_with_clock(path, playback, software),
+        Some(elapsed) => renderer.outgoing_video_frame(path, playback, decoding, elapsed),
+        None => renderer.video_frame_with_clock(path, playback, decoding),
     }
     .ok()
     .flatten()
@@ -5981,10 +5989,17 @@ fn render_background_layers(
         // Scaling first would also scale everything that falls outside the output.
         let cropped = crop_to_shape(image, width_u32, height_u32).into_rgba8();
         scale_picture(&cropped, width_u32, height_u32, filter)
-    } else if image.width() >= width_u32 && image.height() >= height_u32 {
-        image.thumbnail(width_u32, height_u32).to_rgba8()
     } else {
-        image.resize(width_u32, height_u32, filter).to_rgba8()
+        let (source_width, source_height) = (f64::from(image.width()), f64::from(image.height()));
+        let factor = (width as f64 / source_width).min(height as f64 / source_height);
+        let fitted_width = fitted_side(source_width * factor, width) as u32;
+        let fitted_height = fitted_side(source_height * factor, height) as u32;
+        if image.width() >= width_u32 && image.height() >= height_u32 {
+            image.thumbnail_exact(fitted_width, fitted_height)
+        } else {
+            image.resize_exact(fitted_width, fitted_height, filter)
+        }
+        .to_rgba8()
     };
     let left = width.saturating_sub(rendered.width() as usize) / 2;
     let top = height.saturating_sub(rendered.height() as usize) / 2;
@@ -6872,24 +6887,22 @@ fn draw_slide_media_in_bounds(
         })
     } else if let Some(path) = media_layer_path(layer) {
         if is_video {
-            let hardware_disabled =
-                layer.get("mediaHardwareDecoding").and_then(Value::as_str) == Some("disabled");
+            let decoding = VideoDecoding {
+                hardware_disabled: layer.get("mediaHardwareDecoding").and_then(Value::as_str)
+                    == Some("disabled"),
+                turned: quarter_turned(layer.get("mediaRotation")),
+            };
             if let Some(instance) = layer.get("propVideoInstance").and_then(Value::as_str) {
-                let (frame, opacity) = native_fill_playback::prop_video(
-                    renderer,
-                    &path,
-                    instance,
-                    layer,
-                    hardware_disabled,
-                )
-                .unwrap_or((None, 0.));
+                let (frame, opacity) =
+                    native_fill_playback::prop_video(renderer, &path, instance, layer, decoding)
+                        .unwrap_or((None, 0.));
                 playback_opacity = opacity;
                 frame
             } else {
                 let frame = match renderer.video_frame_with_clock(
                     &path,
                     layer.get("mediaPlaybackState").and_then(Value::as_object),
-                    hardware_disabled,
+                    decoding,
                 ) {
                     Ok(frame) => frame,
                     Err(_) if renderer.static_images && !path.exists() => return false,
@@ -7082,6 +7095,17 @@ pub(crate) fn oriented_still(picture: image::RgbaImage, asset: &Value) -> image:
     )
 }
 
+/// Decoded videos and tiles have whole pixel sizes, which leaves a fitted picture of the same shape up to
+/// one pixel short of the edge. Stretching over that gap keeps the backdrop from showing through.
+fn fitted_side(length: f64, target: usize) -> usize {
+    let length = length.round().max(1.0) as usize;
+    if length + 1 >= target {
+        target.max(1)
+    } else {
+        length
+    }
+}
+
 fn paint_image_in_rect(
     PixelSurface {
         pixels,
@@ -7140,11 +7164,15 @@ fn paint_image_in_rect(
     };
     let rendered_width = if fit == "stretch" {
         target_width
+    } else if fit == "fit" {
+        fitted_side(source_width * factor, target_width)
     } else {
         (source_width * factor).round().max(1.0) as usize
     };
     let rendered_height = if fit == "stretch" {
         target_height
+    } else if fit == "fit" {
+        fitted_side(source_height * factor, target_height)
     } else {
         (source_height * factor).round().max(1.0) as usize
     };
@@ -9143,7 +9171,11 @@ fn text_media_fill_image(
                 style
                     .get("mediaFillPlaybackState")
                     .and_then(Value::as_object),
-                style.get("mediaHardwareDecoding").and_then(Value::as_str) == Some("disabled"),
+                VideoDecoding {
+                    hardware_disabled: style.get("mediaHardwareDecoding").and_then(Value::as_str)
+                        == Some("disabled"),
+                    turned: false,
+                },
             )
             .ok()
             .flatten()

@@ -91,6 +91,7 @@ impl MediaBin {
                             }),
                         "hardwareDisabled": orbit_host::motion_background::media_decoding_mode(item)
                             == Some("disabled"),
+                        "turned": orbit_host::native_compositor::quarter_turned(item.get("mediaRotation")),
                     });
                 }
                 Some(request)

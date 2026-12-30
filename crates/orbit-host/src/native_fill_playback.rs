@@ -11,7 +11,7 @@ use image::DynamicImage;
 use serde_json::{json, Map, Value};
 
 use super::is_video_media_path;
-use crate::native_render::NativeRenderRuntime;
+use crate::native_render::{NativeRenderRuntime, VideoDecoding};
 use crate::output_playback::MediaLoop;
 
 const PLAYBACK_MODES: [&str; 3] = ["Loop", "Stop", "Hold"];
@@ -123,17 +123,12 @@ pub(super) fn prop_video(
     path: &Path,
     instance: &str,
     layer: &Map<String, Value>,
-    hardware_disabled: bool,
+    decoding: VideoDecoding,
 ) -> Result<(Option<Arc<DynamicImage>>, f64), String> {
     let settings = &layer["propMedia"];
     let config = PropVideoSettings::read(settings)?;
-    let frame = renderer.prop_video_frame(
-        path,
-        instance,
-        config.looping,
-        config.options,
-        hardware_disabled,
-    )?;
+    let frame =
+        renderer.prop_video_frame(path, instance, config.looping, config.options, decoding)?;
     let Some(elapsed) = frame.ended_for else {
         return Ok((frame.image, 1.));
     };
