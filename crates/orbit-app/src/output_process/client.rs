@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::protocol::{
-    read_endpoint, read_message, write_message, Endpoint, FromOutput, ToOutput, VERSION,
+    read_endpoint, read_message, write_message, Endpoint, FromOutput, ToOutput, ENDPOINT_FILE,
+    VERSION,
 };
 use crate::locked::Locked;
 
@@ -49,6 +50,10 @@ impl Spawned for Child {
 
 pub trait Spawner: Send + Sync + 'static {
     fn spawn(&self, directory: &Path) -> Result<Box<dyn Spawned>, String>;
+    /// Whether the output process that published its endpoint here runs an older build that must be replaced.
+    fn outdated(&self, _directory: &Path) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Starts `<executable> --output-process --data-dir <directory>` so it outlives this process.
@@ -91,6 +96,19 @@ impl ProcessSpawner {
 }
 
 impl Spawner for ProcessSpawner {
+    /// Only development builds replace a surviving output process; a release keeps it on air.
+    fn outdated(&self, directory: &Path) -> Result<bool, String> {
+        if !cfg!(debug_assertions) {
+            return Ok(false);
+        }
+        let modified = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|file| file.modified())
+                .map_err(|error| format!("{} could not be read: {error}", path.display()))
+        };
+        Ok(modified(&directory.join(ENDPOINT_FILE))? < modified(&self.executable)?)
+    }
+
     fn spawn(&self, directory: &Path) -> Result<Box<dyn Spawned>, String> {
         #[cfg(windows)]
         {
@@ -199,10 +217,11 @@ impl Inner {
         self.quitting.load(Ordering::Acquire)
     }
 
-    fn attach(self: &Arc<Self>, endpoint: &Endpoint) -> Result<Attach, String> {
+    /// Says hello and returns the answer. `None` when nothing is listening at the endpoint.
+    fn hello(&self, endpoint: &Endpoint) -> Result<Option<(TcpStream, FromOutput)>, String> {
         let address = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
         let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(2)) else {
-            return Ok(Attach::Refused);
+            return Ok(None);
         };
         let _ = stream.set_nodelay(true);
         stream
@@ -217,7 +236,31 @@ impl Inner {
                 rendering_bit_depth: self.config.rendering_bit_depth.clone(),
             },
         )?;
-        match read_message::<FromOutput>(&mut stream)? {
+        let answer = read_message(&mut stream)?;
+        Ok(Some((stream, answer)))
+    }
+
+    /// Ends the output process at this endpoint, unless another controller holds it.
+    fn retire(&self, endpoint: &Endpoint) -> Result<(), String> {
+        let Some((mut stream, FromOutput::Welcome { .. })) = self.hello(endpoint)? else {
+            return Ok(());
+        };
+        write_message(&mut stream, &ToOutput::Shutdown)?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        while read_endpoint(&self.config.directory)?.is_some() {
+            if Instant::now() >= deadline {
+                return Err("The outdated output process did not stop in time.".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    fn attach(self: &Arc<Self>, endpoint: &Endpoint) -> Result<Attach, String> {
+        let Some((stream, answer)) = self.hello(endpoint)? else {
+            return Ok(Attach::Refused);
+        };
+        match answer {
             FromOutput::Welcome { has_scene, .. } => {
                 let _ = stream.set_read_timeout(None);
                 let reader = stream.try_clone().map_err(|error| error.to_string())?;
@@ -276,6 +319,11 @@ impl Inner {
     /// Reads the endpoint and attaches, or starts the output process and waits for its endpoint.
     fn connect(self: &Arc<Self>) -> Result<Attach, String> {
         let directory = &self.config.directory;
+        if let Some(endpoint) = read_endpoint(directory)? {
+            if self.config.spawner.outdated(directory)? {
+                self.retire(&endpoint)?;
+            }
+        }
         if let Some(endpoint) = read_endpoint(directory)? {
             match self.attach(&endpoint)? {
                 Attach::Refused => {}

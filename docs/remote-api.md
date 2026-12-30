@@ -579,6 +579,10 @@ rule for the running executable and the configured network port (default
 48321). With the phone connected, that port should have an established
 connection in addition to the listening socket.
 
+A development build replaces a surviving output process that started before the
+build was made, so the output never runs older code. A release build always
+takes over the surviving process.
+
 Implemented routes cover libraries, nested playlists and presentation details,
 exact zero-based cue triggering, active cue/playlist feedback, timer configuration
 and runtime control, macros and ordered macro collections, clear groups/layers,
