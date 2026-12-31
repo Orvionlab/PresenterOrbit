@@ -2464,7 +2464,14 @@ impl AppView {
         }
     }
 
-    fn menu_bar(&self, t: Translator, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The title bar with the menus. The startup error shows it without them, since they act on a workspace.
+    fn menu_bar(
+        &self,
+        menus: bool,
+        t: Translator,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = *cx.theme();
         let titlebar = titlebar::integrated(window);
         let open = self.menu.as_ref().map(|menu| menu.id);
@@ -2497,7 +2504,7 @@ impl AppView {
                                 .size(theme.metrics.space_lg),
                         )
                     })
-                    .children(MenuId::ALL.into_iter().map(|id| {
+                    .children(MenuId::ALL.into_iter().filter(|_| menus).map(|id| {
                         let name = id.name();
                         div()
                             .flex()
@@ -3130,7 +3137,7 @@ impl AppView {
             .bg(theme.colors.shell_bg)
             .text_color(theme.colors.text)
             .text_size(theme.metrics.font_md)
-            .child(self.menu_bar(t, window, cx))
+            .child(self.menu_bar(true, t, window, cx))
             .child(crate::external::strip(&self.runtime, &self.external, cx))
             .child(self.tool_bar(right, t, cx))
             .child(if self.media.read(cx).motion_editor_open() {
@@ -3349,9 +3356,18 @@ impl Render for AppView {
                 .into_any_element(),
             Status::Failed(error) => {
                 let error = error.clone();
-                root.p(theme.metrics.space_lg)
-                    .child(Self::failure(&error, t, heading, cx))
+                root.flex()
+                    .flex_col()
+                    .when(titlebar::integrated(window), |root| {
+                        root.child(self.menu_bar(false, t, window, cx))
+                    })
+                    .child(
+                        div()
+                            .p(theme.metrics.space_lg)
+                            .child(Self::failure(&error, t, heading, cx)),
+                    )
                     .child(self.startup_update.clone())
+                    .children(titlebar::resize_handles(window, &theme))
                     .into_any_element()
             }
             Status::NoWorkspace | Status::Ready => {
