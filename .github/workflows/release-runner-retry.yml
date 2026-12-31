@@ -31,5 +31,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-
-# Uses Node directly. Repository toolchain: npm@12.0.2.

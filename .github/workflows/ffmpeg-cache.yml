@@ -46,5 +46,3 @@ jobs:
         with:
           platform: ${{ matrix.platform }}
           arch: ${{ matrix.arch }}
-
-# Uses Node directly. Repository toolchain: npm@12.0.2.

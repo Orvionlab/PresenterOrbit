@@ -33,11 +33,21 @@ const workflowPaths = (await readdir(workflowDirectory))
   .filter((fileName) => /\.ya?ml$/i.test(fileName))
   .map((fileName) => `${workflowDirectory}/${fileName}`);
 for (const workflowPath of workflowPaths) {
-  const workflow = await readFile(workflowPath, "utf8");
-  checks.push(
-    [`${workflowPath} Node.js`, workflow.includes(`node-version: ${expectedNode}`) ? expectedNode : "", expectedNode],
-    [`${workflowPath} npm`, workflow.includes(`npm@${expectedNpm}`) ? expectedNpm : "", expectedNpm],
-  );
+  // Comments do not run, so they cannot satisfy a pin.
+  const workflow = (await readFile(workflowPath, "utf8")).replace(/^\s*#.*$/gm, "");
+  checks.push([
+    `${workflowPath} Node.js`,
+    workflow.includes(`node-version: ${expectedNode}`) ? expectedNode : "",
+    expectedNode,
+  ]);
+  const jobs = workflow.slice(workflow.search(/^jobs:/m)).split(/^ {2}(?=[\w-]+:\s*$)/m);
+  for (const job of jobs.filter((text) => /\bnpm (?:ci|install|run|test|exec)\b/.test(text))) {
+    checks.push([
+      `${workflowPath} ${job.split(":")[0]} npm`,
+      job.includes(`npm install --global npm@${expectedNpm}`) ? expectedNpm : "",
+      expectedNpm,
+    ]);
+  }
 }
 
 const mismatches = checks.filter(([, actual, expected]) => actual !== expected);

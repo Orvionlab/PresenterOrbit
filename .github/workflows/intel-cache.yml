@@ -57,5 +57,3 @@ jobs:
       - name: Compile release dependencies on a cache miss
         if: steps.space.outputs.available == 'true' && steps.rust.outputs.cache-hit != 'true'
         run: cargo build --locked --release -p orbit-app
-
-# Uses Node directly. Repository toolchain: npm@12.0.2.
