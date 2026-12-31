@@ -225,15 +225,12 @@ impl MediaBin {
             cx.notify();
             return;
         }
-        if item
-            .as_ref()
-            .is_some_and(|item| item["type"] == "background")
-            || action == "paste"
-                && self
-                    .clipboard
-                    .as_ref()
-                    .is_some_and(|item| item["type"] == "background")
-        {
+        let source = if action == "paste" {
+            self.clipboard.as_ref()
+        } else {
+            item.as_ref()
+        };
+        if source.is_some_and(|item| item["type"] == "background") {
             let mut backgrounds = self.backgrounds.clone();
             match action {
                 "cut" => backgrounds.retain(|item| item["id"] != self.selected),

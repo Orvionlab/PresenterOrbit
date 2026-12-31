@@ -11766,7 +11766,8 @@ fn scan_media_files(
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_dir() {
             files.extend(scan_media_files(&path, library_id, behavior)?);
             continue;
         }
@@ -13226,7 +13227,8 @@ fn presentation_paths(folder: &Path, paths: &mut Vec<PathBuf>) -> Result<(), Str
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_dir() {
             presentation_paths(&path, paths)?;
             continue;
         }
@@ -13508,7 +13510,8 @@ fn collect_files_with_extension(
     for entry in fs::read_dir(folder).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_dir() {
             collect_files_with_extension(&path, files, extensions)?;
             continue;
         }
@@ -14553,7 +14556,8 @@ fn collect_all_files(folder: &Path, files: &mut Vec<PathBuf>) -> Result<(), Stri
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_dir() {
             collect_all_files(&path, files)?;
         } else if path.is_file() {
             files.push(path);

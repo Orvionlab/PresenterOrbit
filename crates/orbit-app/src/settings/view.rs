@@ -82,7 +82,11 @@ impl SettingsView {
     pub fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
             cx.observe(&runtime.output, |_, _, cx| cx.notify()),
-            cx.observe(&runtime.content, |_, _, cx| cx.notify()),
+            cx.observe(&runtime.content, |view, content, cx| {
+                let content = content.read(cx);
+                view.services.sync_cleanup_workspace(content);
+                cx.notify();
+            }),
             cx.observe(&runtime.capture, |_, _, cx| cx.notify()),
             cx.observe(&runtime.status, |_, _, cx| cx.notify()),
         ];

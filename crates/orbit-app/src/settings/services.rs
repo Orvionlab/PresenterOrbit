@@ -49,6 +49,24 @@ pub struct Services {
     pub cleanup_error: Option<String>,
     pub recovery: Option<String>,
     cleanup_request: u64,
+    cleanup_generation: u64,
+    cleanup_path: String,
+}
+
+impl Services {
+    pub(super) fn sync_cleanup_workspace(&mut self, content: &crate::state::slices::Content) {
+        let generation = content.load_generation;
+        let path = content.workspace_path.as_str();
+        if self.cleanup_generation != generation || self.cleanup_path != path {
+            self.cleanup_generation = generation;
+            path.clone_into(&mut self.cleanup_path);
+            self.cleanup_request += 1;
+            self.review = None;
+            self.cleanup_busy = false;
+            self.cleanup_error = None;
+            self.recovery = None;
+        }
+    }
 }
 
 /// `busy` of `useAppUpdates`: a running operation, or an update in a working state.
@@ -697,7 +715,9 @@ impl SettingsView {
 
     /// Reviews unused managed media, then removes the reviewed files. A newer request retires the older one.
     pub(super) fn run_cleanup(&mut self, clean: bool, cx: &mut Context<Self>) {
-        let path = self.runtime.content.read(cx).workspace_path.clone();
+        let content = self.runtime.content.read(cx);
+        self.services.sync_cleanup_workspace(content);
+        let path = content.workspace_path.clone();
         if path.is_empty() {
             return;
         }
@@ -728,9 +748,9 @@ impl SettingsView {
                     .map_err(|_| "The workspace queue stopped.".to_string())
                     .and_then(|result| result);
                 view.update(cx, |view, cx| {
-                    if view.services.cleanup_request != request
-                        || runtime.content.read(cx).workspace_path != path
-                    {
+                    let content = runtime.content.read(cx);
+                    view.services.sync_cleanup_workspace(content);
+                    if view.services.cleanup_request != request {
                         return;
                     }
                     view.services.cleanup_busy = false;
@@ -762,6 +782,8 @@ impl SettingsView {
                 vec![json!(path)],
                 cx,
                 move |view, result, cx| {
+                    let content = view.runtime.content.read(cx);
+                    view.services.sync_cleanup_workspace(content);
                     if view.services.cleanup_request != request {
                         return;
                     }

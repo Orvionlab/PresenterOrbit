@@ -169,6 +169,9 @@ fn read_varint(bytes: &[u8], index: &mut usize) -> Result<u64, String> {
             .get(*index)
             .ok_or_else(|| "ProPresenter protobuf has a truncated varint.".to_string())?;
         *index += 1;
+        if shift == 63 && byte > 1 {
+            break;
+        }
         value |= u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
             return Ok(value);

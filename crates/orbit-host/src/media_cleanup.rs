@@ -234,8 +234,7 @@ fn scan(
     Ok(())
 }
 
-pub fn review(workspace_path: &Path, live: &Value) -> Result<Value, String> {
-    let workspace = crate::workspace::read_workspace(workspace_path)?;
+fn cleanup_paths(workspace_path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let root = workspace_path
         .parent()
         .ok_or("Workspace folder is required.")?
@@ -248,6 +247,12 @@ pub fn review(workspace_path: &Path, live: &Value) -> Result<Value, String> {
     if assets != root.join("Media/Assets") {
         return Err("Managed assets cannot use a redirected directory.".into());
     }
+    Ok((root, assets))
+}
+
+pub fn review(workspace_path: &Path, live: &Value) -> Result<Value, String> {
+    let workspace = crate::workspace::read_workspace(workspace_path)?;
+    let (root, assets) = cleanup_paths(workspace_path)?;
     let mut referenced = HashSet::new();
     collect_paths(&workspace, &root, &mut referenced)?;
     collect_paths(live, &root, &mut referenced)?;
@@ -288,15 +293,7 @@ pub fn execute(
     if files.is_empty() {
         return Err("No unused managed media was selected.".into());
     }
-    let root = workspace_path
-        .parent()
-        .ok_or("Workspace folder is required.")?
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let assets = root
-        .join("Media/Assets")
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let (root, assets) = cleanup_paths(workspace_path)?;
     let workspace = crate::workspace::read_workspace(workspace_path)?;
     if prepared.plan["workspaceFingerprint"]
         != fingerprint(&serde_json::to_vec(&workspace).map_err(|error| error.to_string())?)
