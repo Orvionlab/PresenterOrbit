@@ -42,12 +42,15 @@ impl PreviewAudio {
         let Some((device, channels)) = main_audio_target(main) else {
             return Ok(());
         };
-        if !start.is_finite()
-            || start < 0.
-            || end.is_some_and(|end| !end.is_finite() || end <= start)
-        {
+        let offset = Duration::try_from_secs_f64(start)
+            .map_err(|error| format!("Invalid preview start: {error}"))?;
+        if end.is_some_and(|end| end <= start) {
             return Err("Preview range requires a finite start and a later end.".into());
         }
+        let length = end
+            .map(|end| Duration::try_from_secs_f64(end - start))
+            .transpose()
+            .map_err(|error| format!("Invalid preview duration: {error}"))?;
         let decoder: Box<dyn Source + Send> = if video {
             let Some(source) = VideoAudio::open_media(path, start, false)? else {
                 return Ok(());
@@ -63,7 +66,7 @@ impl PreviewAudio {
                 .map(|duration| duration.as_secs_f64());
             if start > 0. {
                 decoder
-                    .try_seek(Duration::from_secs_f64(start))
+                    .try_seek(offset)
                     .map_err(|error| error.to_string())?;
             }
             Box::new(decoder)
@@ -86,12 +89,8 @@ impl PreviewAudio {
             count: 0,
         };
         let delay = delay_from_settings(main);
-        if let Some(end) = end {
-            player.append(
-                meter
-                    .take_duration(Duration::from_secs_f64(end - start))
-                    .delay(delay),
-            );
+        if let Some(length) = length {
+            player.append(meter.take_duration(length).delay(delay));
         } else {
             player.append(meter.delay(delay));
         }
@@ -134,13 +133,12 @@ impl PreviewAudio {
     }
 
     pub fn seek(&self, seconds: f64) -> Result<(), String> {
-        if !seconds.is_finite() || seconds < 0. {
-            return Err("Preview seek must be finite and non-negative.".into());
-        }
+        let position = Duration::try_from_secs_f64(seconds)
+            .map_err(|error| format!("Invalid preview seek: {error}"))?;
         self.player
             .as_ref()
             .ok_or("No preview audio is playing.")?
-            .try_seek(Duration::from_secs_f64(seconds))
+            .try_seek(position)
             .map_err(|error| error.to_string())
     }
 

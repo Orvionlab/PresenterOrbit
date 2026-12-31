@@ -632,8 +632,12 @@ pub(crate) fn format_wall_clock_timer(
     if format.get("wallClock").and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    let delta = if elapsed { -milliseconds } else { milliseconds };
-    let time = now + chrono::Duration::milliseconds(delta);
+    let delta = if elapsed {
+        milliseconds.checked_neg()?
+    } else {
+        milliseconds
+    };
+    let time = now.checked_add_signed(chrono::Duration::try_milliseconds(delta)?)?;
     let padded = |key: &str| {
         matches!(
             format.get(key).and_then(Value::as_str),

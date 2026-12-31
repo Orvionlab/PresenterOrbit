@@ -583,13 +583,18 @@ pub(crate) fn accept_marker_positions(positions: &Value) -> Result<Value, String
         let iteration = entry["loopIteration"]
             .as_u64()
             .ok_or("A marker position has no loop iteration.")?;
-        let age = Duration::from_millis(entry["ageMs"].as_u64().unwrap_or(0));
+        let age = entry["ageMs"]
+            .as_u64()
+            .ok_or("A marker position has no valid age.")?;
+        let observed_at = now
+            .checked_sub(Duration::from_millis(age))
+            .ok_or("A marker position age is out of range.")?;
         insert_marker_position(
             Path::new(path),
             selection.to_string(),
             seconds,
             iteration,
-            now.checked_sub(age).unwrap_or(now),
+            observed_at,
             None,
         );
     }

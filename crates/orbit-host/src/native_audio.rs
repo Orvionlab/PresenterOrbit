@@ -301,6 +301,7 @@ impl NdiDecoderTrack {
         let target_samples = target_frames * self.channels.max(1);
         // Frames of this block that precede a loop restart belong to the previous pass.
         let mut frames_before_restart = 0;
+        let mut last_restart = None;
         while samples.len() < target_samples {
             if self.loop_limit.is_some_and(|limit| {
                 self.consumed_frames + (samples.len() / self.channels.max(1)) as u64
@@ -312,6 +313,13 @@ impl NdiDecoderTrack {
             match self.decoder.next() {
                 Some(sample) => samples.push(sample),
                 None if self.looping => {
+                    if last_restart == Some(samples.len()) {
+                        return Err(format!(
+                            "Native NDI audio '{}' produced no samples after looping.",
+                            self.path.display()
+                        ));
+                    }
+                    last_restart = Some(samples.len());
                     let (decoder, duration, channels, sample_rate) = open_ndi_decoder(&self.path)?;
                     if channels != self.channels || sample_rate != self.sample_rate {
                         return Err(format!(
@@ -1569,18 +1577,21 @@ fn open_sink(requested_device: &str, output_channels: u16) -> Result<MixerDevice
             })?
     } else {
         let requested_lower = requested.to_ascii_lowercase();
+        let mut partial_match = None;
         let device = cpal::default_host()
             .output_devices()
             .map_err(|error| format!("Cannot enumerate audio output devices: {error}"))?
-            .find(|device| {
-                device
-                    .description()
-                    .map(|description| {
-                        let name = description.name().to_ascii_lowercase();
-                        name == requested_lower || name.contains(&requested_lower)
-                    })
-                    .unwrap_or(false)
+            .find_map(|device| {
+                let name = device.description().ok()?.name().to_ascii_lowercase();
+                if name == requested_lower {
+                    return Some(device);
+                }
+                if partial_match.is_none() && name.contains(&requested_lower) {
+                    partial_match = Some(device);
+                }
+                None
             })
+            .or(partial_match)
             .ok_or_else(|| format!("Audio output device '{requested}' is unavailable."))?;
         DeviceSinkBuilder::from_device(device)
             .map_err(|error| format!("Cannot select audio output device '{requested}': {error}"))?
