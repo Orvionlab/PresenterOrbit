@@ -1424,48 +1424,22 @@ impl AppView {
             });
         };
         let view = cx.weak_entity();
-        open(
-            &self.commands,
-            "open-settings",
-            json!({ "kind": "settings", "panel": "general" }),
-            view.clone(),
-        );
-        open(
-            &self.commands,
-            "open-key-settings",
-            json!({ "kind": "settings", "panel": "keys" }),
-            view.clone(),
-        );
-        open(
-            &self.commands,
-            "open-timecode",
-            json!({"kind":"settings","panel":"timecode"}),
-            view.clone(),
-        );
-        open(
-            &self.commands,
-            "openLooks",
-            json!({ "kind": "settings", "panel": crate::settings::LOOKS_PANEL }),
-            view.clone(),
-        );
-        open(
-            &self.commands,
-            "open-patterns",
-            json!({ "kind": "settings", "panel": crate::settings::PATTERNS_PANEL }),
-            view.clone(),
-        );
-        open(
-            &self.commands,
-            "open-screens",
-            json!({ "kind": "settings", "panel": "video" }),
-            view.clone(),
-        );
-        open(
-            &self.commands,
-            "open-capture",
-            json!({ "kind": "settings", "panel": "capture" }),
-            view.clone(),
-        );
+        for (id, panel) in [
+            ("open-settings", "general"),
+            ("open-key-settings", "keys"),
+            ("open-timecode", "timecode"),
+            ("openLooks", crate::settings::LOOKS_PANEL),
+            ("open-patterns", crate::settings::PATTERNS_PANEL),
+            ("open-screens", "video"),
+            ("open-capture", "capture"),
+        ] {
+            open(
+                &self.commands,
+                id,
+                json!({ "kind": "settings", "panel": panel }),
+                view.clone(),
+            );
+        }
         open(
             &self.commands,
             "open-about",

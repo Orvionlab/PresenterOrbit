@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use super::protocol::{
     read_endpoint, read_message, write_message, Endpoint, FromOutput, ToOutput, ENDPOINT_FILE,
-    VERSION,
+    EXIT_LOCKED, VERSION,
 };
 use crate::locked::Locked;
 
@@ -25,7 +25,6 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a freshly started output process may take to publish its endpoint.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
-const EXIT_LOCKED: i32 = 3;
 
 pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 

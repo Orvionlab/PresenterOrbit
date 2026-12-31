@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::runner::Facts;
 
-const TIMER_COMMANDS: [&str; 6] = [
+pub const TIMER_COMMANDS: [&str; 6] = [
     "start",
     "stop",
     "reset",

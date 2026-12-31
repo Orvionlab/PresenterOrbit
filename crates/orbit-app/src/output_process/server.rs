@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::protocol::{
     read_message, remove_endpoint, write_endpoint, write_message, Endpoint, FromOutput, ToOutput,
-    EVENTS_FORWARDED, INVOKE_ALLOWED, LOCK_FILE, VERSION,
+    EVENTS_FORWARDED, EXIT_LOCKED, INVOKE_ALLOWED, LOCK_FILE, VERSION,
 };
 use crate::locked::Locked;
 use crate::native_outputs::NativeOutputs;
@@ -30,7 +30,6 @@ const INITIAL_WAIT: Duration = Duration::from_secs(30);
 /// A connection that does not say hello in this time is dropped.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING_EVENTS: usize = 64;
-pub const EXIT_LOCKED: i32 = 3;
 
 type Task = Box<dyn FnOnce() + Send + 'static>;
 

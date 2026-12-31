@@ -137,35 +137,21 @@ pub(crate) struct Store {
 
 impl Store {
     pub fn load(path: PathBuf) -> Self {
-        let entries = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Entries::new()),
-            Err(error) => Err(error.to_string()),
-        };
-        let preview_path = path.with_file_name("workspace-previews.json");
-        let (previews, preview_path) = read_preferences(preview_path, "preview preferences");
+        let (previews, preview_path) = read_preferences(
+            path.with_file_name("workspace-previews.json"),
+            "preview preferences",
+        );
         let (views, view_path) =
             read_preferences(path.with_file_name("workspace-views.json"), "view state");
-        match entries {
-            Ok(entries) => Self {
-                path: Some(path),
-                entries,
-                previews,
-                preview_path,
-                views,
-                view_path,
-                pending: None,
-            },
-            Err(error) => {
-                eprintln!("Could not read the workspace selections: {error}");
-                Self {
-                    previews,
-                    preview_path,
-                    views,
-                    view_path,
-                    ..Self::default()
-                }
-            }
+        let (entries, path) = read_preferences(path, "the workspace selections");
+        Self {
+            path,
+            entries,
+            previews,
+            preview_path,
+            views,
+            view_path,
+            pending: None,
         }
     }
 
@@ -188,13 +174,7 @@ impl Store {
         self.entries
             .insert(content.workspace_path.clone(), selection);
         let entries = self.entries.clone();
-        self.pending = Some(lanes.task("\0workspace-selection", move || {
-            let result = save(&path, &entries);
-            if let Err(error) = &result {
-                eprintln!("Could not save the workspace selections: {error}");
-            }
-            result
-        }));
+        self.save_preferences(lanes, path, entries, "the workspace selections");
     }
 
     pub fn preview(&self, workspace: &str) -> PreviewPreferences {

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::native_outputs::framing::{read_packet, write_packet};
 
+pub const EXIT_LOCKED: i32 = 3;
 pub const VERSION: u32 = 1;
 /// The largest message either side accepts. A scene snapshot with inline assets is the biggest legitimate one.
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;

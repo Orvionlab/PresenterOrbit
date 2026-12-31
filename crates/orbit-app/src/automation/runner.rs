@@ -996,15 +996,6 @@ fn transport(live: &mut Value, action: &Value) {
     live["transportPlaybackPaused"]["media"] = json!(paused);
 }
 
-const TIMER_COMMANDS: [&str; 6] = [
-    "start",
-    "stop",
-    "reset",
-    "reset-and-start",
-    "stop-and-reset",
-    "increment",
-];
-
 fn timer(facts: &Facts, action: &Value, run: &mut Run) {
     let id = action["targetId"].as_str().unwrap_or("");
     let Some(timer) = facts.workspace["countdownTimers"]
@@ -1015,7 +1006,7 @@ fn timer(facts: &Facts, action: &Value, run: &mut Run) {
     };
     let command = action["value"]
         .as_str()
-        .filter(|value| TIMER_COMMANDS.contains(value))
+        .filter(|value| super::validate::TIMER_COMMANDS.contains(value))
         .unwrap_or("start");
     run.steps.push(Step::Timer {
         timer: timer.clone(),
