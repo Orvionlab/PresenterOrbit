@@ -93,29 +93,8 @@ pub(super) fn handle(
         | ["v1", "playlist", "active", "announcement", _, "timeline", _] => {
             Err("Announcement timelines do not have a native transport clock.".into())
         }
-        _ if known_timeline_path(parts) => Err("Timeline routes accept GET requests only.".into()),
         _ => return None,
     })
-}
-
-fn known_timeline_path(parts: &[&str]) -> bool {
-    matches!(
-        parts,
-        ["v1", "presentation", "active", "timeline"]
-            | ["v1", "presentation", "active", "timeline", _]
-            | ["v1", "presentation", "focused", "timeline"]
-            | ["v1", "presentation", "focused", "timeline", _]
-            | ["v1", "presentation", _, "timeline", _]
-            | ["v1", "announcement", "active", "timeline"]
-            | ["v1", "announcement", "active", "timeline", _]
-            | ["v1", "playlist", "active", "announcement", _, "timeline"]
-            | ["v1", "playlist", "active", "announcement", _, "timeline", _]
-            | ["v1", "playlist", "active", "presentation", _, "timeline"]
-            | ["v1", "playlist", "active", "presentation", _, "timeline", _]
-            | ["v1", "playlist", "focused", _, "timeline"]
-            | ["v1", "playlist", "focused", _, "timeline", _]
-            | ["v1", "playlist", _, _, "timeline", _]
-    )
 }
 
 fn require_get(method: &str) -> Result<(), String> {

@@ -54,17 +54,8 @@ pub fn auto_clear_duration(prop: &Value) -> Result<Option<Duration>, String> {
 
 impl PropRuntime {
     pub fn trigger(&mut self, id: &str, duration: Option<Duration>) -> Result<(), String> {
-        self.trigger_at(id, duration, Instant::now())
-    }
-
-    fn trigger_at(
-        &mut self,
-        id: &str,
-        duration: Option<Duration>,
-        now: Instant,
-    ) -> Result<(), String> {
         if let Some(duration) = duration {
-            let deadline = now
+            let deadline = Instant::now()
                 .checked_add(duration)
                 .ok_or("Prop auto-clear duration is out of range.")?;
             self.deadlines.insert(id.to_string(), deadline);
@@ -86,14 +77,7 @@ impl PropRuntime {
     }
 
     pub fn refresh(&mut self, snapshot: &Value) -> Result<Option<(Value, Value)>, String> {
-        self.refresh_at(snapshot, Instant::now())
-    }
-
-    fn refresh_at(
-        &mut self,
-        snapshot: &Value,
-        now: Instant,
-    ) -> Result<Option<(Value, Value)>, String> {
+        let now = Instant::now();
         if !self.deadlines.values().any(|deadline| *deadline <= now) {
             return Ok(None);
         }

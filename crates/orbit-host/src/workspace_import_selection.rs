@@ -33,8 +33,7 @@ struct Filter {
 }
 
 pub struct ImportSelection {
-    /// `None` imports everything.
-    filter: Option<Filter>,
+    filter: Filter,
     conflicts: Conflicts,
 }
 
@@ -159,11 +158,11 @@ impl ImportSelection {
             }
         }
         Ok(Self {
-            filter: Some(Filter {
+            filter: Filter {
                 libraries,
                 categories,
                 items,
-            }),
+            },
             conflicts: Conflicts::parse(value.get("conflicts"))?,
         })
     }
@@ -173,39 +172,28 @@ impl ImportSelection {
     }
 
     pub fn wants(&self, category: &str) -> bool {
-        self.filter
-            .as_ref()
-            .is_none_or(|filter| filter.categories.contains(category))
+        self.filter.categories.contains(category)
     }
 
     pub fn wants_library(&self, folder: &str) -> bool {
-        self.filter
-            .as_ref()
-            .is_none_or(|filter| filter.libraries.contains(folder))
+        self.filter.libraries.contains(folder)
     }
 
     pub fn excludes_all_libraries(&self) -> bool {
-        self.filter
-            .as_ref()
-            .is_some_and(|filter| filter.libraries.is_empty())
+        self.filter.libraries.is_empty()
     }
 
     /// Whether the presentation `id` (`folder/path/inside/it.pro`) is selected.
     pub fn wants_presentation(&self, id: &str) -> bool {
-        self.filter.as_ref().is_none_or(|filter| {
-            filter
-                .items
-                .get(PRESENTATIONS)
-                .is_none_or(|ids| ids.contains(id))
-        })
+        self.filter
+            .items
+            .get(PRESENTATIONS)
+            .is_none_or(|ids| ids.contains(id))
     }
 
     /// Fails when a selected presentation id belongs to no scanned library.
     pub fn check_presentations(&self, known: &HashSet<String>) -> Result<(), String> {
-        let selected = self
-            .filter
-            .as_ref()
-            .and_then(|filter| filter.items.get(PRESENTATIONS));
+        let selected = self.filter.items.get(PRESENTATIONS);
         match selected
             .into_iter()
             .flatten()
@@ -223,11 +211,7 @@ impl ImportSelection {
         category: &str,
         lists: &mut [&mut Vec<Value>],
     ) -> Result<(), String> {
-        let Some(ids) = self
-            .filter
-            .as_ref()
-            .and_then(|filter| filter.items.get(category))
-        else {
+        let Some(ids) = self.filter.items.get(category) else {
             return Ok(());
         };
         let id_of = |record: &Value| record["id"].as_str().map(str::to_string);

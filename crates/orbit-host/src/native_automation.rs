@@ -762,7 +762,6 @@ impl NativeAutomationScheduler {
                             self.presentation.as_ref(),
                             &self.live_key,
                             completion.cue_id.as_deref(),
-                            true,
                         );
                         due.push(event);
                     }
@@ -799,7 +798,6 @@ impl NativeAutomationScheduler {
             self.presentation.as_ref(),
             &self.live_key,
             completion.cue_id.as_deref(),
-            true,
         );
         target.get("targetSlideId")?;
         Some(json!({
@@ -1448,18 +1446,13 @@ fn attach_cue_target(
     presentation: Option<&AutomationPresentationContext>,
     live_key: &str,
     cue_id: Option<&str>,
-    advance_from_current: bool,
 ) {
     let Some(presentation) = presentation.filter(|context| context.live_key == live_key) else {
         return;
     };
-    let candidate_start = if advance_from_current {
-        presentation
-            .current_index
-            .map_or(0, |index| index.saturating_add(1))
-    } else {
-        0
-    };
+    let candidate_start = presentation
+        .current_index
+        .map_or(0, |index| index.saturating_add(1));
     let candidates = presentation
         .slides
         .get(candidate_start..)
@@ -1473,24 +1466,22 @@ fn attach_cue_target(
                 .strip_prefix("COMPLETION_TARGET_TYPE_")
                 .unwrap_or(value)
         });
-    if advance_from_current && matches!(target_type, Some("NONE" | "UNKNOWN")) {
+    if matches!(target_type, Some("NONE" | "UNKNOWN")) {
         return;
     }
-    let explicit = advance_from_current
-        .then(|| completion.get("instanceId").and_then(Value::as_str))
-        .flatten();
+    let explicit = completion.get("instanceId").and_then(Value::as_str);
     let target = if let Some(instance) = explicit {
         presentation
             .slides
             .iter()
             .find(|slide| slide.instance_id.as_deref() == Some(instance))
-    } else if advance_from_current && target_type == Some("FIRST") {
+    } else if target_type == Some("FIRST") {
         presentation.slides.first()
-    } else if advance_from_current && target_type == Some("NEXT") {
+    } else if target_type == Some("NEXT") {
         candidates.first()
-    } else if advance_from_current && target_type == Some("CUE") && cue_id.is_none() {
+    } else if target_type == Some("CUE") && cue_id.is_none() {
         None
-    } else if advance_from_current && target_type == Some("RANDOM") {
+    } else if target_type == Some("RANDOM") {
         let candidates = presentation
             .slides
             .iter()
@@ -1519,7 +1510,7 @@ fn attach_cue_target(
                     })
             })
             .or_else(|| {
-                cue_id.filter(|_| advance_from_current).and_then(|cue_id| {
+                cue_id.and_then(|cue_id| {
                     candidates
                         .iter()
                         .find(|slide| slide.slide_id == cue_id)

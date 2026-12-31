@@ -16,7 +16,6 @@ pub(crate) struct BuildVisual {
     pub opacity: f32,
     pub active: bool,
     pub pending: bool,
-    pub unsupported_transition: bool,
     pub effects: Vec<BuildEffect>,
     pub text_reveal: Option<TextRevealVisual>,
 }
@@ -227,11 +226,8 @@ enum BuildState {
         started: Instant,
         delay_seconds: f64,
         transition: Option<native_transitions::TransitionSpec>,
-        unsupported_transition: bool,
     },
-    Complete {
-        unsupported_transition: bool,
-    },
+    Complete,
 }
 
 #[derive(Default)]
@@ -344,7 +340,6 @@ impl ObjectBuildTransitions {
                         visual.pending |= out.pending;
                         visual.effects.extend(out.effects);
                         visual.active |= out.active;
-                        visual.unsupported_transition |= out.unsupported_transition;
                     }
                 }
                 if let (Some(id), Some(reveal)) = (&input.id, &input.text_reveal) {
@@ -354,7 +349,7 @@ impl ObjectBuildTransitions {
                             .build_in
                             .as_ref()
                             .map_or(&no_transition, |build| build.source);
-                        let (inherited, _) = resolve_transition(transition_source)?;
+                        let inherited = resolve_transition(transition_source)?;
                         let inherited_effect = inherited.as_ref().is_some_and(|transition| {
                             transition.kind != native_transitions::TransitionKind::Cut
                                 && transition.duration_seconds > 0.0
@@ -462,7 +457,7 @@ impl ObjectBuildTransitions {
                 return Ok(waiting_phase(direction));
             }
             let Some(started_ms) = clock.starts.get(&(target_step as u64)) else {
-                return Ok(phase(direction, None, false, false, None));
+                return Ok(phase(direction, None, false, None));
             };
             let delay = if build["start"] == "after-previous" {
                 0.0
@@ -474,25 +469,19 @@ impl ObjectBuildTransitions {
             };
             let elapsed = (clock.now_ms - started_ms) / 1000.0;
             if elapsed < delay {
-                let mut waiting = phase(direction, Some(0.0), false, false, None);
+                let mut waiting = phase(direction, Some(0.0), false, None);
                 waiting.pending = true;
                 return Ok(waiting);
             }
-            let (transition, unsupported) = resolve_transition(transition_source)?;
+            let transition = resolve_transition(transition_source)?;
             let Some(transition) = transition else {
-                return Ok(phase(direction, None, false, unsupported, None));
+                return Ok(phase(direction, None, false, None));
             };
             let progress = ((elapsed - delay) / transition.duration_seconds).clamp(0.0, 1.0);
             return Ok(if progress >= 1.0 {
-                phase(direction, None, false, unsupported, None)
+                phase(direction, None, false, None)
             } else {
-                phase(
-                    direction,
-                    Some(progress as f32),
-                    true,
-                    unsupported,
-                    Some(transition),
-                )
+                phase(direction, Some(progress as f32), true, Some(transition))
             });
         }
         let key = BuildKey {
@@ -526,67 +515,48 @@ impl ObjectBuildTransitions {
                         .filter(|value| value.is_finite() && *value > 0.0)
                         .unwrap_or(0.0)
                 };
-                let (transition, unsupported_transition) = resolve_transition(transition_source)?;
+                let transition = resolve_transition(transition_source)?;
                 if transition.is_none() && delay_seconds == 0.0 {
-                    *state = BuildState::Complete {
-                        unsupported_transition,
-                    };
+                    *state = BuildState::Complete;
                 } else {
                     *state = BuildState::Running {
                         started: now,
                         delay_seconds,
                         transition,
-                        unsupported_transition,
                     };
                 }
             } else if reached {
                 // The compositor first saw the slide after this build step;
                 // do not replay an old build from an unknown entry time.
-                *state = BuildState::Complete {
-                    unsupported_transition: false,
-                };
+                *state = BuildState::Complete;
             }
         }
 
         Ok(match state.clone() {
             BuildState::Waiting => waiting_phase(direction),
-            BuildState::Complete {
-                unsupported_transition,
-            } => phase(direction, None, false, unsupported_transition, None),
+            BuildState::Complete => phase(direction, None, false, None),
             BuildState::Running {
                 started,
                 delay_seconds,
                 transition,
-                unsupported_transition,
             } => {
                 let elapsed = now.saturating_duration_since(started).as_secs_f64();
                 if elapsed < delay_seconds {
-                    let mut visual =
-                        phase(direction, Some(0.0), false, unsupported_transition, None);
+                    let mut visual = phase(direction, Some(0.0), false, None);
                     visual.pending = true;
                     visual
                 } else {
                     let Some(duration) = transition.as_ref().map(|value| value.duration_seconds)
                     else {
-                        *state = BuildState::Complete {
-                            unsupported_transition,
-                        };
-                        return Ok(phase(direction, None, false, unsupported_transition, None));
+                        *state = BuildState::Complete;
+                        return Ok(phase(direction, None, false, None));
                     };
                     let progress = ((elapsed - delay_seconds) / duration).clamp(0.0, 1.0);
                     if progress >= 1.0 {
-                        *state = BuildState::Complete {
-                            unsupported_transition,
-                        };
-                        phase(direction, None, false, unsupported_transition, None)
+                        *state = BuildState::Complete;
+                        phase(direction, None, false, None)
                     } else {
-                        phase(
-                            direction,
-                            Some(progress as f32),
-                            true,
-                            unsupported_transition,
-                            transition,
-                        )
+                        phase(direction, Some(progress as f32), true, transition)
                     }
                 }
             }
@@ -827,7 +797,6 @@ fn phase(
     direction: Direction,
     progress: Option<f32>,
     active: bool,
-    unsupported_transition: bool,
     transition: Option<native_transitions::TransitionSpec>,
 ) -> BuildVisual {
     let opacity = match (direction, progress) {
@@ -847,7 +816,6 @@ fn phase(
         opacity,
         active,
         pending: false,
-        unsupported_transition,
         effects: if active {
             transition
                 .map(|transition| BuildEffect {
@@ -872,15 +840,10 @@ fn waiting_phase(direction: Direction) -> BuildVisual {
 }
 
 /// Object builds use the same validated catalogue as slide transitions.
-fn resolve_transition(
-    build: &Value,
-) -> Result<(Option<native_transitions::TransitionSpec>, bool), String> {
+fn resolve_transition(build: &Value) -> Result<Option<native_transitions::TransitionSpec>, String> {
     let Some(transition) = build.get("transition") else {
-        return Ok((None, false));
+        return Ok(None);
     };
-    match native_transitions::resolve(transition) {
-        Ok(None) => Ok((None, false)),
-        Ok(Some(spec)) => Ok((Some(spec), false)),
-        Err(error) => Err(format!("Invalid object Build transition: {error}")),
-    }
+    native_transitions::resolve(transition)
+        .map_err(|error| format!("Invalid object Build transition: {error}"))
 }

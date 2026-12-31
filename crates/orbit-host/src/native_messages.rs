@@ -15,15 +15,7 @@ impl MessageRuntime {
         snapshot: &Value,
         timers: &mut TimerRegistry,
     ) -> Result<Option<(Value, Value)>, String> {
-        self.refresh_at(snapshot, timers, Instant::now())
-    }
-
-    fn refresh_at(
-        &mut self,
-        snapshot: &Value,
-        timers: &mut TimerRegistry,
-        now: Instant,
-    ) -> Result<Option<(Value, Value)>, String> {
+        let now = Instant::now();
         if snapshot
             .get("activeMessageId")
             .and_then(Value::as_str)
