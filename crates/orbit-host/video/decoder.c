@@ -271,8 +271,6 @@ EXPORT int orbit_video_decode_v2(const char *path, double start, int loop, int h
     Hardware hw = {0};
     int ret = AVERROR(ENOMEM), emitted = 0;
     if (!input || !packet || !frame || !cpu || !rgb || !held) goto done;
-    input->interrupt_callback.callback = cancel;
-    input->interrupt_callback.opaque = token;
     input->probesize = 32768;
     CHECK(open_media(&input, path));
     CHECK(avformat_find_stream_info(input, NULL));
