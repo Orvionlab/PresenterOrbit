@@ -6,7 +6,6 @@ use gpui_base::input::{Input, InputEditorStyle, InputState, TextareaState};
 use gpui_base::slider::SliderState;
 use gpui_base::{InputBase, Slider, SliderIndicator, SliderThumb, SliderTrack};
 
-use super::focus_ring;
 use crate::{ActiveTheme, Translator};
 
 /// Redraws the panel around a control when the control's state changes. A panel that keeps its last picture
@@ -60,6 +59,7 @@ impl FilterInput {
 
 impl RenderOnce for FilterInput {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        show_selection(&self.state, cx);
         let theme = *cx.theme();
         let label = self
             .label
@@ -225,6 +225,68 @@ impl RenderOnce for OutputField {
     }
 }
 
+pub(super) fn invalid_border(frame: InputBase, cx: &App) -> InputBase {
+    let danger = cx.theme().colors.danger;
+    frame
+        .border_color(danger)
+        .styles(|styles| styles.focused(|style| style.border_color(danger)))
+}
+
+/// Selected text stands out from the field in every theme and accent.
+pub(super) fn show_selection(state: &Entity<InputState>, cx: &mut App) {
+    let selection = cx.theme().colors.text.opacity(0.35).into();
+    state.update(cx, |state, _| {
+        state.set_editor_style(InputEditorStyle {
+            selection,
+            ..Default::default()
+        });
+    });
+}
+
+#[derive(Default)]
+struct FieldFocus {
+    focused: bool,
+    pressed: bool,
+}
+
+/// Selects the whole value when the field gets focus, so typing replaces it. A drag keeps its own selection.
+pub(super) fn select_value_on_focus(
+    frame: InputBase,
+    state: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> InputBase {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    let focus = window.use_keyed_state(("field-focus", state.entity_id()), cx, |_, _| {
+        FieldFocus::default()
+    });
+    let gained = focus.update(cx, |focus, _| {
+        !std::mem::replace(&mut focus.focused, focused) && focused && !focus.pressed
+    });
+    if gained && window.last_input_was_keyboard() {
+        state.update(cx, |state, cx| state.select_all(window, cx));
+    }
+    let (press, input) = (focus.clone(), state.clone());
+    let state = state.clone();
+    frame
+        .capture_any_mouse_down(move |event, window, cx| {
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            press.update(cx, |focus, _| {
+                focus.pressed = !focused && event.button == gpui::MouseButton::Left
+            });
+        })
+        .on_mouse_up(gpui::MouseButton::Left, move |_, window, cx| {
+            let pressed = focus.update(cx, |focus, _| std::mem::take(&mut focus.pressed));
+            let field = state.read(cx);
+            if pressed
+                && field.selected_range().is_empty()
+                && field.focus_handle(cx).is_focused(window)
+            {
+                state.update(cx, |state, cx| state.select_all(window, cx));
+            }
+        })
+}
+
 /// The frame shared by text fields.
 pub(super) fn input_frame(
     id: ElementId,
@@ -241,7 +303,7 @@ pub(super) fn input_frame(
         .when_some(label, |this, label| this.accessibility_label(label))
         .styles(|styles| {
             styles
-                .focused(|style| focus_ring(style, cx))
+                .focused(|style| style.border_color(theme.colors.focus_ring))
                 .disabled(|style| style.opacity(0.55))
         })
         .flex()
@@ -278,6 +340,8 @@ pub struct TextInput {
     compact: bool,
     focus_ring: bool,
     inline_rename: bool,
+    select_on_focus: bool,
+    invalid: bool,
 }
 
 impl TextInput {
@@ -290,6 +354,8 @@ impl TextInput {
             compact: false,
             focus_ring: true,
             inline_rename: false,
+            select_on_focus: false,
+            invalid: false,
         }
     }
 
@@ -316,6 +382,18 @@ impl TextInput {
         self.compact().focus_ring(false)
     }
 
+    /// Marks a value that cannot be saved with a danger border, with or without focus.
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    /// Select the whole value on focus, as [`super::NumberInput`] does.
+    pub fn select_on_focus(mut self) -> Self {
+        self.select_on_focus = true;
+        self
+    }
+
     /// Inline rename fields can retain their caret and neutral border without an outer focus outline.
     pub fn focus_ring(mut self, enabled: bool) -> Self {
         self.focus_ring = enabled;
@@ -336,10 +414,6 @@ fn inline_name(state: &Entity<InputState>, window: &Window, cx: &mut App) -> gpu
         if centered {
             state.set_text_align(gpui::TextAlign::Center, cx);
         }
-        state.set_editor_style(InputEditorStyle {
-            selection: theme.colors.text.opacity(0.35).into(),
-            ..Default::default()
-        });
     });
     let text = state.read(cx).value();
     let size = style.font_size.to_pixels(window.rem_size());
@@ -375,6 +449,7 @@ fn inline_name(state: &Entity<InputState>, window: &Window, cx: &mut App) -> gpu
 impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         follow(&self.state, window, cx);
+        show_selection(&self.state, cx);
         let metrics = cx.theme().metrics;
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         input_frame(
@@ -386,7 +461,8 @@ impl RenderOnce for TextInput {
             cx,
         )
         .when(!self.focus_ring, |frame| {
-            frame.styles(|styles| styles.focused(|style| style.shadow(Vec::new())))
+            let border = cx.theme().colors.control_border;
+            frame.styles(|styles| styles.focused(|style| style.border_color(border)))
         })
         .h(if self.compact {
             metrics.control_height_compact
@@ -401,6 +477,14 @@ impl RenderOnce for TextInput {
                 .bg(gpui::transparent_black());
             frame.text_style().font_size = None;
             frame
+        })
+        .when(self.invalid, |frame| invalid_border(frame, cx))
+        .map(|frame| {
+            if self.select_on_focus {
+                select_value_on_focus(frame, &self.state, window, cx)
+            } else {
+                frame
+            }
         })
         .map(|frame| {
             if self.inline_rename {

@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputState};
 
-use super::fields::{follow, input_frame};
+use super::fields::{follow, input_frame, invalid_border, select_value_on_focus, show_selection};
 use super::{child_id, Handler};
 use crate::{icon, ActiveTheme};
 
@@ -53,6 +53,8 @@ pub struct NumberInput {
     min: Option<f64>,
     max: Option<f64>,
     stepper: bool,
+    align_right: bool,
+    invalid: bool,
     disabled: bool,
     focus_ring: bool,
     on_step: Option<Handler<f64>>,
@@ -69,6 +71,8 @@ impl NumberInput {
             min: None,
             max: None,
             stepper: false,
+            align_right: false,
+            invalid: false,
             disabled: false,
             focus_ring: true,
             on_step: None,
@@ -93,6 +97,18 @@ impl NumberInput {
     pub fn range(mut self, min: f64, max: f64) -> Self {
         self.min = Some(min);
         self.max = Some(max);
+        self
+    }
+
+    /// Marks a value that cannot be saved with a danger border, with or without focus.
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    /// Puts the value next to its suffix.
+    pub fn align_right(mut self) -> Self {
+        self.align_right = true;
         self
     }
 
@@ -165,9 +181,13 @@ fn stepper_button(
         .flex()
         .items_center()
         .justify_center()
-        .border_1()
-        .border_color(theme.colors.control_border)
-        .bg(theme.colors.control_bg)
+        .map(|button| {
+            if direction > 0 {
+                button.rounded_tr(theme.metrics.radius_xs)
+            } else {
+                button.rounded_br(theme.metrics.radius_xs)
+            }
+        })
         .text_color(if disabled {
             theme.colors.disabled_text
         } else {
@@ -212,9 +232,16 @@ fn stepper_button(
 impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         follow(&self.state, window, cx);
+        show_selection(&self.state, cx);
+        if self.align_right {
+            self.state.update(cx, |state, cx| {
+                state.set_text_align(gpui::TextAlign::Right, cx)
+            });
+        }
         let theme = *cx.theme();
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let field = input_frame(
+        let state = self.state.clone();
+        let frame = input_frame(
             self.id.clone(),
             self.label,
             focused,
@@ -223,19 +250,29 @@ impl RenderOnce for NumberInput {
             cx,
         )
         .when(!self.focus_ring, |field| {
-            field.styles(|styles| styles.focused(|style| style.shadow(Vec::new())))
+            field.styles(|styles| {
+                styles.focused(|style| style.border_color(theme.colors.control_border))
+            })
         })
-        .h(theme.metrics.control_height_compact)
-        .child(div().flex_1().min_w_0().child(Input::new(&self.state)))
-        .when_some(self.suffix, |field, suffix| {
-            field.child(
-                div()
-                    .flex_none()
-                    .text_size(theme.metrics.font_sm)
-                    .text_color(theme.colors.text_muted)
-                    .child(suffix),
-            )
-        });
+        .when(self.invalid, |field| invalid_border(field, cx));
+        let field = select_value_on_focus(frame, &self.state, window, cx)
+            .on_mouse_down_out(move |_, window, cx| {
+                if state.read(cx).focus_handle(cx).is_focused(window) {
+                    window.blur(cx);
+                }
+            })
+            .h(theme.metrics.control_height_compact)
+            .gap(theme.metrics.space_2xs)
+            .child(div().flex_1().min_w_0().child(Input::new(&self.state)))
+            .when_some(self.suffix, |field, suffix| {
+                field.child(
+                    div()
+                        .flex_none()
+                        .text_size(theme.metrics.font_sm)
+                        .text_color(theme.colors.text_muted)
+                        .child(suffix),
+                )
+            });
         if !self.stepper {
             return field.into_any_element();
         }
@@ -264,12 +301,9 @@ impl RenderOnce for NumberInput {
             window,
             cx,
         );
-        div()
-            .flex()
-            .w_full()
-            .min_w_0()
-            .h(theme.metrics.control_height_compact)
-            .child(div().flex_1().min_w_0().child(field))
+        // The buttons are part of the frame, so its border goes around the whole control.
+        field
+            .pr_0()
             .child(
                 div()
                     .flex()
@@ -277,6 +311,8 @@ impl RenderOnce for NumberInput {
                     .flex_none()
                     .w(theme.metrics.space_lg)
                     .h_full()
+                    .border_l_1()
+                    .border_color(theme.colors.control_border)
                     .child(up)
                     .child(down),
             )
