@@ -427,17 +427,11 @@ pub(super) fn write_media_index(
             .ok_or_else(|| format!("Workspace media index {key} must be an array."))
     }
     let (media, libraries) = (records(after, "media")?, records(after, "libraries")?);
-    let before_media = records(before, "media")?;
-    write_table(
-        tx,
-        "media",
-        "media",
-        media,
-        Some(&Snapshot {
-            before: before_media.iter().collect(),
-            after: media.iter().collect(),
-        }),
-    )?;
+    let snapshot = Snapshot {
+        before: records(before, "media")?.iter().collect(),
+        after: media.iter().collect(),
+    };
+    write_table(tx, "media", "media", media, Some(&snapshot))?;
     let index = after
         .as_object()
         .ok_or("Workspace media index must be an object.")?;
@@ -462,7 +456,15 @@ pub(super) fn write_media_index(
     if !ensure_record_index(tx)? {
         return Err("The workspace record index is missing.".into());
     }
-    index_field(tx, "media", media, &Value::Null, true, &Value::Null, None)?;
+    index_field(
+        tx,
+        "media",
+        media,
+        &Value::Null,
+        true,
+        &Value::Null,
+        Some(&snapshot),
+    )?;
     index_field(
         tx,
         "mediaLibraries",

@@ -9847,7 +9847,7 @@ fn write_workspace_files_with_assets(
             let resolved = resolve_media_index_paths(folder, existing.clone())?;
             store_media_index_paths(
                 folder,
-                write_media(folder, &pending, &persisted, &resolved)?,
+                write_media(folder, &pending, &persisted, &resolved, &HashSet::new())?,
             )?
         };
         persisted.remove("workspacePath");
@@ -10113,6 +10113,11 @@ pub(crate) fn save_media_records(
             &listed(&document, "media"),
         )?;
     }
+    let unchanged = media
+        .iter()
+        .filter(|media| previous.get(&media["id"]) == Some(media))
+        .filter_map(|media| media["id"].as_str())
+        .collect();
     let resolved = resolve_media_index_paths(folder, existing.clone())?;
     let pending = workspace_target_path(folder, Path::new(WORKSPACE_TRANSACTION_DIRECTORY))?;
     if pending.exists() {
@@ -10121,8 +10126,10 @@ pub(crate) fn save_media_records(
     }
     fs::create_dir(&pending).map_err(|error| error.to_string())?;
     let result = (|| {
-        let index =
-            store_media_index_paths(folder, write_media(folder, &pending, records, &resolved)?)?;
+        let index = store_media_index_paths(
+            folder,
+            write_media(folder, &pending, records, &resolved, &unchanged)?,
+        )?;
         storage::write_media_index(&transaction, &existing, &index)?;
         publish_workspace_assets(folder, &pending)?;
         runtime_media(folder, &index)
@@ -10385,6 +10392,7 @@ fn write_media(
     output_folder: &Path,
     workspace: &Map<String, Value>,
     existing: &Value,
+    unchanged: &HashSet<&str>,
 ) -> Result<Value, String> {
     let source_root = source_folder.join("Media");
     let output_root = output_folder.join("Media");
@@ -10453,6 +10461,14 @@ fn write_media(
 
     let mut paths = WorkspacePaths::new(source_folder);
     let mut persisted_asset_files = HashMap::new();
+    let stored: HashMap<_, _> = existing["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| record["file"].is_string())
+        .filter_map(|record| Some((record["id"].as_str()?, record)))
+        .filter(|(id, _)| unchanged.contains(id))
+        .collect();
     let managed_files: HashSet<_> = existing["media"]
         .as_array()
         .ok_or("Missing media records.")?
@@ -10460,6 +10476,11 @@ fn write_media(
         .filter_map(|record| record["file"].as_str())
         .collect();
     for media in value_array(workspace, "media")? {
+        // Checking every file on disk for each edit makes saving slow in a large library.
+        if let Some(record) = media["id"].as_str().and_then(|id| stored.get(id)) {
+            media_entries.push((*record).clone());
+            continue;
+        }
         validate_media_runtime_settings(&media)?;
         let source_path = media
             .get("sourcePath")
@@ -10595,20 +10616,8 @@ fn write_media(
         entry.remove("thumbnailMissing");
         entry.remove("externalSource");
         if let Some(file) = entry.get("thumbnailFile").and_then(Value::as_str) {
-            let relative = validated_workspace_relative_path(file)?;
-            let thumbnail = source_root.join(&relative);
-            if thumbnail.exists() {
-                validate_existing_workspace_path(&source_root, &thumbnail)?;
-                let destination = output_root.join(&relative);
-                fs::create_dir_all(
-                    destination
-                        .parent()
-                        .ok_or("Thumbnail folder is required.")?,
-                )
-                .map_err(|e| e.to_string())?;
-                fs::copy(thumbnail, destination)
-                    .map_err(|e| format!("Video thumbnail could not be persisted: {e}"))?;
-            }
+            // The thumbnail is already in this workspace; only its location needs checking.
+            paths.file(&Path::new("Media").join(validated_workspace_relative_path(file)?))?;
         }
         if external {
             entry.insert("externalPath".to_string(), json!(source));
@@ -11139,7 +11148,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 };
             }
         }
-        apply_media_thumbnail_url(&mut item, folder)?;
+        apply_media_thumbnail_url(&mut item, &mut paths)?;
         validate_media_runtime_settings(&Value::Object(item.clone()))?;
         media.push(Value::Object(item));
     }
@@ -11199,7 +11208,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                     continue;
                 };
                 apply_media_background_settings(item, &path, media_index);
-                apply_media_thumbnail_url(item, folder)?;
+                apply_media_thumbnail_url(item, &mut paths)?;
                 validate_media_runtime_settings(&Value::Object(item.clone()))?;
             }
             let found = scanned
@@ -11236,7 +11245,7 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
                 }
                 item.insert("missing".into(), json!(true));
                 apply_media_background_settings(item, &path, media_index);
-                apply_media_thumbnail_url(item, folder)?;
+                apply_media_thumbnail_url(item, &mut paths)?;
                 validate_media_runtime_settings(&entry)?;
                 scanned.push(entry);
             }
@@ -11246,16 +11255,16 @@ fn read_media(folder: &Path, media_index: &Value) -> Result<(Vec<Value>, Vec<Val
     Ok((libraries, media))
 }
 
-fn apply_media_thumbnail_url(item: &mut Map<String, Value>, folder: &Path) -> Result<(), String> {
+fn apply_media_thumbnail_url(
+    item: &mut Map<String, Value>,
+    paths: &mut WorkspacePaths,
+) -> Result<(), String> {
     item.remove("thumbnailUrl");
     item.remove("thumbnailMissing");
     if let Some(file) = item.get("thumbnailFile").and_then(Value::as_str) {
         let relative = validated_workspace_relative_path(file)?;
-        let thumbnail = folder.join("Media").join(relative);
-        if thumbnail.exists() {
-            validate_existing_workspace_path(folder, &thumbnail)?;
-        }
-        if thumbnail.is_file() {
+        let (thumbnail, found) = paths.file(&Path::new("Media").join(relative))?;
+        if found {
             item.insert("thumbnailUrl".into(), json!(file_url(&thumbnail)?));
         } else {
             item.insert("thumbnailMissing".into(), json!(true));
