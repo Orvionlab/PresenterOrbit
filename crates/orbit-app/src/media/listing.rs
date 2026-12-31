@@ -277,8 +277,7 @@ impl MediaBin {
         let layer_selector = format!("media-layer-{layer}-{}", text(item, "id"));
         let transition = menu::option_value(item, live, "backgroundTransition");
         let transition = match (layer.as_str(), transition.as_str()) {
-            ("foreground", _) => t.t("media.transition.slideDefault"),
-            (_, "none") => t.t("media.transition.layerDefault"),
+            ("foreground", _) | (_, "none") => String::new(),
             (_, "cut") => t.t("media.transition.cut"),
             (_, "dissolve") => t.t("media.transition.dissolve"),
             _ => transition,
@@ -339,7 +338,7 @@ impl MediaBin {
                 div()
                     .truncate()
                     .text_color(theme.colors.text_muted)
-                    .child(text(item, "sourcePath").to_string())
+                    .child(crate::settings::path_for_display(text(item, "sourcePath")))
                     .into_any_element(),
             ],
             cx,

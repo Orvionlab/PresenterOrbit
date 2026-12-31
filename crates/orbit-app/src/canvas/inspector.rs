@@ -1121,7 +1121,7 @@ impl SlideCanvas {
             }
             body = body.child(orbit_ui::controls::OutputField::new(
                 t.t("theme.gpui.sourcePath"),
-                self.editor.media_probe.clone(),
+                crate::settings::path_for_display(&self.editor.media_probe),
             ));
             for key in [
                 "codec",
