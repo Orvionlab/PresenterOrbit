@@ -1,10 +1,11 @@
 use std::cell::Cell;
+use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, img, prelude::*, px, App, Bounds, ClickEvent, ElementId, Image, MouseButton,
-    Pixels, Role, SharedString, Window,
+    canvas, div, img, point, prelude::*, px, App, Bounds, ClickEvent, ElementId, Image,
+    MouseButton, PathBuilder, Pixels, Rgba, Role, SharedString, Window,
 };
 use gpui_base::Button;
 
@@ -15,6 +16,8 @@ type BoundsHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
 const TOOL_BUTTON_MIN_WIDTH: Pixels = px(62.);
 const TOOL_ICON_SIZE: Pixels = px(26.);
+/// Leaves a gap inside the ring of the `circle` icon.
+const TOOL_FILL_RADIUS: Pixels = px(6.5);
 
 /// A toolbar action: an icon above its label. `primary` and `active` share one look.
 #[derive(IntoElement)]
@@ -25,6 +28,7 @@ pub struct ToolButton {
     primary: bool,
     active: bool,
     live: bool,
+    fill: f32,
     on_context_menu: Option<BoundsHandler>,
     disabled: bool,
     on_click: Option<Handler<()>>,
@@ -44,6 +48,7 @@ impl ToolButton {
             primary: false,
             active: false,
             live: false,
+            fill: 0.,
             on_context_menu: None,
             disabled: false,
             on_click: None,
@@ -77,6 +82,12 @@ impl ToolButton {
 
     pub fn live(mut self, live: bool) -> Self {
         self.live = live;
+        self
+    }
+
+    /// Fills this share (0 to 1) of a disc inside the `circle` icon, clockwise from the top.
+    pub fn fill(mut self, share: f32) -> Self {
+        self.fill = share;
         self
     }
 
@@ -158,13 +169,50 @@ impl RenderOnce for ToolButton {
                     .absolute()
                     .size_full(),
             )
-            .child(icon(&self.icon).size(TOOL_ICON_SIZE).text_color(if lit {
-                lit_color
-            } else {
-                rest
-            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(TOOL_ICON_SIZE)
+                    .child(icon(&self.icon).size(TOOL_ICON_SIZE).text_color(if lit {
+                        lit_color
+                    } else {
+                        rest
+                    }))
+                    .when(self.fill > 0., |this| {
+                        this.child(pie(self.fill, theme.colors.output_live))
+                    }),
+            )
             .child(self.label)
     }
+}
+
+fn pie(share: f32, color: Rgba) -> impl IntoElement {
+    const STEPS: u8 = 48;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let mut path = PathBuilder::fill();
+            path.move_to(center);
+            for step in 0..=STEPS {
+                let angle = TAU * share * f32::from(step) / f32::from(STEPS);
+                path.line_to(
+                    center
+                        + point(
+                            TOOL_FILL_RADIUS * angle.sin(),
+                            TOOL_FILL_RADIUS * -angle.cos(),
+                        ),
+                );
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The application logo with a badge identifying the action behind it.

@@ -17,6 +17,24 @@ pub fn group_live(runtime: &Runtime, stage: bool, cx: &App) -> bool {
         })
 }
 
+/// The share of the group's screens that is on, leaving out disabled screens like the group switch does.
+pub fn group_share(runtime: &Runtime, stage: bool, cx: &App) -> f32 {
+    let (mut on, mut total) = (0., 0.);
+    for (_, config) in group_screens(runtime, stage, cx) {
+        if config["disabled"] != true {
+            total += 1.;
+            if config["enabled"] == true {
+                on += 1.;
+            }
+        }
+    }
+    if total > 0. {
+        on / total
+    } else {
+        0.
+    }
+}
+
 fn group_snapshot(runtime: &Runtime, cx: &App) -> Option<Value> {
     let output = runtime.output.read(cx);
     let snapshot = output.snapshot.as_ref()?;

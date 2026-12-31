@@ -186,7 +186,8 @@ pub struct AppView {
     documents: Entity<DocumentsView>,
     search: Entity<SearchView>,
     output_preview: Entity<crate::output::view::OutputView>,
-    output_groups_live: [bool; 2],
+    /// Audience, then stage: whether any screen is on, and the share that is.
+    output_groups: [(bool, f32); 2],
     cue_thumbnails: Entity<crate::cues::CueView>,
     slide_tools: Entity<slide_tools::SlideTools>,
     logo: Arc<gpui::Image>,
@@ -726,10 +727,14 @@ impl AppView {
             cx.observe(&runtime.output, |this, _, cx| {
                 crate::output::scene::sync(&this.runtime, cx);
                 this.media.update(cx, |media, cx| media.auto_relink(cx));
-                let live = [false, true]
-                    .map(|stage| crate::output::windows::group_live(&this.runtime, stage, cx));
-                let changed = this.output_groups_live != live;
-                this.output_groups_live = live;
+                let groups = [false, true].map(|stage| {
+                    (
+                        crate::output::windows::group_live(&this.runtime, stage, cx),
+                        crate::output::windows::group_share(&this.runtime, stage, cx),
+                    )
+                });
+                let changed = this.output_groups != groups;
+                this.output_groups = groups;
                 if changed || this.first_page_pending {
                     cx.notify();
                 }
@@ -767,7 +772,7 @@ impl AppView {
             documents,
             search: search_view,
             output_preview,
-            output_groups_live: [false; 2],
+            output_groups: [(false, 0.); 2],
             cue_thumbnails,
             slide_tools,
             logo: Arc::new(gpui::Image::from_bytes(
@@ -2678,7 +2683,7 @@ impl AppView {
                 commands.run(command, false, window, cx);
             })
         };
-        let output_tool = |id: MenuId, name: &'static str, command, live| {
+        let output_tool = |id: MenuId, name: &'static str, command, (live, share)| {
             div()
                 .flex()
                 .flex_none()
@@ -2686,6 +2691,7 @@ impl AppView {
                 .child(
                     tool(name, "circle", t.t(id.label_key()), command)
                         .live(live)
+                        .fill(share)
                         .on_context_menu(self.output_menu(id, cx)),
                 )
         };
@@ -2843,13 +2849,13 @@ impl AppView {
                         MenuId::Audience,
                         "tool-audience",
                         "toggle-audience",
-                        self.output_groups_live[0],
+                        self.output_groups[0],
                     ))
                     .child(output_tool(
                         MenuId::Stage,
                         "tool-stage",
                         "toggle-stage",
-                        self.output_groups_live[1],
+                        self.output_groups[1],
                     ))
                     .child(
                         div()

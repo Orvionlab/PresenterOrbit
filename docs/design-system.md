@@ -45,7 +45,7 @@ Each state has exactly one color and is never reused for another meaning.
 | --- | --- | --- |
 | Live / on air | `colors.live` | 2px inset outline on live slides, props, media thumbnails, and audio rows. The program preview carries a 2px tally frame. |
 | Still on air during a delay | `colors.live_outgoing` | The live outline in blue, on the media that stays on air until the delay of the taken media is over |
-| Output group on air | `colors.output_live` | Green icon and label when at least one screen in the group is enabled |
+| Output group on air | `colors.output_live` | Green icon and label when at least one screen in the group is enabled. The disc inside the icon fills by the share of screens that is on, without disabled screens |
 | Live announcement | `colors.live_announcement` | Green frame around the active announcement cue |
 | Selected | `colors.selected` | background fill for rows and media tiles, inset frame for other thumbnails |
 | Drop target / insertion | `colors.accent` | 2px line, no glow. In a tree the line starts at the level the rows land on, and a 2px frame marks the folder they land in |
