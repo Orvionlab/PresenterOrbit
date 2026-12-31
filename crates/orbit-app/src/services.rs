@@ -18,7 +18,11 @@ pub fn start(runtime: Runtime, cx: &mut gpui::App) {
             .await;
         match result {
             Ok(ticker) => {
-                if cx.update(|cx| runtime.content.read(cx).workspace_path == path) {
+                let starting = runtime
+                    .host
+                    .try_state::<crate::output_process::OutputRoute>()
+                    .is_some_and(|route| route.starting());
+                if !starting && cx.update(|cx| runtime.content.read(cx).workspace_path == path) {
                     let host = runtime.host.clone();
                     if let Err(error) = cx
                         .background_spawn(async move {

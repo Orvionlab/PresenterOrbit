@@ -185,6 +185,8 @@ struct Inner {
     changed: Condvar,
     next_id: AtomicU64,
     quitting: AtomicBool,
+    /// Whether the first attempt to connect has ended.
+    tried: AtomicBool,
 }
 
 pub struct OutputLink {
@@ -371,10 +373,14 @@ impl Inner {
     fn supervise(self: Arc<Self>) {
         let mut attempt = 0;
         while !self.quitting() {
-            match self.connect() {
+            let attach = self.connect();
+            if let Ok(Attach::Attached(connection)) = &attach {
+                self.state.locked().connection = Some(connection.clone());
+            }
+            self.tried.store(true, Ordering::Release);
+            match attach {
                 Ok(Attach::Attached(connection)) => {
                     attempt = 0;
-                    self.state.locked().connection = Some(connection.clone());
                     self.emit(
                         "output:link-changed",
                         json!({ "attached": true, "hasScene": connection.has_scene }),
@@ -442,6 +448,7 @@ impl OutputLink {
             changed: Condvar::new(),
             next_id: AtomicU64::new(1),
             quitting: AtomicBool::new(false),
+            tried: AtomicBool::new(false),
         });
         let supervisor = inner.clone();
         let handle = std::thread::Builder::new()
@@ -452,6 +459,12 @@ impl OutputLink {
             inner,
             supervisor: Mutex::new(Some(handle)),
         })
+    }
+
+    /// Before the first attempt to connect has ended, a missing connection is not an error yet. A failed attempt
+    /// is reported as `output:link-error`, and attaching sends the scene again.
+    pub fn starting(&self) -> bool {
+        !self.inner.tried.load(Ordering::Acquire)
     }
 
     pub fn attached(&self) -> bool {
