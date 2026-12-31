@@ -453,16 +453,15 @@ impl CanvasView {
         self.pan.y = self.pan.y.clamp(-limits.y, limits.y);
     }
     pub fn raster(self) -> (u32, u32) {
-        let factor = (self.zoom * self.scale_factor).min(2.);
-        let w = self.slide.x * factor;
-        let h = self.slide.y * factor;
+        let w = self.slide.x * self.zoom * self.scale_factor;
+        let h = self.slide.y * self.zoom * self.scale_factor;
         let shrink = (8192. / w.max(h))
             .min((33_554_432. / (w * h)).sqrt())
+            .min(2. / (self.zoom * self.scale_factor))
             .min(1.);
-        (
-            (w * shrink).round().max(1.) as u32,
-            (h * shrink).round().max(1.) as u32,
-        )
+        // GPUI rounds half a pixel down. A bitmap one pixel larger than its box is resampled and blurs text.
+        let round = |length: f32| (length * shrink - 0.5).ceil().max(1.) as u32;
+        (round(w), round(h))
     }
 }
 pub fn normalize_zoom(n: f32) -> f32 {
