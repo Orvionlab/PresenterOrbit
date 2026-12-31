@@ -18,7 +18,7 @@ use super::view::SettingsView;
 
 #[derive(Default)]
 pub struct Audio {
-    /// The level sliders of `main` and `sdiNdi`.
+    /// Level sliders for the inspector, main output and SDI/NDI output.
     pub levels: std::collections::HashMap<&'static str, Entity<SliderState>>,
     /// `inspector`, `main`, `sdiNdi`, or empty: which routing popover is open.
     pub routing_open: String,

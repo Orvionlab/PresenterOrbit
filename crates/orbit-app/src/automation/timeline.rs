@@ -109,12 +109,18 @@ pub fn validate(facts: &Facts, item: &Value, timeline: &Value) -> Result<(), Str
             if super::validate::action_error(&cue["action"], facts, "").is_some() {
                 return Err(invalid());
             }
-        } else if !resolved.iter().any(|s| {
-            (s["id"] == cue["cueId"] || s["sourceCueId"] == cue["cueId"])
-                && (cue.get("cueInstanceId").is_none()
-                    || s["arrangementInstanceId"] == cue["cueInstanceId"])
-        }) {
-            return Err(invalid());
+        } else {
+            let cue_id = cue["cueId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(invalid)?;
+            if !resolved.iter().any(|s| {
+                (s["id"] == cue_id || s["sourceCueId"] == cue_id)
+                    && (cue.get("cueInstanceId").is_none()
+                        || s["arrangementInstanceId"] == cue["cueInstanceId"])
+            }) {
+                return Err(invalid());
+            }
         }
     }
     Ok(())

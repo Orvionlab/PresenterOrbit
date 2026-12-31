@@ -254,13 +254,8 @@ fn known_target(document: &Map<String, Value>, items: &[&Value], kind: &str, tar
                 || slides()
                     .any(|slide| slide.get("sourceGroupId").and_then(Value::as_str) == Some(target))
         }
-        "clear-group" => {
-            entries("clearGroups")
-                .any(|entry| entry.get("id").and_then(Value::as_str) == Some(target))
-                || slides()
-                    .any(|slide| slide.get("sourceGroupId").and_then(Value::as_str) == Some(target))
-        }
-        "macro" | "prop" | "timer" => entries(match kind {
+        "macro" | "prop" | "timer" | "clear-group" => entries(match kind {
+            "clear-group" => "clearGroups",
             "macro" => "macros",
             "prop" => "props",
             _ => "countdownTimers",

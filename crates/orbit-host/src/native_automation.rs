@@ -1303,11 +1303,12 @@ pub(crate) fn build_relative_completion(
     item: Option<&Value>,
     last: bool,
 ) -> Value {
-    let media_end = slide.get("completionAction").and_then(Value::as_str) == Some("ON_MEDIA_END");
-    let enabled = slide
-        .get("completionAction")
-        .and_then(Value::as_str)
-        .is_some_and(|action| action.ends_with("AFTER_TIME"));
+    let action = slide.get("completionAction").and_then(Value::as_str);
+    let media_end = action == Some("ON_MEDIA_END");
+    let enabled = matches!(
+        action,
+        Some("AFTER_TIME" | "COMPLETION_ACTION_TYPE_AFTER_TIME")
+    );
     let slideshow = !enabled && !media_end;
     let delay_seconds = if media_end {
         Some(0.0)

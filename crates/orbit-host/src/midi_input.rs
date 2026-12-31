@@ -117,7 +117,10 @@ impl MidiInputService {
         let handle = thread::Builder::new()
             .name("presenter-orbit-midi-input".into())
             .spawn(move || watch(&watcher_sink, &status, &stopped))
-            .map_err(|error| format!("MIDI input watcher could not start: {error}"))?;
+            .map_err(|error| {
+                publish(sink, &self.status, MidiInputStatus::default());
+                format!("MIDI input watcher could not start: {error}")
+            })?;
         *worker = Some(Worker { stop, handle });
         self.status()
     }

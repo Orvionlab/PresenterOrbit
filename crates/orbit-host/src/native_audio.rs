@@ -1858,8 +1858,7 @@ fn decode_reverse_audio(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some("Reverse soundtrack decoder returned an incomplete audio frame.".into());
-        }
-        if samples.len() != sample_count {
+        } else if samples.len() != sample_count {
             *error
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =

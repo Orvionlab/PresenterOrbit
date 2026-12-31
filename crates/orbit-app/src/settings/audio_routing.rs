@@ -82,7 +82,7 @@ pub fn identity_routing(sources: u64, buses: u64) -> Value {
     json!({"sourceChannels": sources, "busChannels": buses, "routes": routes})
 }
 
-/// `selectAudioInputRoutingMode`: stereo and matrix convert into each other, keeping the chosen channels.
+/// Stereo channels seed the matrix. Switching back starts with channels 1 and 2.
 pub fn select_routing_mode(capture: &Value, matrix: bool) -> Value {
     let mut next = capture.clone();
     let channels = capture["channels"].as_array().cloned();

@@ -68,25 +68,11 @@ pub fn target_options(
                 )
             })
             .collect(),
-        "group" | "clear-group" => {
-            let mut options: Vec<(String, String)> = if binding_type == "group" {
-                normalize_group_settings(group_settings)
-                    .into_iter()
-                    .map(|g| (g.id, g.name))
-                    .collect()
-            } else {
-                workspace["clearGroups"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|g| {
-                        (
-                            g["id"].as_str().unwrap_or("").to_string(),
-                            g["title"].as_str().unwrap_or("").to_string(),
-                        )
-                    })
-                    .collect()
-            };
+        "group" => {
+            let mut options: Vec<_> = normalize_group_settings(group_settings)
+                .into_iter()
+                .map(|g| (g.id, g.name))
+                .collect();
             for (_, slide) in slides() {
                 if let Some(id) = slide["sourceGroupId"].as_str() {
                     if !options.iter().any(|(known, _)| known == id) {
@@ -125,17 +111,24 @@ pub fn target_options(
                 )
             })
             .collect(),
-        "macro" => workspace["macros"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| {
-                (
-                    m["id"].as_str().unwrap_or("").to_string(),
-                    m["title"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect(),
+        "macro" | "clear-group" => {
+            let key = if binding_type == "macro" {
+                "macros"
+            } else {
+                "clearGroups"
+            };
+            workspace[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|entry| {
+                    (
+                        entry["id"].as_str().unwrap_or("").to_string(),
+                        entry["title"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
