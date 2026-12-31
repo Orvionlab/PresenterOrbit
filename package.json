@@ -19,7 +19,6 @@
     "package:companion": "npm --prefix integrations/companion-orbit run package",
     "package:streamdeck": "npm --prefix integrations/streamdeck-orbit run package",
     "release:evidence": "node scripts/write-release-evidence.mts",
-    "i18n:metadata": "node scripts/fill-i18n-metadata.cts",
     "build": "npm run package:gpui:windows",
     "package:gpui:windows": "node scripts/package-gpui.mts --platform windows",
     "package:gpui:macos": "node scripts/package-gpui.mts --platform macos",

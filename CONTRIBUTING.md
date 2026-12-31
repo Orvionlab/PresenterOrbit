@@ -68,4 +68,4 @@ Windows packages are unsigned by default. macOS packages use ad-hoc signing. See
 
 Pushing a `v` tag that matches the workspace version builds, checks and publishes the release and the update feed. See [app updates](docs/app-updates.md) for the procedure and recovery steps.
 
-The app reads the `.arb` files in `crates/orbit-ui/locales` directly; there is no generation step. Run `npm run i18n:metadata` to fill missing English `@key` descriptions, and `npm run maintenance:check` to validate the locales.
+The app reads the `.arb` files in `crates/orbit-ui/locales` directly; there is no generation step. Give every English message an `@key` description that tells a translator where the text appears and what it does. Run `npm run maintenance:check` to validate the locales.

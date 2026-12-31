@@ -25,7 +25,7 @@ The desktop app is Rust: GPUI views in `crates/orbit-app`, primitives in `crates
 
 ## User-facing strings
 
-All visible labels, prompts, confirmations, empty states, and status messages belong in `crates/orbit-ui/locales/*.arb`. Every English message requires an `@key` metadata description; run `npm run i18n:metadata` to list or fill missing ones. Read strings through `orbit_ui::Translator`. `scripts/check-i18n.mts` checks key parity, placeholders, Dutch product terminology (Dutch says "dia", never "slide"), and that metadata debt (`i18nMissingMetadataCount` in `scripts/maintenance-baseline.json`) does not grow.
+All visible labels, prompts, confirmations, empty states, and status messages belong in `crates/orbit-ui/locales/*.arb`. Every English message requires an `@key` metadata description that tells a translator where the text appears and what it does. Read strings through `orbit_ui::Translator`. `scripts/check-i18n.mts` checks key parity, placeholders, Dutch product terminology (Dutch says "dia", never "slide"), and that metadata debt (`i18nMissingMetadataCount` in `scripts/maintenance-baseline.json`) does not grow.
 
 Persisted workspace names created as domain data, including default group, screen, and audio-channel names, remain stable English values. Translate surrounding UI labels, but never translate an existing stored name.
 

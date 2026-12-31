@@ -394,7 +394,7 @@
   "media.orbitContent.loops": "Encoded loops",
   "@media.orbitContent.loops": {"description": "Encoded loops in the motion background editor."},
   "media.orbitContent.invalidResolution": "Enter even dimensions from 64 to 7680 px wide and 64 to 4320 px high.",
-  "@media.orbitContent.invalidResolution": {"description": "Enter even dimensions from 64 to 7680 px wide and 64 to 4320 px high. in the motion background editor."},
+  "@media.orbitContent.invalidResolution": {"description": "Error in the motion background editor when the entered width or height is not allowed."},
   "media.orbitContent.saveStill": "Save still image (PNG)",
   "@media.orbitContent.saveStill": {"description": "Save still image (PNG) in the motion background editor."},
   "media.orbitContent.savingImage": "Saving image…",
@@ -578,7 +578,7 @@
   "media.orbitContent.waves": "Waves",
   "@media.orbitContent.waves": {"description": "Waves in the motion background editor."},
   "media.orbitContent.requiresLive": "Choose live mode for a linked timer, or disconnect the timer before exporting.",
-  "@media.orbitContent.requiresLive": {"description": "Choose live mode for a linked timer, or disconnect the timer before exporting. in the motion background editor."},
+  "@media.orbitContent.requiresLive": {"description": "Error in the motion background editor when exporting a background whose timer only works live."},
   "media.orbitContent.sampleLyrics": "Let your light shine",
   "@media.orbitContent.sampleLyrics": {"description": "Let your light shine in the motion background editor."},
   "media.orbitContent.recent": "Recent",
@@ -940,7 +940,7 @@
   "media.orbitContent.fromImage": "Colors from media",
   "@media.orbitContent.fromImage": {"description": "Colors from media in the motion background editor."},
   "media.orbitContent.emptyImage": "This image has no visible colors.",
-  "@media.orbitContent.emptyImage": {"description": "This image has no visible colors. in the motion background editor."},
+  "@media.orbitContent.emptyImage": {"description": "Error in the motion background editor when no colors can be taken from the chosen image."},
   "media.orbitContent.welcome": "Welcome",
   "@media.orbitContent.welcome": {"description": "Welcome in the motion background editor."},
   "media.orbitContent.countdown": "Countdown",
@@ -972,7 +972,7 @@
   "media.orbitContent.updateVideo": "Replace saved video",
   "@media.orbitContent.updateVideo": {"description": "Replace saved video in the motion background editor."},
   "media.orbitContent.contrastWarning": "Low text contrast in the center. Try dimming the center.",
-  "@media.orbitContent.contrastWarning": {"description": "Low text contrast in the center. Try dimming the center. in the motion background editor."},
+  "@media.orbitContent.contrastWarning": {"description": "Warning in the motion background editor when slide text over the center would be hard to read."},
   "media.orbitContent.fxBaubles": "Christmas baubles",
   "@media.orbitContent.fxBaubles": {"description": "Christmas baubles in the motion background editor."},
   "media.orbitContent.fxStringLights": "Christmas lights",
@@ -1014,7 +1014,7 @@
   "media.orbitContent.audioDetected": "Signal detected",
   "@media.orbitContent.audioDetected": {"description": "Signal detected in the motion background editor."},
   "media.orbitContent.audioSilent": "No signal. Play music or check the input in Audio settings.",
-  "@media.orbitContent.audioSilent": {"description": "No signal. Play music or check the input in Audio settings. in the motion background editor."},
+  "@media.orbitContent.audioSilent": {"description": "Status in the motion background editor when an audio-reactive background receives no sound."},
   "media.orbitContent.programMix": "Program mix",
   "@media.orbitContent.programMix": {"description": "Program mix in the motion background editor."},
   "media.orbitContent.musicOnly": "Music player",
@@ -1455,100 +1455,100 @@
   },
   "settings.nav.import": "Import",
   "settings.nav.backup": "Backup",
-  "@settings.nav.backup": {"description": "Workspace backup settings, settings.nav.backup."},
+  "@settings.nav.backup": {"description": "Name of the Backup page in the Settings navigation."},
   "backup.create": "Make a backup",
-  "@backup.create": {"description": "Workspace backup settings, backup.create."},
+  "@backup.create": {"description": "Tab on the Backup settings page for making backups, next to Restore."},
   "backup.restoreTab": "Restore",
-  "@backup.restoreTab": {"description": "Workspace backup settings, backup.restoreTab."},
+  "@backup.restoreTab": {"description": "Tab on the Backup settings page for restoring a backup."},
   "backup.destination": "Where should Orbit save your backups?",
-  "@backup.destination": {"description": "Workspace backup settings, backup.destination."},
+  "@backup.destination": {"description": "Question above the choice of backup folder."},
   "backup.emptyFolder": "No folder selected",
-  "@backup.emptyFolder": {"description": "Workspace backup settings, backup.emptyFolder."},
+  "@backup.emptyFolder": {"description": "Shown instead of the folder path when no backup folder is chosen."},
   "backup.folder": "Choose folder…",
-  "@backup.folder": {"description": "Workspace backup settings, backup.folder."},
+  "@backup.folder": {"description": "Button that opens the folder picker for the backup folder."},
   "backup.which": "Which workspaces?",
-  "@backup.which": {"description": "Workspace backup settings, backup.which."},
+  "@backup.which": {"description": "Question above the list of workspaces to back up."},
   "backup.custom": "Choose individually",
   "@backup.custom": {"description": "Choose specific workspaces or categories to back up."},
   "backup.all": "All workspaces",
-  "@backup.all": {"description": "Workspace backup settings, backup.all."},
+  "@backup.all": {"description": "Option to back up every workspace."},
   "backup.chosen": "{count} of {total} selected",
   "@backup.chosen": {
     "description": "Number of workspaces chosen to back up or restore, out of all listed workspaces.",
     "placeholders": {"count": {"type": "String"}, "total": {"type": "String"}}
   },
   "backup.what": "What should Orbit save?",
-  "@backup.what": {"description": "Workspace backup settings, backup.what."},
+  "@backup.what": {"description": "Question above the choice of content to back up."},
   "backup.full": "Everything",
-  "@backup.full": {"description": "Workspace backup settings, backup.full."},
+  "@backup.full": {"description": "Option to back up all content."},
   "backup.included": "Includes songs, playlists, managed media and workspace settings. Files linked from other folders stay there.",
-  "@backup.included": {"description": "Workspace backup settings, backup.included."},
+  "@backup.included": {"description": "Explanation shown when all content is backed up."},
   "backup.dependencies": "Orbit also includes other categories needed to use your selection.",
-  "@backup.dependencies": {"description": "Workspace backup settings, backup.dependencies."},
+  "@backup.dependencies": {"description": "Explanation shown when only some content is backed up: content the selection depends on is added."},
   "backup.scope.libraries": "Songs and presentations",
-  "@backup.scope.libraries": {"description": "Workspace backup settings, backup.scope.libraries."},
+  "@backup.scope.libraries": {"description": "Content type that can be selected for a backup."},
   "backup.scope.playlists": "Playlists",
-  "@backup.scope.playlists": {"description": "Workspace backup settings, backup.scope.playlists."},
+  "@backup.scope.playlists": {"description": "Content type that can be selected for a backup."},
   "backup.scope.media": "Images, videos and audio",
-  "@backup.scope.media": {"description": "Workspace backup settings, backup.scope.media."},
+  "@backup.scope.media": {"description": "Content type that can be selected for a backup."},
   "backup.scope.themes": "Themes",
-  "@backup.scope.themes": {"description": "Workspace backup settings, backup.scope.themes."},
+  "@backup.scope.themes": {"description": "Content type that can be selected for a backup."},
   "backup.scope.controls": "Props, macros, messages and timers",
-  "@backup.scope.controls": {"description": "Workspace backup settings, backup.scope.controls."},
+  "@backup.scope.controls": {"description": "Content type that can be selected for a backup."},
   "backup.scope.layouts": "Stage layouts, masks and looks",
-  "@backup.scope.layouts": {"description": "Workspace backup settings, backup.scope.layouts."},
+  "@backup.scope.layouts": {"description": "Content type that can be selected for a backup."},
   "backup.scope.presets": "Effects and transitions",
-  "@backup.scope.presets": {"description": "Workspace backup settings, backup.scope.presets."},
+  "@backup.scope.presets": {"description": "Content type that can be selected for a backup."},
   "backup.frequency": "How often?",
-  "@backup.frequency": {"description": "Workspace backup settings, backup.frequency."},
+  "@backup.frequency": {"description": "Question above the choice of automatic backup schedule."},
   "backup.manual": "Only when I start a backup",
-  "@backup.manual": {"description": "Workspace backup settings, backup.manual."},
+  "@backup.manual": {"description": "Schedule option: no automatic backups."},
   "backup.daily": "Every day",
-  "@backup.daily": {"description": "Workspace backup settings, backup.daily."},
+  "@backup.daily": {"description": "Schedule option for automatic backups."},
   "backup.weekly": "Every week",
-  "@backup.weekly": {"description": "Workspace backup settings, backup.weekly."},
+  "@backup.weekly": {"description": "Schedule option for automatic backups."},
   "backup.monthly": "Every month or every few months",
-  "@backup.monthly": {"description": "Workspace backup settings, backup.monthly."},
+  "@backup.monthly": {"description": "Schedule option for automatic backups; a separate field sets the number of months."},
   "backup.months": "Number of months between backups",
-  "@backup.months": {"description": "Workspace backup settings, backup.months."},
+  "@backup.months": {"description": "Label of the number field shown with the monthly schedule."},
   "backup.open": "Orbit runs backups while open and catches up at the next start.",
-  "@backup.open": {"description": "Workspace backup settings, backup.open."},
+  "@backup.open": {"description": "Explanation that scheduled backups only run while the app is open."},
   "backup.keep": "Backups to keep per workspace",
-  "@backup.keep": {"description": "Workspace backup settings, backup.keep."},
+  "@backup.keep": {"description": "Label of the number field that limits how many backups remain."},
   "backup.retention": "After a successful backup, Orbit removes older copies of the same type in this folder beyond this limit.",
-  "@backup.retention": {"description": "Workspace backup settings, backup.retention."},
+  "@backup.retention": {"description": "Explanation of the limit on the number of backups."},
   "backup.now": "Save and back up now",
-  "@backup.now": {"description": "Workspace backup settings, backup.now."},
+  "@backup.now": {"description": "Button that saves the backup settings and starts a backup."},
   "backup.save": "Save settings",
-  "@backup.save": {"description": "Workspace backup settings, backup.save."},
+  "@backup.save": {"description": "Button that saves the backup settings without starting a backup."},
   "backup.last": "Last backup",
-  "@backup.last": {"description": "Workspace backup settings, backup.last."},
+  "@backup.last": {"description": "Label for the most recent backup."},
   "backup.safe": "Each workspace is restored as a new copy. Your current workspace stays open.",
-  "@backup.safe": {"description": "Workspace backup settings, backup.safe."},
+  "@backup.safe": {"description": "Explanation at the top of the Restore tab."},
   "backup.none": "No backups made on this computer yet.",
-  "@backup.none": {"description": "Workspace backup settings, backup.none."},
+  "@backup.none": {"description": "Shown on the Restore tab when there is no backup to restore."},
   "backup.date": "Backup date",
-  "@backup.date": {"description": "Workspace backup settings, backup.date."},
+  "@backup.date": {"description": "Label of the menu that selects which backup to restore."},
   "backup.complete": "Complete workspace",
-  "@backup.complete": {"description": "Workspace backup settings, backup.complete."},
+  "@backup.complete": {"description": "Shown for a backup that contains all content instead of a selection."},
   "backup.restore": "Restore selected workspaces",
-  "@backup.restore": {"description": "Workspace backup settings, backup.restore."},
+  "@backup.restore": {"description": "Button that restores the selected workspaces."},
   "backup.openDocument": "Import this backup as a new workspace",
   "@backup.openDocument": {"description": "Content transfer. Import this backup as a new workspace"},
   "settings.sync.unresolvedMediaCount": "Media links without a matching item",
   "@settings.sync.unresolvedMediaCount": {"description": "Content transfer. Media links without a matching item"},
   "backup.import": "Restore from files…",
-  "@backup.import": {"description": "Workspace backup settings, backup.import."},
+  "@backup.import": {"description": "Button that restores from backup files chosen by the user."},
   "backup.busy": "Working on your backups…",
-  "@backup.busy": {"description": "Workspace backup settings, backup.busy."},
+  "@backup.busy": {"description": "Status while a backup or restore runs."},
   "backup.done.save": "Backup settings saved.",
-  "@backup.done.save": {"description": "Workspace backup settings, backup.done.save."},
+  "@backup.done.save": {"description": "Confirmation after saving the backup settings."},
   "backup.done.now": "Backup completed.",
-  "@backup.done.now": {"description": "Workspace backup settings, backup.done.now."},
+  "@backup.done.now": {"description": "Confirmation after a backup started by the user."},
   "backup.done.restore": "Copies are available under Workspaces.",
-  "@backup.done.restore": {"description": "Workspace backup settings, backup.done.restore."},
+  "@backup.done.restore": {"description": "Confirmation after a restore; Workspaces is the window that lists all workspaces."},
   "backup.done.import": "Imported workspaces are available under Workspaces.",
-  "@backup.done.import": {"description": "Workspace backup settings, backup.done.import."},
+  "@backup.done.import": {"description": "Confirmation after restoring from files; Workspaces is the window that lists all workspaces."},
   "settings.nav.sync": "Share content",
   "@settings.nav.sync": {
     "description": "Settings navigation item for folder synchronization."
@@ -2192,9 +2192,9 @@
   "settings.sync.scope.presets": "Effect and transition presets",
   "@settings.sync.scope.presets": {"description": "Folder sync selection for effect and transition presets."},
   "settings.sync.package.export": "Save selection to file…",
-  "@settings.sync.package.export": {"description": "Workspace package package.export in synchronization settings."},
+  "@settings.sync.package.export": {"description": "Button in the sync settings that saves the selected workspace content to a file for sharing."},
   "settings.sync.package.import": "Open shared file…",
-  "@settings.sync.package.import": {"description": "Workspace package package.import in synchronization settings."},
+  "@settings.sync.package.import": {"description": "Button in the sync settings that opens a file with shared workspace content."},
   "settings.sync.reading": "Reading workspace…",
   "@settings.sync.reading": {"description": "Progress or result of saving shared content. Reading workspace…"},
   "settings.sync.checking": "Media files checked",
@@ -3987,7 +3987,7 @@
   },
   "theme.object.text": "Text",
   "@theme.object.text": {
-    "description": "User-facing text text in the theme interface."
+    "description": "Name of a text object in the slide and theme editor."
   },
   "theme.object.layer": "Layer",
   "@theme.object.layer": {
@@ -4035,7 +4035,7 @@
   },
   "theme.inspector.text": "Text",
   "@theme.inspector.text": {
-    "description": "User-facing text text in the theme interface."
+    "description": "Inspector tab with text settings in the slide and theme editor."
   },
   "theme.inspector.build": "Build",
   "@theme.inspector.build": {
@@ -4544,7 +4544,7 @@
   },
   "theme.text.linkedText": "Linked Text",
   "@theme.text.linkedText": {
-    "description": "User-facing linked text text in the theme interface."
+    "description": "Inspector section for text that follows a data source such as a timer or the current slide."
   },
   "theme.text.linkedTextSource": "Source",
   "@theme.text.linkedTextSource": {
@@ -4824,7 +4824,7 @@
   },
   "theme.tool.text": "Text",
   "@theme.tool.text": {
-    "description": "User-facing text text in the theme interface."
+    "description": "Tool that adds a text object, and the name of text objects and the text panel, in the slide and theme editor."
   },
   "theme.tool.shapes": "Shapes",
   "@theme.tool.shapes": {
@@ -5024,7 +5024,7 @@
   },
   "cue.menu.closeText": "Close text menu",
   "@cue.menu.closeText": {
-    "description": "User-facing close text text in the cue interface."
+    "description": "Closes the text formatting menu of a slide."
   },
   "cue.menu.closeSlide": "Close slide menu",
   "@cue.menu.closeSlide": {
@@ -5370,7 +5370,7 @@
   },
   "cue.slideText": "Slide {number} text",
   "@cue.slideText": {
-    "description": "User-facing slide text text in the cue interface."
+    "description": "Accessible label of the text field of one slide in the Reflow editor; {number} is the slide number."
   },
   "cue.operatorNotes": "Operator notes",
   "@cue.operatorNotes": {
@@ -7453,75 +7453,75 @@
   },
   "completion.title": "Completion / go to next",
   "@completion.title": {
-    "description": "Slide completion authoring: title"
+    "description": "Title of the settings for what happens after a slide finishes."
   },
   "completion.edit": "Edit completion",
   "@completion.edit": {
-    "description": "Slide completion authoring: edit"
+    "description": "Opens the completion settings of a slide."
   },
   "completion.mode": "Completion mode",
   "@completion.mode": {
-    "description": "Slide completion authoring: mode"
+    "description": "Label of the menu that chooses when a slide advances."
   },
   "completion.off": "Off",
   "@completion.off": {
-    "description": "Slide completion authoring: off"
+    "description": "Completion mode: the slide does not advance by itself."
   },
   "completion.afterTime": "After elapsed time",
   "@completion.afterTime": {
-    "description": "Slide completion authoring: afterTime"
+    "description": "Completion mode: advance after a delay."
   },
   "completion.seconds": "Delay in seconds (greater than zero)",
   "@completion.seconds": {
-    "description": "Slide completion authoring: seconds"
+    "description": "Label of the delay field for the After elapsed time mode."
   },
   "completion.target": "Follow-up target",
   "@completion.target": {
-    "description": "Slide completion authoring: target"
+    "description": "Label of the menu that chooses which slide follows."
   },
   "completion.next": "Next enabled slide",
   "@completion.next": {
-    "description": "Slide completion authoring: next"
+    "description": "Follow-up target: the next slide that is not disabled."
   },
   "completion.timing": "After elapsed time runs once from the live cue start. With a non-looping foreground video from this slide, it starts at the video's end. Selecting the cue again restarts the delay; selecting another cue cancels the old action. At the last enabled slide, next does nothing.",
   "@completion.timing": {
-    "description": "Slide completion authoring: timing"
+    "description": "Explanation of when the completion delay starts and stops."
   },
   "completion.targetsHelp": "Targets must be enabled and present in the live arrangement. Repeated targets use the next occurrence, or the first occurrence when no later one exists. A target excluded from the live arrangement does nothing.",
   "@completion.targetsHelp": {
-    "description": "Slide completion authoring: targetsHelp"
+    "description": "Explanation of which slides can be a follow-up target."
   },
   "completion.unsupported": "Imported mode is unsupported; it is retained until you explicitly change it:",
   "@completion.unsupported": {
-    "description": "Slide completion authoring: unsupported"
+    "description": "Shown before the name of an imported completion mode that Orbit cannot run."
   },
   "completion.stale": "The slide or workspace changed. Reopen completion editing.",
   "@completion.stale": {
-    "description": "Slide completion authoring: stale"
+    "description": "Error when the slide changed while its completion settings were open."
   },
   "completion.workspaceRequired": "A saved workspace is required.",
   "@completion.workspaceRequired": {
-    "description": "Slide completion authoring: workspaceRequired"
+    "description": "Error when completion settings are saved without an open workspace."
   },
   "completion.busy": "A completion save is already in progress.",
   "@completion.busy": {
-    "description": "Slide completion authoring: busy"
+    "description": "Error when completion settings are saved again before the previous save finished."
   },
   "completion.modeInvalid": "Choose Off, After elapsed time or At native media end.",
   "@completion.modeInvalid": {
-    "description": "Slide completion authoring: modeInvalid"
+    "description": "Validation message for the completion mode."
   },
   "completion.delayInvalid": "Enter a finite delay greater than zero.",
   "@completion.delayInvalid": {
-    "description": "Slide completion authoring: delayInvalid"
+    "description": "Validation message for the completion delay."
   },
   "completion.targetInvalid": "The selected target is missing or disabled.",
   "@completion.targetInvalid": {
-    "description": "Slide completion authoring: targetInvalid"
+    "description": "Validation message for the follow-up target."
   },
   "completion.saveFailed": "Completion could not be saved.",
   "@completion.saveFailed": {
-    "description": "Slide completion authoring: saveFailed"
+    "description": "Error when saving the completion settings failed."
   },
   "fonts.error": "Unable to read installed fonts: {error}",
   "@fonts.error": {
@@ -7564,15 +7564,15 @@
   },
   "media.thumbnail.title": "Video thumbnail",
   "@media.thumbnail.title": {
-    "description": "Video thumbnail"
+    "description": "Title of the controls that choose the thumbnail of a video in the media library."
   },
   "media.thumbnail.time": "Frame time (seconds)",
   "@media.thumbnail.time": {
-    "description": "Frame time (seconds)"
+    "description": "Label of the field with the position in the video that is used as thumbnail."
   },
   "media.thumbnail.help": "Choose a time before the end of the video. Native extraction runs separately from live playback.",
   "@media.thumbnail.help": {
-    "description": "Choose a time before the end of the video. Native extraction runs separately from live playback."
+    "description": "Explanation of the thumbnail position field."
   },
   "media.thumbnail.capture": "Set to Current Frame",
   "@media.thumbnail.capture": {
@@ -7580,11 +7580,11 @@
   },
   "media.thumbnail.reset": "Restore default thumbnail",
   "@media.thumbnail.reset": {
-    "description": "Restore default thumbnail"
+    "description": "Button that removes the chosen thumbnail position."
   },
   "media.thumbnail.extracting": "Extracting frame…",
   "@media.thumbnail.extracting": {
-    "description": "Extracting frame…"
+    "description": "Status while the thumbnail image is read from the video."
   },
   "media.delete.title": "Delete selected media ({count})?",
   "@media.delete.title": {
@@ -7620,15 +7620,15 @@
   },
   "media.thumbnail.invalidTime": "Enter a finite, non-negative time in seconds.",
   "@media.thumbnail.invalidTime": {
-    "description": "Enter a finite, non-negative time in seconds."
+    "description": "Validation message for the thumbnail position field."
   },
   "media.thumbnail.failed": "Video thumbnail could not be saved.",
   "@media.thumbnail.failed": {
-    "description": "Video thumbnail could not be saved."
+    "description": "Error when saving the video thumbnail failed."
   },
   "media.thumbnail.selectionChanged": "The selection changed before the thumbnail result was applied.",
   "@media.thumbnail.selectionChanged": {
-    "description": "The selection changed before the thumbnail result was applied."
+    "description": "Message when another media item was selected before the thumbnail was ready."
   },
   "media.missing.title": "Missing media",
   "@media.missing.title": {
@@ -9672,162 +9672,162 @@
   "videoInputs.cameraWaiting": "Waiting for camera video…",
   "videoInputs.cameraError": "Camera unavailable",
   "@videoInputs.title": {
-    "description": "Video input playlist title label, action, guidance or validation message."
+    "description": "Title of the panel that lists the video inputs (NDI sources and cameras)."
   },
   "@videoInputs.new": {
-    "description": "Video input playlist new label, action, guidance or validation message."
+    "description": "Default name of a new video input."
   },
   "@videoInputs.add": {
-    "description": "Video input playlist add label, action, guidance or validation message."
+    "description": "Button that adds a video input."
   },
   "@videoInputs.clear": {
-    "description": "Video input playlist clear label, action, guidance or validation message."
+    "description": "Button that takes the live video input off the output."
   },
   "@videoInputs.help": {
-    "description": "Video input playlist help label, action, guidance or validation message."
+    "description": "Explanation of the video input panel. Looks are the saved layer visibility per screen."
   },
   "@videoInputs.live": {
-    "description": "Video input playlist live label, action, guidance or validation message."
+    "description": "Marks the video input that is on air."
   },
   "@videoInputs.unconfigured": {
-    "description": "Video input playlist unconfigured label, action, guidance or validation message."
+    "description": "Shown for a video input without a source."
   },
   "@videoInputs.configure": {
-    "description": "Video input playlist configure label, action, guidance or validation message."
+    "description": "Button that opens the settings of a video input."
   },
   "@videoInputs.empty": {
-    "description": "Video input playlist empty label, action, guidance or validation message."
+    "description": "Shown when the panel has no video inputs."
   },
   "@videoInputs.name": {
-    "description": "Video input playlist name label, action, guidance or validation message."
+    "description": "Label of the name field in the video input settings."
   },
   "@videoInputs.save": {
-    "description": "Video input playlist save label, action, guidance or validation message."
+    "description": "Button that saves the video input settings."
   },
   "@videoInputs.cancel": {
-    "description": "Video input playlist cancel label, action, guidance or validation message."
+    "description": "Button that closes the video input settings without saving."
   },
   "@videoInputs.delete": {
-    "description": "Video input playlist delete label, action, guidance or validation message."
+    "description": "Button that deletes a video input."
   },
   "@videoInputs.nameRequired": {
-    "description": "Video input playlist nameRequired label, action, guidance or validation message."
+    "description": "Validation message for the name in the video input settings."
   },
   "@videoInputs.sourceRequired": {
-    "description": "Video input playlist sourceRequired label, action, guidance or validation message."
+    "description": "Validation message for the source in the video input settings."
   },
   "@videoInputs.missing": {
-    "description": "Video input playlist missing label, action, guidance or validation message."
+    "description": "Error when a video input no longer exists."
   },
   "@videoInputs.workspaceRequired": {
-    "description": "Video input playlist workspaceRequired label, action, guidance or validation message."
+    "description": "Error when video inputs are edited without an open workspace."
   },
   "@videoInputs.sourceType": {
-    "description": "Video input playlist sourceType label, action, guidance or validation message."
+    "description": "Label of the choice between an NDI source and a camera."
   },
   "@videoInputs.sourceNdi": {
-    "description": "Video input playlist sourceNdi label, action, guidance or validation message."
+    "description": "Source type for a video input: video over the network."
   },
   "@videoInputs.sourceCamera": {
-    "description": "Video input playlist sourceCamera label, action, guidance or validation message."
+    "description": "Source type for a video input: a camera or capture device connected to this computer."
   },
   "@videoInputs.camera": {
-    "description": "Video input playlist camera label, action, guidance or validation message."
+    "description": "Label of the camera menu in the video input settings."
   },
   "@videoInputs.chooseCamera": {
-    "description": "Video input playlist chooseCamera label, action, guidance or validation message."
+    "description": "Placeholder of the camera menu."
   },
   "@videoInputs.cameraFormat": {
-    "description": "Video input playlist cameraFormat label, action, guidance or validation message."
+    "description": "Label of the menu with the size and frame rate of the camera."
   },
   "@videoInputs.noCameras": {
-    "description": "Video input playlist noCameras label, action, guidance or validation message."
+    "description": "Shown when no camera is found."
   },
   "@videoInputs.cameraWaiting": {
-    "description": "Video input playlist cameraWaiting label, action, guidance or validation message."
+    "description": "Preview status before the first camera image arrives."
   },
   "@videoInputs.cameraError": {
-    "description": "Video input playlist cameraError label, action, guidance or validation message."
+    "description": "Preview status when the camera cannot be opened."
   },
   "audioInputs.title": "Audio Inputs",
   "@audioInputs.title": {
-    "description": "Audio input title control or status."
+    "description": "Title of the audio input settings."
   },
   "audioInputs.help": "Route an audio device or NDI source into the program mix. Use matrix mode to map source channels to up to 16 output buses. Enable inputs only when the output cannot feed back into the microphone.",
   "@audioInputs.help": {
-    "description": "Audio input help control or status."
+    "description": "Explanation of the audio input settings."
   },
   "audioInputs.add": "Add audio input",
   "@audioInputs.add": {
-    "description": "Audio input add control or status."
+    "description": "Button that adds an audio input."
   },
   "audioInputs.mode": "Mode",
   "@audioInputs.mode": {
-    "description": "Audio input mode control or status."
+    "description": "Label of the menu that chooses when an audio input is heard."
   },
   "audioInputs.mode.off": "Off",
   "@audioInputs.mode.off": {
-    "description": "Audio input mode.off control or status."
+    "description": "Audio input mode: silent until switched on."
   },
   "audioInputs.mode.on": "On",
   "@audioInputs.mode.on": {
-    "description": "Audio input mode.on control or status."
+    "description": "Audio input mode: heard until switched off."
   },
   "audioInputs.mode.auto-off": "Auto Off",
   "@audioInputs.mode.auto-off": {
-    "description": "Audio input mode.auto-off control or status."
+    "description": "Audio input mode: silent while foreground media plays sound."
   },
   "audioInputs.mode.auto-on": "Auto On",
   "@audioInputs.mode.auto-on": {
-    "description": "Audio input mode.auto-on control or status."
+    "description": "Audio input mode: heard while a linked video input is live."
   },
   "audioInputs.chooseSource": "Choose an audio input device",
   "@audioInputs.chooseSource": {
-    "description": "Audio input chooseSource control or status."
+    "description": "Placeholder of the menu with audio devices."
   },
   "audioInputs.links": "Linked video inputs",
   "@audioInputs.links": {
-    "description": "Audio input links control or status."
+    "description": "Label of the list of video inputs that switch this audio input on."
   },
   "audioInputs.left": "Source channel → left",
   "@audioInputs.left": {
-    "description": "Audio input left control or status."
+    "description": "Label of the menu that chooses which source channel feeds the left channel."
   },
   "audioInputs.right": "Source channel → right",
   "@audioInputs.right": {
-    "description": "Audio input right control or status."
+    "description": "Label of the menu that chooses which source channel feeds the right channel."
   },
   "audioInputs.level": "Input level (dB)",
   "@audioInputs.level": {
-    "description": "Audio input level control or status."
+    "description": "Label of the volume field of an audio input."
   },
   "audioInputs.delay": "Delay (ms)",
   "@audioInputs.delay": {
-    "description": "Audio input delay control or status."
+    "description": "Label of the field that delays an audio input."
   },
   "audioInputs.latency": "Buffer latency (ms)",
   "@audioInputs.latency": {
-    "description": "Audio input latency control or status."
+    "description": "Label of the field with the buffer size of an audio input."
   },
   "audioInputs.nameRequired": "Enter an input name.",
   "@audioInputs.nameRequired": {
-    "description": "Audio input nameRequired control or status."
+    "description": "Validation message for the name of an audio input."
   },
   "audioInputs.sourceRequired": "Choose an audio input device.",
   "@audioInputs.sourceRequired": {
-    "description": "Audio input sourceRequired control or status."
+    "description": "Validation message for the device of an audio input."
   },
   "audioInputs.invalid": "Check the input mode, channels, level, delay and latency.",
   "@audioInputs.invalid": {
-    "description": "Audio input invalid control or status."
+    "description": "Validation message for the numeric fields of an audio input."
   },
   "audioInputs.running": "Receiving audio",
   "@audioInputs.running": {
-    "description": "Audio input running control or status."
+    "description": "Status of an audio input that receives sound."
   },
   "audioInputs.waiting": "Connecting audio input",
   "@audioInputs.waiting": {
-    "description": "Audio input waiting control or status."
+    "description": "Status of an audio input that is still connecting."
   },
   "audioInputs.keep": "Keep current mode",
   "@audioInputs.keep": {
@@ -12383,11 +12383,11 @@
   },
   "cue.menu.label": "Label",
   "@cue.menu.label": {
-    "description": "Settings panel text."
+    "description": "Slide menu item that opens the list of slide labels."
   },
   "cue.menu.noLabel": "No label",
   "@cue.menu.noLabel": {
-    "description": "Settings panel text."
+    "description": "Choice that removes the label from a slide, in the slide menu and the canvas inspector."
   },
   "settings.nav.inputs": "Inputs",
   "@settings.nav.inputs": {

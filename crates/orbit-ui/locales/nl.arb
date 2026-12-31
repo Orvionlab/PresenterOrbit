@@ -5493,11 +5493,11 @@
   },
   "cue.menu.label": "Label",
   "@cue.menu.label": {
-    "description": "Settings panel text."
+    "description": "Slide menu item that opens the list of slide labels."
   },
   "cue.menu.noLabel": "Geen label",
   "@cue.menu.noLabel": {
-    "description": "Settings panel text."
+    "description": "Choice that removes the label from a slide, in the slide menu and the canvas inspector."
   },
   "settings.nav.inputs": "Ingangen",
   "inputs.type": "Type ingang",
