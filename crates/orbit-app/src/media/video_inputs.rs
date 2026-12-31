@@ -671,7 +671,7 @@ impl VideoInputs {
                     .iter_mut()
                     .find(|input| input["id"] == source_id)
                     .ok_or("videoInputs.missing")?;
-                if !input["mediaItems"].is_array() {
+                if input.get("mediaItems").is_none() {
                     input["mediaItems"] = json!([]);
                 }
                 item["order"] = json!(order);

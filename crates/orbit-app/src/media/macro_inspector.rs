@@ -82,7 +82,10 @@ impl SlideMedia {
     pub(super) fn save(&self, runtime: &Runtime, cx: &mut gpui::App) {
         crate::cues::edit_slides(runtime, &self.item, cx, |slides| {
             if let Some(slide) = slides.iter_mut().find(|slide| {
-                slide["id"] == self.slide && slide["mediaBackgroundId"] == self.asset["id"]
+                slide["id"] == self.slide
+                    && slide["mediaBackgroundId"]
+                        .as_str()
+                        .is_some_and(|id| orbit_host::media_matches_id(&self.asset, id))
             }) {
                 orbit_host::store_slide_media(slide, &self.asset);
             }
@@ -108,6 +111,12 @@ impl MediaBin {
         else {
             return;
         };
+        let find_asset = |target: &Value| {
+            let id = target.as_str()?;
+            self.media
+                .iter()
+                .find(|asset| orbit_host::media_matches_id(asset, id))
+        };
         if let Some(action) = action {
             let Some(action) = entry["actions"]
                 .as_array()
@@ -115,10 +124,7 @@ impl MediaBin {
             else {
                 return;
             };
-            let target = &action["targetId"];
-            let Some(asset) = self.media.iter().find(|asset| {
-                target.is_string() && (asset["id"] == *target || asset["sourceId"] == *target)
-            }) else {
+            let Some(asset) = find_asset(&action["targetId"]) else {
                 return;
             };
             let edit = MacroMedia {
@@ -132,10 +138,7 @@ impl MediaBin {
             self.open_macro_inspector(edit, cx);
             return;
         }
-        let Some(asset) = self
-            .media
-            .iter()
-            .find(|asset| asset["id"] == entry["mediaBackgroundId"])
+        let Some(asset) = find_asset(&entry["mediaBackgroundId"])
             .map(|asset| orbit_host::slide_media_asset(entry, asset).into_owned())
         else {
             return;

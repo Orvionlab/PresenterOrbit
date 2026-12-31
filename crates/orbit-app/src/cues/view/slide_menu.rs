@@ -235,8 +235,9 @@ impl SlideMedia {
                     details.insert(field.into(), json!(value));
                 }
             }
-        } else if slide["mediaBackgroundId"].is_string()
-            && [&self.asset["id"], &self.asset["sourceId"]].contains(&&slide["mediaBackgroundId"])
+        } else if slide["mediaBackgroundId"]
+            .as_str()
+            .is_some_and(|id| orbit_host::media_matches_id(&self.asset, id))
         {
             if field == "backgroundBehavior" {
                 slide["mediaBackgroundOnly"] = json!(value == "background");
@@ -317,8 +318,8 @@ pub(in crate::cues) fn connected_media<'a>(
         .into_iter()
         .chain(actions)
         .filter_map(|(id, action)| {
-            let asset = media_assets(workspace)
-                .find(|asset| asset["id"] == id || asset["sourceId"] == id)?;
+            let asset =
+                media_assets(workspace).find(|asset| orbit_host::media_matches_id(asset, id))?;
             Some((asset, action))
         })
 }
@@ -338,7 +339,7 @@ pub(super) fn missing_media(workspace: &impl orbit_host::WorkspaceRead, slide: &
         .filter(|id| !id.is_empty())
         .any(|id| {
             media_assets(workspace)
-                .find(|asset| asset["id"] == id || asset["sourceId"] == id)
+                .find(|asset| orbit_host::media_matches_id(asset, id))
                 .is_none_or(|asset| asset["missing"] == true)
         })
 }

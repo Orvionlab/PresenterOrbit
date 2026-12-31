@@ -8831,11 +8831,15 @@ pub(crate) fn parse_color(value: &str) -> Option<[u8; 4]> {
             let red = channels[0].parse::<u8>().ok()?;
             let green = channels[1].parse::<u8>().ok()?;
             let blue = channels[2].parse::<u8>().ok()?;
-            let alpha = channels
-                .get(3)
-                .and_then(|value| value.parse::<f32>().ok())
-                .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
-                .unwrap_or(255);
+            let alpha = if let Some(channel) = channels.get(3) {
+                let value = channel
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|value| value.is_finite())?;
+                (value.clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                255
+            };
             return Some([blue, green, red, alpha]);
         }
     }

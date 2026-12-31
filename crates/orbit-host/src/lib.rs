@@ -170,7 +170,8 @@ pub use output_playback::{
 mod output_scene;
 pub use output_scene::{
     connect_slide_media, image_appearance, media_action_asset, media_action_settings,
-    resolve_stage_layout, slide_media_asset, store_slide_media, ACTION_MEDIA_FIELDS,
+    media_matches_id, resolve_stage_layout, slide_media_asset, store_slide_media,
+    ACTION_MEDIA_FIELDS,
 };
 
 pub mod mcp_actions;

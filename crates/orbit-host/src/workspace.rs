@@ -3408,6 +3408,9 @@ pub fn mutate_presentation_library(
                 copies.push(Value::Object(copied_item));
                 copied_item_ids.push(copied_item_id);
             }
+            if adding && copies.is_empty() {
+                return Ok(unchanged_presentation_library_result(workspace));
+            }
 
             let mut target_item_ids = target_item_ids;
             if let Some(insertion_index) = insertion_index {
@@ -5329,10 +5332,11 @@ fn validate_slide_media_settings(
         return Err(format!("Unsupported slide media setting '{key}'."));
     }
     // The library may no longer hold the media of a slide.
-    if let Some(asset) = media
-        .iter()
-        .find(|asset| asset["id"] == slide["mediaBackgroundId"])
-    {
+    if let Some(asset) = slide["mediaBackgroundId"].as_str().and_then(|id| {
+        media
+            .iter()
+            .find(|asset| crate::media_matches_id(asset, id))
+    }) {
         let mut settings = settings.clone();
         settings["type"] = asset["type"].clone();
         validate_media_runtime_settings(&settings)?;
@@ -7319,7 +7323,10 @@ pub fn mutate_presentation_playlist(
             if entry_type == "header" {
                 let color = match mutation.get("color") {
                     None | Some(Value::Null) => "#64748b".to_string(),
-                    Some(Value::String(color)) if !color.trim().is_empty() => color.clone(),
+                    Some(Value::String(color)) => {
+                        validate_playlist_header_color(color)?;
+                        color.clone()
+                    }
                     Some(_) => {
                         return Err(
                             "Presentation playlist header color must be a non-empty string."

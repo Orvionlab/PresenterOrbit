@@ -447,8 +447,7 @@ pub(crate) fn parse_scene_state(
 }
 
 pub fn build_next_output_scene_state(value: &Value) -> Result<Option<Map<String, Value>>, String> {
-    let mut input: OutputSceneStateInput =
-        parse_scene_state(value).map_err(|error| format!("Invalid output scene state: {error}"))?;
+    let mut input = scene_state_input(value)?;
     let Some(next_slide) = next_enabled_slide_for_live_item(&input) else {
         return Ok(None);
     };
@@ -2162,6 +2161,11 @@ fn slide_media_settings(asset: &Value) -> Value {
         })
         .collect::<Map<_, _>>()
         .into()
+}
+
+/// Imported slides can refer to an asset by its source ID.
+pub fn media_matches_id(asset: &Value, id: &str) -> bool {
+    !id.is_empty() && (asset["id"] == id || asset["sourceId"] == id)
 }
 
 /// Connects the media to the slide with a copy of its settings, so later edits in the media bin leave the slide alone.
