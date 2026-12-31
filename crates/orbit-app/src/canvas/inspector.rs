@@ -2824,7 +2824,7 @@ impl SlideCanvas {
                         .filter_map(|(_, layer)| {
                             Some((
                                 layer["id"].as_str()?.to_string(),
-                                layer["name"].as_str().unwrap_or("").to_string(),
+                                editing::object_title(&self.slide, layer),
                             ))
                         })
                         .collect(),

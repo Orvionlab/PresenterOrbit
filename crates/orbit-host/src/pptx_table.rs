@@ -3,7 +3,7 @@ use super::super::pptx_package::children;
 use super::super::pptx_text::{Fallback, Frame, Source};
 use super::paint::{self, Paint};
 use super::shapes::{self, Look, Stroke};
-use super::{child, is, number, parse, Node, Origin, Rect, Walker, FARTHEST};
+use super::{child, is, number, parse, Node, Origin, Rect, Walker, DEFAULT_TEXT_NAME, FARTHEST};
 use serde_json::{Map, Value};
 
 /// The part of a table that a style applies to.
@@ -171,7 +171,7 @@ impl<'a> Walker<'_, 'a> {
         let mut texts = Vec::new();
         for cell in &cells {
             let regions = regions(style, properties, cell, size);
-            let layer = self.cell_text(name, cell, &regions, &widths);
+            let layer = self.cell_text(cell, &regions, &widths);
             if let Some((_, height)) = &layer {
                 let last = cell.row + cell.rows - 1;
                 let have = heights[cell.row..=last].iter().sum::<f64>();
@@ -259,7 +259,6 @@ impl<'a> Walker<'_, 'a> {
     /// The text layer of a cell and the height it needs.
     fn cell_text(
         &mut self,
-        name: &str,
         cell: &Cell,
         regions: &[Region],
         widths: &[f64],
@@ -307,7 +306,7 @@ impl<'a> Walker<'_, 'a> {
             flip_h: false,
             flip_v: false,
         };
-        let layer = self.text(name, &source, &rect, None)?;
+        let layer = self.text(DEFAULT_TEXT_NAME, &source, &rect, None)?;
         let height = layer["bounds"]["height"].as_f64().unwrap_or_default();
         Some((layer, if turned { 0.0 } else { height }))
     }

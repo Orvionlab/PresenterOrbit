@@ -83,7 +83,10 @@ impl SlideCanvas {
             .filter(|(position, _)| *position != index)
             .filter_map(|(_, other)| {
                 let id = other["id"].as_str()?;
-                Some((id.into(), other["name"].as_str().unwrap_or(id).into()))
+                Some((
+                    id.into(),
+                    crate::canvas::editing::object_title(&self.slide, other),
+                ))
             })
             .collect();
         let conditions = link["conditions"].as_array().cloned().unwrap_or_default();

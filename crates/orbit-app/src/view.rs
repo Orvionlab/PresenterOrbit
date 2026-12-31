@@ -160,7 +160,7 @@ const WORKSPACE_MENU_WIDTH: f32 = 224.;
 /// The longest workspace name the toolbar button shows before it ends in an ellipsis.
 const WORKSPACE_LABEL_CHARS: usize = 16;
 
-fn truncated(text: &str, limit: usize) -> String {
+pub(crate) fn truncated(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
     }

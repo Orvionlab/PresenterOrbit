@@ -1,6 +1,6 @@
 //! The editor sidebar's slide thumbnails and object rows, with drag reordering (`ThemeSidebar.tsx`,
 //! `theme-object-reorder-utils.ts`) and the object context menu (`ThemeObjectContextMenu.tsx`).
-use super::{content_document::DocumentKind, geometry, view::SlideCanvas};
+use super::{content_document::DocumentKind, editing, geometry, view::SlideCanvas};
 use crate::output::preview::{Frames, Preview, Source};
 use gpui::{
     canvas, div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, FocusHandle,
@@ -1363,7 +1363,7 @@ impl SlideCanvas {
         let Some(layer_id) = layer["id"].as_str().map(str::to_owned) else {
             return;
         };
-        let input = input_state(layer["name"].as_str().unwrap_or_default(), window, cx);
+        let input = input_state(editing::object_title(&self.slide, layer), window, cx);
         let subscription = cx.subscribe_in(&input, window, |view, input, event, window, cx| {
             if view
                 .editor
@@ -1411,7 +1411,7 @@ impl SlideCanvas {
         if let Some(index) = self.slide["layers"].as_array().and_then(|layers| {
             layers.iter().position(|layer| {
                 layer["id"].as_str() == Some(rename.layer_id.as_str())
-                    && layer["name"].as_str() != Some(name)
+                    && editing::object_title(&self.slide, layer) != name
             })
         }) {
             let mut slide = (*self.slide).clone();
@@ -1535,11 +1535,7 @@ impl SlideCanvas {
                     )
                     .into_any_element()
             } else {
-                let name = layer["name"]
-                    .as_str()
-                    .or_else(|| layer["type"].as_str())
-                    .unwrap_or("")
-                    .to_owned();
+                let name = editing::object_title(&self.slide, &layer);
                 title
                     .id(("canvas-object-name", index))
                     .debug_selector(move || format!("canvas-object-name-{index}"))

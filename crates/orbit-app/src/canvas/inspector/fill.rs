@@ -138,7 +138,7 @@ impl SlideCanvas {
                                 let id = target["id"].as_str()?;
                                 (id != layer_id).then(|| {
                                     make_item(
-                                        target["name"].as_str().unwrap_or(id).to_string(),
+                                        crate::canvas::editing::object_title(&self.slide, target),
                                         format!("slide-object:{id}"),
                                         checked && layer["fillObjectId"] == id,
                                     )

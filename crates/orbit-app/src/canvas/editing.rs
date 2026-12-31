@@ -979,6 +979,29 @@ pub fn defaults() -> Value {
     })
 }
 
+/// The longest object title taken from a text before it ends in an ellipsis.
+const OBJECT_TITLE_CHARS: usize = 40;
+
+/// The name of an object, or the text of a text object that still has its default name.
+pub fn object_title(slide: &Value, layer: &Value) -> String {
+    let name = layer["name"].as_str().unwrap_or("").trim();
+    // shortcut: a rename to exactly one of these names shows the text, store a flag if that matters.
+    if is_text(layer)
+        && matches!(name, "" | "Text" | "Text Box")
+        && style(slide, Some(layer))["linkedTextEnabled"] != true
+    {
+        let text = super::builds::text_parts(slide, layer, "").join(" ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            return crate::view::truncated(&text, OBJECT_TITLE_CHARS);
+        }
+    }
+    if name.is_empty() {
+        return layer["type"].as_str().unwrap_or("").to_string();
+    }
+    name.to_string()
+}
+
 pub fn paragraphs(text: &str) -> Vec<String> {
     text.replace("\r\n", "\n")
         .replace("\n\r", "\n")

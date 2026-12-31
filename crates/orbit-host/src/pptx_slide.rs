@@ -408,6 +408,46 @@ fn shape_name(shape: Node) -> String {
         .to_string()
 }
 
+/// The name of text layers that the editor titles by their text.
+pub(super) const DEFAULT_TEXT_NAME: &str = "Text Box";
+
+/// The name that the author gave a shape, or the default name for one that PowerPoint named itself.
+fn text_name(shape: Node) -> String {
+    let name = shape_name(shape);
+    let id = shape
+        .descendants()
+        .find(|node| is(node, "cNvPr"))
+        .and_then(|node| node.attribute("id"))
+        .and_then(|id| id.parse::<u32>().ok());
+    let automatic = name.rsplit_once(' ').is_some_and(|(label, number)| {
+        // PowerPoint numbers a new shape one below its id, in every language. A pasted shape can get another id.
+        number.parse::<u32>().is_ok_and(|number| {
+            number.checked_add(1) == id
+                || matches!(
+                    label,
+                    "TextBox"
+                        | "Text Box"
+                        | "Title"
+                        | "Subtitle"
+                        | "Text Placeholder"
+                        | "Content Placeholder"
+                        | "PlaceHolder"
+                        | "Rectangle"
+                        | "Tekstvak"
+                        | "Titel"
+                        | "Ondertitel"
+                        | "Tijdelijke aanduiding voor tekst"
+                        | "Tijdelijke aanduiding voor inhoud"
+                        | "Rechthoek"
+                )
+        })
+    });
+    if automatic || name == "unnamed" || name.is_empty() || name.starts_with("Google Shape;") {
+        return DEFAULT_TEXT_NAME.to_string();
+    }
+    name
+}
+
 /// Shapes that a slide does not fill in are only outlines in the editor.
 fn is_placeholder(node: Node) -> bool {
     placeholder(node).is_some()
@@ -855,7 +895,7 @@ impl<'a> Walker<'_, 'a> {
             .and_then(|run| child(run, "effectLst"));
         let effects = own.map(|list| self.effects(list, None, &rect, &format!("text {name}")));
         let shadow = effects.as_ref().or_else(|| bare.then_some(&look.effects));
-        if let Some(layer) = self.text(&name, &source, &rect, shadow) {
+        if let Some(layer) = self.text(&text_name(shape), &source, &rect, shadow) {
             self.push(layer);
         }
     }
