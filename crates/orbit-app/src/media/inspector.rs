@@ -713,10 +713,33 @@ impl MediaBin {
             .child(row(
                 t.t("media.inspector.filePath"),
                 div()
-                    .id("media-inspector-source-path")
-                    .text_size(m.font_sm)
-                    .tooltip(orbit_ui::controls::tooltip_text(source.clone()))
-                    .child(source.replace('\\', "\\\u{200b}"))
+                    .flex()
+                    .items_end()
+                    .gap(m.space_xs)
+                    .child(
+                        div()
+                            .id("media-inspector-source-path")
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(m.font_sm)
+                            .tooltip(orbit_ui::controls::tooltip_text(source.clone()))
+                            .child(source.replace('\\', "\\\u{200b}")),
+                    )
+                    .when(!source.is_empty(), |line| {
+                        let path = source.clone();
+                        line.child(
+                            orbit_ui::controls::IconButton::new(
+                                "media-inspector-reveal",
+                                "search",
+                                t.t("media.action.openFileLocation"),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    super::reveal_asset(&this.runtime, path.clone(), cx)
+                                },
+                            )),
+                        )
+                    })
                     .into_any_element(),
             ));
         if matches!(item["type"].as_str(), Some("image" | "video")) {

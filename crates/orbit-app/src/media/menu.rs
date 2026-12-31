@@ -1,15 +1,25 @@
 use super::*;
 use orbit_ui::controls::{ContextMenu, MenuEntry, MenuItem};
 
+/// Shows the file selected in the file manager of the operating system.
 pub(crate) fn reveal_asset(runtime: &Runtime, path: String, cx: &mut gpui::App) {
-    let (host, runtime) = (runtime.host.clone(), runtime.clone());
+    let runtime = runtime.clone();
+    // The Windows shell accepts neither a verbatim prefix nor forward slashes.
+    let path = if cfg!(windows) {
+        orbit_host::strip_windows_verbatim_prefix(&path).replace('/', "\\")
+    } else {
+        path
+    };
+    let path = std::path::PathBuf::from(path);
     cx.spawn(async move |cx| {
-        let result = cx
-            .background_spawn(async move { host.invoke("showItemInFolder", vec![json!(path)]) })
-            .await;
-        if let Err(error) = result {
-            cx.update(|cx| crate::cues::actions::error(&runtime, cx, error));
-        }
+        let file = path.clone();
+        let found = cx.background_spawn(async move { file.metadata() }).await;
+        cx.update(|cx| match found {
+            Ok(_) => cx.reveal_path(&path),
+            Err(error) => {
+                crate::cues::actions::error(&runtime, cx, format!("{}: {error}", path.display()))
+            }
+        });
     })
     .detach();
 }
