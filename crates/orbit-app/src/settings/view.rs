@@ -24,7 +24,7 @@ const NDI_DOWNLOAD: &str = if cfg!(windows) {
 };
 
 fn shows_ndi(panel: &str) -> bool {
-    matches!(panel, "video" | "audio" | "inputs" | "capture")
+    matches!(panel, "video" | "audio" | "inputs")
 }
 
 /// The Settings window body: navigation on the left, the selected panel on the right. Panels are `impl` blocks
@@ -327,7 +327,7 @@ impl SettingsView {
             }))
     }
 
-    fn ndi_section(&self, cx: &mut Context<Self>) -> Div {
+    fn ndi_missing_section(&self, cx: &mut Context<Self>) -> Div {
         let metrics = cx.theme().metrics;
         let t = *cx.global::<Translator>();
         div()
@@ -335,33 +335,49 @@ impl SettingsView {
             .flex_col()
             .flex_none()
             .gap(metrics.space_sm)
-            .when(self.ndi_missing, |section| {
-                section
-                    .child(
-                        div()
-                            .id("settings-ndi-missing")
-                            .text_size(metrics.font_sm)
-                            .child(t.t("screenSettings.ndiRuntimeMissing")),
-                    )
-                    .child(self.ndi_link(
-                        "settings-ndi-download",
-                        "settings.ndiDownload",
-                        NDI_DOWNLOAD,
-                        cx,
-                    ))
-                    .child(
-                        ActionButton::new("settings-ndi-check", t.t("settings.ndiCheckAgain"))
-                            .variant(ButtonVariant::Secondary)
-                            .disabled(self.ndi_checking)
-                            .on_click(cx.listener(|view, _, _, cx| view.check_ndi(cx))),
-                    )
-            })
+            .child(
+                div()
+                    .id("settings-ndi-missing")
+                    .text_size(metrics.font_sm)
+                    .child(t.t("screenSettings.ndiRuntimeMissing")),
+            )
             .child(self.ndi_link(
+                "settings-ndi-download",
+                "settings.ndiDownload",
+                NDI_DOWNLOAD,
+                cx,
+            ))
+            .child(
+                ActionButton::new("settings-ndi-check", t.t("settings.ndiCheckAgain"))
+                    .variant(ButtonVariant::Secondary)
+                    .disabled(self.ndi_checking)
+                    .on_click(cx.listener(|view, _, _, cx| view.check_ndi(cx))),
+            )
+    }
+
+    /// The NDI SDK license requires a link to ndi.video close to every place where NDI is selected.
+    fn ndi_website(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let video = self.panel == "video";
+        if !shows_ndi(self.panel) || (video && self.video.section != VideoSection::Outputs) {
+            return None;
+        }
+        let padding = cx.theme().metrics.panel_padding;
+        let link = self
+            .ndi_link(
                 "settings-ndi-website",
                 "settings.ndiWebsite",
                 "https://ndi.video/",
                 cx,
-            ))
+            )
+            .variant(ButtonVariant::Ghost)
+            .compact();
+        Some(content_column(
+            div()
+                .flex()
+                .when(video, |row| row.px(padding).pb(padding))
+                .child(link)
+                .into_any_element(),
+        ))
     }
 
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -554,6 +570,7 @@ impl Render for SettingsView {
                         .child(status)
                 }))
                 .child(content_column(body))
+                .children(self.ndi_website(cx))
                 .child(content_column(
                     div()
                         .flex()
@@ -561,7 +578,9 @@ impl Render for SettingsView {
                         .p(theme.metrics.panel_padding)
                         .gap(theme.metrics.panel_gap)
                         .children(capture)
-                        .child(self.ndi_section(cx))
+                        .when(self.ndi_missing, |column| {
+                            column.child(self.ndi_missing_section(cx))
+                        })
                         .into_any_element(),
                 ));
             return scroll_area("screens-scroll", content, window, cx)
@@ -664,7 +683,8 @@ impl Render for SettingsView {
                     .text_color(theme.colors.warning)
                     .child(status)
             }))
-            .child(content_column(body).when(fixed_groups, |column| column.flex_1().min_h_0()));
+            .child(content_column(body).when(fixed_groups, |column| column.flex_1().min_h_0()))
+            .when(!searching, |content| content.children(self.ndi_website(cx)));
         let content_scroll = if searching {
             "settings-search-scroll"
         } else {
@@ -696,9 +716,10 @@ impl Render for SettingsView {
                     .bg(theme.colors.panel_bg_strong)
                     .child(div().flex_none().child(search))
                     .child(nav)
-                    .when(!searching && shows_ndi(self.panel), |sidebar| {
-                        sidebar.child(self.ndi_section(cx))
-                    }),
+                    .when(
+                        !searching && self.ndi_missing && shows_ndi(self.panel),
+                        |sidebar| sidebar.child(self.ndi_missing_section(cx)),
+                    ),
             )
             .child(content)
             .into_any_element()
