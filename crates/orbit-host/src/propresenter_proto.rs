@@ -2632,8 +2632,6 @@ fn decode_tab_stops(
     unsupported.push(json!("tab_stops: none of the stops were imported"));
 }
 
-/// ProPresenter keeps which paragraphs are list items in the RTF; Orbit lists are layer-wide, so
-/// the first level (`text_list`, else the first `text_lists` entry) applies to every non-empty
 /// Paragraph-level list definitions. Unsupported marker types and values outside Orbit's
 /// validation bounds are dropped and reported, never guessed or clamped.
 fn decode_text_list_levels(

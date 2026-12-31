@@ -1,6 +1,6 @@
 //! HDR / color-space model for native display outputs: settings vocabulary,
-//! platform validation, and the reference transfer-function math that the GPU
-//! present shader in `native_hdr_gpu.rs` mirrors.
+//! and platform validation. The transfer functions live in the GPU present
+//! shader in `native_hdr_gpu.rs`.
 
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -220,5 +220,3 @@ impl HdrStatus {
         )
     }
 }
-
-// CPU reference for the GPU present shader, checked by the tests.

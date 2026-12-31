@@ -94,7 +94,6 @@ fn presentation(package: &mut Package) -> Result<Outline, String> {
     })
 }
 
-/// Returns the saved workspace and the import report (also stored in the workspace).
 /// Title the deck is imported under.
 pub fn title(source: &Path) -> &str {
     source
@@ -104,6 +103,7 @@ pub fn title(source: &Path) -> &str {
         .unwrap_or("Presentation")
 }
 
+/// Returns the saved workspace and the import report (also stored in the workspace).
 pub fn import(
     workspace_path: &Path,
     source: &Path,

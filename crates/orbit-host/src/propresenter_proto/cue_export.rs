@@ -24,8 +24,6 @@ struct CueGroup {
     application: Option<(String, String)>,
 }
 
-/// One ProPresenter group per run of slides sharing an Orbit section, so the master order is
-/// unchanged; slides without any group stay outside every group, as ProPresenter allows.
 fn application_group(group: &Value) -> Option<(String, String)> {
     let id = group["applicationGroupId"].as_str()?;
     let name = group["applicationGroupName"]
@@ -34,6 +32,8 @@ fn application_group(group: &Value) -> Option<(String, String)> {
     Some((id.to_string(), name.to_string()))
 }
 
+/// One ProPresenter group per run of slides sharing an Orbit section, so the master order is
+/// unchanged; slides without any group stay outside every group, as ProPresenter allows.
 pub(super) fn cue_groups(item: &Value) -> CueGroups {
     let slides = item["slides"].as_array().map_or(&[][..], Vec::as_slice);
     let scope = item["id"].as_str().unwrap_or("presentation");
@@ -410,7 +410,7 @@ pub(super) fn encode_action(
     })
 }
 
-/// Names the slide actions and media background the cue export cannot write.
+/// Names the slide actions the cue export cannot write.
 pub(crate) fn action_losses(slide: &Value, reference: &str, findings: &mut Vec<String>) {
     for (index, action) in slide["actions"]
         .as_array()

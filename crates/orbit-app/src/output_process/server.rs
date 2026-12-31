@@ -79,7 +79,7 @@ pub enum Phase {
     Exiting,
 }
 
-/// Who controls the output process, and when it should end. Time comes in as an argument, so tests use a fake clock.
+/// Who controls the output process, and when it should end. Time comes in as an argument.
 pub struct Lifecycle {
     phase: Phase,
     initial_wait: Duration,

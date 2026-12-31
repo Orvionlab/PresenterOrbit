@@ -87,7 +87,7 @@ fn listen(socket: &UdpSocket, app: &Host, stop: &AtomicBool) {
                     record_diagnostic(app, "osc-input", LogLevel::Info, "remote", Some(message));
                 }
                 let mut messages = Vec::new();
-                // A malformed packet has no sender to answer; what precedes the damage is not run either.
+                // A malformed packet gets no reply; what precedes the damage is not run either.
                 if read_packet(&buffer[..length], 0, &mut messages).is_none() {
                     let _ = app.emit_to(
                         "main",

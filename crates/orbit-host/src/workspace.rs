@@ -2180,10 +2180,9 @@ pub fn plan_props_mutation(
 
 /// Apply one semantic mutation to the persisted countdown definitions.
 ///
-/// The entire definition collection is read, changed in memory, and handed
-/// to `save_workspace` only after validation succeeds. `save_workspace`
-/// writes all workspace documents through its staged transaction, so an
-/// invalid definition or failed commit leaves both the old definitions and
+/// The entire definition collection is read, changed in memory, and
+/// committed as the only changed field in one transaction after validation
+/// succeeds, so an invalid definition or failed commit leaves both the old definitions and
 /// the caller's revision unchanged.
 pub fn mutate_countdown_timers(
     path: &Path,

@@ -596,13 +596,9 @@ fn bridge_invoke_inner(
         "selectThemeAssetFile" => select_theme_asset_file(&argument(&args, 0)?),
         "getLibraryItemLocation" => get_library_item_location(state, &args),
         "saveLibraryItems" => save_library_items(state, &args),
-        // Tauri's WebView API has no cross-platform equivalent of Chromium's
-        // `replaceMisspelling`. The renderer falls back to its preserved text
-        // selection when this returns false.
+        // The host cannot replace a misspelling; false leaves the replacement to the caller.
         "replaceMisspelling" => Ok(json!(false)),
-        _ => Err(format!(
-            "The Tauri host does not implement bridge method '{method}' yet."
-        )),
+        _ => Err(format!("The host does not implement method '{method}'.")),
     }
 }
 
@@ -6268,7 +6264,7 @@ fn normalize_output_snapshot_audio(snapshot: &mut Value) -> Result<(), String> {
 
 /// Queue native RSS fetches without holding any output or protocol lock. The
 /// worker completion only updates the cache; effective output is rebuilt on
-/// Tauri's main thread from the newest raw renderer snapshot. This prevents a
+/// the host's main thread from the newest raw renderer snapshot. This prevents a
 /// late response from applying an old scene or changing the renderer protocol
 /// revision/hash.
 fn schedule_output_rss_refreshes(app: &Host, urls: Vec<String>) {

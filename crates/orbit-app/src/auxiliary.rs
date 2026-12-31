@@ -1,6 +1,5 @@
 //! The Settings, Screens, and About windows. They are opened hidden at startup, closing hides them, and a hidden
-//! window keeps its view, position, and size, exactly as `docs/auxiliary-windows.md` describes. Their content
-//! arrives with Phase 14, except About.
+//! window keeps its view, position, and size, exactly as `docs/auxiliary-windows.md` describes.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

@@ -698,7 +698,6 @@ impl Host {
         } else if method == "startCaptureResolved" {
             capture_commands::start_capture_resolved(self, state, &args)
         } else if method == "listAudioOutputDevices" {
-            // GPUI settings list the devices natively; the WebView app enumerates them itself.
             native_audio::list_output_devices()
         } else if method == "listCameraDevices" {
             camera_devices::list_devices().and_then(|devices| {

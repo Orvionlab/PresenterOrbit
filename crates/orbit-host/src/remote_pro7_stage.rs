@@ -56,7 +56,7 @@ fn current_layout(backend: &dyn Backend) -> Result<Value, String> {
     Ok(json!({"acn": "psl", "uid": layout}))
 }
 
-/// Current and next slide text and notes, the clock and the visible stage message.
+/// Current and next slide text and notes, and the visible stage message.
 pub(super) fn slide_values(live: &Value) -> Value {
     let message = &live["stageMessage"];
     let visible = message["state"] == "visible";

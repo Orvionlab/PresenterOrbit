@@ -1,5 +1,5 @@
-//! Layer-wide lists for text layers. The renderer formats the same markers in
-//! `theme-text-list.ts`; both are checked against `tests/fixtures/text/list-markers.json`.
+//! Layer-wide lists for text layers. `tests/fixtures/text/list-markers.json` holds
+//! reference markers for these rules.
 //!
 //! Every non-empty paragraph of the layer is a list item at one level. Empty paragraphs get no
 //! marker and are not counted (an Orbit decision, not compared with ProPresenter). Bullets are

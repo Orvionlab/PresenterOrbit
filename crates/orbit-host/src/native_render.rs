@@ -260,11 +260,11 @@ pub struct NativeRenderRuntime {
     pub(crate) still: bool,
     /// The namespace of the output being rendered.
     pub(crate) output: String,
-    /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
     /// The media in the next text box changes every frame, so it is scaled as quickly as a video.
     pub(crate) media_fill_moves: bool,
     /// The letters of text boxes with moving media, which stay the same while the media plays.
     media_text: Vec<MediaText>,
+    /// What lies beneath the text box being drawn, set while a Text Cut Out box draws its text.
     pub(crate) cut_out_backdrop: Option<CutOutBackdrop>,
     pub(crate) text_animation: Option<TextAnimation>,
     pub(crate) canvas_text_layer: Option<String>,

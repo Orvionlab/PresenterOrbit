@@ -24,8 +24,6 @@ pub enum Kind {
     /// Seconds shown as `HH:MM:SS[.mmm]`. `MM:SS` and plain seconds can be typed too.
     PreciseTime,
     ClockTime(ClockPeriod),
-    /// A stored timestamp edited as local `YYYY-MM-DDTHH:MM[:SS]`; typed text is stored with the local offset.
-    /// Strings separated by commas.
     Check,
     /// A check box that is on unless the draft says `false`.
     On,
