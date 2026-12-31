@@ -13,8 +13,6 @@ npm --prefix integrations/streamdeck-orbit run check
 npm run package:streamdeck
 ```
 
-To test the packaged SDK with a specific Stream Deck Node runtime, set
-`ORBIT_STREAMDECK_NODE` to its executable before building the package.
 The Windows checks passed with Elgato's installed Node **20.19.0**.
 
 Double-click
@@ -57,10 +55,8 @@ its scope. Marketplace publication is separate and has not been requested.
 
 `npm run check --prefix integrations/streamdeck-orbit` runs Elgato validation.
 Packaging includes GPL-3.0-only licensing and bundled dependency notices.
-Eight tests cover targeting, feedback, lifecycle, in-flight cancellation, the
-actual property-inspector HTML/JavaScript, and the bundled SDK in a separate
-process against HTTP/WebSocket fixtures. That protocol harness is not the
-installed Stream Deck host or physical hardware.
+There are no automated behavior tests. Check targeting, feedback and the
+property inspector by hand in the installed Stream Deck app.
 
 For a real Orbit smoke test, use the isolated app/fixture setup in the
 [Companion acceptance instructions](../companion-orbit/README.md#installed-host-acceptance),

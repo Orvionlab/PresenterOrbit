@@ -15,7 +15,7 @@ A **workspace** holds your presentations, playlists, media and designs. A **libr
 1. Open a workspace or create one. A new workspace includes a default library and sample designs.
 2. Choose **File → New Presentation**, give it a name, select a library and click **Create**.
 3. Make two slides, such as a welcome message and a closing line. Keep the audience screen off while you practise.
-4. Select the first slide and press **Enter** to put it live. Use **→** and **←** to move between slides. Press **F2** to clear the slide.
+4. Click the first slide to put it live. Use **→** and **←** to move between slides. Press **F2** to clear the slide.
 
 Before the event, check which screen the audience will see and which one faces the presenter. Test a slide and play a video with sound on the equipment you'll use.
 
@@ -30,7 +30,7 @@ Orbit works from its own copy after import. Keep your original workspace until y
 <details>
 <summary>Exporting back to ProPresenter</summary>
 
-Export copies presentation text and workspace structure into a new folder. Layered slides, linked media, arrangements and some actions and settings are left out. Review the export summary first. In ProPresenter, choose **Manage Workspaces → Import Legacy ProPresenter Folder**.
+Export copies presentations, with their supported slide layers, arrangements and linked media, and the workspace structure into a new folder. Some actions, effects and settings are left out. Review the export summary first. In ProPresenter, choose **Manage Workspaces → Import Legacy ProPresenter Folder**.
 
 </details>
 

@@ -21,7 +21,9 @@ A canceled native destination dialog writes nothing. Workspace/revision changes 
 
 ## Verification evidence
 
-`cargo test -p orbit-host presentation_export::tests -- --test-threads=1` verifies order/repeated arrangements, disabled selection, notes, CCLI, native library theme inheritance, missing sections/sources/assets/fonts, corrupt images, unsupported dynamic sources, existing-file protection, write failures, real native PNG pixels, PDF page order and selected static media foreground/scale pixels.
+The records below are historical: the unit suite they come from has been removed, and the current end-to-end workflows do not cover export. After changing this path, export a presentation to text, PNG and PDF and check the result by hand.
+
+The former suite verified order/repeated arrangements, disabled selection, notes, CCLI, native library theme inheritance, missing sections/sources/assets/fonts, corrupt images, unsupported dynamic sources, existing-file protection, write failures, real native PNG pixels, PDF page order and selected static media foreground/scale pixels.
 
 The native fixture creates two genuine 320 x 180 PNGs and a PDF. Poppler `pdfinfo` confirmed PDF 1.4, two pages, correct page dimensions, no suspects and no encryption. `pypdf.PdfReader(..., strict=True)` reopened both pages and extracted one RGB image per page; both extracted images exactly match their native PNG pixels. Both pages were rendered with Poppler and visually inspected: the blue theme background, orange theme object, centered white verse text and occurrence order are correct. Fixture outputs are evidence artifacts outside the source tree, not generated files committed to the repository.
 

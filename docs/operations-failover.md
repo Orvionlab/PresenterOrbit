@@ -27,12 +27,7 @@ Nothing below was rehearsed on two machines. Each step says whether it rests on 
 
 ## Capacity decides what a backup must be
 
-The CPU-composited NDI sender path was measured on one machine (see the evidence). In short: 1080p text-based slides sustain 50 fps and image backgrounds 30 fps in every run; 1080p video backgrounds held 30 fps only when the machine was in its faster state and did not hold 24 fps otherwise; 2160p was not qualified for any scene. A backup machine of lower capability than the primary cannot be assumed to carry the same show. Qualify the backup machine with the same harness before relying on it:
-
-```powershell
-$env:PRESENTER_ORBIT_CAPACITY_SECONDS = "12"
-cargo test --release -p orbit-host capacity_benchmark_1080p -- --ignored --nocapture --test-threads=1
-```
+The CPU-composited NDI sender path was measured on one machine (see the evidence). In short: 1080p text-based slides sustain 50 fps and image backgrounds 30 fps in every run; 1080p video backgrounds held 30 fps only when the machine was in its faster state and did not hold 24 fps otherwise; 2160p was not qualified for any scene. A backup machine of lower capability than the primary cannot be assumed to carry the same show. The harness behind these measurements has been removed. Qualify the backup machine by running the real show on it and watching the NDI consumer for dropped frames.
 
 ## Setup: primary and backup
 
@@ -56,7 +51,7 @@ Do this after every editing session and before every service. The mirror is a po
 
 ## Monitoring with `GET /api/v1/status`
 
-Poll each machine about once every 2 seconds, not faster: the server handles one connection at a time and times out reads and writes after 3 seconds. Use HTTP Basic with user `presenter-orbit`.
+Poll each machine about once every 2 seconds, not faster: the server accepts at most eight connections at once, shared with the mobile clients, and times out reads and writes after 3 seconds. Use HTTP Basic with user `presenter-orbit`.
 
 | Signal | Meaning | Action |
 | --- | --- | --- |
@@ -112,5 +107,5 @@ Until that is filled in, the recovery time of the real application is unknown.
 - Kill the primary mid-cue; time the restart; confirm outputs come back blank and which settings had to be redone.
 - Kill the primary while saving an edit; confirm the next open shows either the old or the new generation, never a mix.
 - Switch the consumer to the backup source and back.
-- Run the capacity harness on the backup machine and compare with the primary.
+- Run the heaviest part of the show on the backup machine and compare its NDI output with the primary.
 - Confirm that a command carrying the primary's `workspacePath` works on the backup.

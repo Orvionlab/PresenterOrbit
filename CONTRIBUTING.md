@@ -43,7 +43,7 @@ Dev builds retain optimization level 2 for `orbit-host` (native output) and redu
 Run the project checks locally.
 
 ```bash
-npm run check     # script rules, locale consistency, fmt, clippy (none in orbit-app and orbit-ui)
+npm run check     # script rules, locale consistency, fmt, clippy (no findings in any crate)
 npm run verify    # check plus the focused end-to-end suite
 npm run test:e2e  # operator workflows only; no unit/component/timing suites
 ```
@@ -58,7 +58,7 @@ npm run package:gpui:macos      # .app and .dmg (untested)
 npm run package:gpui:linux      # AppImage and .deb (untested)
 ```
 
-Each platform builds on its own operating system. Options: `--x64`, `--arm64`, `--updater`, `--os-signed`, `--out <dir>`, `--skip-build`, `--makensis <path>`. The Windows installer needs NSIS (`makensis.exe` on `PATH`, `PRESENTER_ORBIT_MAKENSIS`, or `--makensis`); install it with `choco install nsis` or `winget install NSIS.NSIS`. The Windows portable ZIP contains the application, FFmpeg and ffprobe with their corresponding sources and licenses (`docs/bundled-ffmpeg.md`), the Sample Content, and the notices for the Rust dependencies. Run `node scripts/gpui-smoke.mts --dir <unpacked package>` to start a package on a private data folder.
+Each platform builds on its own operating system. Options: `--x64`, `--arm64`, `--updater`, `--os-signed`, `--out <dir>`, `--skip-build`, `--makensis <path>`. The Windows installer needs NSIS (`makensis.exe` on `PATH`, `PRESENTER_ORBIT_MAKENSIS`, or `--makensis`); install it with `choco install nsis` or `winget install NSIS.NSIS`. The Windows portable ZIP contains the application, the `orbit-video` library and FFmpeg with their corresponding sources and licenses (`docs/bundled-ffmpeg.md`), the Sample Content, and the notices for the Rust dependencies. Run `node scripts/gpui-smoke.mts --dir <unpacked package>` to start a package on a private data folder.
 
 The standalone ZIP does not isolate application settings: they use the Windows user profile. Use `--data-dir` to place them elsewhere.
 
@@ -66,6 +66,6 @@ Windows packages are unsigned by default. macOS packages use ad-hoc signing. See
 
 ## Releases
 
-Releases and the update feed are published manually. See [app updates](docs/app-updates.md) for the release procedure.
+Pushing a `v` tag that matches the workspace version builds, checks and publishes the release and the update feed. See [app updates](docs/app-updates.md) for the procedure and recovery steps.
 
 The app reads the `.arb` files in `crates/orbit-ui/locales` directly; there is no generation step. Run `npm run i18n:metadata` to fill missing English `@key` descriptions, and `npm run maintenance:check` to validate the locales.

@@ -29,7 +29,7 @@ npm run package:gpui:windows                     # also :macos and :linux
 npm run gpui:smoke -- --dir <unpacked package>      # start a packaged build on a private data folder
 ```
 
-- `npm run check` runs, in order: the toolchain and workflow-pin checks, the orbit-app color-literal check (`scripts/check-architecture-boundaries.mts`), locale consistency (`scripts/check-i18n.mts`), version agreement, workspace compatibility, Prettier on scripts, syntax of the scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts` (clippy over the workspace: no findings in `orbit-app` and `orbit-ui`, `orbit-host` within its baseline in `scripts/maintenance-baseline.json`).
+- `npm run check` runs, in order: the toolchain and workflow-pin checks, the orbit-app color-literal check (`scripts/check-architecture-boundaries.mts`), locale consistency (`scripts/check-i18n.mts`), version agreement, workspace compatibility, Prettier on scripts, syntax of the scripts, `cargo fmt --all --check`, and `scripts/check-clippy.mts` (clippy over the workspace, with no findings allowed in any crate).
 - `npm run verify` adds `npm run test:e2e`: complete operator workflows through GPUI's test platform, real workspace files, and real output child processes. The internal unit/component/timing and Node unit suites were removed by product request. Keep them out of the gate. Follow the five-workflow policy below.
 - A release-profile run of `orbit-app` without `--data-dir` uses `Orvionlab/OrbitPresenter` under the platform application data folder. Debug builds use `Orvionlab/OrbitPresenterDev`. Always pass `--data-dir <scratch>` for tests and smoke runs.
 
