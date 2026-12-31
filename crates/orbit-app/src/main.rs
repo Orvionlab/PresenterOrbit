@@ -15,6 +15,7 @@ mod desktop;
 #[cfg(all(debug_assertions, feature = "dev-hot-reload"))]
 mod dev_hot_reload;
 mod documents;
+mod error_reports;
 mod external;
 mod foreground;
 mod gap;
@@ -287,7 +288,9 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--output-process") {
-        std::process::exit(output_process::run_process(std::env::args().skip(2)));
+        let code = output_process::run_process(std::env::args().skip(2));
+        error_reports::flush();
+        std::process::exit(code);
     }
     #[cfg(all(feature = "web-fill-acceptance", not(test)))]
     if std::env::args().nth(1).as_deref() == Some("--web-fill-acceptance") {
@@ -330,6 +333,10 @@ fn main() {
     };
     let (host, host_services) =
         shell::build_controller_host(sender.clone(), arguments.data_dir.clone());
+    match host.path().app_data_dir() {
+        Ok(directory) => error_reports::install(directory, "app"),
+        Err(error) => eprintln!("[error-reports] {error}"),
+    }
     if import {
         orbit_host::record_diagnostic(
             &host,
@@ -347,6 +354,13 @@ fn main() {
     let Some(documents) = documents::listen(&application, &host, arguments.document)
         .unwrap_or_else(|error| {
             eprintln!("Cannot open document: {error}");
+            orbit_host::record_diagnostic(
+                &host,
+                "document-listener-failed",
+                orbit_host::diagnostics::LogLevel::Error,
+                "startup",
+                Some(&error),
+            );
             std::process::exit(1)
         })
     else {
@@ -445,4 +459,5 @@ fn main() {
     orbit_host::stop_host(&shutdown_host);
     shutdown_outputs.shutdown();
     orbit_host::motion_background::finish_warm_up();
+    error_reports::flush();
 }

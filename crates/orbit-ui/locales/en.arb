@@ -13712,5 +13712,19 @@
   "media.orbitContent.rings": "Rings",
   "@media.orbitContent.rings": {"description": "Number of rings in the Lava layer."},
   "media.orbitContent.scatter": "Scatter",
-  "@media.orbitContent.scatter": {"description": "How irregularly the spots of the Cells layer are placed."}
+  "@media.orbitContent.scatter": {"description": "How irregularly the spots of the Cells layer are placed."},
+  "errorReports.title": "Error reports",
+  "@errorReports.title": {"description": "Title of the dialog that asks whether to send error reports."},
+  "errorReports.purpose": "Presenter Orbit can send a report to Orvionlab when something goes wrong, so that the problem can be fixed.",
+  "@errorReports.purpose": {"description": "First paragraph of the error reports dialog: what is sent and why."},
+  "errorReports.contents": "A report contains the error, its place in the code, recent app events, the app version and the operating system. It contains no presentations, file names or account details. You can change this later in Settings > General.",
+  "@errorReports.contents": {"description": "Second paragraph of the error reports dialog: what a report holds and where to change the choice."},
+  "errorReports.later": "Ask later",
+  "@errorReports.later": {"description": "Closes the error reports dialog without an answer; it returns at the next start."},
+  "errorReports.off": "Do not send",
+  "@errorReports.off": {"description": "Button that turns error reports off."},
+  "errorReports.on": "Send reports",
+  "@errorReports.on": {"description": "Button that turns error reports on."},
+  "settings.general.errorReports": "Send error reports",
+  "@settings.general.errorReports": {"description": "Setting that sends error reports to the maker of the app."}
 }

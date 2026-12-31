@@ -321,7 +321,22 @@ impl SettingsView {
             );
         }
         let warning = cx.theme().colors.warning;
+        let reports = crate::error_reports::configured().then(|| {
+            ToggleSwitch::new(
+                "general-errorReports",
+                t.t("settings.general.errorReports"),
+                flag("errorReports"),
+            )
+            .label_size(cx.theme().metrics.font_lg)
+            .on_change(move |enabled, _, cx| {
+                weak.update(cx, |view, cx| {
+                    view.patch_general(json!({ "errorReports": enabled }), cx)
+                })
+                .ok();
+            })
+        });
         panel
+            .children(reports)
             .children(self.general.desktop_error.clone().map(|error| {
                 gpui::div()
                     .id("general-desktop-error")

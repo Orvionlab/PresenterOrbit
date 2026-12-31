@@ -295,7 +295,11 @@ pub fn start_output_link_with(
                 event,
                 level,
                 "output",
-                Some(&payload.to_string()),
+                Some(
+                    &payload
+                        .as_str()
+                        .map_or_else(|| payload.to_string(), str::to_string),
+                ),
             );
         }
         let _ = send(

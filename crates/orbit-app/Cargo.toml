@@ -37,6 +37,10 @@ semver = "1"
 ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
 qrcodegen = "1.8"
+# Error reports of release builds (docs/error-reports.md).
+sentry = { version = "0.49.6", default-features = false, features = ["contexts", "debug-images"] }
+# Addresses for the stack trace of an error report; already in the lockfile.
+backtrace = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
@@ -66,6 +70,9 @@ gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] 
 
 [build-dependencies]
 embed-resource = "=3.0.11"
+# Read the error texts from the source for error reports; already in the lockfile.
+proc-macro2 = "1"
+syn = "2"
 
 [features]
 dev-hot-reload = ["gpui/hot-reload"]

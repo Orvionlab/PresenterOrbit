@@ -636,6 +636,10 @@ impl Shared {
 
 /// Runs the output process until it is told to stop or its grace ends. The returned code is the exit code.
 pub fn run(options: Options) -> i32 {
+    // The output process keeps its data in a folder inside that of the user interface.
+    if let Some(ui_data) = options.data_dir.parent() {
+        crate::error_reports::install(ui_data.to_path_buf(), "output");
+    }
     match start(options, |host| crate::panic_hook::install(host.clone())) {
         Ok(started) => started.run(),
         Err(code) => code,

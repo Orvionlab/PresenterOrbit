@@ -274,3 +274,7 @@ browser crash/endurance checks, and hardware acceptance remain deferred.
 ### Network adapter addresses
 
 `if-addrs` 0.15 (MIT OR BSD-3-Clause, https://github.com/messense/if-addrs) lists the network adapters and their addresses for the OSC settings. The standard library cannot do this. It was already in `Cargo.lock` through `mdns-sd`, so the lockfile gains no package.
+
+### Error reports
+
+`sentry` 0.49.6 (MIT, https://github.com/getsentry/sentry-rust) sends the error reports of release builds, see [error reports](error-reports.md). Default features are off; `outbox.rs` sends the reports with the `ureq` of the updater. The debug image list, which finds the source line of an address on three operating systems, is the part that is not worth writing here. `backtrace` 0.3, `syn` 2 and `proc-macro2` 1 (MIT OR Apache-2.0) were already in `Cargo.lock`; the last two only run in the build script. An upgrade of `sentry` must keep `without_computer_details` complete: check which details the integrations add to an event.

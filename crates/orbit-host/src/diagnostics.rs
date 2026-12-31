@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use chrono::Utc;
@@ -45,11 +46,22 @@ pub struct LogEvent<'a> {
     pub message: Option<&'a str>,
 }
 
+type Observer = fn(&str, LogLevel, &str, Option<&str>);
+static OBSERVER: OnceLock<Observer> = OnceLock::new();
+
+/// Passes every recorded event to `observer`, as event, level, subsystem and message. The first observer stays.
+pub fn observe(observer: Observer) {
+    let _ = OBSERVER.set(observer);
+}
+
 pub fn log_directory(data_directory: &Path) -> PathBuf {
     data_directory.join(LOG_DIRECTORY_NAME)
 }
 
 pub fn append_event(data_directory: &Path, event: LogEvent<'_>) {
+    if let Some(observer) = OBSERVER.get() {
+        observer(event.event, event.level, event.subsystem, event.message);
+    }
     let directory = log_directory(data_directory);
     let path = directory.join(LOG_FILE_NAME);
     let previous_path = directory.join(PREVIOUS_LOG_FILE_NAME);

@@ -211,6 +211,7 @@ pub struct AppView {
     slide_authoring: Option<Entity<crate::automation::slide_authoring::SlideAuthoring>>,
     confirm: Entity<crate::automation::confirm::Confirm>,
     startup_update: Entity<crate::updates::StartupUpdate>,
+    error_reports: Entity<crate::error_reports::ErrorReportsNotice>,
     import_report: Entity<crate::settings::ImportReport>,
     workspace: Option<PathBuf>,
     status: Status,
@@ -430,6 +431,9 @@ impl AppView {
         }));
         let confirm = cx.new(|_| crate::automation::confirm::Confirm::default());
         let startup_update = cx.new(|_| crate::updates::StartupUpdate::new(runtime.clone()));
+        let error_reports =
+            cx.new(|cx| crate::error_reports::ErrorReportsNotice::new(runtime.clone(), cx));
+        crate::error_reports::watch(&runtime, cx);
         crate::automation::start(&runtime, confirm.clone(), cx);
         crate::services::start(runtime.clone(), cx);
         let external = crate::external::start(runtime.clone(), cx);
@@ -797,6 +801,7 @@ impl AppView {
             action_palette: None,
             confirm,
             startup_update,
+            error_reports,
             import_report: crate::settings::ImportReport::install(window.window_handle(), cx),
             props,
             stage,
@@ -1538,6 +1543,13 @@ impl AppView {
     }
 
     pub fn fail_host_startup(&mut self, error: String, cx: &mut Context<Self>) {
+        orbit_host::record_diagnostic(
+            &self.host,
+            "host-startup-failed",
+            orbit_host::diagnostics::LogLevel::Error,
+            "startup",
+            Some(&error),
+        );
         self.host_error = Some(error.clone());
         self.first_page_pending = false;
         startup::first_page::finish(cx);
@@ -3516,6 +3528,7 @@ impl Render for AppView {
                 .children(self.slide_authoring.clone())
                 .child(self.confirm.clone())
                 .child(self.startup_update.clone())
+                .child(self.error_reports.clone())
                 .child(self.import_report.clone())
                 .children(name_error)
                 .children(self.workspaces.read(cx).switching.clone().map(|name| {

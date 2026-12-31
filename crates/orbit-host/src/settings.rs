@@ -797,6 +797,15 @@ pub fn normalize_general_settings_value(value: &Value) -> Value {
                 .is_none_or(json_value_is_truthy),
         ),
     );
+    // Null until the operator has answered the question about error reports.
+    normalized.insert(
+        "errorReports".to_string(),
+        configured
+            .get("errorReports")
+            .filter(|value| value.is_boolean())
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
     normalized.insert(
         "useContinuousPlaylist".to_string(),
         Value::Bool(
