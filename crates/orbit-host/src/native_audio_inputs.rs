@@ -23,10 +23,11 @@ impl GainTransition {
 struct Track {
     config: crate::audio_input_config::CaptureConfig,
     main_delay_ms: u32,
-    capture: Capture,
+    capture: Arc<Capture>,
     player: Option<Player>,
     sink_key: String,
-    pending: VecDeque<NativePcmBlock>,
+    ndi_enabled: bool,
+    ndi_position: Option<u64>,
     gain: GainTransition,
     main_gain: f32,
 }
@@ -36,7 +37,7 @@ pub(super) struct Inputs {
     tracks: HashMap<String, Track>,
     errors: HashMap<String, String>,
     /// Silent captures that only drive a live motion background.
-    meters: HashMap<String, (crate::audio_input_config::CaptureConfig, Capture)>,
+    meters: HashMap<String, (crate::audio_input_config::CaptureConfig, Arc<Capture>)>,
 }
 
 impl Inputs {
@@ -113,8 +114,7 @@ impl Inputs {
                     self.tracks.remove(&key);
                 }
                 if !self.tracks.contains_key(&key) {
-                    let capture =
-                        Capture::start(config.clone(), main_delay_ms, Some(id.to_owned()))?;
+                    let capture = self.capture(id, &config, main_delay_ms)?;
                     self.tracks.insert(
                         key.clone(),
                         Track {
@@ -123,7 +123,8 @@ impl Inputs {
                             capture,
                             player: None,
                             sink_key: String::new(),
-                            pending: VecDeque::new(),
+                            ndi_enabled,
+                            ndi_position: None,
                             gain: GainTransition {
                                 start: now,
                                 duration: transition,
@@ -144,15 +145,7 @@ impl Inputs {
                         to: 1.0,
                     };
                 }
-                let mode = track.capture.shared.ndi_mode.load(Ordering::Acquire);
-                if mode & 1 != u64::from(ndi_enabled) {
-                    track.capture.shared.ndi_mode.store(
-                        (mode.wrapping_add(2) & !1) | u64::from(ndi_enabled),
-                        Ordering::Release,
-                    );
-                    track.capture.ndi.reset();
-                    track.pending.clear();
-                }
+                track.ndi_enabled = ndi_enabled;
                 let route_key = format!("{sink_key}:{}:{}", main["routing"], main["delay"]);
                 if !main_enabled || track.sink_key != route_key {
                     track.player = None;
@@ -204,15 +197,7 @@ impl Inputs {
             if !main_enabled {
                 track.player = None;
             }
-            if !ndi_enabled {
-                track
-                    .capture
-                    .shared
-                    .ndi_mode
-                    .fetch_and(!1, Ordering::Release);
-                track.capture.ndi.reset();
-                track.pending.clear();
-            }
+            track.ndi_enabled = ndi_enabled;
             track.gain.at(now) > 0.0
         });
         self.errors.retain(|key, _| {
@@ -241,6 +226,34 @@ impl Inputs {
         }
     }
 
+    /// Screens that show the same input read from one capture, so its device or NDI source opens once.
+    fn capture(
+        &self,
+        id: &str,
+        config: &crate::audio_input_config::CaptureConfig,
+        main_delay_ms: u32,
+    ) -> Result<Arc<Capture>, String> {
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|(key, track)| (key, &track.config, &track.capture));
+        let meters = self
+            .meters
+            .iter()
+            .map(|(key, (config, capture))| (key, config, capture));
+        let running = tracks.chain(meters).find(|(key, running, capture)| {
+            key.split_once('\0').is_some_and(|(_, input)| input == id)
+                && *running == config
+                && capture.fits(config, main_delay_ms)
+        });
+        match running {
+            Some((_, _, capture)) => Ok(capture.clone()),
+            None => {
+                Capture::start(config.clone(), main_delay_ms, Some(id.to_owned())).map(Arc::new)
+            }
+        }
+    }
+
     fn meter(&mut self, key: &str, id: &str, capture: &Value) -> Result<(), String> {
         let config: crate::audio_input_config::CaptureConfig =
             serde_json::from_value(capture.clone()).map_err(|error| error.to_string())?;
@@ -250,8 +263,7 @@ impl Inputs {
             .is_none_or(|(running, _)| *running != config)
         {
             self.meters.remove(key);
-            let capture = Capture::start(config.clone(), 0, Some(id.to_owned()))?;
-            capture.shared.ndi_mode.store(0, Ordering::Release);
+            let capture = self.capture(id, &config, 0)?;
             self.meters.insert(key.to_owned(), (config, capture));
         }
         Ok(())
@@ -281,29 +293,15 @@ impl Inputs {
             if !key.starts_with(&prefix) {
                 continue;
             }
-            if !track.capture.shared.running.load(Ordering::Acquire)
-                || track.capture.shared.ndi_mode.load(Ordering::Acquire) & 1 == 0
-            {
-                track.pending.clear();
-                track.capture.ndi.reset();
+            if !track.ndi_enabled {
+                track.ndi_position = None;
                 continue;
             }
-            while let Some(mut block) = track.capture.ndi.try_pop() {
-                block.timestamp += Duration::from_millis(u64::from(
-                    track.config.delay_ms + track.config.latency_ms,
-                ));
-                track.pending.push_back(block);
-                if track.pending.len() > 512 {
-                    track.pending.pop_front();
-                }
-            }
+            let delay =
+                Duration::from_millis(u64::from(track.config.delay_ms + track.config.latency_ms));
             let mut due = VecDeque::new();
-            while track
-                .pending
-                .front()
-                .is_some_and(|block| block.start_time() <= now)
+            while let Some(mut block) = track.capture.pop_block(&mut track.ndi_position, delay, now)
             {
-                let mut block = track.pending.pop_front().unwrap();
                 let gain = track.gain.at(block.start_time());
                 for sample in &mut block.samples {
                     *sample *= gain;

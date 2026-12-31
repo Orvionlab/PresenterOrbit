@@ -40,6 +40,8 @@ mod input_capture;
 mod input_preview;
 #[path = "native_audio_inputs.rs"]
 pub(crate) mod inputs;
+#[path = "native_audio_resampler.rs"]
+mod resampler;
 #[path = "native_test_tone.rs"]
 pub(crate) mod test_tone;
 const NONE_DEVICE: &str = "none";
@@ -2408,14 +2410,13 @@ struct PcmRing {
     generation: AtomicU64,
     dropped_blocks: AtomicU64,
     max_samples: usize,
-    preserve_channel_count: bool,
 }
 
 unsafe impl Send for PcmRing {}
 unsafe impl Sync for PcmRing {}
 
 impl PcmRing {
-    fn new(channels: usize, preserve_channel_count: bool) -> Self {
+    fn new(channels: usize) -> Self {
         let max_samples = NDI_TAP_BLOCK_FRAMES.saturating_mul(channels.max(1));
         let slots = (0..NDI_TAP_QUEUE_CAPACITY)
             .map(|_| PcmRingSlot::new(max_samples))
@@ -2429,7 +2430,6 @@ impl PcmRing {
             generation: AtomicU64::new(0),
             dropped_blocks: AtomicU64::new(0),
             max_samples,
-            preserve_channel_count,
         }
     }
 
@@ -2502,7 +2502,7 @@ impl PcmRing {
             }
             return Some(NativePcmBlock {
                 asset_routed: false,
-                preserve_channel_count: self.preserve_channel_count,
+                preserve_channel_count: false,
                 samples,
                 sample_rate,
                 channels,
@@ -2549,20 +2549,8 @@ struct PcmTap;
 
 impl PcmTap {
     fn new_output(channels: usize, sample_rate: u32) -> (PcmTapWriter, PcmTapReader) {
-        Self::new_with_layout(channels, sample_rate, false)
-    }
-
-    fn new_input(channels: usize, sample_rate: u32) -> (PcmTapWriter, PcmTapReader) {
-        Self::new_with_layout(channels, sample_rate, true)
-    }
-
-    fn new_with_layout(
-        channels: usize,
-        sample_rate: u32,
-        preserve_channel_count: bool,
-    ) -> (PcmTapWriter, PcmTapReader) {
         let channels = channels.max(1);
-        let ring = Arc::new(PcmRing::new(channels, preserve_channel_count));
+        let ring = Arc::new(PcmRing::new(channels));
         (
             PcmTapWriter {
                 ring: ring.clone(),

@@ -1,3 +1,4 @@
+use super::resampler::Resampler;
 use super::*;
 use crate::audio_input_config::MAX_AUDIO_SOURCE_CHANNELS;
 use rodio::cpal::{
@@ -16,13 +17,11 @@ pub(super) struct Shared {
     pub running: AtomicBool,
     pub peak: AtomicU32,
     pub channel_peaks: [AtomicU32; MAX_AUDIO_SOURCE_CHANNELS],
-    pub ndi_mode: AtomicU64,
     stop: AtomicBool,
 }
 
 pub(super) struct Capture {
     pub shared: Arc<Shared>,
-    pub ndi: PcmTapReader,
     pub bus_channels: usize,
 }
 
@@ -44,38 +43,26 @@ impl Capture {
         }
         let routing = config.routing_plan();
         let bus_channels = routing.bus_channels;
-        let ring_frames = ((config.delay_ms + config.latency_ms + main_delay_ms) as usize
-            + SLACK_MS)
-            * FRAMES_PER_MS;
         let shared = Arc::new(Shared {
             input_id,
-            samples: SampleRing::new(ring_frames, bus_channels),
+            samples: SampleRing::new(ring_frames(&config, main_delay_ms), bus_channels),
             error: Mutex::new(None),
             running: AtomicBool::new(false),
             peak: AtomicU32::new(0),
             channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
-            ndi_mode: AtomicU64::new(1),
             stop: AtomicBool::new(false),
         });
-        let (writer, ndi) = PcmTap::new_input(bus_channels, 48_000);
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("orbit-audio-input".into())
             .spawn(move || {
                 if config.ndi_source.is_some() {
-                    run_ndi(config, worker, writer);
+                    run_ndi(config, worker);
                     return;
                 }
-                let mut writer = Some(writer);
                 while !worker.stop.load(Ordering::Acquire) {
-                    match open(
-                        &config,
-                        worker.clone(),
-                        writer.take().expect("capture writer"),
-                    ) {
-                        Ok((stream, returned)) => {
-                            // The stream owns the writer until it is dropped; reconnect creates a new producer
-                            // for the same bounded ring after the old callback has stopped.
+                    match open(&config, worker.clone()) {
+                        Ok(stream) => {
                             while !worker.stop.load(Ordering::Acquire)
                                 && worker.error.lock().unwrap().is_none()
                             {
@@ -83,12 +70,8 @@ impl Capture {
                             }
                             worker.running.store(false, Ordering::Release);
                             drop(stream);
-                            writer = Some(returned());
                         }
-                        Err((error, returned)) => {
-                            *worker.error.lock().unwrap() = Some(error);
-                            writer = Some(returned);
-                        }
+                        Err(error) => *worker.error.lock().unwrap() = Some(error),
                     }
                     worker.peak.store(0, Ordering::Relaxed);
                     if !worker.stop.load(Ordering::Acquire) {
@@ -99,55 +82,81 @@ impl Capture {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             shared,
-            ndi,
             bus_channels,
+        })
+    }
+
+    /// Whether another player with this output delay can read from this capture.
+    pub fn fits(
+        &self,
+        config: &crate::audio_input_config::CaptureConfig,
+        main_delay_ms: u32,
+    ) -> bool {
+        self.shared.samples.frames >= ring_frames(config, main_delay_ms)
+    }
+
+    /// Reads the next block for one NDI or recording consumer once its delayed start time has come.
+    pub fn pop_block(
+        &self,
+        position: &mut Option<u64>,
+        delay: Duration,
+        now: Instant,
+    ) -> Option<NativePcmBlock> {
+        if !self.shared.running.load(Ordering::Acquire) {
+            *position = None;
+            return None;
+        }
+        let ring = &self.shared.samples;
+        let written = ring.written.load(Ordering::Acquire);
+        let at = *position.insert(
+            position
+                .filter(|at| written.saturating_sub(*at) <= ring.readable_frames())
+                .unwrap_or_else(|| written.next_multiple_of(BLOCK_FRAMES as u64)),
+        );
+        if written < at + BLOCK_FRAMES as u64 {
+            return None;
+        }
+        let timestamp = ring.stamped(at) + delay;
+        if timestamp > now {
+            return None;
+        }
+        *position = Some(at + BLOCK_FRAMES as u64);
+        Some(NativePcmBlock {
+            asset_routed: false,
+            preserve_channel_count: true,
+            samples: (at..at + BLOCK_FRAMES as u64)
+                .flat_map(|frame| (0..ring.channels).map(move |channel| ring.get(frame, channel)))
+                .collect(),
+            sample_rate: 48_000,
+            channels: ring.channels,
+            timestamp,
+            offset_frames: 0,
         })
     }
 }
 
-fn run_ndi(
-    config: crate::audio_input_config::CaptureConfig,
-    shared: Arc<Shared>,
-    writer: PcmTapWriter,
-) {
+fn run_ndi(config: crate::audio_input_config::CaptureConfig, shared: Arc<Shared>) {
     let source = config
         .ndi_source
         .as_ref()
         .expect("validated NDI source")
         .clone();
-    let mut processor = Processor {
-        spectrum: shared.spectrum(config.routing_plan().bus_channels),
-        writer,
-        phase: 0,
-        ndi_mode: 1,
-        routing: Arc::new(config.routing_plan()),
-        config,
-        shared: shared.clone(),
-    };
+    let mut processor = Processor::new(config, shared.clone(), 48_000);
     while !shared.stop.load(Ordering::Acquire) {
         let result = (|| -> Result<(), String> {
             let mut receiver = crate::ndi_input::AudioReceiver::new(&source)?;
             let mut received = Instant::now();
-            let mut rate = 0;
-            let mut clock = CaptureClock {
-                start: Instant::now(),
-                frames: 0,
-            };
             while !shared.stop.load(Ordering::Acquire) {
                 match receiver.poll_routed(&processor.routing)? {
                     Some(frame) => {
-                        let next_rate = frame.rate;
-                        if !shared.running.swap(true, Ordering::AcqRel) || rate != next_rate {
-                            processor.writer.reset(Duration::ZERO);
-                            processor.phase = 0;
-                            clock = CaptureClock {
-                                start: Instant::now(),
-                                frames: 0,
-                            };
+                        if !shared.running.swap(true, Ordering::AcqRel)
+                            || processor.resampler.rate != frame.rate
+                        {
+                            processor.resampler =
+                                Resampler::new(frame.rate, processor.routing.bus_channels);
                         }
-                        rate = next_rate;
                         *shared.error.lock().unwrap() = None;
-                        processor.push_interleaved(&frame.samples, rate, Some(&mut clock));
+                        processor.push_interleaved(&frame.samples);
                         shared.publish_channel_peaks(&frame.peaks);
                         received = Instant::now();
                     }
@@ -161,8 +170,6 @@ fn run_ndi(
         })();
         shared.running.store(false, Ordering::Release);
         shared.peak.store(0, Ordering::Relaxed);
-        processor.writer.reset(Duration::ZERO);
-        processor.phase = 0;
         if let Err(error) = result {
             *shared.error.lock().unwrap() = Some(error);
         }
@@ -172,97 +179,62 @@ fn run_ndi(
     }
 }
 
-// The callback state can only be recovered once CPAL has stopped the stream.
-type ReturnWriter = Box<dyn FnOnce() -> PcmTapWriter>;
-type OpenResult = Result<(rodio::cpal::Stream, ReturnWriter), (String, PcmTapWriter)>;
-
 fn open(
     config: &crate::audio_input_config::CaptureConfig,
     shared: Arc<Shared>,
-    mut writer: PcmTapWriter,
-) -> OpenResult {
-    writer.reset(Duration::ZERO);
+) -> Result<rodio::cpal::Stream, String> {
     let routing = Arc::new(config.routing_plan());
-    let prepare = || -> Result<_, String> {
-        crate::microphone::require_access()?;
-        let host = rodio::cpal::default_host();
-        let device = host
-            .input_devices()
-            .map_err(|e| e.to_string())?
-            .find(|device| {
-                device.description().is_ok_and(|description| {
-                    config.device_name.as_deref().is_some_and(|name| {
-                        super::inputs::device_name(&description) == name
-                            || description.name() == name
-                    })
+    crate::microphone::require_access()?;
+    let host = rodio::cpal::default_host();
+    let device = host
+        .input_devices()
+        .map_err(|e| e.to_string())?
+        .find(|device| {
+            device.description().is_ok_and(|description| {
+                config.device_name.as_deref().is_some_and(|name| {
+                    super::inputs::device_name(&description) == name || description.name() == name
                 })
             })
-            .ok_or_else(|| {
-                format!(
-                    "Audio input '{}' is unavailable.",
-                    config
-                        .device_name
-                        .as_deref()
-                        .expect("validated local device")
-                )
-            })?;
-        let format = device.default_input_config().map_err(|e| e.to_string())?;
-        if routing.source_channels > format.channels() as usize {
-            return Err("Selected audio input channel is unavailable.".into());
-        }
-        Ok((device, format))
-    };
-    let (device, format) = match prepare() {
-        Ok(value) => value,
-        Err(error) => return Err((error, writer)),
-    };
-    let state = Arc::new(Mutex::new(Some(Processor {
-        spectrum: shared.spectrum(routing.bus_channels),
-        writer,
-        phase: 0,
-        ndi_mode: 1,
-        routing: routing.clone(),
-        config: config.clone(),
-        shared: shared.clone(),
-    })));
-    let callback = state.clone();
+        })
+        .ok_or_else(|| {
+            format!(
+                "Audio input '{}' is unavailable.",
+                config
+                    .device_name
+                    .as_deref()
+                    .expect("validated local device")
+            )
+        })?;
+    let format = device.default_input_config().map_err(|e| e.to_string())?;
+    if routing.source_channels > format.channels() as usize {
+        return Err("Selected audio input channel is unavailable.".into());
+    }
+    let mut processor = Processor::new(config.clone(), shared.clone(), format.sample_rate());
     let error_shared = shared.clone();
     let on_error = move |error| {
         error_shared.running.store(false, Ordering::Release);
         *error_shared.error.lock().unwrap() = Some(format!("Audio capture failed: {error}"));
     };
     let channels = format.channels() as usize;
-    let rate = format.sample_rate();
     macro_rules! build {
         ($sample:ty) => {
             device.build_input_stream(
                 &format.config(),
                 move |data: &[$sample], _| {
-                    if let Ok(mut state) = callback.try_lock() {
-                        if let Some(processor) = state.as_mut() {
-                            let routing = processor.routing.clone();
-                            let mut peaks = [0.0f32; MAX_AUDIO_SOURCE_CHANNELS];
-                            processor.push_frames(
-                                data.chunks_exact(channels).map(|frame| {
-                                    for (peak, sample) in peaks.iter_mut().zip(frame) {
-                                        *peak = peak.max(
-                                            rodio::cpal::Sample::to_sample::<f32>(*sample).abs(),
-                                        );
-                                    }
-                                    let mut buses =
-                                        [0.0; crate::audio_input_config::MAX_AUDIO_INPUT_BUSES];
-                                    routing.map_channel_frame(
-                                        |input| rodio::cpal::Sample::to_sample::<f32>(frame[input]),
-                                        &mut buses,
-                                    );
-                                    buses
-                                }),
-                                rate,
-                                None,
-                            );
-                            processor.shared.publish_channel_peaks(&peaks);
+                    let routing = processor.routing.clone();
+                    let mut peaks = [0.0f32; MAX_AUDIO_SOURCE_CHANNELS];
+                    processor.push_frames(data.chunks_exact(channels).map(|frame| {
+                        for (peak, sample) in peaks.iter_mut().zip(frame) {
+                            *peak = peak.max(rodio::cpal::Sample::to_sample::<f32>(*sample).abs());
                         }
-                    }
+                        let mut buses = [0.0; crate::audio_input_config::MAX_AUDIO_INPUT_BUSES];
+                        routing.map_channel_frame(
+                            |input| rodio::cpal::Sample::to_sample::<f32>(frame[input]),
+                            &mut buses,
+                        );
+                        buses
+                    }));
+                    processor.shared.publish_channel_peaks(&peaks);
                 },
                 on_error,
                 None,
@@ -284,26 +256,14 @@ fn open(
         SampleFormat::U64 => build!(u64),
         _ => Err(rodio::cpal::BuildStreamError::StreamConfigNotSupported),
     };
-    let recover = move || {
-        state
-            .lock()
-            .unwrap()
-            .take()
-            .expect("stopped capture callback")
-            .writer
-    };
-    let stream = match stream {
-        Ok(stream) => stream,
-        Err(error) => return Err((error.to_string(), recover())),
-    };
+    let stream = stream.map_err(|error| error.to_string())?;
     *shared.error.lock().unwrap() = None;
     shared.running.store(true, Ordering::Release);
     if let Err(error) = stream.play() {
         shared.running.store(false, Ordering::Release);
-        drop(stream);
-        return Err((error.to_string(), recover()));
+        return Err(error.to_string());
     }
-    Ok((stream, Box::new(recover)))
+    Ok(stream)
 }
 
 impl Shared {
@@ -325,85 +285,98 @@ impl Shared {
 
 struct Processor {
     spectrum: Option<program_levels::Tap>,
-    writer: PcmTapWriter,
-    phase: u64,
-    ndi_mode: u64,
+    resampler: Resampler,
+    /// When the next frame was captured.
+    clock: Instant,
     config: crate::audio_input_config::CaptureConfig,
     routing: Arc<crate::audio_input_config::InputRoutingPlan>,
     shared: Arc<Shared>,
 }
 
-struct CaptureClock {
-    start: Instant,
-    frames: u64,
-}
-
-impl CaptureClock {
-    fn timestamp(&self) -> Instant {
-        self.start + Duration::from_secs_f64(self.frames as f64 / 48_000.0)
-    }
-}
-
 impl Processor {
-    fn push_interleaved(&mut self, samples: &[f32], rate: u32, clock: Option<&mut CaptureClock>) {
+    fn new(
+        config: crate::audio_input_config::CaptureConfig,
+        shared: Arc<Shared>,
+        rate: u32,
+    ) -> Self {
+        let routing = Arc::new(config.routing_plan());
+        Self {
+            spectrum: shared.spectrum(routing.bus_channels),
+            resampler: Resampler::new(rate, routing.bus_channels),
+            clock: Instant::now(),
+            config,
+            routing,
+            shared,
+        }
+    }
+
+    fn push_interleaved(&mut self, samples: &[f32]) {
         let channels = self.routing.bus_channels;
         let frames = samples.chunks_exact(channels).map(|frame| {
             let mut buses = [0.0; crate::audio_input_config::MAX_AUDIO_INPUT_BUSES];
             buses[..channels].copy_from_slice(frame);
             buses
         });
-        self.push_frames(frames, rate, clock);
+        self.push_frames(frames);
     }
 
     fn push_frames(
         &mut self,
         frames: impl Iterator<Item = [f32; crate::audio_input_config::MAX_AUDIO_INPUT_BUSES]>,
-        rate: u32,
-        mut clock: Option<&mut CaptureClock>,
     ) {
-        let mode = self.shared.ndi_mode.load(Ordering::Acquire);
-        if mode != self.ndi_mode {
-            self.writer.reset(Duration::ZERO);
-            self.ndi_mode = mode;
+        let now = Instant::now();
+        if now.saturating_duration_since(self.clock) > CLOCK_JUMP
+            || self.clock.saturating_duration_since(now) > CLOCK_JUMP
+        {
+            self.clock = now;
         }
         let gain = 10.0f32.powf(self.config.level_db / 20.0);
         let channels = self.routing.bus_channels;
         let ring = &self.shared.samples;
-        let mut written = ring.written.load(Ordering::Relaxed);
+        let first = ring.written.load(Ordering::Relaxed);
+        let mut written = first;
         let mut peak = 0.0f32;
-        for frame in frames {
-            self.phase += 48_000;
-            while self.phase >= u64::from(rate) {
-                self.phase -= u64::from(rate);
-                if let Some(tap) = &mut self.spectrum {
-                    tap.push(&frame[..channels]);
+        for mut frame in frames {
+            for sample in &mut frame[..channels] {
+                if !sample.is_finite() {
+                    *sample = 0.0;
                 }
-                for (channel, sample) in frame.iter().take(channels).enumerate() {
-                    let sample = if sample.is_finite() {
-                        *sample * gain
-                    } else {
-                        0.0
-                    };
+            }
+            self.resampler.push(&frame[..channels], |frame| {
+                if let Some(tap) = &mut self.spectrum {
+                    tap.push(frame);
+                }
+                if written.is_multiple_of(BLOCK_FRAMES as u64) {
+                    ring.stamp(written, self.clock + frames_duration(written - first));
+                }
+                for (channel, sample) in frame.iter().enumerate() {
+                    let sample = *sample * gain;
                     peak = peak.max(sample.abs());
-                    if mode & 1 == 1 {
-                        if let Some(clock) = clock.as_ref() {
-                            self.writer.push_at(sample, clock.timestamp());
-                        } else {
-                            self.writer.push(sample);
-                        }
-                    }
                     ring.slot(written, channel)
                         .store(sample.to_bits(), Ordering::Relaxed);
                 }
                 written += 1;
-                if let Some(clock) = clock.as_mut() {
-                    clock.frames += 1;
-                }
-            }
+            });
         }
         ring.written.store(written, Ordering::Release);
         self.shared.peak.store(peak.to_bits(), Ordering::Relaxed);
+        // Blocks arrive in bursts, so timestamps count frames and only lean slowly towards the real time.
+        let elapsed = frames_duration(written - first);
+        let lean = elapsed / 1000;
+        self.clock += elapsed;
+        if now > self.clock - elapsed + CLOCK_TOLERANCE {
+            self.clock += lean;
+        } else if now + CLOCK_TOLERANCE < self.clock - elapsed {
+            self.clock -= lean;
+        }
     }
+}
+
+const CLOCK_JUMP: Duration = Duration::from_millis(100);
+const CLOCK_TOLERANCE: Duration = Duration::from_millis(5);
+
+fn frames_duration(frames: u64) -> Duration {
+    Duration::from_nanos(frames * 1_000_000_000 / 48_000)
 }
 
 /// One capture thread writes and every player keeps its own read position, so neither side ever waits. The
@@ -413,6 +386,14 @@ pub(super) struct SampleRing {
     channels: usize,
     frames: usize,
     written: AtomicU64,
+    /// The capture time of every block's first frame, in nanoseconds after `epoch`.
+    stamps: Box<[AtomicU64]>,
+    epoch: Instant,
+}
+
+fn ring_frames(config: &crate::audio_input_config::CaptureConfig, main_delay_ms: u32) -> usize {
+    (((config.delay_ms + config.latency_ms + main_delay_ms) as usize + SLACK_MS) * FRAMES_PER_MS)
+        .next_multiple_of(BLOCK_FRAMES)
 }
 
 impl SampleRing {
@@ -422,7 +403,29 @@ impl SampleRing {
             channels,
             frames,
             written: AtomicU64::new(0),
+            stamps: (0..frames / BLOCK_FRAMES)
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+            epoch: Instant::now(),
         }
+    }
+
+    /// Older frames may be overwritten while they are read.
+    fn readable_frames(&self) -> u64 {
+        (self.frames - 100 * FRAMES_PER_MS) as u64
+    }
+
+    fn stamp_slot(&self, frame: u64) -> &AtomicU64 {
+        &self.stamps[(frame / BLOCK_FRAMES as u64) as usize % self.stamps.len()]
+    }
+
+    fn stamp(&self, frame: u64, time: Instant) {
+        let nanos = time.saturating_duration_since(self.epoch).as_nanos() as u64;
+        self.stamp_slot(frame).store(nanos, Ordering::Relaxed);
+    }
+
+    fn stamped(&self, frame: u64) -> Instant {
+        self.epoch + Duration::from_nanos(self.stamp_slot(frame).load(Ordering::Relaxed))
     }
 
     fn slot(&self, frame: u64, channel: usize) -> &AtomicU32 {
@@ -496,7 +499,7 @@ impl InputSource {
             return;
         }
         let mut level = written.saturating_sub(self.position) as usize;
-        if level > ring.frames - 100 * FRAMES_PER_MS {
+        if level as u64 > ring.readable_frames() {
             self.position = written - self.target as u64;
             level = self.target;
             self.rebuffer();

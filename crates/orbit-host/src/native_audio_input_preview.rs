@@ -34,7 +34,6 @@ impl NativeAudioRegistry {
         {
             self.input_preview = None;
             let capture = Capture::start(config.clone(), 0, input_id.clone())?;
-            capture.shared.ndi_mode.store(0, Ordering::Release);
             self.input_preview = Some(InputPreview {
                 capture,
                 config,
