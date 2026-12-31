@@ -459,9 +459,11 @@ impl SettingsView {
                 .enumerate()
                 .all(|(channel, on)| *on == (bus == channel))
         });
-        let label = |index: usize| format!("Orbit Channel {}", index + 1);
+        let label = |index: usize| format!("{} {}", t.t("settings.audio.orbitChannel"), index + 1);
         let mode_button = |id: String, label: String, mode: &str, on: bool| {
-            ActionButton::new(SharedString::from(id), mode[..1].to_uppercase())
+            let mode = t.t(&format!("settings.audio.mode.{mode}"));
+            let initial: String = mode.chars().take(1).collect();
+            ActionButton::new(SharedString::from(id), initial)
                 .accessibility_label(format!("{label}: {mode}"))
                 .square()
                 .selected(on)

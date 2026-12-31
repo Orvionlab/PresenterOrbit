@@ -164,7 +164,7 @@ pub(super) fn handle(
         };
     }
     if request.method != "GET" {
-        return error(405, "Local MCP accepts read requests only.");
+        return error(405, "This Local MCP endpoint does not support this method.");
     }
     let field = match request.path.as_str() {
         "/api/v1/mcp/status" => {

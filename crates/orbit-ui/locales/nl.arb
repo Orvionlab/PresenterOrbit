@@ -1061,6 +1061,10 @@
   "settings.audio.delay": "Vertraging",
   "settings.audio.delayMilliseconds": "Audiovertraging in milliseconden",
   "settings.audio.deviceChannel": "Apparaatkanaal",
+  "settings.audio.orbitChannel": "Orbit-kanaal",
+  "settings.audio.mode.mute": "Dempen",
+  "settings.audio.mode.solo": "Solo",
+  "settings.audio.mode.tone": "Testtoon",
   "settings.audio.internalBuses": "Interne bussen",
   "settings.audio.outputChannels": "Apparaatkanalen",
   "settings.audio.routeChannel": "{source} naar apparaatkanaal {channel}",
@@ -2184,7 +2188,7 @@
   "slideEditor.size": "Lettergrootte",
   "slideEditor.color": "Tekstkleur",
   "slideEditor.presentations": "Presentaties",
-  "slideEditor.mergeConflict": "Deze dia’s kunnen niet worden samengevoegd zonder objecten, notities, acties of groepsgrenzen te verliezen. Los de verschillen eerst op in Edit.",
+  "slideEditor.mergeConflict": "Deze dia’s kunnen niet worden samengevoegd zonder objecten, notities, acties of groepsgrenzen te verliezen. Los de verschillen eerst op in Bewerken.",
   "build.enabled": "Object laten verschijnen",
   "build.out.enabled": "Object laten verdwijnen",
   "build.delivery": "Weergave",
@@ -4319,11 +4323,11 @@
   "@theme.gpui.lineTransform": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.textHorizontalAlign": "Tekst horizontaal uitlijning",
+  "theme.gpui.textHorizontalAlign": "Horizontale tekstuitlijning",
   "@theme.gpui.textHorizontalAlign": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.textVerticalAlign": "Tekst verticaal uitlijning",
+  "theme.gpui.textVerticalAlign": "Verticale tekstuitlijning",
   "@theme.gpui.textVerticalAlign": {
     "description": "Theme inspector field label"
   },
@@ -4484,75 +4488,75 @@
   "@theme.gpui.scrollFeatherLinked": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextEnabled": "Gekoppeld tekst ingeschakeld",
+  "theme.gpui.linkedTextEnabled": "Gekoppelde tekst ingeschakeld",
   "@theme.gpui.linkedTextEnabled": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextSource": "Gekoppeld tekst bron",
+  "theme.gpui.linkedTextSource": "Bron van gekoppelde tekst",
   "@theme.gpui.linkedTextSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextTimerId": "Gekoppeld tekst timer id",
+  "theme.gpui.linkedTextTimerId": "Timer-ID",
   "@theme.gpui.linkedTextTimerId": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextTimerName": "Gekoppeld tekst timer naam",
+  "theme.gpui.linkedTextTimerName": "Timernaam",
   "@theme.gpui.linkedTextTimerName": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextTimerFormatString": "Gekoppeld tekst timer formaat tekst",
+  "theme.gpui.linkedTextTimerFormatString": "Timernotatie",
   "@theme.gpui.linkedTextTimerFormatString": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextObjectId": "Gekoppeld tekst object id",
+  "theme.gpui.linkedTextObjectId": "Object-ID",
   "@theme.gpui.linkedTextObjectId": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextGroupSource": "Gekoppeld tekst groep bron",
+  "theme.gpui.linkedTextGroupSource": "Groepsbron",
   "@theme.gpui.linkedTextGroupSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextPlaylistItemSource": "Gekoppeld tekst afspeellijst item bron",
+  "theme.gpui.linkedTextPlaylistItemSource": "Bron van afspeellijstitem",
   "@theme.gpui.linkedTextPlaylistItemSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextPlanningCenterLiveSource": "Gekoppeld tekst planning center live bron",
+  "theme.gpui.linkedTextPlanningCenterLiveSource": "Bron van Planning Center Live",
   "@theme.gpui.linkedTextPlanningCenterLiveSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextSlideCountSource": "Gekoppeld tekst dia aantal bron",
+  "theme.gpui.linkedTextSlideCountSource": "Weergave van dia-aantal",
   "@theme.gpui.linkedTextSlideCountSource": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextFileContent": "Gekoppeld tekst bestand inhoud",
+  "theme.gpui.linkedTextFileContent": "Bestandsinhoud",
   "@theme.gpui.linkedTextFileContent": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextFilePath": "Gekoppeld tekst bestand pad",
+  "theme.gpui.linkedTextFilePath": "Bestandspad",
   "@theme.gpui.linkedTextFilePath": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextRssContent": "Gekoppeld tekst rss inhoud",
+  "theme.gpui.linkedTextRssContent": "RSS-inhoud",
   "@theme.gpui.linkedTextRssContent": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextRssDescriptionSeparateLine": "Gekoppeld tekst rss beschrijving afzonderlijke regel",
+  "theme.gpui.linkedTextRssDescriptionSeparateLine": "RSS-beschrijving op aparte regel",
   "@theme.gpui.linkedTextRssDescriptionSeparateLine": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextRssDelimiter": "Gekoppeld tekst rss scheidingsteken",
+  "theme.gpui.linkedTextRssDelimiter": "RSS-scheidingsteken",
   "@theme.gpui.linkedTextRssDelimiter": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextRssFormat": "Gekoppeld tekst rss formaat",
+  "theme.gpui.linkedTextRssFormat": "RSS-notatie",
   "@theme.gpui.linkedTextRssFormat": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextRssTitleSeparateLine": "Gekoppeld tekst rss titel afzonderlijke regel",
+  "theme.gpui.linkedTextRssTitleSeparateLine": "RSS-titel op aparte regel",
   "@theme.gpui.linkedTextRssTitleSeparateLine": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.linkedTextRssUrl": "Gekoppeld tekst rss url",
+  "theme.gpui.linkedTextRssUrl": "RSS-URL",
   "@theme.gpui.linkedTextRssUrl": {
     "description": "Theme inspector field label"
   },
@@ -4656,19 +4660,19 @@
   "@theme.gpui.backgroundEffect": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.captureIdleColor": "Opname inactief kleur",
+  "theme.gpui.captureIdleColor": "Kleur bij inactieve opname",
   "@theme.gpui.captureIdleColor": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.captureRecordingColor": "Opname actief kleur",
+  "theme.gpui.captureRecordingColor": "Kleur tijdens opname",
   "@theme.gpui.captureRecordingColor": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.captureFinalizingColor": "Opname afronden kleur",
+  "theme.gpui.captureFinalizingColor": "Kleur bij afronden van opname",
   "@theme.gpui.captureFinalizingColor": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.captureErrorColor": "Opname fout kleur",
+  "theme.gpui.captureErrorColor": "Kleur bij opnamefout",
   "@theme.gpui.captureErrorColor": {
     "description": "Theme inspector field label"
   },
@@ -4676,7 +4680,7 @@
   "@theme.gpui.mediaTitle": {
     "description": "Theme inspector field label"
   },
-  "theme.gpui.mediaScale": "Media scale",
+  "theme.gpui.mediaScale": "Mediaschaal",
   "@theme.gpui.mediaScale": {
     "description": "Theme inspector field label"
   },

@@ -416,7 +416,7 @@ impl Backend for UnsupportedBackend {
         _: (u32, u32),
         _: SlideProgress,
     ) -> Result<ExportedSlideImages, String> {
-        Err("PowerPoint slide image export is only supported on Windows.".into())
+        Err("Slide image export is not supported on this platform.".into())
     }
 }
 

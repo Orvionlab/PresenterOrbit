@@ -676,9 +676,9 @@
   "media.orbitContent.multiply": "Multiply",
   "@media.orbitContent.multiply": {"description": "Multiply in the motion background editor."},
   "media.orbitContent.raiseLayer": "Move right",
-  "@media.orbitContent.raiseLayer": {"description": "Move up in the motion background editor."},
+  "@media.orbitContent.raiseLayer": {"description": "Moves the selected layer right in the motion background editor."},
   "media.orbitContent.lowerLayer": "Move left",
-  "@media.orbitContent.lowerLayer": {"description": "Move down in the motion background editor."},
+  "@media.orbitContent.lowerLayer": {"description": "Moves the selected layer left in the motion background editor."},
   "media.orbitContent.copyLayer": "Duplicate",
   "@media.orbitContent.copyLayer": {"description": "Duplicate in the motion background editor."},
   "media.orbitContent.removeLayer": "Remove",
@@ -918,7 +918,7 @@
   "media.orbitContent.fxGlitter": "Glitter",
   "@media.orbitContent.fxGlitter": {"description": "Glitter in the motion background editor."},
   "media.orbitContent.captionSound": "Text",
-  "@media.orbitContent.captionSound": {"description": "Text and sound in the motion background editor."},
+  "@media.orbitContent.captionSound": {"description": "Heading of the text section in the motion background editor."},
   "media.orbitContent.caption": "Text",
   "@media.orbitContent.caption": {"description": "Text in the motion background editor."},
   "media.orbitContent.captionY": "Text position",
@@ -930,7 +930,7 @@
   "media.orbitContent.endOnly": "Show at zero",
   "@media.orbitContent.endOnly": {"description": "Show at zero in the motion background editor."},
   "media.orbitContent.audioReaction": "Sensitivity",
-  "@media.orbitContent.audioReaction": {"description": "Program audio in the motion background editor."},
+  "@media.orbitContent.audioReaction": {"description": "Slider for how strongly the motion background reacts to audio."},
   "media.orbitContent.bpm": "Pulse (BPM)",
   "@media.orbitContent.bpm": {"description": "Pulse (BPM) in the motion background editor."},
   "media.orbitContent.noPulse": "Off",
@@ -2530,6 +2530,22 @@
   "settings.audio.deviceChannel": "Device Channel",
   "@settings.audio.deviceChannel": {
     "description": "User-facing device channel text in the settings interface."
+  },
+  "settings.audio.orbitChannel": "Orbit Channel",
+  "@settings.audio.orbitChannel": {
+    "description": "Name of an internal audio channel in the routing matrix, followed by its number."
+  },
+  "settings.audio.mode.mute": "Mute",
+  "@settings.audio.mode.mute": {
+    "description": "Channel mode in the audio routing matrix. The button shows the first letter; screen readers read the word."
+  },
+  "settings.audio.mode.solo": "Solo",
+  "@settings.audio.mode.solo": {
+    "description": "Channel mode in the audio routing matrix. The button shows the first letter; screen readers read the word."
+  },
+  "settings.audio.mode.tone": "Tone",
+  "@settings.audio.mode.tone": {
+    "description": "Test tone mode in the audio routing matrix. The button shows the first letter; screen readers read the word."
   },
   "settings.audio.internalBuses": "Internal buses",
   "@settings.audio.internalBuses": {
