@@ -738,15 +738,12 @@ impl SettingsView {
         name: AnyElement,
         small: String,
         enabled: bool,
-        group: bool,
         toggle: ToggleSwitch,
         cx: &gpui::App,
     ) -> AnyElement {
         let theme = *cx.theme();
         let fill = if enabled {
             theme.colors.control_bg_hover
-        } else if group {
-            theme.colors.panel_bg_soft
         } else {
             theme.colors.panel_bg
         };

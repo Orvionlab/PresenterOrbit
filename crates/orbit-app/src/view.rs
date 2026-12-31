@@ -16,7 +16,7 @@ use gpui::{
 use orbit_host::Host;
 use orbit_ui::controls::{
     ActionButton, BarButton, BrandButton, BusyDialog, ContextMenu, Dialog, EmptyState, MenuEntry,
-    MenuItem, PanelHeader, TabItem, TabList, ToolButton,
+    MenuItem, TabItem, TabList, ToolButton,
 };
 use orbit_ui::{follow_theme, set_appearance_settings, ActiveTheme, Translator};
 use serde_json::{json, Value};
@@ -1597,7 +1597,7 @@ impl AppView {
         }
     }
 
-    /// A host event for the shell itself. The state runtime of Phase 6 takes the rest.
+    /// A host event for the shell itself. The state runtime takes the rest.
     pub fn on_host_event(&mut self, event: &str, payload: &Value, cx: &mut Context<Self>) {
         crate::automation::timecode::event(&self.runtime, event, payload, cx);
         crate::automation::inputs::event(&self.runtime, event, payload, cx);
@@ -2607,7 +2607,7 @@ impl AppView {
         })
     }
 
-    /// `WorkspaceSwitcher.tsx`: the active workspace on the toolbar, and the menu that switches it.
+    /// The active workspace on the toolbar, and the menu that switches it.
     fn workspace_switcher(&self, t: Translator, cx: &Context<Self>) -> impl IntoElement {
         let name = self.workspaces.read(cx).active().map_or_else(
             || t.t("settings.general.workspace"),
@@ -2868,7 +2868,7 @@ impl AppView {
             )
     }
 
-    /// A region whose feature arrives in a later phase: its real header and an empty state.
+    /// The panel of the selected utility tab.
     fn utility_content(&self, t: Translator, cx: &mut Context<Self>) -> gpui::AnyElement {
         use crate::automation::panels::Panel;
         let mut changed = false;
@@ -2985,7 +2985,7 @@ impl AppView {
             )
     }
 
-    fn cue_workspace(&self, width: f32, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
+    fn cue_workspace(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let center_min = center_minimum_width(width);
         div()
@@ -2998,22 +2998,12 @@ impl AppView {
             .bg(theme.colors.stage_bg)
             .border_r_1()
             .border_color(theme.colors.border_strong)
-            .when(self.canvas_open, |el| {
-                let commands = self.commands.clone();
-                el.child(
-                    PanelHeader::new(t.t(self.canvas.read(cx).editor_label())).action(
-                        ToolButton::new("close-theme-canvas", "arrow-left", t.t("common.close"))
-                            .on_click(move |_, window, cx| {
-                                commands.run("close-canvas", false, window, cx);
-                            }),
-                    ),
-                )
-            })
-            .child(div().flex_1().min_h_0().child(if self.canvas_open {
-                self.canvas.clone().into_any_element()
-            } else {
-                cached(&self.cue_thumbnails, false)
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(cached(&self.cue_thumbnails, false)),
+            )
     }
 
     fn right_inspector(&self, t: Translator, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3217,7 +3207,7 @@ impl AppView {
                                     ),
                                     None => row
                                         .child(self.left_browser(cx))
-                                        .child(self.cue_workspace(width, t, cx)),
+                                        .child(self.cue_workspace(width, cx)),
                                 }
                             }))
                             .when(self.media_visible, |this| this.child(self.media_bin(cx))),
@@ -3271,7 +3261,7 @@ impl Render for Utility {
     }
 }
 
-/// `minmax(480px, 1fr)` for the center column, relaxed by the two media queries of `responsive-ui.css`.
+/// The center column is at least 480 pixels wide, and less in a narrow window.
 fn center_minimum_width(width: f32) -> f32 {
     if width <= 980. {
         320.

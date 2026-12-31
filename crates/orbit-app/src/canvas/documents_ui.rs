@@ -98,9 +98,6 @@ impl SlideCanvas {
         }
         self.open_dialog("new-theme", input_state("", window, cx), cx);
     }
-    pub fn editor_label(&self) -> &'static str {
-        self.kind.label()
-    }
     pub(super) fn document_choices(&self, cx: &App) -> Vec<(String, String, String)> {
         let content = self.runtime.content.read(cx);
         if self.kind == DocumentKind::Theme {
@@ -974,11 +971,7 @@ impl SlideCanvas {
                     Kind::Text,
                     root["title"].clone(),
                 )
-                .named(if self.kind == DocumentKind::Slide {
-                    "newPresentation.name"
-                } else {
-                    "theme.name"
-                }),
+                .named("theme.name"),
             );
         }
         if self.kind == DocumentKind::Slide && tab == "presentation" {
@@ -1364,21 +1357,7 @@ impl SlideCanvas {
                 if root["title"] == title {
                     return true;
                 }
-                if self.kind == DocumentKind::Slide
-                    && crate::collections::names::item_conflict(
-                        self.runtime.content.read(cx),
-                        &self.theme_id,
-                        title,
-                    )
-                {
-                    crate::collections::names::error(&self.runtime, "names.presentationExists", cx);
-                    return true;
-                }
                 match self.kind {
-                    DocumentKind::Slide => (
-                        "mutatePresentationLibrary",
-                        json!({"type":"mutateItem","itemId":self.theme_id,"operation":{"type":"setTitle","title":title}}),
-                    ),
                     DocumentKind::Prop => (
                         "mutateProps",
                         json!({"type":"rename","propId":self.theme_id,"title":title}),
@@ -1391,11 +1370,11 @@ impl SlideCanvas {
                         "mutateStageContent",
                         json!({"type":"replaceLayout","layoutId":self.theme_id,"layout":{"title":title}}),
                     ),
-                    DocumentKind::Theme | DocumentKind::Ccli => return true,
+                    DocumentKind::Slide | DocumentKind::Theme | DocumentKind::Ccli => return true,
                 }
             }
             key if key.starts_with("presentation:") => {
-                let mut field = &key["presentation:".len()..];
+                let field = &key["presentation:".len()..];
                 let mut value = value.clone();
                 if field == "size" {
                     let dimensions = value
@@ -1410,14 +1389,6 @@ impl SlideCanvas {
                         return true;
                     };
                     value = json!({"width":width,"height":height});
-                }
-                if matches!(field, "width" | "height") {
-                    let mut size = root.get("size").cloned().unwrap_or_else(
-                        || json!({"width":self.slide["width"],"height":self.slide["height"]}),
-                    );
-                    size[field] = value;
-                    value = size;
-                    field = "size";
                 }
                 (
                     "mutatePresentationLibrary",

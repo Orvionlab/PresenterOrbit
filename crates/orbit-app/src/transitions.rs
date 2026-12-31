@@ -119,11 +119,8 @@ pub fn recents(workspace: &impl orbit_host::WorkspaceRead) -> Vec<String> {
         .collect()
 }
 
-/// The transition that makes `effect` the default at `seconds`; a cut is `Null`.
+/// The transition that makes `effect` the default at `seconds`. The caller handles a cut.
 fn effect_transition(effect: &Effect, seconds: f64) -> Value {
-    if effect.id.eq_ignore_ascii_case(CUT_ID) {
-        return Value::Null;
-    }
     let mut next = json!({"effectId": effect.id, "durationSeconds": seconds});
     if let Some(direction) = &effect.direction {
         next["direction"] = json!(direction);

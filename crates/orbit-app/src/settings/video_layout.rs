@@ -286,11 +286,6 @@ impl SettingsView {
                 .cloned()
         });
         let selected = value.to_string();
-        let default_name = format!(
-            "Presenter Orbit {screen} {}{}",
-            index + 1,
-            if key { " Key" } else { "" }
-        );
         self.edit_layout(
             screen,
             move |layout| {
@@ -310,10 +305,6 @@ impl SettingsView {
                     target.kind = "placeholder".into();
                     target.id.clear();
                     target.name.clear();
-                } else if selected == "ndi" {
-                    target.kind = "ndi".into();
-                    target.id.clear();
-                    target.name = default_name;
                 } else if let Some(display) = display {
                     target.kind = "display".into();
                     target.id = display["id"].as_str().unwrap_or("").into();
@@ -1571,7 +1562,6 @@ impl SettingsView {
                     name,
                     self.destination_names(&id, &config, cx),
                     enabled,
-                    false,
                     toggle,
                     cx,
                 );

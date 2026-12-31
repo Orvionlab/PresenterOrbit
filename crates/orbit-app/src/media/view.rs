@@ -2127,19 +2127,9 @@ impl MediaBin {
                         )
                     },
                 )
-                .when(
-                    !has_picture && matches!(item["type"].as_str(), Some("audio" | "video")),
-                    |row| {
-                        row.child(
-                            orbit_ui::icons::icon(if item["type"] == "audio" {
-                                "music"
-                            } else {
-                                "video"
-                            })
-                            .text_color(theme.colors.text_muted),
-                        )
-                    },
-                )
+                .when(!has_picture, |row| {
+                    row.child(orbit_ui::icons::icon("music").text_color(theme.colors.text_muted))
+                })
                 .when_some(duration.clone().filter(|_| !audio), |row, duration| {
                     row.child(duration)
                 })
