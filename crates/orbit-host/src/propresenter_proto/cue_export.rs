@@ -439,6 +439,7 @@ pub(crate) fn action_losses(slide: &Value, reference: &str, findings: &mut Vec<S
                     .err()
                     .into_iter()
                     .chain(media_bin_export::skipped_marker_actions(&action["details"]))
+                    .chain(media_bin_export::routing_losses(&action["details"]))
                     .collect()
             } else {
                 losses

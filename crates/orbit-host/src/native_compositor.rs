@@ -179,7 +179,10 @@ pub(crate) fn preview_asset(workspace: &impl crate::WorkspaceRead, slide: &Value
             .rev()
             .filter(|action| action["type"] == "media" && action["enabled"] != false)
             .find_map(|action| Some((lookup(action["targetId"].as_str()?)?, &action["details"])))?;
-        (std::borrow::Cow::Borrowed(asset), details)
+        (
+            crate::output_scene::media_action_asset(details, asset),
+            details,
+        )
     };
     let asset = &*asset;
     let behavior = details["backgroundBehavior"].as_str();

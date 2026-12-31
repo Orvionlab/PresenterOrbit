@@ -168,8 +168,8 @@ pub use output_playback::{
 };
 mod output_scene;
 pub use output_scene::{
-    connect_slide_media, image_appearance, resolve_stage_layout, slide_media_asset,
-    store_slide_media,
+    connect_slide_media, image_appearance, media_action_asset, media_action_settings,
+    resolve_stage_layout, slide_media_asset, store_slide_media, ACTION_MEDIA_FIELDS,
 };
 
 pub mod mcp_actions;
@@ -4658,6 +4658,8 @@ struct NativeDueMediaAction {
     /// The action's own media effect chain, which replaces the asset's chain.
     effects: Option<Value>,
     transport: Option<Value>,
+    /// The action's own [`ACTION_MEDIA_FIELDS`].
+    settings: Value,
 }
 
 fn native_due_output_action(event: &Value) -> Option<NativeDueOutputAction> {
@@ -4806,6 +4808,11 @@ fn native_due_media_action(action: &Value) -> Option<NativeDueMediaAction> {
         scale: scale.map(str::to_string),
         effects,
         transport,
+        settings: ACTION_MEDIA_FIELDS
+            .iter()
+            .filter_map(|key| Some((key.to_string(), details?.get(*key)?.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
     })
 }
 
@@ -5024,6 +5031,7 @@ fn apply_media_selection(
         }
     }
     let transport = media_action_transport(action.transport.as_ref(), &media[index]);
+    let settings = media_action_settings(&action.settings, &media[index])?;
     let behavior = action.behavior.as_deref().unwrap_or_else(|| {
         if media[index]["backgroundBehavior"] == "background" {
             "background"
@@ -5080,6 +5088,9 @@ fn apply_media_selection(
         "selectionId":selection_id, "playback":action.playback, "endBehavior":action.end_behavior,
         "transport":transport
     });
+    if let Some(settings) = settings {
+        transport_override["mediaBackgroundSettings"] = settings;
+    }
     if let Some(behavior) = &action.behavior {
         transport_override["behavior"] = json!(behavior);
     }

@@ -86,10 +86,20 @@ fn resize_cursor(handle: &str) -> CursorStyle {
 pub enum CanvasEvent {
     Close,
     InspectMedia(String),
-    InspectSlideMedia { item: String, slide: String },
+    InspectSlideMedia {
+        item: String,
+        slide: String,
+        action: Option<String>,
+    },
     InspectVideoAction(Value, u64),
-    Reflow { item: String, slide: String },
-    SlideActions { item: String, slide: String },
+    Reflow {
+        item: String,
+        slide: String,
+    },
+    SlideActions {
+        item: String,
+        slide: String,
+    },
 }
 impl gpui::EventEmitter<CanvasEvent> for SlideCanvas {}
 impl SlideCanvas {

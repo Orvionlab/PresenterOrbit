@@ -64,7 +64,7 @@ pub(super) fn entry(
             .child(media_layer_icon(!background, &theme))
     };
     let request = crate::media::MacroMedia {
-        macro_id: id.clone(),
+        owner: crate::media::ActionOwner::Macro(id.clone()),
         action: action.clone(),
         asset: asset.clone(),
     };

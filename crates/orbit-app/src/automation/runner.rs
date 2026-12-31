@@ -724,6 +724,7 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
     let selection = live["backgroundSelectionId"].as_u64().unwrap_or(0) + 1;
     let (playback, end_behavior) = orbit_host::media_action_playback(details)?;
     let transport = orbit_host::media_action_transport(details.get("mediaTransport"), asset);
+    let settings = orbit_host::media_action_settings(details, asset)?;
     let duration = details["transitionDuration"]
         .as_f64()
         .filter(|value| *value != 0.0)
@@ -737,6 +738,9 @@ fn media(live: &mut Value, facts: &Facts, action: &Value, run: &mut Run) -> Resu
     live["backgroundSelectionId"] = json!(selection);
     live["backgroundPlaybackState"] = json!({"selectionId":selection,"status":"playing"});
     let mut overrides = serde_json::Map::new();
+    if let Some(settings) = settings {
+        overrides.insert("mediaBackgroundSettings".into(), settings);
+    }
     overrides.insert("playback".into(), json!(playback));
     overrides.insert("endBehavior".into(), json!(end_behavior));
     if let Some(transport) = transport {

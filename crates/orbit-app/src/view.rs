@@ -558,9 +558,15 @@ impl AppView {
                         .update(cx, |media, cx| media.open_inspector(id, cx));
                     return;
                 }
-                if let crate::canvas::CanvasEvent::InspectSlideMedia { item, slide } = event {
-                    view.media
-                        .update(cx, |media, cx| media.open_slide_inspector(item, slide, cx));
+                if let crate::canvas::CanvasEvent::InspectSlideMedia {
+                    item,
+                    slide,
+                    action,
+                } = event
+                {
+                    view.media.update(cx, |media, cx| {
+                        media.open_slide_inspector(item, slide, action.as_deref(), cx)
+                    });
                     return;
                 }
                 if let crate::canvas::CanvasEvent::SlideActions { item, slide } = event {
@@ -641,16 +647,15 @@ impl AppView {
                         cx,
                     );
                 }
-                crate::cues::SlideMenuRequest::InspectMedia(id) => {
+                crate::cues::SlideMenuRequest::InspectSlideMedia {
+                    item,
+                    slide,
+                    action,
+                } => {
                     view.media_visible = true;
-                    view.media
-                        .update(cx, |media, cx| media.open_inspector(id, cx));
-                    cx.notify();
-                }
-                crate::cues::SlideMenuRequest::InspectSlideMedia { item, slide } => {
-                    view.media_visible = true;
-                    view.media
-                        .update(cx, |media, cx| media.open_slide_inspector(item, slide, cx));
+                    view.media.update(cx, |media, cx| {
+                        media.open_slide_inspector(item, slide, action.as_deref(), cx)
+                    });
                     cx.notify();
                 }
                 crate::cues::SlideMenuRequest::Settings(panel) => {

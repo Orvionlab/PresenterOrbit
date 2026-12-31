@@ -868,7 +868,7 @@ impl MediaBin {
         let offered = |tab| {
             inspector_tab_offered(&item, tab)
                 && !(is_slide && tab == 3)
-                && !(is_macro && (tab == 4 || (tab == 1 && item["type"] == "audio")))
+                && !(is_macro && item["type"] == "audio" && matches!(tab, 1 | 4))
         };
         let tab = if offered(self.inspector_tab) {
             self.inspector_tab
@@ -984,7 +984,7 @@ impl MediaBin {
                 ),
             ));
         }
-        if tab == 1 && !is_macro && self.video_action.is_none() && (visual || video.is_some()) {
+        if tab == 1 && self.video_action.is_none() && (visual || video.is_some()) {
             let (field, default) = if video.is_some() {
                 ("scale", "fit")
             } else {
@@ -1000,13 +1000,15 @@ impl MediaBin {
                     label,
                 )
             });
-            body = body.child(self.choice(
-                field,
-                "media.scaling",
-                item[field].as_str().unwrap_or(default),
-                &scales,
-                cx,
-            ));
+            if !is_macro {
+                body = body.child(self.choice(
+                    field,
+                    "media.scaling",
+                    item[field].as_str().unwrap_or(default),
+                    &scales,
+                    cx,
+                ));
+            }
             body = body.child(self.choice(
                 "mediaAlignment",
                 "media.alignment",
@@ -1068,7 +1070,7 @@ impl MediaBin {
                     cx,
                 ));
         }
-        if tab == 1 && visual && !is_macro {
+        if tab == 1 && visual {
             if item["mediaCrop"] == true {
                 for (key, label) in [
                     ("mediaCropTop", "media.crop.top"),
@@ -1339,7 +1341,7 @@ impl MediaBin {
             .into_any_element()
     }
 }
-fn set_asset_field(item: &mut Value, key: &str, value: Value) {
+pub(super) fn set_asset_field(item: &mut Value, key: &str, value: Value) {
     if key == "backgroundScale" {
         if let Some(scale) = value.as_str() {
             item["mediaScale"] = json!(orbit_host::video_input_media_scale(scale));

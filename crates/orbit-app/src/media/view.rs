@@ -14,7 +14,7 @@ mod gesture;
 mod inspector;
 #[path = "macro_inspector.rs"]
 mod macro_inspector;
-pub(crate) use macro_inspector::MacroMedia;
+pub(crate) use macro_inspector::{ActionOwner, MacroMedia};
 #[path = "listing.rs"]
 mod listing;
 #[path = "maintenance.rs"]

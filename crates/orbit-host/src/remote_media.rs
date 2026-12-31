@@ -148,6 +148,7 @@ pub(crate) fn mutate(
                     .to_string()
             };
             let action = crate::NativeDueMediaAction {
+                settings: serde_json::Value::Null,
                 target_id: id.into(),
                 playback: option("backgroundPlayback", "stop"),
                 end_behavior: option("backgroundEndBehavior", "hold"),

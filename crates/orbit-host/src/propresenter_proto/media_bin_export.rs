@@ -692,7 +692,10 @@ pub(super) fn imported_media_action_losses(action: &Value) -> Vec<String> {
         .into_iter()
         .flat_map(|details| details.keys())
         .find(|key| {
-            !IMPORTED_MEDIA_DETAILS.contains(&key.as_str()) && !key.starts_with("unsupported")
+            !IMPORTED_MEDIA_DETAILS.contains(&key.as_str())
+                && !crate::output_scene::ACTION_MEDIA_FIELDS.contains(&key.as_str())
+                && !(*key == "backgroundScale" && details[*key] != "blur")
+                && !key.starts_with("unsupported")
         })
     {
         losses.push(format!("Media action detail {key:?} is not exported."));
@@ -717,6 +720,14 @@ pub(super) fn imported_media_action_losses(action: &Value) -> Vec<String> {
         losses.push(format!("Media action field {key:?} is not exported."));
     }
     losses
+}
+
+/// The parts of a media action's audio routing that ProPresenter cannot hold.
+pub(super) fn routing_losses(details: &Value) -> Vec<String> {
+    details
+        .get("audioRouting")
+        .and_then(|routing| encode_audio_properties(routing).ok())
+        .map_or_else(Vec::new, |(_, losses)| losses)
 }
 
 /// The marker actions `encode_media_markers` leaves out because ProPresenter has no such action.
@@ -783,8 +794,12 @@ pub(super) fn encode_imported_media_action(
         "markers",
         "backgroundPlayback",
         "backgroundEndBehavior",
+        "backgroundScale",
         "mediaFile",
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::output_scene::ACTION_MEDIA_FIELDS)
+    {
         if let Some(value) = details.get(key) {
             item.insert(key.into(), value.clone());
         }

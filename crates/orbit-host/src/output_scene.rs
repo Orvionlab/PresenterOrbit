@@ -2105,18 +2105,59 @@ pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 21] = [
     "mediaCropLeft",
 ];
 
-/// Connects the media to the slide with a copy of its settings, so later edits in the media bin leave the slide alone.
-pub fn store_slide_media(slide: &mut Value, asset: &Value) {
-    let settings: Map<String, Value> = SLIDE_MEDIA_FIELDS
+/// The media settings a media action can own, next to its behavior, scale, playback and effects.
+pub const ACTION_MEDIA_FIELDS: [&str; 10] = [
+    "audioRouting",
+    "mediaAlignment",
+    "mediaFlipX",
+    "mediaFlipY",
+    "mediaRotation",
+    "mediaCrop",
+    "mediaCropTop",
+    "mediaCropRight",
+    "mediaCropBottom",
+    "mediaCropLeft",
+];
+
+/// The library asset with the settings from the action's `details` in place of its own.
+pub fn media_action_asset<'a>(details: &Value, asset: &'a Value) -> Cow<'a, Value> {
+    let mut asset = Cow::Borrowed(asset);
+    for key in ACTION_MEDIA_FIELDS {
+        if let Some(value) = details.get(key).filter(|value| !value.is_null()) {
+            asset.to_mut()[key] = value.clone();
+        }
+    }
+    asset
+}
+
+/// The `mediaBackgroundSettings` of a transport override for an action that owns media settings.
+pub fn media_action_settings(details: &Value, asset: &Value) -> Result<Option<Value>, String> {
+    let Cow::Owned(asset) = media_action_asset(details, asset) else {
+        return Ok(None);
+    };
+    let settings = slide_media_settings(&asset);
+    let mut checked = settings.clone();
+    checked["type"] = asset["type"].clone();
+    crate::workspace::validate_media_runtime_settings(&checked)?;
+    Ok(Some(settings))
+}
+
+fn slide_media_settings(asset: &Value) -> Value {
+    SLIDE_MEDIA_FIELDS
         .into_iter()
         .filter_map(|key| {
             let value = asset.get(key).filter(|value| !value.is_null())?;
             Some((key.to_owned(), value.clone()))
         })
-        .collect();
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+/// Connects the media to the slide with a copy of its settings, so later edits in the media bin leave the slide alone.
+pub fn store_slide_media(slide: &mut Value, asset: &Value) {
     let background = asset["backgroundBehavior"] == "background";
     slide["mediaBackgroundId"] = asset["id"].clone();
-    slide["mediaBackgroundSettings"] = Value::Object(settings);
+    slide["mediaBackgroundSettings"] = slide_media_settings(asset);
     slide["mediaBackgroundScale"] = json!(asset_scale(asset).unwrap_or("fit"));
     slide["mediaBackgroundBehavior"] = json!(if background {
         "background"

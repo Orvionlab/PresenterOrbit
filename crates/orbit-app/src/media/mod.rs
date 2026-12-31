@@ -9,5 +9,5 @@ mod view;
 pub use video_inputs::VideoInputs;
 pub(crate) use view::{choice_submenu, reveal_asset};
 pub(crate) use view::{transparency_background, AssetDrag};
-pub(crate) use view::{video_loop, MacroMedia};
+pub(crate) use view::{video_loop, ActionOwner, MacroMedia};
 pub use view::{AudioBin, MediaBin, MotionEditorChanged, MotionStart, SidebarChanged};

@@ -6679,6 +6679,9 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
         }
         _ => {}
     }
+    if let (Some("image" | "video"), Some(element)) = (kind, element.as_deref()) {
+        decode_action_drawing(element, &mut details);
+    }
     if details.get("mediaType").is_some_and(|kind| kind == "video") {
         // Action delay is scheduled separately. Only bin cues put it in the transport.
         if let Some(settings) =
@@ -6766,6 +6769,35 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
 
 fn finite_f64_field(fields: &[Field], number: u32) -> Option<f64> {
     f64_field(fields, number).filter(|value| value.is_finite())
+}
+
+/// The scaling, alignment, flips, rotation and crop that a media action sets on its image or video.
+fn decode_action_drawing(element: &[Field], details: &mut Map<String, Value>) {
+    let mut style = Map::new();
+    decode_media_style(element, &mut style, "media");
+    for key in crate::output_scene::ACTION_MEDIA_FIELDS {
+        if let Some(value) = style.remove(key) {
+            details.insert(key.into(), value);
+        }
+    }
+    let scale = style.get("mediaScale").and_then(Value::as_str);
+    if let Some(scale) = match scale {
+        Some("Scale to Fill") => Some("fill"),
+        Some("Stretch to Fill") => Some("stretch"),
+        _ => None,
+    } {
+        details.insert("backgroundScale".into(), json!(scale));
+    }
+    // Quarter turns have a field of their own, next to the free rotation of custom scaling.
+    if let Some(rotation) = [5, 6]
+        .iter()
+        .find_map(|number| nested_field(element, *number))
+        .and_then(|properties| nested_field(&properties, 1))
+        .and_then(|drawing| varint_field(&drawing, 10))
+        .filter(|rotation| matches!(rotation, 90 | 180 | 270))
+    {
+        details.insert("mediaRotation".into(), json!(rotation as f64));
+    }
 }
 
 fn decode_video_transport(media: &[Field]) -> Option<Result<Value, String>> {

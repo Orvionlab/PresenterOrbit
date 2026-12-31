@@ -2,7 +2,9 @@
 //! of a [`Form`]. The fields an action type shows come from [`specs`], which is pure; [`render`] lays them out with
 //! the enable, order, and remove buttons.
 
-use crate::media::video_loop::{bin_playback, LoopEdit, LoopNumber, BIN_END, LOOP, PLAYBACK, STOP};
+use crate::media::video_loop::{
+    bin_playback, LoopEdit, LoopNumber, BIN_END, LOOP, PLAYBACK, RETRIGGER, STOP,
+};
 use gpui::{div, prelude::*, Context, SharedString, Window};
 use orbit_ui::controls::{ActionButton, ButtonVariant};
 use orbit_ui::{ActiveTheme, Translator};
@@ -360,7 +362,11 @@ pub fn specs(
                     field(
                         "retrigger",
                         "media.transport.retrigger",
-                        Kind::Choice(choices(&["restart", "continue", "automatic"])),
+                        Kind::Choice(
+                            RETRIGGER
+                                .map(|(value, key)| (value.to_owned(), label(key)))
+                                .to_vec(),
+                        ),
                     ),
                 ]);
             }

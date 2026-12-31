@@ -421,14 +421,24 @@ impl Panels {
         cx: &mut Context<Self>,
     ) {
         let edited = edit.action.clone();
-        self.change_macro(&edit.macro_id, cx, move |entry| {
+        let store = move |entry: &mut Value| {
             if let Some(index) = media_menu::action_index(entry, &edited["id"]) {
                 let action = &mut entry["actions"][index];
                 if action["targetId"] == edited["targetId"] {
                     *action = edited;
                 }
             }
-        });
+        };
+        match &edit.owner {
+            crate::media::ActionOwner::Macro(id) => self.change_macro(id, cx, store),
+            crate::media::ActionOwner::Slide { item, slide } => {
+                crate::cues::edit_slides(&self.runtime, item, cx, |slides| {
+                    if let Some(entry) = slides.iter_mut().find(|entry| entry["id"] == *slide) {
+                        store(entry);
+                    }
+                })
+            }
+        }
     }
 
     fn remove_macro_action(&mut self, id: &str, action_id: &str, cx: &mut Context<Self>) {

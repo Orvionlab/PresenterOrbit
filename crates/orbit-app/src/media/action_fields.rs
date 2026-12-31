@@ -356,7 +356,11 @@ impl MediaBin {
                     action["details"]["mediaTransport"]["retrigger"]
                         .as_str()
                         .unwrap_or("restart"),
-                    choices(&["restart", "continue", "automatic"]),
+                    super::video_loop::RETRIGGER
+                        .map(|(value, label)| {
+                            SelectOption::new(value.to_owned(), cx.global::<Translator>().t(label))
+                        })
+                        .to_vec(),
                     cx,
                 ),
             );

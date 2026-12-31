@@ -13,6 +13,11 @@ pub(crate) const STOP: &str = "PLAYBACK_BEHAVIOR_STOP";
 pub(crate) const LOOP: &str = "PLAYBACK_BEHAVIOR_LOOP";
 pub(crate) const PLAYBACK: [(&str, &str); 2] =
     [(STOP, "media.playback.stop"), (LOOP, "media.playback.loop")];
+pub(crate) const RETRIGGER: [(&str, &str); 3] = [
+    ("automatic", "media.transport.automatic"),
+    ("restart", "media.transport.restart"),
+    ("continue", "media.transport.continue"),
+];
 pub(crate) const END: [(&str, &str); 5] = [
     ("END_BEHAVIOR_STOP", "media.end.hold"),
     ("END_BEHAVIOR_STOP_ON_BLACK", "media.end.black"),
@@ -396,6 +401,18 @@ impl MediaBin {
                     });
                 }),
             ))
+            .child(
+                self.choice_with_disabled(
+                    "mediaTransport.retrigger",
+                    "media.transport.retrigger",
+                    item["mediaTransport"]["retrigger"]
+                        .as_str()
+                        .unwrap_or("restart"),
+                    &RETRIGGER,
+                    false,
+                    cx,
+                ),
+            )
             .child(
                 self.choice_with_disabled(
                     "backgroundEndBehavior",

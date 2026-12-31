@@ -2923,7 +2923,7 @@
   "@media.transport.retrigger": {
     "description": "Native audio and video transport controls."
   },
-  "media.transport.restart": "Opnieuw starten",
+  "media.transport.restart": "Altijd",
   "@media.transport.restart": {
     "description": "Native audio and video transport controls."
   },
@@ -2931,7 +2931,7 @@
   "@media.transport.automatic": {
     "description": "Video retrigger mode following cue context and foreground/background behavior."
   },
-  "media.transport.continue": "Doorgaan",
+  "media.transport.continue": "Nooit",
   "@media.transport.continue": {
     "description": "Native audio and video transport controls."
   },

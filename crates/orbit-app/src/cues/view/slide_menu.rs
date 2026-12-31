@@ -8,10 +8,10 @@ pub enum SlideMenuRequest {
         section: Option<&'static str>,
         selected: Vec<String>,
     },
-    InspectMedia(String),
     InspectSlideMedia {
         item: String,
         slide: String,
+        action: Option<String>,
     },
     Settings(&'static str),
 }
@@ -963,7 +963,6 @@ impl CueView {
             .and_then(|name| name.to_str())
             .or_else(|| media.asset["title"].as_str())
             .unwrap_or(asset_id);
-        let asset_id = asset_id.to_owned();
         let edit = |label, change: fn(&SlideMedia, &mut Value), disabled| {
             let (runtime, item, slide, media) = (
                 self.runtime.clone(),
@@ -987,17 +986,17 @@ impl CueView {
         };
         let inspect = || {
             let owner = cx.weak_entity();
-            let (item, slide, id) = (item.id.clone(), slide_id.to_owned(), asset_id.clone());
-            let is_action = media.action_id.is_some();
+            let (item, slide, action) = (
+                item.id.clone(),
+                slide_id.to_owned(),
+                media.action_id.clone(),
+            );
             MenuItem::new(t.t("media.action.inspector"))
                 .on_click(move |_, _, cx| {
-                    let request = if is_action {
-                        SlideMenuRequest::InspectMedia(id.clone())
-                    } else {
-                        SlideMenuRequest::InspectSlideMedia {
-                            item: item.clone(),
-                            slide: slide.clone(),
-                        }
+                    let request = SlideMenuRequest::InspectSlideMedia {
+                        item: item.clone(),
+                        slide: slide.clone(),
+                        action: action.clone(),
                     };
                     let _ = owner.update(cx, |_, cx| cx.emit(request));
                 })

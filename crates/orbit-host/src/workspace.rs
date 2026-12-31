@@ -11362,7 +11362,7 @@ fn validate_audio_marker_dependencies(
     Ok(())
 }
 
-fn validate_media_runtime_settings(media: &Value) -> Result<(), String> {
+pub(crate) fn validate_media_runtime_settings(media: &Value) -> Result<(), String> {
     if media
         .get("mediaHardwareDecoding")
         .is_some_and(|mode| !matches!(mode.as_str(), Some("automatic" | "disabled")))

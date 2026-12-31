@@ -1,8 +1,15 @@
 use super::*;
 
+/// Where an inspected media action is stored.
+#[derive(Clone)]
+pub(crate) enum ActionOwner {
+    Macro(String),
+    Slide { item: String, slide: String },
+}
+
 #[derive(Clone)]
 pub(crate) struct MacroMedia {
-    pub macro_id: String,
+    pub owner: ActionOwner,
     pub action: Value,
     pub asset: Value,
 }
@@ -12,6 +19,7 @@ impl gpui::EventEmitter<MacroMedia> for MediaBin {}
 impl MacroMedia {
     fn prepare(&mut self) -> Result<(), String> {
         let details = &self.action["details"];
+        self.asset = orbit_host::media_action_asset(details, &self.asset).into_owned();
         let item = &mut self.asset;
         if let Some(title) = self.action["title"]
             .as_str()
@@ -21,7 +29,7 @@ impl MacroMedia {
         }
         for key in ["backgroundBehavior", "backgroundScale", "mediaEffects"] {
             if let Some(value) = details.get(key) {
-                item[key] = value.clone();
+                super::inspector::set_asset_field(item, key, value.clone());
             }
         }
         if item["type"] == "video" {
@@ -52,9 +60,12 @@ impl MacroMedia {
             | "markers" => {
                 details[key] = value.clone();
             }
+            key if orbit_host::ACTION_MEDIA_FIELDS.contains(&key) => {
+                details[key] = value.clone();
+            }
             _ => return,
         }
-        self.asset[key] = value;
+        super::inspector::set_asset_field(&mut self.asset, key, value);
         cx.emit(self.clone());
         cx.notify();
     }
@@ -80,20 +91,52 @@ impl SlideMedia {
 }
 
 impl MediaBin {
-    pub(crate) fn open_slide_inspector(&mut self, item: &str, slide: &str, cx: &mut Context<Self>) {
+    /// Inspects a media action of the slide, or without `action` the media connected to the slide itself.
+    pub(crate) fn open_slide_inspector(
+        &mut self,
+        item: &str,
+        slide: &str,
+        action: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let content = self.runtime.content.read(cx);
-        let Some(asset) = content
+        let Some(entry) = content
             .items
             .get(item)
             .and_then(|item| item.value["slides"].as_array())
             .and_then(|slides| slides.iter().find(|entry| entry["id"] == slide))
-            .and_then(|slide| {
-                let asset = self
-                    .media
-                    .iter()
-                    .find(|asset| asset["id"] == slide["mediaBackgroundId"])?;
-                Some(orbit_host::slide_media_asset(slide, asset).into_owned())
-            })
+        else {
+            return;
+        };
+        if let Some(action) = action {
+            let Some(action) = entry["actions"]
+                .as_array()
+                .and_then(|actions| actions.iter().find(|entry| entry["id"] == action))
+            else {
+                return;
+            };
+            let target = &action["targetId"];
+            let Some(asset) = self.media.iter().find(|asset| {
+                target.is_string() && (asset["id"] == *target || asset["sourceId"] == *target)
+            }) else {
+                return;
+            };
+            let edit = MacroMedia {
+                owner: ActionOwner::Slide {
+                    item: item.to_owned(),
+                    slide: slide.to_owned(),
+                },
+                action: action.clone(),
+                asset: asset.clone(),
+            };
+            self.open_macro_inspector(edit, cx);
+            return;
+        }
+        let Some(asset) = self
+            .media
+            .iter()
+            .find(|asset| asset["id"] == entry["mediaBackgroundId"])
+            .map(|asset| orbit_host::slide_media_asset(entry, asset).into_owned())
         else {
             return;
         };

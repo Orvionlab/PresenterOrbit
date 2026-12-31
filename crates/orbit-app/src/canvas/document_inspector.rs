@@ -3,7 +3,7 @@ use super::{
     content_document::DocumentKind,
     view::{CanvasEvent, SlideCanvas},
 };
-use crate::settings::rows::Choices;
+use crate::{media::video_loop::RETRIGGER, settings::rows::Choices};
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 use orbit_ui::{
     controls::{
@@ -73,11 +73,6 @@ impl SlideCanvas {
             .or(target_id.as_deref())
             .map(str::to_owned);
         let has_asset = current.is_some();
-        let glyph = if current.is_some_and(|asset| asset["type"] == "video") {
-            "video"
-        } else {
-            "polaroid"
-        };
         let active = self.editor.action_picker == "theme-media";
         let mut section = div().flex().flex_col().gap(theme.metrics.space_xs);
         let header = PanelHeader::new(label.clone());
@@ -108,14 +103,14 @@ impl SlideCanvas {
                         .flex()
                         .items_center()
                         .gap(theme.metrics.space_xs)
-                        .child(orbit_ui::icon(glyph).text_color(theme.colors.text_muted))
+                        .child(orbit_ui::icon("polaroid").text_color(theme.colors.text_muted))
                         .child(div().min_w_0().truncate().child(title)),
                 )
                 .child(
                     div()
                         .flex()
                         .gap(theme.metrics.space_xs)
-                        .child(
+                        .child(half_width(
                             ActionButton::new(
                                 "theme-media-action-inspect",
                                 t.t("theme.mediaAction.inspect"),
@@ -130,8 +125,8 @@ impl SlideCanvas {
                                     }
                                 },
                             )),
-                        )
-                        .child(
+                        ))
+                        .child(half_width(
                             ActionButton::new(
                                 "theme-media-action-choose",
                                 t.t("theme.mediaAction.choose"),
@@ -142,7 +137,7 @@ impl SlideCanvas {
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.toggle_theme_media_picker(cx);
                             })),
-                        ),
+                        )),
                 );
         }
         if active {
@@ -367,7 +362,7 @@ impl SlideCanvas {
                 if let Some(chart) = self.document_tab_widgets(window, cx).into_iter().next() {
                     body = body.child(separator(cx)).child(chart);
                 }
-                for kind in ["video-input", "media"] {
+                for kind in ["media", "video-input"] {
                     body = body
                         .child(separator(cx))
                         .child(self.document_action_section(kind, window, cx));
@@ -614,6 +609,7 @@ impl SlideCanvas {
             let target = action.and_then(|a| a["targetId"].as_str()).unwrap_or("");
             let workspace = &self.runtime.content.read(cx).workspace;
             let mut behavior = if media { "foreground" } else { "video-input" };
+            let mut transport = None;
             if media {
                 let asset = workspace["media"]
                     .as_array()
@@ -630,21 +626,16 @@ impl SlideCanvas {
                     .or_else(|| asset?["title"].as_str())
                     .unwrap_or(target)
                     .to_owned();
-                let inspect = asset.and_then(|a| a["id"].as_str()).map(str::to_owned);
                 let inspect_slide = id.as_deref() == Some(SLIDE_MEDIA);
+                let inspect = id.clone().filter(|_| !inspect_slide);
                 let choose = id.clone();
-                let glyph = if asset.is_some_and(|a| a["type"] == "video") {
-                    "video"
-                } else {
-                    "polaroid"
-                };
                 section = section
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(theme.metrics.space_xs)
-                            .child(orbit_ui::icon(glyph).text_color(theme.colors.text_muted))
+                            .child(orbit_ui::icon("polaroid").text_color(theme.colors.text_muted))
                             .child(div().flex_1().min_w_0().truncate().child(title))
                             .child(
                                 IconButton::new(
@@ -670,45 +661,60 @@ impl SlideCanvas {
                         div()
                             .flex()
                             .gap(theme.metrics.space_xs)
-                            .child(
+                            .child(half_width(
                                 ActionButton::new(
                                     SharedString::from(format!("inspect-{id:?}")),
-                                    t.t("media.action.inspector"),
+                                    t.t("theme.mediaAction.inspect"),
                                 )
                                 .compact()
-                                .disabled(disabled || inspect.is_none())
+                                .variant(ButtonVariant::Secondary)
+                                .disabled(disabled || asset.is_none())
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
-                                        if inspect_slide {
-                                            cx.emit(CanvasEvent::InspectSlideMedia {
-                                                item: view.theme_id.clone(),
-                                                slide: view.slide_id.clone(),
-                                            })
-                                        } else if let Some(id) = &inspect {
-                                            cx.emit(CanvasEvent::InspectMedia(id.clone()))
-                                        }
+                                        cx.emit(CanvasEvent::InspectSlideMedia {
+                                            item: view.theme_id.clone(),
+                                            slide: view.slide_id.clone(),
+                                            action: inspect.clone(),
+                                        })
                                     },
                                 )),
-                            )
-                            .child(
+                            ))
+                            .child(half_width(
                                 ActionButton::new(
                                     SharedString::from(format!("choose-{id:?}")),
                                     t.t("theme.mediaAction.choose"),
                                 )
                                 .compact()
+                                .variant(ButtonVariant::Secondary)
                                 .disabled(disabled)
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
                                         view.pick_visual_file(None, choose.clone(), cx)
                                     },
                                 )),
-                            ),
+                            )),
                     );
                 if asset.is_some_and(|a| a["type"] == "audio") {
                     continue;
                 }
                 if asset.is_some_and(|a| a["backgroundBehavior"] == "background") {
                     behavior = "background";
+                }
+                if let Some(asset) = asset.filter(|a| a["type"] == "video") {
+                    let own = if inspect_slide {
+                        orbit_host::slide_media_asset(slide, asset)["mediaTransport"].clone()
+                    } else {
+                        orbit_host::media_action_transport(
+                            action.and_then(|a| a["details"].get("mediaTransport")),
+                            asset,
+                        )
+                        .unwrap_or_default()
+                    };
+                    transport = Some(if own.is_null() {
+                        orbit_host::default_media_transport()
+                    } else {
+                        own
+                    });
                 }
             } else {
                 let inputs = workspace["videoInputs"].as_array().into_iter().flatten();
@@ -764,9 +770,10 @@ impl SlideCanvas {
                     .child(
                         ActionButton::new(
                             SharedString::from(format!("inspect-input-{id:?}")),
-                            t.t("media.action.inspector"),
+                            t.t("theme.mediaAction.inspect"),
                         )
                         .compact()
+                        .variant(ButtonVariant::Secondary)
                         .disabled(disabled || selected_input_missing)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(action) = &inspect {
@@ -786,6 +793,7 @@ impl SlideCanvas {
             let behavior = action
                 .and_then(|a| a["details"][key].as_str())
                 .unwrap_or(behavior);
+            let retrigger_action = id.clone();
             let mut choices = vec![
                 SelectOption::new("foreground".to_owned(), t.t("media.behavior.foreground")),
                 SelectOption::new("background".to_owned(), t.t("media.behavior.background")),
@@ -813,6 +821,41 @@ impl SlideCanvas {
                     cx,
                 ),
             ));
+            if let Some(transport) = transport {
+                let id = retrigger_action;
+                section = section.child(Field::new(
+                    t.t("media.transport.retrigger"),
+                    self.editor.action_menu.render(
+                        Choices {
+                            id: format!("media-retrigger-{id:?}"),
+                            options: RETRIGGER
+                                .map(|(value, label)| {
+                                    SelectOption::new(value.to_owned(), t.t(label))
+                                })
+                                .to_vec(),
+                            selected: transport["retrigger"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            disabled: disabled || id.is_none(),
+                            extra: None,
+                        },
+                        |view: &mut Self| &mut view.editor.action_menu,
+                        move |view, value, cx| {
+                            let mut transport = transport.clone();
+                            transport["retrigger"] = json!(value);
+                            view.patch_action_detail(
+                                kind,
+                                id.as_deref(),
+                                "mediaTransport",
+                                transport,
+                                cx,
+                            )
+                        },
+                        cx,
+                    ),
+                ));
+            }
         }
         section.into_any_element()
     }
@@ -843,8 +886,23 @@ impl SlideCanvas {
     ) {
         let mut slide = (*self.slide).clone();
         if id == Some(SLIDE_MEDIA) {
-            slide["mediaBackgroundOnly"] = json!(value == "background");
-            slide["mediaBackgroundBehavior"] = value;
+            if key == "mediaTransport" {
+                let workspace = &self.runtime.content.read(cx).workspace;
+                let Some(asset) = workspace["media"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|asset| asset["id"] == slide["mediaBackgroundId"])
+                else {
+                    return;
+                };
+                let mut asset = orbit_host::slide_media_asset(&slide, asset).into_owned();
+                asset[key] = value;
+                orbit_host::store_slide_media(&mut slide, &asset);
+            } else {
+                slide["mediaBackgroundOnly"] = json!(value == "background");
+                slide["mediaBackgroundBehavior"] = value;
+            }
             self.save_inspector_slide(slide, cx);
             return;
         }
@@ -981,6 +1039,11 @@ impl SlideCanvas {
     }
 }
 
+/// Stretches a button over an equal share of its row.
+fn half_width(button: ActionButton) -> impl IntoElement {
+    div().flex_1().min_w_0().flex().flex_col().child(button)
+}
+
 fn separator(cx: &gpui::App) -> impl IntoElement {
     div()
         .w_full()
@@ -1028,6 +1091,9 @@ fn patch_action(
                 if let Some(details) = actions[index]["details"].as_object_mut() {
                     details.remove("mediaTransport");
                     details.remove("unsupportedMediaTransport");
+                    for key in orbit_host::ACTION_MEDIA_FIELDS {
+                        details.remove(key);
+                    }
                 }
             }
             actions[index]["targetId"] = json!(target);
