@@ -9,8 +9,7 @@ enum PreviewJump {
 
 impl MediaBin {
     pub(super) fn preview_duration(&self) -> Option<f64> {
-        self.details
-            .get(&self.selected)
+        self.inspector_details()
             .and_then(|details| details.metadata["durationSeconds"].as_f64())
             .filter(|duration| duration.is_finite() && *duration > 0.)
     }
@@ -23,8 +22,7 @@ impl MediaBin {
             return self.preview_position;
         }
         let fps = self
-            .details
-            .get(&self.selected)
+            .inspector_details()
             .and_then(|details| details.metadata["fps"].as_f64());
         (duration - fps.map_or(0.01, |fps| 1. / fps)).max(0.)
     }

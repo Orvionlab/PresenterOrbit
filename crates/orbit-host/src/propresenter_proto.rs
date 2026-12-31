@@ -6682,6 +6682,12 @@ fn decode_media_action(media: &[Field], action: &mut Map<String, Value>) {
     if let (Some("image" | "video"), Some(element)) = (kind, element.as_deref()) {
         decode_action_drawing(element, &mut details);
     }
+    if let Some(duration) = action
+        .get("durationSeconds")
+        .filter(|_| kind == Some("image"))
+    {
+        details.insert("imageDurationSeconds".into(), duration.clone());
+    }
     if details.get("mediaType").is_some_and(|kind| kind == "video") {
         // Action delay is scheduled separately. Only bin cues put it in the transport.
         if let Some(settings) =
@@ -7102,6 +7108,13 @@ fn media_bin_visual_settings(
     }
     if let Some(video) = decode_video_settings(action, media, element) {
         settings.extend(video?);
+    }
+    if media_action_type(element) == "image" {
+        for (field, key) in [(4, "imageDelaySeconds"), (8, "imageDurationSeconds")] {
+            if let Some(seconds) = finite_f64_field(action, field).filter(|value| *value > 0.) {
+                settings.insert(key.into(), json!(seconds));
+            }
+        }
     }
     Ok(settings)
 }

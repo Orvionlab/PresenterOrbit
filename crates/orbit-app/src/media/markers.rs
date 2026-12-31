@@ -108,11 +108,14 @@ impl MediaBin {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                move |this, input, event: &InputEvent, _, cx| {
+                move |this, input, event: &InputEvent, window, cx| {
                     if this.selected != owner
                         || !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
                     {
                         return;
+                    }
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        window.blur(cx);
                     }
                     let text = input.read(cx).value().to_string();
                     let value = if numeric && text.trim().is_empty() {

@@ -67,9 +67,11 @@ pub(crate) fn thumbnail_image(
     if !matches!(item["type"].as_str(), Some("image" | "video")) {
         return Err("Thumbnails require an image or video asset.".into());
     }
-    let stored = item["thumbnailFile"]
-        .as_str()
-        .filter(|_| item["thumbnailMissing"] != true);
+    let video = item["type"] == "video";
+    // A captured video thumbnail holds the settings of that moment, so it only stands in for a missing source.
+    let stored = item["thumbnailFile"].as_str().filter(|_| {
+        item["thumbnailMissing"] != true && !(video && asset_path(workspace_path, item).is_ok())
+    });
     let image = if let Some(file) = stored {
         let folder = workspace_path
             .parent()
@@ -86,27 +88,21 @@ pub(crate) fn thumbnail_image(
     } else {
         source_image(workspace_path, item)?
     };
+    let picture_size = if video && stored.is_none() && item["mediaCrop"] == true {
+        crate::media_metadata::picture_size(&asset_path(workspace_path, item)?)?
+    } else {
+        (image.width(), image.height())
+    };
     // The integer thumbnail upsampler can truncate fully opaque alpha to 254.
     let image = image.resize(480, 480, image::imageops::FilterType::Triangle);
-    if item["type"] == "image" {
-        return crate::native_compositor::image_thumbnail(image, item);
+    if video && stored.is_some() {
+        return crate::native_compositor::asset_thumbnail(
+            image,
+            picture_size,
+            &json!({"type":"video"}),
+        );
     }
-    let mut picture = image.into_rgba8();
-    // A captured thumbnail already shows the transform it was captured with.
-    if stored.is_none() {
-        picture = crate::native_compositor::oriented_still(picture, item);
-    }
-    let (width, height) = (picture.width() as usize, picture.height() as usize);
-    let mut pixels = picture.into_raw();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    Ok(crate::native_compositor::NativeFrame {
-        width,
-        height,
-        pixels,
-        dynamic_media: false,
-    })
+    crate::native_compositor::asset_thumbnail(image, picture_size, item)
 }
 
 fn source_image(workspace_path: &Path, item: &Value) -> Result<image::DynamicImage, String> {

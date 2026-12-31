@@ -285,6 +285,7 @@ impl MediaBin {
                 .and_then(|media| media.iter().find(|item| item["id"] == self.selected))
                 .map(|item| item.get("markers").cloned().unwrap_or_else(|| json!([])));
         }
+        self.drop_released_crop();
         self.source = Default::default();
         self.refresh(cx);
         self.runtime.status.update(cx, |status, cx| {

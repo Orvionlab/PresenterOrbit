@@ -2,7 +2,7 @@ use gpui::{
     div, prelude::*, relative, AnyElement, App, ElementId, Entity, Focusable, Pixels, SharedString,
     Window,
 };
-use gpui_base::input::{Input, InputEditorStyle, InputState, TextareaState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState, TextareaState};
 use gpui_base::slider::SliderState;
 use gpui_base::{InputBase, Slider, SliderIndicator, SliderThumb, SliderTrack};
 
@@ -247,6 +247,19 @@ pub(super) fn show_selection(state: &Entity<InputState>, cx: &mut App) {
 struct FieldFocus {
     focused: bool,
     pressed: bool,
+}
+
+/// Enter saves a field through its owner, after which the field gives up the focus.
+pub(super) fn blur_on_enter(state: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    window.use_keyed_state(("enter", state.entity_id()), cx, |window, cx| {
+        cx.subscribe_in(state, window, |_, state, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && state.read(cx).focus_handle(cx).is_focused(window)
+            {
+                window.blur(cx);
+            }
+        })
+    });
 }
 
 /// Selects the whole value when the field gets focus, so typing replaces it. A drag keeps its own selection.

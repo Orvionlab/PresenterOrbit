@@ -51,6 +51,15 @@ pub fn is_cloud_only(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// The size of the picture in the file, however small it is decoded.
+pub(crate) fn picture_size(path: &Path) -> Result<(u32, u32), String> {
+    let metadata = probe(&json!(path))?;
+    match (metadata["width"].as_f64(), metadata["height"].as_f64()) {
+        (Some(width), Some(height)) => Ok((width as u32, height as u32)),
+        _ => Err("Media has no picture size.".into()),
+    }
+}
+
 pub fn probe(source: &Value) -> Result<Value, String> {
     let path = crate::native_media::resolve_media_path(source)
         .filter(|path| path.is_file())

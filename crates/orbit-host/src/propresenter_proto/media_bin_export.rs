@@ -430,15 +430,7 @@ fn encode_media_playlist_item(
     put_string(2, title, &mut action);
     put_varint(6, 1, &mut action); // Action.isEnabled
     put_varint(9, 2, &mut action); // ACTION_TYPE_MEDIA
-    if let Some(delay) = media
-        .get("mediaTransport")
-        .and_then(|transport| transport.get("delaySeconds"))
-        .and_then(Value::as_f64)
-    {
-        if delay > 0.0 {
-            put_f64(4, delay, &mut action);
-        }
-    }
+    put_media_times(media, &mut action);
     put_message(20, action_media, &mut action);
 
     let mut cue = Vec::new();
@@ -582,6 +574,19 @@ fn encode_action_media(
     Ok(action_media)
 }
 
+/// The delay before the media goes on air, and how long a picture stays up.
+fn put_media_times(media: &Value, action: &mut Vec<u8>) {
+    for (field, value) in [
+        (4, &media["mediaTransport"]["delaySeconds"]),
+        (4, &media["imageDelaySeconds"]),
+        (8, &media["imageDurationSeconds"]),
+    ] {
+        if let Some(seconds) = value.as_f64().filter(|seconds| *seconds > 0.) {
+            put_f64(field, seconds, action);
+        }
+    }
+}
+
 /// A slide's media background as the media action of its cue.
 pub(super) fn encode_media_cue_action(
     media: &Value,
@@ -602,6 +607,7 @@ pub(super) fn encode_media_cue_action(
     put_string(2, media["title"].as_str().unwrap_or(media_id), &mut action);
     put_varint(6, 1, &mut action);
     put_varint(9, 2, &mut action); // ACTION_TYPE_MEDIA
+    put_media_times(media, &mut action);
     put_message(
         20,
         encode_action_media(media, "slide media", relative)?,
@@ -860,12 +866,19 @@ pub(super) fn encode_imported_media_action(
     }
     let empty = Map::new();
     super::marker_action_export::encode_label(details.as_object().unwrap_or(&empty), &mut encoded)?;
-    if let Some(delay) = action["delaySeconds"].as_f64().filter(|value| *value > 0.0) {
+    // The picture waits for its own delay after the delay of the action.
+    let delay = ["delaySeconds", "imageDelaySeconds"]
+        .into_iter()
+        .zip([action, details])
+        .filter_map(|(key, owner)| owner[key].as_f64())
+        .sum::<f64>();
+    if delay > 0.0 {
         put_f64(4, delay, &mut encoded);
     }
     put_varint(6, u64::from(action["enabled"] != false), &mut encoded);
-    if let Some(duration) = action["durationSeconds"]
+    if let Some(duration) = details["imageDurationSeconds"]
         .as_f64()
+        .or_else(|| action["durationSeconds"].as_f64())
         .filter(|value| *value > 0.0)
     {
         put_f64(8, duration, &mut encoded);

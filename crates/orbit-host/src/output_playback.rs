@@ -794,6 +794,7 @@ struct SourcePlayback {
     media: Option<PlaybackTrack>,
     music: Option<PlaybackTrack>,
     announcement: Option<PlaybackTrack>,
+    picture: Option<DelayedPicture>,
     scroll_visual_key: Option<String>,
     scroll_sequence: u64,
     scroll_content_key: String,
@@ -1006,6 +1007,19 @@ impl PlaybackRegistry {
             let source = self.sources.entry(source_id.to_string()).or_default();
             sync_media_track(&mut source.media, content, now);
             sync_music_track(source, content, now);
+            if let Some(identity) = picture_identity(content) {
+                // A picture that a look hides and shows again does not wait a second time.
+                if source
+                    .picture
+                    .as_ref()
+                    .is_none_or(|(taken, _)| *taken != identity)
+                {
+                    let visible_at = content["backgroundImageDelaySeconds"]
+                        .as_f64()
+                        .map(|delay| unix_time_millis().saturating_add((delay * 1000.) as u64));
+                    source.picture = Some((identity, visible_at));
+                }
+            }
             sync_media_track(
                 &mut source.announcement,
                 &content["announcementOverlay"],
@@ -1036,6 +1050,13 @@ impl PlaybackRegistry {
             "scrollContentKey".to_string(),
             json!(source.scroll_content_key),
         );
+        if let Some((_, Some(visible_at))) = source
+            .picture
+            .as_ref()
+            .filter(|(taken, _)| picture_identity(content).as_ref() == Some(taken))
+        {
+            value.insert("backgroundVisibleAtMs".into(), json!(visible_at));
+        }
         let captured_at = unix_time_millis();
         sync_decoded_video_duration(source.media.as_mut(), content, now);
         sync_decoded_video_duration(
@@ -1560,6 +1581,18 @@ fn normalize_audio_delay(value: Option<&Value>) -> i64 {
         .unwrap_or(0.0)
         .max(0.0)
         .round() as i64
+}
+
+/// A taken picture, and when it goes on air if it has a delay.
+type DelayedPicture = (String, Option<u64>);
+
+fn picture_identity(content: &Value) -> Option<String> {
+    let url = content
+        .get("backgroundMediaPath")
+        .or_else(|| content.get("backgroundMediaUrl"))
+        .and_then(Value::as_str)
+        .filter(|_| content["backgroundMediaType"] == "image")?;
+    Some(track_identity(url, content.get("backgroundSelectionId")))
 }
 
 fn sync_media_track(media: &mut Option<PlaybackTrack>, content: &Value, now: Instant) {

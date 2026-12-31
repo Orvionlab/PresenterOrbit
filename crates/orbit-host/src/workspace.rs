@@ -10691,7 +10691,9 @@ fn write_media(
     }))
 }
 
-const MEDIA_ITEM_FIELDS: [&str; 15] = [
+const MEDIA_ITEM_FIELDS: [&str; 17] = [
+    "imageDelaySeconds",
+    "imageDurationSeconds",
     "backgroundNextCue",
     "audioPlayback",
     "audioLoopCount",
@@ -11486,6 +11488,16 @@ pub(crate) fn validate_media_runtime_settings(media: &Value) -> Result<(), Strin
             return Err(
                 "Audio preview trim requires a valid in point and an optional out point.".into(),
             );
+        }
+    }
+    for (key, may_be_zero) in [("imageDelaySeconds", true), ("imageDurationSeconds", false)] {
+        if media.get(key).is_some_and(|value| {
+            media["type"] != "image"
+                || !value.as_f64().is_some_and(|seconds| {
+                    seconds.is_finite() && (seconds > 0. || may_be_zero && seconds == 0.)
+                })
+        }) {
+            return Err(format!("{key} requires an image and a valid time."));
         }
     }
     if let Some(cue) = media.get("backgroundNextCue") {

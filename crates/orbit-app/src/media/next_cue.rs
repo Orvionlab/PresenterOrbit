@@ -6,8 +6,8 @@ use orbit_ui::controls::{MenuEntry, MenuItem};
 
 pub(super) const FIELD: &str = "backgroundNextCue";
 const POLL: Duration = Duration::from_millis(100);
-/// How long a picture stays up before its next cue.
-const PICTURE: Duration = Duration::from_millis(500);
+pub(super) const PICTURE_DELAY: &str = "imageDelaySeconds";
+pub(super) const PICTURE_DURATION: &str = "imageDurationSeconds";
 
 /// A decoder for the next video takes a moment to start, so it is made ready this long before the end.
 const PREPARE: Duration = Duration::from_secs(5);
@@ -15,6 +15,38 @@ const PREPARE: Duration = Duration::from_secs(5);
 pub(super) const DRAW: Duration = Duration::from_millis(30);
 /// The end of a video is never cut by more than this.
 const MAX_LEAD: Duration = Duration::from_millis(150);
+
+/// How long the previous media stays up after a picture is taken.
+pub(super) fn picture_delay(item: &Value) -> f64 {
+    item[PICTURE_DELAY].as_f64().unwrap_or(0.)
+}
+
+/// How long a picture stays up before its next cue.
+pub(super) fn picture_duration(item: &Value) -> f64 {
+    item[PICTURE_DURATION].as_f64().unwrap_or(0.5)
+}
+
+/// The live media with the settings of this take, because a slide or an action can own them.
+fn taken_media<'a>(item: &'a Value, live: &Value) -> std::borrow::Cow<'a, Value> {
+    let own = &live["backgroundTransportOverride"];
+    if own["selectionId"] != live["backgroundSelectionId"] {
+        return std::borrow::Cow::Borrowed(item);
+    }
+    let mut item = orbit_host::slide_media_asset(own, item);
+    if own["transport"].is_object() {
+        item.to_mut()["mediaTransport"] = own["transport"].clone();
+    }
+    item
+}
+
+/// Which media the audience sees while the delay of a new take runs.
+#[derive(Default)]
+pub(super) struct Airing {
+    selection: Value,
+    /// When the delay of the take is over.
+    until: Option<std::time::Instant>,
+    shown: Option<String>,
+}
 
 /// How long the program has been playing this take.
 fn running(playback: &Value) -> Option<Duration> {
@@ -95,13 +127,19 @@ impl MediaBin {
                 wait = POLL;
                 let request = this.update(cx, |this, cx| {
                     this.adopt_take(cx);
+                    this.follow_airing(cx);
                     let taken = this.next_cue.as_ref()?;
                     let output = this.runtime.output.read(cx);
                     if taken.picture {
+                        let item = this
+                            .media
+                            .iter()
+                            .find(|item| item["id"] == output.live["backgroundId"])?;
+                        let item = taken_media(item, &output.live);
                         let clock = json!({
                             "status": "playing", "rate": 1.,
                             "currentTime": taken.at.elapsed().as_secs_f64(),
-                            "outSeconds": PICTURE.as_secs_f64(),
+                            "outSeconds": picture_delay(&item) + picture_duration(&item),
                         });
                         wait = next_poll(&clock, Duration::ZERO);
                         this.advance_next_cue(&clock, Duration::ZERO, cx);
@@ -135,6 +173,7 @@ impl MediaBin {
                     }
                     match answer {
                         Ok(playback) => {
+                            this.correct_airing(&playback);
                             this.measure_take(&playback);
                             wait = next_poll(&playback, this.next_cue_lead);
                             this.advance_next_cue(&playback, this.next_cue_lead, cx)
@@ -179,6 +218,62 @@ impl MediaBin {
                 timed: true,
                 picture: item["type"] == "image",
             });
+    }
+
+    /// Notes the end of the delay of a new take, and when its media replaces the previous one.
+    pub(super) fn follow_airing(&mut self, cx: &mut Context<Self>) {
+        let live = &self.runtime.output.read(cx).live;
+        let now = std::time::Instant::now();
+        let id = live["backgroundId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let selection = &live["backgroundSelectionId"];
+        if self.airing.selection != *selection {
+            let delay = self
+                .media
+                .iter()
+                .find(|item| id.as_deref() == Some(text(item, "id")))
+                .map_or(0., |item| {
+                    let item = taken_media(item, live);
+                    if item["type"] == "image" {
+                        picture_delay(&item)
+                    } else {
+                        item["mediaTransport"]["delaySeconds"]
+                            .as_f64()
+                            .unwrap_or(0.)
+                    }
+                });
+            self.airing.selection = selection.clone();
+            self.airing.until = Duration::try_from_secs_f64(delay)
+                .ok()
+                .and_then(|delay| now.checked_add(delay));
+            cx.notify();
+        }
+        if id.is_none() || self.airing.until.is_some_and(|until| until <= now) {
+            self.airing.until = None;
+            if self.airing.shown != id {
+                self.airing.shown = id;
+                cx.notify();
+            }
+        }
+    }
+
+    /// A paused video also pauses its delay, so the program knows best when it is over.
+    fn correct_airing(&mut self, playback: &Value) {
+        if let (Some(until), Some(delayed)) =
+            (self.airing.until.as_mut(), playback["delayed"].as_bool())
+        {
+            let now = std::time::Instant::now();
+            *until = if delayed { now + POLL * 10 } else { now };
+        }
+    }
+
+    /// The previous media, while it stays on air during the delay of the live take.
+    pub(super) fn outgoing_media(&self, live: &Value) -> Option<&str> {
+        (self.airing.until.is_some() && self.airing.selection == live["backgroundSelectionId"])
+            .then_some(self.airing.shown.as_deref()?)
+            .filter(|id| live["backgroundId"].is_string() && live["backgroundId"] != *id)
     }
 
     /// A video with something to follow it holds its last frame until that is on air.

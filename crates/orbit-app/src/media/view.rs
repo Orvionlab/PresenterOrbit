@@ -6,6 +6,8 @@ pub(crate) use assets::transparency_background;
 #[path = "audio_bin.rs"]
 mod audio_bin;
 pub use audio_bin::AudioBin;
+#[path = "crop.rs"]
+mod crop;
 #[path = "effects.rs"]
 mod effects;
 #[path = "gesture.rs"]
@@ -122,6 +124,7 @@ pub struct MediaBin {
     preview_position: f64,
     preview_trim_drag: Option<preview_timeline::TrimDrag>,
     preview_marker_drag: Option<preview_timeline::MarkerDrag>,
+    crop_drag: Option<crop::CropDrag>,
     details: std::collections::HashMap<String, assets::AssetDetails>,
     /// Shown media whose file is not downloaded to this computer.
     cloud_only: HashSet<String>,
@@ -187,6 +190,7 @@ pub struct MediaBin {
     rows: Vec<Value>,
     playlist: Playlist,
     next_cue: Option<next_cue::Taken>,
+    airing: next_cue::Airing,
     next_cue_lead: Duration,
     selected: String,
     marquee: Option<orbit_ui::controls::Marquee>,
@@ -434,6 +438,7 @@ impl MediaBin {
             preview_position: 0.,
             preview_trim_drag: None,
             preview_marker_drag: None,
+            crop_drag: None,
             details: Default::default(),
             preparation: Default::default(),
             grid_columns: 7,
@@ -502,6 +507,7 @@ impl MediaBin {
             rows: vec![],
             playlist: Playlist::default(),
             next_cue: None,
+            airing: Default::default(),
             next_cue_lead: next_cue::DRAW,
             audio_fade: None,
             selected: String::new(),
@@ -1281,8 +1287,7 @@ impl MediaBin {
             .as_ref()
             .is_some_and(|source| source["type"] == "video")
             && self
-                .details
-                .get(&self.selected)
+                .inspector_details()
                 .is_some_and(|details| details.metadata["hasAudio"] == false);
         let guard = self.preview_generation.clone();
         let generation = guard.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1711,6 +1716,7 @@ impl MediaBin {
             });
             cx.notify();
         });
+        self.follow_airing(cx);
     }
     fn scrollbar_space(&self, cx: &Context<Self>) -> gpui::Pixels {
         let Some(bounds) = *self.grid_bounds.borrow() else {
@@ -1859,6 +1865,11 @@ impl MediaBin {
         };
         let live = self.runtime.output.read(cx).live.clone();
         let on_air = live["audioId"] == id || live["backgroundId"] == id;
+        let tally = if on_air {
+            Some(theme.colors.live)
+        } else {
+            (self.outgoing_media(&live) == Some(id.as_str())).then_some(theme.colors.live_outgoing)
+        };
         let title = text(&item, "title").to_string();
         let image = audio
             .then(|| item["thumbnailFile"].as_str())
@@ -1973,6 +1984,11 @@ impl MediaBin {
         let next_cue = (grid && visual_asset)
             .then(|| next_cue::badge(&item, &self.media, *cx.global::<Translator>()))
             .flatten();
+        let badge_color = if grid && selected {
+            theme.colors.accent_text
+        } else {
+            theme.colors.text_muted
+        };
         let preview = grid.then(|| {
             let label = if item["motionBackgroundLive"] == true {
                 Some(
@@ -2048,14 +2064,8 @@ impl MediaBin {
                     )
                 })
                 .children(self.cloud_badge(&id, cx))
-                .when(on_air, |frame| {
-                    frame.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .border_2()
-                            .border_color(theme.colors.live),
-                    )
+                .when_some(tally, |frame, color| {
+                    frame.child(div().absolute().inset_0().border_2().border_color(color))
                 })
         });
         div()
@@ -2083,14 +2093,8 @@ impl MediaBin {
                     .when(!(audio && on_air), |row| {
                         row.hover(|row| row.bg(theme.colors.accent_soft))
                     })
-                    .when(on_air && !audio, |row| {
-                        row.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_l_2()
-                                .border_color(theme.colors.live),
-                        )
+                    .when_some(tally.filter(|_| !audio), |row, color| {
+                        row.child(div().absolute().inset_0().border_l_2().border_color(color))
                     })
             })
             .when(audio, |row| {
@@ -2142,6 +2146,12 @@ impl MediaBin {
                 )
             })
             .when(audio, |row| row.gap(theme.metrics.space_xs))
+            .when(grid && selected, |tile| {
+                tile.child(
+                    orbit_ui::controls::thumbnail_selection(gpui::Pixels::ZERO, cx)
+                        .bg(theme.colors.selected),
+                )
+            })
             .children(preview)
             .children(table)
             .when(grid || audio, |row| {
@@ -2152,6 +2162,9 @@ impl MediaBin {
                         .gap(theme.metrics.space_xs)
                         .when(grid, |footer| {
                             footer.h(theme.metrics.row_height).flex_none().min_w_0()
+                        })
+                        .when(grid && selected, |footer| {
+                            footer.text_color(theme.colors.accent_text)
                         })
                         .when(!grid, |footer| footer.flex_1().min_w_0())
                         .when(grid, |footer| {
@@ -2181,10 +2194,11 @@ impl MediaBin {
                                     .flex_none()
                                     .aria_label(label.clone())
                                     .tooltip(orbit_ui::controls::tooltip_text(label))
-                                    .child(
-                                        orbit_ui::icon("square-half")
-                                            .text_color(theme.colors.accent),
-                                    ),
+                                    .child(orbit_ui::icon("square-half").text_color(if selected {
+                                        theme.colors.accent_text
+                                    } else {
+                                        theme.colors.accent
+                                    })),
                             )
                         })
                         .when(foreground, |footer| {
@@ -2210,9 +2224,7 @@ impl MediaBin {
                                     .flex_none()
                                     .aria_label(label.clone())
                                     .tooltip(orbit_ui::controls::tooltip_text(label))
-                                    .child(
-                                        orbit_ui::icon(icon).text_color(theme.colors.text_muted),
-                                    ),
+                                    .child(orbit_ui::icon(icon).text_color(badge_color)),
                             )
                         })
                         .when_some(next_cue, |footer, (icon, label)| {
@@ -2224,9 +2236,7 @@ impl MediaBin {
                                     .flex_none()
                                     .aria_label(label.clone())
                                     .tooltip(orbit_ui::controls::tooltip_text(label))
-                                    .child(
-                                        orbit_ui::icon(icon).text_color(theme.colors.text_muted),
-                                    ),
+                                    .child(orbit_ui::icon(icon).text_color(badge_color)),
                             )
                         }),
                 )
@@ -2249,12 +2259,6 @@ impl MediaBin {
                         cx.stop_propagation();
                         cx.notify();
                     },
-                ))
-            })
-            .when(grid && selected, |tile| {
-                tile.child(orbit_ui::controls::thumbnail_selection(
-                    gpui::Pixels::ZERO,
-                    cx,
                 ))
             })
             .when_some(marker, |tile, after| {

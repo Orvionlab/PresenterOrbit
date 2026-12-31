@@ -184,6 +184,8 @@ pub struct OutputScene {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_transport: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image_delay_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_scale: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_playback: Option<String>,
@@ -1239,7 +1241,7 @@ fn layer_transition_context(
         input.slide_transition.as_ref(),
     )?;
     let media_defined = default("background").is_some()
-        || background.media_type == "video"
+        || matches!(background.media_type.as_str(), "image" | "video")
         || foreground
         || foreground_transition.is_some()
         || selection.is_some()
@@ -1934,6 +1936,7 @@ fn build_screen_scene_base(
         background_behavior: Some(background.behavior),
         background_playback_state: background.playback_state,
         background_transport: background.transport,
+        background_image_delay_seconds: background.image_delay,
         background_scale: Some(background.scale),
         background_playback: Some(background.playback),
         background_end_behavior: Some(background.end_behavior),
@@ -2083,8 +2086,10 @@ pub fn image_appearance(asset: &Value) -> Value {
 const HARDWARE_DECODING: &str = "mediaHardwareDecoding";
 
 /// The media settings a slide owns, next to its own behavior and scale.
-pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 22] = [
+pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 24] = [
     HARDWARE_DECODING,
+    "imageDelaySeconds",
+    "imageDurationSeconds",
     "backgroundEndBehavior",
     "backgroundPlayback",
     "backgroundTransition",
@@ -2109,8 +2114,10 @@ pub(crate) const SLIDE_MEDIA_FIELDS: [&str; 22] = [
 ];
 
 /// The media settings a media action can own, next to its behavior, scale, playback and effects.
-pub const ACTION_MEDIA_FIELDS: [&str; 11] = [
+pub const ACTION_MEDIA_FIELDS: [&str; 13] = [
     HARDWARE_DECODING,
+    "imageDelaySeconds",
+    "imageDurationSeconds",
     "audioRouting",
     "mediaAlignment",
     "mediaFlipX",
@@ -2258,6 +2265,7 @@ struct BackgroundOutput {
     hue: Option<f64>,
     saturation: Option<f64>,
     transport: Option<Value>,
+    image_delay: Option<f64>,
     css: String,
     media_type: String,
     motion_design: Option<Value>,
@@ -2376,6 +2384,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             hue: None,
             saturation: None,
             transport: None,
+            image_delay: None,
             css: "#000".to_string(),
             media_type: String::new(),
             motion_design: None,
@@ -2419,6 +2428,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
     let mut transform = None;
     let mut css = "#000".to_string();
     let mut transport = None;
+    let mut image_delay = None;
     let mut effects = None;
     let mut desaturate = None;
     let mut brightness = None;
@@ -2496,6 +2506,10 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
             }
         }
         audio_routing = media.get("audioRouting").cloned();
+        image_delay = media
+            .get("imageDelaySeconds")
+            .and_then(Value::as_f64)
+            .filter(|delay| media_type == "image" && *delay > 0.);
         transport = transport_override
             .and_then(|value| value.get("transport"))
             .or_else(|| media.get("mediaTransport"))
@@ -2583,6 +2597,7 @@ fn build_background_output(input: &OutputSceneStateInput, media_visible: bool) -
         hue,
         saturation,
         transport,
+        image_delay,
         css,
         media_type,
         motion_design,

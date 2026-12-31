@@ -176,6 +176,7 @@ impl MediaBin {
     pub(super) fn reset_inspector_fields(&mut self) {
         self.inspector_choice = Default::default();
         self.inputs.clear();
+        self.crop_drag = None;
         self.transport_rate_slider = None;
         self.inspector_transition = None;
         self.loop_dialog = None;

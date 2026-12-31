@@ -169,6 +169,7 @@ impl MediaBin {
     }
 
     pub(super) fn patch_asset(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        self.drop_released_crop();
         if let Some(edit) = &mut self.video_action {
             if matches!(key, "scale" | "mediaEffects") {
                 let Some(id) = edit.action["id"].as_str().map(str::to_owned) else {
@@ -224,10 +225,22 @@ impl MediaBin {
         if item[key] == value {
             return;
         }
+        self.patch_fields(vec![(key, value)], cx);
+    }
+
+    /// Saves fields of the inspected image, video or audio together.
+    pub(super) fn patch_fields(&mut self, fields: Vec<(&str, Value)>, cx: &mut Context<Self>) {
+        if fields.is_empty() {
+            return;
+        }
         if let Some(edit) = &mut self.macro_media {
-            edit.patch(key, value, cx);
+            for (key, value) in fields {
+                edit.patch(key, value, cx);
+            }
         } else if let Some(edit) = &mut self.slide_media {
-            set_asset_field(&mut edit.asset, key, value);
+            for (key, value) in fields {
+                set_asset_field(&mut edit.asset, key, value);
+            }
             edit.save(&self.runtime, cx);
             cx.notify();
         } else {
@@ -235,7 +248,9 @@ impl MediaBin {
             let Some(item) = media.iter_mut().find(|item| item["id"] == self.selected) else {
                 return;
             };
-            set_asset_field(item, key, value);
+            for (key, value) in fields {
+                set_asset_field(item, key, value);
+            }
             self.mutate("saveMediaSettings", vec![json!(media)], cx);
         }
     }
@@ -407,6 +422,9 @@ impl MediaBin {
                         return;
                     };
                     let duration = this.preview_duration();
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        window.blur(cx);
+                    }
                     let text = input.read(cx).value().trim().to_owned();
                     let Some(seconds) = requested_time(key, &text, &item, duration) else {
                         this_status(
@@ -426,7 +444,11 @@ impl MediaBin {
                     });
                     if matches!(
                         key,
-                        "delaySeconds" | "mediaTransport.delaySeconds" | LOOP_TIME
+                        "delaySeconds"
+                            | "mediaTransport.delaySeconds"
+                            | LOOP_TIME
+                            | next_cue::PICTURE_DELAY
+                            | next_cue::PICTURE_DURATION
                     ) {
                         if key == LOOP_TIME {
                             this.set_loop_number(LoopNumber::LoopTime, json!(seconds), cx);
@@ -613,11 +635,14 @@ impl MediaBin {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                move |this, input, event: &InputEvent, _, cx| {
+                move |this, input, event: &InputEvent, window, cx| {
                     if this.selected != owner
                         || !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
                     {
                         return;
+                    }
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        window.blur(cx);
                     }
                     let Some(item) = this.inspected_item(cx) else {
                         return;
@@ -678,7 +703,7 @@ impl MediaBin {
             .slide_media
             .is_none()
             .then(|| self.inspector_name(item, window, cx));
-        let details = self.details.get(&self.selected);
+        let details = self.inspector_details();
         let metadata = |key: &str| {
             details
                 .map(|details| &details.metadata[key])
@@ -722,7 +747,6 @@ impl MediaBin {
                             .flex_1()
                             .min_w_0()
                             .text_size(m.font_sm)
-                            .tooltip(orbit_ui::controls::tooltip_text(source.clone()))
                             .child(source.replace('\\', "\\\u{200b}")),
                     )
                     .when(!source.is_empty(), |line| {
@@ -745,39 +769,42 @@ impl MediaBin {
             ));
         if matches!(item["type"].as_str(), Some("image" | "video")) {
             let image = details.and_then(|details| details.image.clone());
-            // The frame follows the picture's own shape; a tall one keeps the height of a 16:9 picture.
-            let ratio = image.as_ref().map_or(16. / 9., |image| {
+            // The picture keeps its own shape inside a 16:9 frame.
+            let ratio = image.as_ref().map_or(1., |image| {
                 let size = image.size(0);
-                size.width.0 as f32 / size.height.0 as f32
+                size.width.0 as f32 / size.height.0 as f32 / (16. / 9.)
             });
-            let box_ratio = ratio.max(16. / 9.);
-            let width = ratio / box_ratio;
+            let (width, height) = (ratio.min(1.), (1. / ratio).min(1.));
             let mut thumbnail = div().flex().flex_col().gap(m.space_xs).child(
-                div().relative().w_full().aspect_ratio(box_ratio).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .h_full()
-                        .left(gpui::relative((1. - width) / 2.))
-                        .w(gpui::relative(width))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(theme.colors.border_strong)
-                        .when(
-                            details.is_some_and(|details| details.see_through),
-                            |frame| {
-                                frame.child(assets::transparency_background(&self.selected, cx))
-                            },
-                        )
-                        .children(image.map(|image| {
-                            gpui::img(image)
-                                .debug_selector(|| "media-inspector-thumbnail".into())
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Fill)
-                        })),
-                ),
+                div()
+                    .relative()
+                    .w_full()
+                    .aspect_ratio(16. / 9.)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.colors.text_subtle)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative((1. - width) / 2.))
+                            .top(gpui::relative((1. - height) / 2.))
+                            .w(gpui::relative(width))
+                            .h(gpui::relative(height))
+                            .when(
+                                details.is_some_and(|details| details.see_through),
+                                |frame| {
+                                    frame.child(assets::transparency_background(&self.selected, cx))
+                                },
+                            )
+                            .children(image.map(|image| {
+                                gpui::img(image)
+                                    .debug_selector(|| "media-inspector-thumbnail".into())
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Fill)
+                            })),
+                    ),
             );
             if self.inspects_library() && item["type"] == "video" {
                 let mut actions = div().flex().flex_wrap().gap(m.space_xs).child(
@@ -838,34 +865,42 @@ impl MediaBin {
         let still = item["type"] == "image";
         let values = [
             ("media.inspector.type", detail(file_type, true)),
-            ("media.inspector.duration", detail(duration, !still)),
+            ("media.inspector.duration", detail(duration, true)),
             (
                 "media.inspector.codec",
-                detail(metadata("codec").as_str().map(str::to_owned), !still),
+                detail(metadata("codec").as_str().map(str::to_owned), true),
             ),
             ("media.inspector.size", detail(size, video || still)),
             ("media.inspector.fps", detail(fps, video)),
             (
                 "media.inspector.format",
-                detail(metadata("dynamicRange").as_str().map(str::to_owned), video),
+                if still {
+                    "SDR".to_owned()
+                } else {
+                    detail(metadata("dynamicRange").as_str().map(str::to_owned), video)
+                },
             ),
-        ];
-        let metadata_rows =
+        ]
+        .into_iter()
+        .filter(|(key, _)| {
+            !still
+                || matches!(
+                    *key,
+                    "media.inspector.type" | "media.inspector.size" | "media.inspector.format"
+                )
+        });
+        let metadata_rows = div().flex().flex_col().children(values.map(|(key, value)| {
             div()
                 .flex()
-                .flex_col()
-                .children(values.into_iter().map(|(key, value)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(m.space_xs)
-                        .py(m.space_2xs)
-                        .border_b_1()
-                        .border_color(theme.colors.border_soft)
-                        .child(t.t(key))
-                        .child(div().text_color(theme.colors.text_strong).child(value))
-                }));
+                .items_center()
+                .justify_between()
+                .gap(m.space_xs)
+                .py(m.space_2xs)
+                .border_b_1()
+                .border_color(theme.colors.border_soft)
+                .child(t.t(key))
+                .child(div().text_color(theme.colors.text_strong).child(value))
+        }));
         body = body.child(row(
             t.t("media.inspector.details"),
             metadata_rows.into_any_element(),
@@ -975,7 +1010,7 @@ impl MediaBin {
         let settings_width = metrics.control_height * 11.;
         let split = width >= settings_width * 2.;
         if video.is_none() {
-            self.request_details(&item, cx);
+            self.request_details_as(self.inspector_details_id(), &item, cx);
         }
 
         let weak = cx.weak_entity();
@@ -1169,8 +1204,10 @@ impl MediaBin {
                     cx,
                 ));
         }
+        self.settle_crop(&item);
         if tab == 1 && visual {
             if item["mediaCrop"] == true {
+                let crop = self.displayed_crop(&item);
                 let rows: [&[(&str, &str)]; 3] = [
                     &[("mediaCropTop", "media.crop.top")],
                     &[
@@ -1183,14 +1220,12 @@ impl MediaBin {
                     let mut row = div().flex().justify_center().gap(metrics.space_md);
                     for (key, label) in sides {
                         let label = t.t(label);
+                        let value = super::crop::CROP_SIDES
+                            .iter()
+                            .position(|side| side == key)
+                            .map_or(0., |index| crop[index]);
                         let input = self
-                            .numeric_input(
-                                key,
-                                item[*key].as_f64().unwrap_or(0.),
-                                (0., f64::MAX),
-                                window,
-                                cx,
-                            )
+                            .numeric_input(key, value, (0., f64::MAX), window, cx)
                             .label(label.clone())
                             .suffix("px")
                             .align_right();
@@ -1218,6 +1253,29 @@ impl MediaBin {
             }
             body =
                 body.child(self.choice("mediaRotation", "media.rotation", &rotation, &angles, cx));
+        }
+        if tab == 1 && item["type"] == "image" {
+            body = body
+                .child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(metrics.space_2xs)
+                        .bg(theme.colors.border_strong)
+                        .my(metrics.space_xs),
+                )
+                .child(self.property_time(
+                    (next_cue::PICTURE_DURATION, "media.inspector.duration"),
+                    next_cue::picture_duration(&item),
+                    window,
+                    cx,
+                ))
+                .child(self.property_time(
+                    (next_cue::PICTURE_DELAY, "media.transport.delayTime"),
+                    next_cue::picture_delay(&item),
+                    window,
+                    cx,
+                ));
         }
         if tab == 5 {
             body = body.child(self.transition_field(&item, cx));
@@ -1343,7 +1401,9 @@ impl MediaBin {
                 surface.child(self.video_inspector_preview(source, window, cx))
             } else if visual {
                 self.request_effect_preview(&item, cx);
-                surface.child(self.effect_preview.clone())
+                surface
+                    .child(self.effect_preview.clone())
+                    .children(self.crop_frame(&item, cx))
             } else {
                 surface.child(self.audio_waveform(&item, cx))
             };
@@ -1352,8 +1412,7 @@ impl MediaBin {
                     (item["type"] == "audio"
                         || (item["type"] == "video"
                             && self
-                                .details
-                                .get(&self.selected)
+                                .inspector_details()
                                 .is_some_and(|details| details.metadata["hasAudio"] == true)))
                     .then(|| {
                         let audio = crate::settings::audio_logic::get_audio_settings(
@@ -1414,6 +1473,7 @@ impl MediaBin {
                     this.inspector_transition = None;
                     this.preview_trim_drag = None;
                     this.preview_marker_drag = None;
+                    this.crop_drag = None;
                     this.effect_preview_key = Value::Null;
                     this.audition(false, cx);
                     cx.notify();
@@ -1422,6 +1482,7 @@ impl MediaBin {
         )
         .width(width)
         .compact_header()
+        .dim_backdrop(false)
         .close_on_enter(false)
         .flush()
         .action(
@@ -1510,6 +1571,8 @@ fn current_time(key: &str, item: &Value, duration: Option<f64>) -> Option<f64> {
         "preview-out-point" => range().map(|range| range.end),
         LOOP_TIME => item["mediaTransport"]["loopOptions"]["seconds"].as_f64(),
         "delaySeconds" => Some(item["delaySeconds"].as_f64().unwrap_or(0.)),
+        next_cue::PICTURE_DELAY => Some(next_cue::picture_delay(item)),
+        next_cue::PICTURE_DURATION => Some(next_cue::picture_duration(item)),
         _ => Some(
             item["mediaTransport"]["delaySeconds"]
                 .as_f64()
@@ -1528,7 +1591,7 @@ fn requested_time(key: &str, text: &str, item: &Value, duration: Option<f64>) ->
     }
     let seconds = match key {
         "preview-out-point" if text.is_empty() => duration?,
-        LOOP_TIME => parse_property_time(text)?,
+        LOOP_TIME | next_cue::PICTURE_DURATION => parse_property_time(text)?,
         _ if text.is_empty() => 0.,
         _ => parse_property_time(text)?,
     };
@@ -1541,7 +1604,7 @@ fn requested_time(key: &str, text: &str, item: &Value, duration: Option<f64>) ->
             seconds > super::preview_timeline::TrimRange::from_asset(item, duration).start
                 && seconds <= duration
         }
-        LOOP_TIME => seconds > 0.,
+        LOOP_TIME | next_cue::PICTURE_DURATION => seconds > 0.,
         _ => true,
     };
     valid.then_some(seconds)

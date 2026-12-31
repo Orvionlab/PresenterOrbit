@@ -849,10 +849,10 @@ impl NativeFrame {
             bottom = y + 1;
         }
         let opaque = (top..bottom).all(|y| (left..right).all(|x| alpha(x, y) == 255));
-        if item["type"] == "Image" && !(opaque && left < right) {
-            let scale = item["mediaScale"].as_str().unwrap_or("Scale to Fit");
+        if matches!(item["type"].as_str(), Some("Image" | "image")) && !(opaque && left < right) {
+            let scale = crate::output_scene::asset_scale(item).unwrap_or("fit");
             let rotation = json_number(item.get("mediaRotation")).map_or(0., normalize_degrees);
-            if scale != "Scale to Fit" || rotation % 90. != 0. {
+            if scale != "fit" || rotation % 90. != 0. {
                 return Ok(self);
             }
             let (mut width, mut height) = picture_size()?;
@@ -1858,6 +1858,7 @@ impl NativeCompositor {
             || build_animation_pending
             || media_download_pending
             || video_input_pending(content)
+            || picture_delayed(content)
             || layers.iter().any(|layer| layer.dynamic_media);
         Ok(NativeLayeredFrame {
             width,
@@ -2204,18 +2205,19 @@ impl NativeCompositor {
         if !self.renderer.static_images && content.get("backgroundMotionDesign").is_some() {
             return !crate::motion_background::live_shader_ready();
         }
-        content["backgroundMediaType"].as_str().is_some_and(|kind| {
-            matches!(kind, "image" | "video")
-                && content
-                    .get("backgroundMediaPath")
-                    .or_else(|| content.get("backgroundMediaUrl"))
-                    .and_then(local_media_path)
-                    .is_none_or(|path| {
-                        kind == "video"
-                            && (content["backgroundPlaybackState"]["delayed"] == true
-                                || !self.renderer.video_frame_ready(&path))
-                    })
-        })
+        picture_delayed(content)
+            || content["backgroundMediaType"].as_str().is_some_and(|kind| {
+                matches!(kind, "image" | "video")
+                    && content
+                        .get("backgroundMediaPath")
+                        .or_else(|| content.get("backgroundMediaUrl"))
+                        .and_then(local_media_path)
+                        .is_none_or(|path| {
+                            kind == "video"
+                                && (content["backgroundPlaybackState"]["delayed"] == true
+                                    || !self.renderer.video_frame_ready(&path))
+                        })
+            })
     }
 
     /// When an Audience Look was applied (its token changed), replaces the whole frame with a dissolve
@@ -2787,6 +2789,8 @@ impl ImageEffects<'_> {
 struct ImagePlacement<'a> {
     scale: &'a str,
     transform: Option<&'a serde_json::Map<String, Value>>,
+    /// The size of the source when the picture may be decoded smaller. A crop counts in its pixels.
+    picture_size: Option<(u32, u32)>,
     filter: image::imageops::FilterType,
 }
 
@@ -2804,6 +2808,9 @@ struct ImageStyle<'a> {
     shape: Option<&'a ShapeGeometry>,
     crop_scale_x: f64,
     crop_scale_y: f64,
+    /// With a size, the crop counts in pixels of that picture from its own edges. Without one it counts in
+    /// slide units from the edges of the object.
+    picture_size: Option<(u32, u32)>,
     feather_amount: ShapeFeather,
     filter: image::imageops::FilterType,
 }
@@ -4645,6 +4652,14 @@ fn video_input_layer(content: &Value) -> Option<(&str, SceneSlide)> {
     Some((placement, slide))
 }
 
+/// The previous media stays up until the delay of the taken picture is over.
+fn picture_delayed(content: &Value) -> bool {
+    content["backgroundMediaType"] == "image"
+        && content["backgroundVisibleAtMs"]
+            .as_u64()
+            .is_some_and(|visible| visible > crate::output_playback::unix_time_millis())
+}
+
 fn video_input_pending(content: &Value) -> bool {
     content["videoInputSlide"]["videoInputVisibleAtMs"]
         .as_u64()
@@ -5295,6 +5310,16 @@ fn paint_background_picture(
         .get("backgroundScale")
         .and_then(Value::as_str)
         .unwrap_or("fit");
+    let picture_size = if content["backgroundMediaTransform"]["mediaCrop"] != true {
+        None
+    } else if media_type.eq_ignore_ascii_case("video") {
+        crate::media_metadata::picture_size(&path).ok()
+    } else {
+        renderer
+            .image_frame(&path)
+            .ok()
+            .map(|frame| (frame.image.width(), frame.image.height()))
+    };
     paint_image_background(
         PixelSurface {
             pixels: output.pixels,
@@ -5302,7 +5327,7 @@ fn paint_background_picture(
             height: output.height,
         },
         &image,
-        ImagePlacement { scale, transform: content["backgroundMediaTransform"].as_object(), filter: // This work happens synchronously on the output render path. Triangle
+        ImagePlacement { scale, transform: content["backgroundMediaTransform"].as_object(), picture_size, filter: // This work happens synchronously on the output render path. Triangle
         // keeps a 1080p still responsive when it has to be scaled for a larger
         // physical output; Lanczos can visibly stall the transition.
         image::imageops::FilterType::Triangle },
@@ -5426,6 +5451,7 @@ fn live_background_pixels(
         ImagePlacement {
             scale,
             transform: content["backgroundMediaTransform"].as_object(),
+            picture_size: None,
             filter: image::imageops::FilterType::Triangle,
         },
         None,
@@ -5663,11 +5689,18 @@ fn resample<const CHANNELS: usize>(
     });
 }
 
-pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<NativeFrame, String> {
+/// The asset as its settings show it, in the shape of the picture and within 480 by 270.
+/// `picture_size` is the size of the source, in whose pixels a crop counts.
+pub(crate) fn asset_thumbnail(
+    image: DynamicImage,
+    picture_size: (u32, u32),
+    asset: &Value,
+) -> Result<NativeFrame, String> {
     let effects = asset
         .get("mediaEffects")
         .map_or(Ok(Vec::new()), crate::native_media_effects::resolve_chain)?;
     let (width, height) = (480, 270);
+    let picture = (image.width(), image.height());
     let mut pixels = vec![0; width * height * 4];
     let transform = crate::output_scene::media_transform(asset);
     paint_image_background(
@@ -5680,6 +5713,7 @@ pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<Nati
         ImagePlacement {
             scale: crate::output_scene::asset_scale(asset).unwrap_or("fit"),
             transform: transform.as_ref().and_then(Value::as_object),
+            picture_size: Some(picture_size),
             filter: image::imageops::FilterType::Triangle,
         },
         None,
@@ -5694,12 +5728,13 @@ pub(crate) fn image_thumbnail(image: DynamicImage, asset: &Value) -> Result<Nati
             },
         },
     );
-    Ok(NativeFrame {
+    NativeFrame {
         width,
         height,
         pixels,
         dynamic_media: false,
-    })
+    }
+    .trim_to_picture(asset, || Ok(picture))
 }
 
 fn paint_image_background(
@@ -5712,6 +5747,7 @@ fn paint_image_background(
     ImagePlacement {
         scale,
         transform,
+        picture_size,
         filter,
     }: ImagePlacement<'_>,
     cache: Option<&mut VecDeque<CachedBackgroundImage>>,
@@ -5762,6 +5798,7 @@ fn paint_image_background(
                 ImagePlacement {
                     scale,
                     transform,
+                    picture_size,
                     filter,
                 },
                 ImageEffects { effects, colors },
@@ -5789,6 +5826,7 @@ fn paint_image_background(
     let placement = ImagePlacement {
         scale,
         transform,
+        picture_size,
         filter,
     };
     let effects = ImageEffects { effects, colors };
@@ -5832,6 +5870,7 @@ fn paint_placed_background(
     ImagePlacement {
         scale,
         transform,
+        picture_size,
         filter,
     }: ImagePlacement<'_>,
 ) {
@@ -5858,6 +5897,7 @@ fn paint_placed_background(
             shape: None,
             crop_scale_x: 1.,
             crop_scale_y: 1.,
+            picture_size: Some(picture_size.unwrap_or((image.width(), image.height()))),
             feather_amount: ShapeFeather::NONE,
             filter,
         },
@@ -6025,6 +6065,7 @@ fn render_background_layers(
         scale,
         transform,
         filter,
+        ..
     } = placement;
     if transform.is_some() {
         let mut pixels = vec![0; width * height * 4];
@@ -7155,6 +7196,7 @@ fn draw_slide_media_in_bounds(
             shape,
             crop_scale_x,
             crop_scale_y,
+            picture_size: None,
             feather_amount,
             filter: if is_video || ndi || moves {
                 image::imageops::FilterType::Triangle
@@ -7248,20 +7290,6 @@ fn flip_and_quarter_turn(
     }
 }
 
-/// An asset's still turned and flipped as on the output, for the right angles the inspector offers.
-pub(crate) fn oriented_still(picture: image::RgbaImage, asset: &Value) -> image::RgbaImage {
-    let rotation = json_number(asset.get("mediaRotation"))
-        .map(normalize_degrees)
-        .unwrap_or(0.0);
-    let half_turn = rotation == 180.0;
-    flip_and_quarter_turn(
-        picture,
-        (asset["mediaFlipX"] == true) != half_turn,
-        (asset["mediaFlipY"] == true) != half_turn,
-        rotation,
-    )
-}
-
 /// Decoded videos and tiles have whole pixel sizes, which leaves a fitted picture of the same shape up to
 /// one pixel short of the edge. Stretching over that gap keeps the backdrop from showing through.
 fn fitted_side(length: f64, target: usize) -> usize {
@@ -7294,6 +7322,7 @@ fn paint_image_in_rect(
         shape,
         crop_scale_x,
         crop_scale_y,
+        picture_size,
         feather_amount,
         filter,
     }: ImageStyle<'_>,
@@ -7471,6 +7500,14 @@ fn paint_image_in_rect(
     let rendered_top = top
         + ((target_height as isize - rendered_height as isize) as f64 * alignment_y).round()
             as isize;
+    let (crop_scale_x, crop_scale_y) =
+        picture_size.map_or((crop_scale_x, crop_scale_y), |(width, height)| {
+            let (width, height) = upright(width.max(1), height.max(1));
+            (
+                rendered_width as f64 / f64::from(width),
+                rendered_height as f64 / f64::from(height),
+            )
+        });
     let crop = if layer
         .get("mediaCrop")
         .and_then(Value::as_bool)
@@ -7500,6 +7537,12 @@ fn paint_image_in_rect(
         )
     } else {
         (0, 0, 0, 0)
+    };
+    // The sides are those of the picture as shown, and a half turn is made while it is painted.
+    let (picture_crop, object_crop) = match picture_size {
+        None => ((0, 0, 0, 0), crop),
+        Some(_) if rotation == 180.0 => ((crop.2, crop.3, crop.0, crop.1), (0, 0, 0, 0)),
+        Some(_) => (crop, (0, 0, 0, 0)),
     };
     let outset = if shape.is_some() {
         feather_amount.outset(target_width as f32, target_height as f32)
@@ -7575,10 +7618,10 @@ fn paint_image_in_rect(
                 let local_y = target_y - top;
                 let edge_x = local_x.clamp(0, target_width as isize - 1);
                 let edge_y = local_y.clamp(0, target_height as isize - 1);
-                if edge_x < crop.3 as isize
-                    || edge_x + crop.1 as isize >= target_width as isize
-                    || edge_y < crop.0 as isize
-                    || edge_y + crop.2 as isize >= target_height as isize
+                if edge_x < object_crop.3 as isize
+                    || edge_x + object_crop.1 as isize >= target_width as isize
+                    || edge_y < object_crop.0 as isize
+                    || edge_y + object_crop.2 as isize >= target_height as isize
                 {
                     continue;
                 }
@@ -7608,8 +7651,12 @@ fn paint_image_in_rect(
                     .map(|backdrop| *backdrop.get_pixel(rotated_x as u32, rotated_y as u32));
                 let source_x = rotated_x - (rendered_left - left);
                 let source_y = rotated_y - (rendered_top - top);
-                let foreground = ((0..rendered_width as isize).contains(&source_x)
-                    && (0..rendered_height as isize).contains(&source_y))
+                let foreground = ((picture_crop.3 as isize
+                    ..rendered_width as isize - picture_crop.1 as isize)
+                    .contains(&source_x)
+                    && (picture_crop.0 as isize
+                        ..rendered_height as isize - picture_crop.2 as isize)
+                        .contains(&source_y))
                 .then(|| image::Rgba(rendered_pixel(source_x, source_y)));
                 let color = match (background, foreground) {
                     (Some(mut background), Some(foreground)) => {

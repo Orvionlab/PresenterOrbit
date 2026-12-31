@@ -29,10 +29,8 @@ pub(super) fn details_key(workspace: &str, item: &Value) -> Value {
         item["thumbnailTimeSeconds"],
         item["thumbnailMissing"],
         item["css"],
-        (item["type"] == "image").then(|| orbit_host::image_appearance(item)),
-        item["mediaRotation"],
-        item["mediaFlipX"],
-        item["mediaFlipY"]
+        matches!(item["type"].as_str(), Some("image" | "video"))
+            .then(|| orbit_host::image_appearance(item))
     ])
 }
 
@@ -112,12 +110,28 @@ impl MediaBin {
     }
 
     pub(super) fn request_details(&mut self, item: &Value, cx: &mut Context<Self>) {
-        let id = text(item, "id").to_string();
+        self.request_details_as(text(item, "id").to_string(), item, cx);
+    }
+
+    /// A slide or action shows an asset with settings of its own, next to the same asset in the bin.
+    pub(super) fn inspector_details_id(&self) -> String {
+        if self.inspects_library() {
+            self.selected.clone()
+        } else {
+            format!("{}#inspector", self.selected)
+        }
+    }
+
+    pub(super) fn inspector_details(&self) -> Option<&AssetDetails> {
+        self.details.get(&self.inspector_details_id())
+    }
+
+    pub(super) fn request_details_as(&mut self, id: String, item: &Value, cx: &mut Context<Self>) {
         let key = details_key(&self.workspace, item);
         if self
             .details
             .get(&id)
-            .is_some_and(|details| details.key == key)
+            .is_some_and(|details| details.pending || details.key == key)
             || (item["type"] != "background" && item["sourcePath"].as_str().is_none())
         {
             return;
@@ -177,8 +191,9 @@ impl MediaBin {
                                     height: frame.height as u32,
                                 };
                                 // A portrait or turned video is opaque but leaves part of its 16:9 box empty.
-                                let see_through = has_transparency(&frame.pixels);
-                                let transparent = see_through || !fills_box(size);
+                                let clear = has_transparency(&frame.pixels);
+                                let see_through = clear && item["type"] == "image";
+                                let transparent = clear || !fills_box(size);
                                 orbit_ui::bgra_image(size, frame.pixels)
                                     .map(|image| Some((image, transparent, see_through)))
                             })

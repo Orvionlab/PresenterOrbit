@@ -6,7 +6,9 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputState};
 
-use super::fields::{follow, input_frame, invalid_border, select_value_on_focus, show_selection};
+use super::fields::{
+    blur_on_enter, follow, input_frame, invalid_border, select_value_on_focus, show_selection,
+};
 use super::{child_id, Handler};
 use crate::{icon, ActiveTheme};
 
@@ -232,6 +234,7 @@ fn stepper_button(
 impl RenderOnce for NumberInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         follow(&self.state, window, cx);
+        blur_on_enter(&self.state, window, cx);
         show_selection(&self.state, cx);
         if self.align_right {
             self.state.update(cx, |state, cx| {
